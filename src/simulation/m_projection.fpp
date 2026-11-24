@@ -174,13 +174,13 @@ contains
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
                             u_face(j, k, l, ${NORM_DIR}$) = 0.5_wp*(real(q_prim_vf(mom_idx)%sf(j, k, l), &
                                    & wp) + real(q_prim_vf(mom_idx)%sf(${SF(' + 1')}$), wp))
+                            if (f_wall_face(f_face_bc(${NORM_DIR}$, j, k, l))) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                         end do
                     end do
                 end do
                 $:END_GPU_PARALLEL_LOOP()
             end if
         #:endfor
-        call s_zero_wall_faces()
 
     end subroutine s_projection_init_faces
 
@@ -217,30 +217,28 @@ contains
 
     end subroutine s_dirichlet_faces
 
-    !> Normal velocity vanishes on solid walls
-    subroutine s_zero_wall_faces()
+    !> Boundary code of the face between cell (j, k, l) and the next one in direction dir: 0 inside the domain and on rank seams
+    pure function f_face_bc(dir, j, k, l) result(code)
 
-        integer :: j, k, l
+        $:GPU_ROUTINE(function_name='f_face_bc', parallelism='[seq]', cray_inline=True)
 
-        #:for NORM_DIR, XYZ, BC_COORDS in [(1, 'x', 'k, l'), (2, 'y', 'j, l'), (3, 'z', 'j, k')]
-            if (num_dims >= ${NORM_DIR}$) then
-                #:for S, IP in [(1, 'plane_ghost_lo'), (2, 'plane_last')]
-                    $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
-                    do l = plane_bounds(3, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(3, ${NORM_DIR}$, ${IP}$)%end
-                        do k = plane_bounds(2, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(2, ${NORM_DIR}$, ${IP}$)%end
-                            do j = plane_bounds(1, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(1, ${NORM_DIR}$, ${IP}$)%end
-                                if (f_wall_face(bc_face_${XYZ}$(${BC_COORDS}$, ${S}$))) then
-                                    u_face(j, k, l, ${NORM_DIR}$) = 0._wp
-                                end if
-                            end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-                #:endfor
-            end if
-        #:endfor
+        integer, intent(in) :: dir, j, k, l
+        integer             :: code
 
-    end subroutine s_zero_wall_faces
+        code = 0
+        select case (dir)
+        case (1)
+            if (j == -1) code = bc_face_x(k, l, 1)
+            if (j == m) code = bc_face_x(k, l, 2)
+        case (2)
+            if (k == -1) code = bc_face_y(j, l, 1)
+            if (k == n) code = bc_face_y(j, l, 2)
+        case (3)
+            if (l == -1) code = bc_face_z(j, k, 1)
+            if (l == p) code = bc_face_z(j, k, 2)
+        end select
+
+    end function f_face_bc
 
     !> Advective RHS of one direction sweep, upwinded on the face velocity; energy is rebuilt from p after the pressure solve
     subroutine s_projection_rhs(id, qL_prim_rsx_vf, qR_prim_rsx_vf, q_prim_vf, rhs_vf, bc_type)
@@ -633,8 +631,7 @@ contains
         real(wp), intent(in)                                :: tau
         real(wp), dimension(3), intent(in)                  :: accel
         real(wp)                                            :: dvel_bf
-        logical                                             :: dirichlet
-        integer                                             :: i, j, k, l, mom_idx
+        integer                                             :: i, j, k, l, mom_idx, bc_code
 
         ! Keep the face velocity this stage was transported with, for s_mass_lag
 
@@ -671,7 +668,7 @@ contains
         if (well_balanced_st) call s_compute_curvature(q_cons_vf)
 
         ! Body forces and well-balanced surface tension enter on faces, where they meet the pressure gradient that balances them.
-        ! A Dirichlet face keeps its prescribed velocity
+        ! A Dirichlet face keeps its prescribed velocity and the normal velocity vanishes on walls
         #:for NORM_DIR, XYZ, STENCIL_VAR, COORDS, BC_COORDS, LAST in &
                 [(1, 'x', 'j', '{STENCIL_IDX}, k, l', 'k, l', 'm'), &
                  (2, 'y', 'k', 'j, {STENCIL_IDX}, l', 'j, l', 'n'), &
@@ -681,14 +678,14 @@ contains
             if (num_dims >= ${NORM_DIR}$) then
                 mom_idx = eqn_idx%mom%beg + ${NORM_DIR - 1}$
                 dvel_bf = tau*accel(${NORM_DIR}$)
-                $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, dirichlet]')
+                $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, bc_code]')
                 do l = face_bounds(3, ${NORM_DIR}$)%beg, face_bounds(3, ${NORM_DIR}$)%end
                     do k = face_bounds(2, ${NORM_DIR}$)%beg, face_bounds(2, ${NORM_DIR}$)%end
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
-                            dirichlet = .false.
-                            if (${SV}$ == -1) dirichlet = bc_face_${XYZ}$(${BC_COORDS}$, 1) == BC_DIRICHLET
-                            if (${SV}$ == ${LAST}$) dirichlet = bc_face_${XYZ}$(${BC_COORDS}$, 2) == BC_DIRICHLET
-                            if (.not. dirichlet) then
+                            bc_code = f_face_bc(${NORM_DIR}$, j, k, l)
+                            if (f_wall_face(bc_code)) then
+                                u_face(j, k, l, ${NORM_DIR}$) = 0._wp
+                            else if (bc_code /= BC_DIRICHLET) then
                                 u_face(j, k, l, ${NORM_DIR}$) = 0.5_wp*(real(q_cons_vf(mom_idx)%sf(j, k, l), wp)/rhostar(j, k, &
                                        & l) + real(q_cons_vf(mom_idx)%sf(${SF(' + 1')}$), wp)/rhostar(${SF(' + 1')}$)) + dvel_bf
                                 if (well_balanced_st) u_face(j, k, l, ${NORM_DIR}$) = u_face(j, k, l, &
@@ -701,7 +698,6 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
             end if
         #:endfor
-        call s_zero_wall_faces()
 
     end subroutine s_face_predictor
 
@@ -788,12 +784,9 @@ contains
                             face_flux(j, k, l) = dvel_bf - dvel_p
                             if (well_balanced_st) face_flux(j, k, l) = face_flux(j, k, l) + tau*f_face_capillary(j, k, l, &
                                 & ${SF(' + 1')}$, 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), q_cons_vf)
-                            #:for S, EDGE in [(1, '-1'), (2, LAST)]
-                                if (${SV}$ == ${EDGE}$) then
-                                    bc_code = bc_face_${XYZ}$(${BC_COORDS}$, ${S}$)
-                                    if (f_wall_face(bc_code) .or. bc_code == BC_DIRICHLET) face_flux(j, k, l) = 0._wp
-                                end if
-                            #:endfor
+                            bc_code = f_face_bc(${NORM_DIR}$, j, k, l)
+                            if (f_wall_face(bc_code)) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
+                            if (f_wall_face(bc_code) .or. bc_code == BC_DIRICHLET) face_flux(j, k, l) = 0._wp
                         end do
                     end do
                 end do
@@ -811,7 +804,6 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
             end if
         #:endfor
-        call s_zero_wall_faces()
 
     end subroutine s_correct_faces
 
@@ -912,9 +904,7 @@ contains
                                 if (mom) u_f = u_f - f_face_dvel_p(rhostar(j, k, l), rhostar(${SF(' + 1')}$), &
                                     & 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), real(p_solved(j, k, l), wp), &
                                     & real(p_solved(${SF(' + 1')}$), wp), tau)
-                                if (${SV}$ == ${LAST}$) then
-                                    if (f_wall_face(bc_face_${XYZ}$(${BC_COORDS}$, 2))) u_f = 0._wp
-                                end if
+                                if (f_wall_face(f_face_bc(${NORM_DIR}$, j, k, l))) u_f = 0._wp
                                 du_face = u_f - u0_face(j, k, l, ${NORM_DIR}$)
                                 lag_div_q = lag_div_q + du_face*real(merge(q_cons_vf(q_idx)%sf(j, k, l), &
                                                                      & q_cons_vf(q_idx)%sf(${SF(' + 1')}$), u_f >= 0._wp), &
@@ -925,9 +915,7 @@ contains
                                 if (mom) u_f = u_f - f_face_dvel_p(rhostar(${SF(' - 1')}$), rhostar(j, k, l), &
                                     & 0.5_wp*(d${XYZ}$(${SV}$ - 1) + d${XYZ}$(${SV}$)), real(p_solved(${SF(' - 1')}$), wp), &
                                     & real(p_solved(j, k, l), wp), tau)
-                                if (${SV}$ == 0) then
-                                    if (f_wall_face(bc_face_${XYZ}$(${BC_COORDS}$, 1))) u_f = 0._wp
-                                end if
+                                if (f_wall_face(f_face_bc(${NORM_DIR}$, ${SF(' - 1')}$))) u_f = 0._wp
                                 du_face = u_f - u0_face(${SF(' - 1')}$, ${NORM_DIR}$)
                                 lag_div_q = lag_div_q - du_face*real(merge(q_cons_vf(q_idx)%sf(${SF(' - 1')}$), &
                                                                      & q_cons_vf(q_idx)%sf(j, k, l), u_f >= 0._wp), &
