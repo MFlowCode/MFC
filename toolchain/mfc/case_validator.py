@@ -1587,6 +1587,10 @@ class CaseValidator:
         viscous = self.get("viscous", "F") == "T"
         hll_u_interface = self.get("hll_u_interface", "F") == "T"
 
+        # The projection's pressure solve replaces the Riemann solver, so its inputs are optional and ignored there
+        if self.get("proj_method", "F") == "T":
+            return
+
         self.prohibit(riemann_solver is None, "riemann_solver must be specified (1=HLL, 2=HLLC, 4=HLLD, 5=Lax-Friedrichs)")
         if riemann_solver is None:
             return
@@ -1735,7 +1739,7 @@ class CaseValidator:
         avg_state = self.get("avg_state")
         wave_speeds = self.get("wave_speeds")
 
-        if model_eqns != 3:
+        if model_eqns != 3 or self.get("proj_method", "F") == "T":
             return
 
         self.prohibit(avg_state is not None and avg_state != 2, "6-equation model (model_eqns = 3) requires avg_state = 2")
@@ -2079,6 +2083,7 @@ class CaseValidator:
             "proj_method with cfl_adap_dt/cfl_const_dt needs proj_max_acfl > 0 or a body force to bound dt for fluid at rest",
         )
         self.prohibit(self.get("cyl_coord", "F") == "T", "proj_method does not support cylindrical coordinates")
+        self.prohibit((self.get("low_Mach") or 0) != 0, "low_Mach corrects the HLLC Riemann solver, which proj_method does not use")
         for flag in [
             "igr",
             "ib",

@@ -443,7 +443,6 @@ DEPENDENCIES = {
     "model_eqns": {
         "when_value": {
             2: {"requires": ["num_fluids"]},
-            3: {"requires_value": {"riemann_solver": [2], "avg_state": [2], "wave_speeds": [1]}},
         }
     },
     "viscous": {
