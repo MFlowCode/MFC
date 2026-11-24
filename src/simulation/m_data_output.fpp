@@ -19,7 +19,6 @@ module m_data_output
     use m_delay_file_access
     use m_ibm
     use m_boundary_common
-    use m_projection, only: proj_pcg_iters, proj_pcg_res
     use m_boundary_io, only: s_write_serial_boundary_condition_files
     use m_euler_lagrange
     use m_bubbles_EL, only: q_beta, lag_id, mtn_pos, mtn_posPrev, mtn_vel, intfc_rad, intfc_vel, bub_R0, Rmax_stats, Rmin_stats, &

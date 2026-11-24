@@ -279,7 +279,10 @@ PHYSICS_DOCS = {
         "title": "All-Mach Pressure Projection",
         "category": "Feature Compatibility",
         "explanation": (
-            "Five-equation model (Allaire) on a Cartesian grid. Walls, periodic, extrapolation (pressure outlets with pres_out) "
+            "Five-equation (Allaire, model_eqns = 2) or six-equation (model_eqns = 3) model on a Cartesian grid. The six-equation "
+            "pressure solve uses the frozen modulus sum(alpha_k K_k), or Wood's modulus with proj_woods_modulus, and rebuilds the "
+            "phase energies from the solved pressure, so interface compression (int_comp) is allowed with it and relax is not. "
+            "Walls, periodic, extrapolation (pressure outlets with pres_out) "
             "and Dirichlet (-17) boundaries only; the pressure solve replaces the Riemann solver, so physics that feeds it "
             "(spatial or synthetic forcing, bubbles, elasticity, MHD, chemistry, immersed boundaries) is not yet supported. "
             "Uniform body forces (bf_x/y/z) enter the face predictor, which keeps hydrostatic states at rest; viscosity "
@@ -2063,6 +2066,8 @@ class CaseValidator:
 
         omega = self.get("proj_mg_omega")
         self.prohibit(omega is not None and not 0 < omega < 2, "proj_mg_omega must be in (0, 2) for the preconditioner to stay SPD")
+        tol = self.get("proj_tol")
+        self.prohibit(tol is not None and tol <= 0, "proj_tol must be positive")
         model_eqns = self.get("model_eqns")
         self.prohibit(model_eqns not in (2, 3), "proj_method requires model_eqns = 2 or 3")
         self.prohibit(self.get("proj_woods_modulus", "F") == "T" and model_eqns != 3, "proj_woods_modulus requires model_eqns = 3")

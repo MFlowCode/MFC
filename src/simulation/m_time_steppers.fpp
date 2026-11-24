@@ -802,7 +802,13 @@ contains
                                 ! Compute mixture sound speed; the projection solves the acoustics implicitly, so only the flow
                                 ! limits dt, up to an optional cap of proj_max_acfl times the acoustic step
                                 call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
-                                if (proj_method .and. .not. proj_ac) c = merge(c/proj_max_acfl, 0._wp, proj_max_acfl > 0._wp)
+                                if (proj_method .and. .not. proj_ac) then
+                                    if (proj_max_acfl > 0._wp) then
+                                        c = c/proj_max_acfl
+                                    else
+                                        c = 0._wp
+                                    end if
+                                end if
 
                                 if (any_non_newtonian) then
                                     Re(1) = 0._wp

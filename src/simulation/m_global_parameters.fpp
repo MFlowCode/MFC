@@ -301,6 +301,9 @@ module m_global_parameters
 
     $:GPU_DECLARE(create='[mytime, pb_ts, mv_ts]')
 
+    integer  :: proj_pcg_iters = 0    !< Pressure-solve iterations of the last time step, summed over its stages
+    real(wp) :: proj_pcg_res = 0._wp  !< Largest final pressure-solve residual of the last time step, relative to its initial one
+
     !> @name lagrangian subgrid bubble parameters
     !> lag_params: auto-generated in generated_decls.fpp
     !> @{!

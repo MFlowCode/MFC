@@ -24,13 +24,11 @@ module m_projection
     implicit none
 
     private; public :: s_initialize_projection_module, s_projection_rhs, s_projection_face_props, s_projection_heat, &
-        & s_projection_apply, s_finalize_projection_module, proj_pcg_iters, proj_pcg_res
+        & s_projection_apply, s_finalize_projection_module
 
-    integer :: proj_pcg_iters = 0  !< Pressure-solve iterations of the last time step, summed over its stages
-    real(wp) :: proj_pcg_res = 0._wp  !< Largest final pressure-solve residual of the last time step, relative to its initial one
-    real(wp), allocatable, dimension(:,:,:,:) :: u_face  !< face velocity; index j is the face between cells j and j+1
-    real(wp), allocatable, dimension(:,:,:,:) :: u0_face  !< the face velocity that transported the current stage
-    real(wp), allocatable, dimension(:,:,:) :: divu_face, p_rate  !< div of u_face, and the pressure transport rate
+    real(wp), allocatable, dimension(:,:,:,:) :: u_face             !< face velocity; index j is the face between cells j and j+1
+    real(wp), allocatable, dimension(:,:,:,:) :: u0_face            !< the face velocity that transported the current stage
+    real(wp), allocatable, dimension(:,:,:)   :: divu_face, p_rate  !< div of u_face, and the pressure transport rate
     !> upwind pressure flux on the faces of one direction, then their acceleration in the correction
     real(wp), allocatable, dimension(:,:,:) :: face_flux
     real(wp), allocatable, dimension(:,:,:) :: p_stage, p_step0
