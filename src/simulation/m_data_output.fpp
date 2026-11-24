@@ -186,7 +186,7 @@ contains
         real(wp)               :: qv  !< Cell-avg. internal energy reference value
         real(wp)               :: c  !< Cell-avg. sound speed
         real(wp), dimension(2) :: Re  !< Cell-avg. Reynolds numbers
-        real(wp)               :: Dth  !< Cell thermal diffusivity (s_compute_cell_diffusivity)
+        real(wp)               :: Dth  !< Cell thermal diffusivity
         integer                :: j, k, l
         real(wp)               :: icfl_max_loc, icfl_max_glb  !< ICFL stability extrema on local and global grids
         real(wp)               :: vcfl_max_loc, vcfl_max_glb  !< VCFL stability extrema on local and global grids
