@@ -430,7 +430,7 @@ contains
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, alpha
         #:endif
-        integer :: i, j, k, l
+        integer :: j, k, l
 
         #:for NORM_DIR, XYZ, STENCIL_VAR, COORDS in &
                 [(1, 'x', 'j', '{STENCIL_IDX}, k, l'), &
@@ -439,15 +439,11 @@ contains
             #:set SV = STENCIL_VAR
             #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
             if (id == ${NORM_DIR}$) then
-                $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, rho, gamma, pi_inf, qv, alpha_rho, alpha]')
+                $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, rho, gamma, pi_inf, qv, alpha_rho, alpha]')
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
-                            $:GPU_LOOP(parallelism='[seq]')
-                            do i = 1, num_fluids
-                                alpha_rho(i) = real(q_prim_vf(i)%sf(j, k, l), wp)
-                                alpha(i) = real(q_prim_vf(eqn_idx%adv%beg + i - 1)%sf(j, k, l), wp)
-                            end do
+                            call s_compute_species_fraction(q_prim_vf, j, k, l, alpha_rho, alpha)
                             call s_compute_mixture_coefficients(alpha_rho, alpha, rho, gamma, pi_inf, qv)
                             p_rate(j, k, l) = p_rate(j, k, l) + (flux_src_rsx_vf(${SF(' - 1')}$, eqn_idx%E) - flux_src_rsx_vf(j, &
                                    & k, l, eqn_idx%E))/(d${XYZ}$(${SV}$)*gamma)
@@ -715,20 +711,16 @@ contains
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, alpha
         #:endif
-        integer :: i, j, k, l
+        integer :: j, k, l
 
         ! SPD system D_c p + sum_f K_f (p - p_nb) = b, the Helmholtz row scaled by V_c/(rho c^2 tau^2)
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, rho, gamma, pi_inf, qv, rho_c2, div_u, vol, alpha_rho, alpha, ps]', &
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, rho, gamma, pi_inf, qv, rho_c2, div_u, vol, alpha_rho, alpha, ps]', &
                             & copyin='[rkc]')
         do l = 0, p
             do k = 0, n
                 do j = 0, m
                     if (stage == 1) p_step0(j, k, l) = p_stage(j, k, l)
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do i = 1, num_fluids
-                        alpha_rho(i) = real(q_cons_vf(i)%sf(j, k, l), wp)
-                        alpha(i) = real(q_cons_vf(eqn_idx%adv%beg + i - 1)%sf(j, k, l), wp)
-                    end do
+                    call s_compute_species_fraction(q_cons_vf, j, k, l, alpha_rho, alpha)
                     call s_compute_mixture_coefficients(alpha_rho, alpha, rho, gamma, pi_inf, qv)
                     if (model_eqns == model_eqns_6eq) then
                         ps = p_stage(j, k, l)
@@ -827,11 +819,7 @@ contains
         do l = 0, p
             do k = 0, n
                 do j = 0, m
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do i = 1, num_fluids
-                        alpha_rho(i) = real(q_cons_vf(i)%sf(j, k, l), wp)
-                        alpha(i) = real(q_cons_vf(eqn_idx%adv%beg + i - 1)%sf(j, k, l), wp)
-                    end do
+                    call s_compute_species_fraction(q_cons_vf, j, k, l, alpha_rho, alpha)
                     call s_compute_mixture_coefficients(alpha_rho, alpha, rho, gamma, pi_inf, qv)
                     dyn_pres = 0._wp
                     $:GPU_LOOP(parallelism='[seq]')
