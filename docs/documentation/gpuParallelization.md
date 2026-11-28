@@ -1,7 +1,5 @@
 @page gpuParallelization GPU Parallelization
 
-# GPU Parallelization
-
 MFC compiles GPU code via OpenACC and in the future OpenMP as well.
 
 In order to swap between OpenACC and OpenMP, custom GPU macros are used that translate to equivalent OpenACC and OpenMP directives.
@@ -42,7 +40,7 @@ Note: Ordering is not guaranteed or stable, so use key-value pairing when using 
 ### Computation Macros
 
 <details>
-  <summary><code>GPU_PARALLEL_LOOP</code> -- <code>(Execute the following loop on the GPU in parallel)</code></summary>
+  <summary><code>GPU_PARALLEL_LOOP</code>: Execute the following loop on the GPU in parallel</summary>
 
 **Macro Invocation**
 
@@ -112,7 +110,7 @@ This wraps the lines in `code` with parallelization calls to openACC or openMP, 
 </details>
 
 <details>
-  <summary><code>GPU_LOOP</code> -- <code>(Execute loop on GPU)</code></summary>
+  <summary><code>GPU_LOOP</code>: Execute loop on GPU</summary>
 
 **Macro Invocation**
 
@@ -157,7 +155,7 @@ Uses FYPP eval directive using `$:`
 </details>
 
 <details>
-  <summary><code>GPU_PARALLEL</code> -- <code>(Execute the following on the GPU in parallel)</code></summary>
+  <summary><code>GPU_PARALLEL</code>: Execute the following on the GPU in parallel</summary>
 
 **Macro Invocation**
 
@@ -225,7 +223,7 @@ Uses FYPP call directive using `#:call`
 ### Data Control Macros
 
 <details>
- <summary><code>GPU_DATA</code> -- <code>(Make data accessible on GPU in specified region)</code></summary>
+ <summary><code>GPU_DATA</code>: Make data accessible on GPU in specified region</summary>
 
 **Macro Invocation**
 
@@ -278,7 +276,7 @@ Uses FYPP call directive using `#:call`
 </details>
 
 <details>
- <summary><code>GPU_ENTER_DATA</code> -- <code>(Allocate/move data to GPU until matching GPU_EXIT_DATA or program termination)</code></summary>
+ <summary><code>GPU_ENTER_DATA</code>: Allocate/move data to GPU until matching GPU_EXIT_DATA or program termination</summary>
 
 **Macro Invocation**
 
@@ -308,7 +306,7 @@ Uses FYPP eval directive using `$:`
 </details>
 
 <details>
- <summary><code>GPU_EXIT_DATA</code> -- <code>(Deallocate/move data from GPU created by GPU_ENTER_DATA)</code></summary>
+ <summary><code>GPU_EXIT_DATA</code>: Deallocate/move data from GPU created by GPU_ENTER_DATA</summary>
 
 **Macro Invocation**
 
@@ -337,7 +335,7 @@ Uses FYPP eval directive using `$:`
 </details>
 
 <details>
- <summary><code>GPU_DECLARE</code> -- <code>(Allocate module variables on GPU or for implicit data region )</code></summary>
+ <summary><code>GPU_DECLARE</code>: Allocate module variables on GPU or for implicit data region </summary>
 
 **Macro Invocation**
 
@@ -378,7 +376,7 @@ Uses FYPP eval directive using `$:`
 </details>
 
 <details>
- <summary><code>GPU_UPDATE</code> -- <code>(Updates data from CPU to GPU or GPU to CPU)</code></summary>
+ <summary><code>GPU_UPDATE</code>: Updates data from CPU to GPU or GPU to CPU</summary>
 
 **Macro Invocation**
 
@@ -406,7 +404,7 @@ Uses FYPP eval directive using `$:`
 </details>
 
 <details>
- <summary><code>GPU_HOST_DATA</code> -- <code>(Make GPU memory address available on CPU)</code></summary>
+ <summary><code>GPU_HOST_DATA</code>: Make GPU memory address available on CPU</summary>
 
 **Macro Invocation**
 
@@ -455,7 +453,7 @@ Uses FYPP call directive using `#:call`
 ### Synchronization Macros
 
 <details>
- <summary><code>GPU_WAIT</code> -- <code>(Makes CPU wait for async GPU activities)</code></summary>
+ <summary><code>GPU_WAIT</code>: Makes CPU wait for async GPU activities</summary>
 
 **Macro Invocation**
 
@@ -480,7 +478,7 @@ Uses FYPP eval directive using `$:`
 </details>
 
 <details>
- <summary><code>GPU_ATOMIC</code> -- <code>(Do an atomic operation on the GPU)</code></summary>
+ <summary><code>GPU_ATOMIC</code>: Do an atomic operation on the GPU</summary>
 
 **Macro Invocation**
 
@@ -536,7 +534,7 @@ Uses FYPP eval directive using `$:`
 ### Miscellaneous Macros
 
 <details>
- <summary><code>GPU_ROUTINE</code> -- <code>(Compile a procedure for the GPU)</code></summary>
+ <summary><code>GPU_ROUTINE</code>: Compile a procedure for the GPU</summary>
 
 **Macro Invocation**
 
@@ -579,7 +577,7 @@ Uses FYPP eval directive using `$:`
 </details>
 
 <details>
- <summary><code>GPU_CACHE</code> -- <code>(Data to be cache in software-managed cache)</code></summary>
+ <summary><code>GPU_CACHE</code>: Data to be cache in software-managed cache</summary>
 
 **Macro Invocation**
 
@@ -626,16 +624,16 @@ end subroutine s_compute_mixture_coefficients
 
 **When to use it.** Extract a block into a `GPU_ROUTINE` helper when:
 
-- It does roughly 50–100 or more FLOPs of work per call, enough to amortize the
+- It does roughly 50-100 or more FLOPs of work per call, enough to amortize the
   call overhead on device. Below that threshold, the helper is justified only when
   the same block appears verbatim in three or more callers (duplication removal).
-- It is called from inside a `GPU_PARALLEL_LOOP` region — ``parallelism='[seq]'`` is
+- It is called from inside a `GPU_PARALLEL_LOOP` region -  ``parallelism='[seq]'`` is
   correct for sequential per-thread work; the surrounding loop keeps the parallelism.
 
 **Key idioms.**
 
 - Always ``parallelism='[seq]'`` for these helpers. `cray_inline=True` is required
-  when the helper is called from other modules — the Cray compiler does not inline
+  when the helper is called from other modules - the Cray compiler does not inline
   cross-file `routine` calls without it, and performance collapses silently on that
   backend. Helpers called only from their own module (e.g., the shear/bulk stress
   tensor pair in `m_riemann_state.fpp`) do not need it.
@@ -652,8 +650,8 @@ inside each solver's `#:for NORM_DIR` block and cannot be referenced from a help
 
 **AMD case-opt compatibility.** Under `--case-optimization` with the AMD backend,
 arrays that are sized by runtime parameters at compile time must be declared with an
-explicit constant bound. Use an explicit `n` argument (e.g., `integer, intent(in) ::
-nf`) and dimension helpers as `dimension(nf)` rather than `dimension(num_fluids)`.
+explicit constant bound. Use an explicit `n` argument (e.g.,
+`integer, intent(in) :: nf`) and dimension helpers as `dimension(nf)` rather than `dimension(num_fluids)`.
 See `s_compute_interface_reynolds` in `src/simulation/m_riemann_state.fpp` for the
 `#:if not MFC_CASE_OPTIMIZATION and USING_AMD` guard pattern: the guard sits on the
 dummy-argument declaration in the helper's definition, with matching guards on the
@@ -661,7 +659,7 @@ callers' own local declarations so the actual and dummy bounds agree.
 
 **Declare scoping.** The `GPU_ROUTINE` directive must appear in the source file
 that defines the routine. Helpers added to `m_riemann_state.fpp` are automatically
-in scope for every solver module that `use`s it — no additional declare-target
+in scope for every solver module that `use`s it - no additional declare-target
 annotations are needed at call sites.
 
 ## Module boundaries and NVHPC inlining
@@ -683,32 +681,30 @@ The refusal propagates: a caller of a refused routine is refused too. Measured o
 | arithmetic, branches on module logicals, module array reads, early `return` | yes |
 | a call to a scalar-returning function that is itself inlinable | yes (the callee need not be inlined) |
 | a call to a **subroutine** | **no** |
-| the routine *returns* a derived type or an array | **no** — never inlinable |
+| the routine *returns* a derived type or an array | **no** - never inlinable |
 
 There is no build-level escape: `-Mextract` always captures pre-inline source, so re-extracting
 in stages, compiling several files in one invocation, and `levels:`/`maxsize:`/`name:`/`except:`
 all fail, as does `-Mipa` (ignored in 25.x). Cray and AMD do their own whole-program IPA and are
-unaffected, and CPU builds do not care — so this shows up as an NVHPC-only benchmark regression
+unaffected, and CPU builds do not care - so this shows up as an NVHPC-only benchmark regression
 while every other job stays green.
 
 **Symptom.** Grind time regresses on NVHPC alone, with unchanged source semantics. Confirm by
 comparing per-routine stack frames: `-Minfo=inline` and `-gpu=ptxinfo` are already on, so
-`Function properties for ...` lines jumping from ~8 bytes to 200–350 bytes with matching
+`Function properties for ...` lines jumping from ~8 bytes to 200-350 bytes with matching
 `spill stores`/`spill loads` is the fingerprint. Registers per thread going *down* while the
 kernel gets slower is the same story seen from `ncu`.
 
 **Rule of thumb.** Draw a module boundary where inlining already fails, not in the middle of a
 chain that currently inlines. Solver kernels never inlined `s_compute_mixture_coefficients` or
 `s_compute_speed_of_sound` even before `m_eos` existed, which makes that a free cut point; the
-phase chain those two call (`s_phase_coefficients` → `s_eos_coefficients` → `s_reference_curve`)
+phase chain those two call (`s_phase_coefficients` -> `s_eos_coefficients` -> `s_reference_curve`)
 must stay in the same file as them. This is why those four routines live in `src/common/m_eos.fpp`
 alongside the EOS operators even though mixture closure is not, strictly, an equation of state.
 
 ------------------------------------------------------------------------------------------
 
 # Debugging Tools and Tips for GPUs
-
-## Compiler agnostic tools
 
 ## OpenMP tools
 
@@ -759,7 +755,7 @@ CRAY_ACC_FORCE_EARLY_INIT=1
 
 - Force full GPU initialization at program start so you can see start-up hangs immediately
 - Default behavior without an environment variable is to defer initialization on first use
-- Device initialization includes initializing the GPU vendor’s low-level device runtime library (e.g., libcuda for NVIDIA GPUs) and establishing all necessary software contexts for interacting with the device
+- Device initialization includes initializing the GPU vendor's low-level device runtime library (e.g., libcuda for NVIDIA GPUs) and establishing all necessary software contexts for interacting with the device
 
 ### Cray OpenACC Options
 
@@ -801,7 +797,7 @@ NVCOMPILER_ACC_NOTIFY= <bitmask>
   - region entry/exit: 4
   - wait operation of synchronizations with the device: 8
   - device memory allocations and deallocations: 16
-- 1 (kernels only) is the usual first step.3 (kernels + copies) is great for "why is it so slow?"
+- 1 (kernels only) is the usual first step; 3 (kernels + copies) is great for "why is it so slow?"
 
 ```bash
 NVCOMPILER_ACC_TIME=1
@@ -828,7 +824,7 @@ LIBOMPTARGET_PROFILE=run.json
 
 - Emits a Chrome-trace (JSON) timeline you can open in chrome://tracing or Speedscope
 - Great lightweight profiler when Nsight is overkill.
-- Granularity in µs via `LIBOMPTARGET_PROFILE_GRANULARITY` (default 500).
+- Granularity in us via `LIBOMPTARGET_PROFILE_GRANULARITY` (default 500).
 
 ```bash
 LIBOMPTARGET_INFO=<bitmask>
@@ -877,14 +873,14 @@ enough OpenMP target regions, the device link's `Attributor` pass exceeds its
 `AAPointerInfo` access cap on a heavily shared object; pointer information goes
 pessimistic and `OpenMPOpt`'s `__kmpc_parallel` cleanup then fails for the whole module.
 The visible effect: adding (or removing) ANY kernel anywhere silently regenerates
-UNTOUCHED kernels with far worse ISA — measured 2.4-4.5x slower, with register spills
+UNTOUCHED kernels with far worse ISA - measured 2.4-4.5x slower, with register spills
 and an extra 512 B of LDS in every kernel. A wall-time A/B between two commits that
 differ in target-region count is confounded by this whole-image effect.
 
 MFC's build raises the cap (`-attributor-max-pi-accesses=16384`, passed to the offload
 linker in `cmake/MFCTargets.cmake`), which restores full pointer precision for the whole
 image and makes kernel quality independent of unrelated edits. The cost is a longer
-device link. If a build's device link is unexpectedly slow, this flag is why — do not
+device link. If a build's device link is unexpectedly slow, this flag is why - do not
 remove it; kernel performance becomes nondeterministic across commits without it. The cap
 is unchanged in AFAR 24.3 ([ROCm/llvm-project#4070](https://github.com/ROCm/llvm-project/issues/4070);
 fix proposed in [#4094](https://github.com/ROCm/llvm-project/pull/4094)).
@@ -906,8 +902,8 @@ resource usage shifts image-wide (uniform LDS increase, scratch/spill jumps visi
 
 ### Target regions inside Fortran BLOCK constructs are silently dropped
 
-A `GPU_PARALLEL_LOOP` (OpenMP target region) written inside a Fortran `block ...
-end block` construct compiles cleanly, but amdflang omits it from the device image
+A `GPU_PARALLEL_LOOP` (OpenMP target region) written inside a Fortran
+`block ... end block` construct compiles cleanly, but amdflang omits it from the device image
 while the host still registers it. The first launch aborts with
 
     hsa_executable_get_symbol_by_name(__omp_offloading_..._l<line>.kd):
@@ -928,8 +924,8 @@ answer is wrong, or one backend diverges from all the others.
 - **Push a new value of a `GPU_DECLARE` module variable with `GPU_UPDATE`, never `GPU_ENTER_DATA(copyin=...)`.**
   A static (non-allocatable) declared variable is always present on the device with an infinite
   reference count, so on AMD flang `enter data map(to:)` copies nothing and kernels read the old value
-  (often 0). Cray and NVHPC copy anyway, so only AMD is wrong. This was the "amdflang reads `Re_size`
-  stale" bug (ROCm/llvm-project#2890, closed as conformant); `GPU_UPDATE(device=...)` is the fix,
+  (often 0). Cray and NVHPC copy anyway, so only AMD is wrong. This was the bug where amdflang read a
+  stale `Re_size` (ROCm/llvm-project#2890, closed as conformant); `GPU_UPDATE(device=...)` is the fix,
   and no host copy is needed.
 - **Do not wrap `GPU_LOOP` in `GPU_PARALLEL` for spatial loops.** `GPU_LOOP` emits empty
   directives on Cray and AMD, so the loop runs serially with no diagnostic. Spatial loops
@@ -940,7 +936,7 @@ answer is wrong, or one backend diverges from all the others.
   the second form with `ftn-7066 ... Global in accelerator routine without declare`, and
   reports it at whatever line it gave up on: remove one trigger and the message walks
   forward to the next call, so the reported line is not the cause. Only the plain lanes
-  fail, since `--case-optimization` turns those bounds into `parameter`s — a green case-opt
+  fail, since `--case-optimization` turns those bounds into `parameter`s - a green case-opt
   lane beside a failing plain one is the signature. Form such a call in the loop body and
   pass scalars deeper. Neither `cray_inline`, nor a `num_fluids_max` bound, nor dropping
   optional dummies avoids it; all three were tried.
@@ -1035,8 +1031,8 @@ answer is wrong, or one backend diverges from all the others.
   one GPU and the binding is a no-op. Test a 2-rank GPU change with both ranks on one GPU and
   on two GPUs. The fix is #2371.
 - **A CI result that looks like a code failure can be the harness.** A Phoenix lane that hits
-  its Slurm time limit, or a launch failure such as `Submitting batch file for Interactive
-  failed`, is no result for the PR: check the job log for `TIMEOUT` before reading it as a code
+  its Slurm time limit, or a launch failure such as
+  `Submitting batch file for Interactive failed`, is no result for the PR: check the job log for `TIMEOUT` before reading it as a code
   failure. At the time of writing, NVHPC 25.5 and 25.11 differ by 1.8% on chemistry test
   `124D7972` (issue #2181), so a lane on another compiler version that disagrees with a golden
   file is not yet evidence of a regression.

@@ -18,7 +18,7 @@ which `check_acoustic.py` evaluates with the discrete weights \f$f_j\f$ of the r
 
 | Item | Value |
 | :--- | :--- |
-| Medium | water, stiffened gas \f$\gamma\f$ = 4.4, \f$\pi_\infty\f$ = 5.57e8 Pa, 1100 kg/m³, 1e5 Pa at rest; c = 1492.8 m/s |
+| Medium | water, stiffened gas \f$\gamma\f$ = 4.4, \f$\pi_\infty\f$ = 5.57e8 Pa, 1100 kg/m^3, 1e5 Pa at rest; c = 1492.8 m/s |
 | Domain | \f$x \in [0, 1]\f$ mm, non-reflecting ends (`bc_x = -6`), source at 0.1 mm (0.5 mm for the dipole) |
 | Pulses | Gaussian: \f$\sigma_t\f$ = 20 ns (`gauss_sigma_time`, or `gauss_sigma_dist` = 1493 \f$\sigma_t\f$), delay 100 ns; sine: 20 MHz, 3 cycles (15 cells per wavelength); `mag` = 1 Pa |
 | Numerics | WENO5 with TENO (`teno_CT` = 1e-8), HLLC, SSP-RK3, \f$c\Delta t/\Delta x\f$ = 0.6 |
@@ -28,20 +28,20 @@ which `check_acoustic.py` evaluates with the discrete weights \f$f_j\f$ of the r
 
 Gaussian pulse (`1D_acoustic_gauss_sigmatime`), grid sweep at fixed \f$c\Delta t/\Delta x\f$:
 
-| cells | \f$\Delta t\f$ [ns] | A − 1 | \f$\tau/\Delta t\f$ | rel. L2 error | order | rel. L2 after the fit | `mag` = 1e3 Pa: rel. L2 error |
+| cells | \f$\Delta t\f$ [ns] | A - 1 | \f$\tau/\Delta t\f$ | rel. L2 error | order | rel. L2 after the fit | `mag` = 1e3 Pa: rel. L2 error |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 200 | 2.0 | −6.5e-4 | +0.002 | 2.33e-3 | | 2.24e-3 | 2.38e-3 |
-| 400 | 1.0 | −1.2e-4 | +0.001 | 3.08e-4 | 2.92 | 2.80e-4 | 2.99e-4 |
-| 800 | 0.5 | −1.1e-4 | +0.002 | 2.53e-4 | | 2.27e-4 | 2.28e-4 |
-| 1600 | 0.25 | −1.8e-4 | +0.002 | 4.67e-4 | | 4.30e-4 | 9.5e-5 |
+| 200 | 2.0 | -6.5e-4 | +0.002 | 2.33e-3 | | 2.24e-3 | 2.38e-3 |
+| 400 | 1.0 | -1.2e-4 | +0.001 | 3.08e-4 | 2.92 | 2.80e-4 | 2.99e-4 |
+| 800 | 0.5 | -1.1e-4 | +0.002 | 2.53e-4 | | 2.27e-4 | 2.28e-4 |
+| 1600 | 0.25 | -1.8e-4 | +0.002 | 4.67e-4 | | 4.30e-4 | 9.5e-5 |
 
 The other decks, at their own resolution (200 cells):
 
-| example | A − 1 | \f$\tau/\Delta t\f$ | rel. L2 error | rel. L2 after the fit |
+| example | A - 1 | \f$\tau/\Delta t\f$ | rel. L2 error | rel. L2 after the fit |
 | :--- | ---: | ---: | ---: | ---: |
-| `1D_acoustic_gauss_sigmadist` | −6.5e-4 | +0.002 | 2.33e-3 | 2.23e-3 |
-| `1D_acoustic_dipole` (sine, both directions) | −3.8e-4 | 0.000 | 1.35e-3 | 1.30e-3 |
-| `1D_acoustic_sine_frequency` (15 cells per wavelength) | −4.6e-2 | +0.021 | 6.25e-2 | 4.21e-2 |
+| `1D_acoustic_gauss_sigmadist` | -6.5e-4 | +0.002 | 2.33e-3 | 2.23e-3 |
+| `1D_acoustic_dipole` (sine, both directions) | -3.8e-4 | 0.000 | 1.35e-3 | 1.30e-3 |
+| `1D_acoustic_sine_frequency` (15 cells per wavelength) | -4.6e-2 | +0.021 | 6.25e-2 | 4.21e-2 |
 
 The pulses arrive on time (\f$|\tau| \le 0.002\,\Delta t\f$, against \f$-0.50\,\Delta t\f$ before the fix), so the plain L2 error now equals the error left after the fit and falls at third order (2.92 from 200 to 400 cells; it was first order, 3.45e-2, 1.75e-2, 8.8e-3 and 4.4e-3, while the pulse lagged).
 From 800 cells on the error stops falling. At `mag` = 1 Pa the floor rises with the number of steps (2.3e-4 at 1000 steps, 4.3e-4 at 2000). This is round-off: a 1 Pa signal is 1.4e-9 of the energy \f$(p + \gamma p_\infty)/(\gamma - 1)\f$ = 7.2e8 Pa it is computed from, and the `master` code shows the same floor after its shift is removed (2.2e-4 and 4.1e-4). With `mag` = 1e3 Pa, still linear (\f$p'/\rho c^2\f$ = 4e-7), the error is 2.3e-4 at 800 cells and 9.5e-5 at 1600 (last column), the level the unfixed code reaches after its shift is removed (1.9e-4 and 1.7e-4).
@@ -62,7 +62,7 @@ Limits: 1D planar sources only on this page; two linear amplitudes (1 Pa and 1e3
 
 ## Focused transducer
 
-The axisymmetric focused transducer (`support = 6`, `examples/2D_acoustic_support6_axisym`) is on @ref validation_coordinates: its focal peak pressure converges to the exact on-axis solution of a spherical cap (−0.4 % at the finest grid) and arrives on time (the 1.5 \f$\Delta t\f$ lag measured before the fix was \f$\Delta t/2\f$ of source time and \f$\Delta t\f$ of probe time axis in the checker).
+The axisymmetric focused transducer (`support = 6`, `examples/2D_acoustic_support6_axisym`) is on @ref validation_coordinates. Its focal peak pressure converges to the exact on-axis solution of a spherical cap (-0.4 % at the finest grid) and arrives on time (the 1.5 \f$\Delta t\f$ lag measured before the fix was \f$\Delta t/2\f$ of source time and \f$\Delta t\f$ of probe time axis in the checker).
 
 ## Reproduce {#sec-validation-acoustics-run}
 

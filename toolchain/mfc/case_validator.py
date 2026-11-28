@@ -3654,7 +3654,7 @@ class CaseValidator:
         if not self._is_numeric(num_patches) or num_patches <= 0:
             return
 
-        # Skip when any grid stretching is active — domain bounds don't map
+        # Skip when any grid stretching is active - domain bounds don't map
         # directly to physical coordinates in stretched grids
         if self.get("stretch_x", "F") == "T" or self.get("stretch_y", "F") == "T" or self.get("stretch_z", "F") == "T":
             return
@@ -3716,7 +3716,7 @@ class CaseValidator:
         entering gamma=1.4 (physical) instead of gamma=1/(1.4-1)=2.5.
 
         - gamma < 0.1 implies physical gamma > 11 (unusual)
-        - gamma > 1000 implies physical gamma ≈ 1.001 (unusual)
+        - gamma > 1000 implies physical gamma ~1.001 (unusual)
         """
         num_fluids = self.get("num_fluids")
         model_eqns = self.get("model_eqns")

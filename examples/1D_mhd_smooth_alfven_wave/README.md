@@ -1,6 +1,6 @@
 # 1D circularly polarized Alfven wave
 
-The smooth Alfven wave of Tóth (2000, section 6.3.1): $\rho = 1$, $p = 0.1$, $\gamma = 5/3$, $B_x = 1$,
+The smooth Alfven wave of Toth (2000, section 6.3.1): $\rho = 1$, $p = 0.1$, $\gamma = 5/3$, $B_x = 1$,
 $v_\perp = B_\perp = 0.1(\sin 2\pi x, \cos 2\pi x)$ in a periodic unit box (`hcid = 150`), HLLD. It is an exact nonlinear
 solution of ideal MHD: the wave travels at the Alfven speed $B_x/\sqrt{\rho} = 1$ in $-x$ with $\rho$, $p$ and
 $|B_\perp|$ constant, so at t = 1 the state equals the initial one.

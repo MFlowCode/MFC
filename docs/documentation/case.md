@@ -1,7 +1,5 @@
 @page case Case Files
 
-# Case Files
-
 Example Python case files, also referred to as *input files*, can be found in the [examples/](https://github.com/MFlowCode/MFC/tree/master/examples) directory. They print a Python dictionary containing input parameters for MFC. Their contents, and a guide to filling them out, are documented in the user manual. A commented, tutorial script
 can also be found in [examples/3d_sphbubcollapse/](https://github.com/MFlowCode/MFC/blob/master/examples/3D_sphbubcollapse/case.py).
 
@@ -70,7 +68,7 @@ For example, to run the `scaling` case in "weak-scaling" mode:
 
 ## Parameters
 
-## Feature Compatibility
+### Feature Compatibility
 
 Before diving into parameter details, check the **@ref case_constraints "Feature Compatibility Guide"** to understand:
 - Which features work together (MHD, bubbles, phase change, etc.)
@@ -86,7 +84,7 @@ There are multiple sets of parameters that must be specified in the python input
 2. [Computational Domain Parameters](#sec-computational-domain)
 3. [Patch Parameters](#sec-patches)
 4. [Immersed Boundary Patches](#sec-immersed-boundary-patches)
-5. [Fluid Material's Parameters](#sec-fluid-materials)
+5. [Fluid Material Parameters](#sec-fluid-materials)
 6. [Simulation Algorithm Parameters](#sec-simulation-algorithm)
 7. [Formatted Database and Structure Parameters](#sec-formatted-output)
 8. [(Optional) Acoustic Source Parameters](#sec-acoustic-source)
@@ -224,7 +222,7 @@ Some parameters, as described above, can be defined by analytical functions in t
 where `alpha_rho` is defined with the `1 + 0.1*sin(20*x*pi)` function.
 
 Expressions use **Python syntax** and are parsed at case load time.
-Syntax errors and unknown variable or function names are immediate, named errors — they are reported before any Fortran is compiled, with a message identifying the offending expression and listing the available names.
+Syntax errors and unknown variable or function names are immediate, named errors - they are reported before any Fortran is compiled, with a message identifying the offending expression and listing the available names.
 
 The following variables are available in IC patch expressions:
 
@@ -393,7 +391,7 @@ The measured accuracy of the wall value and wall-normal gradient, and which opti
 | `thermal_bc`         | Integer | Thermal boundary-condition selector: 0 = zero-normal-gradient temperature, 1 = prescribed wall temperature, 2 = reacting surface energy balance, 3 = lumped solid whose temperature evolves. |
 | `Twall`              | Real    | Wall temperature: prescribed (`thermal_bc = 1`) or initial (`thermal_bc = 3`). |
 | `thermal_layer`      | Real    | Thickness of the initial conductive layer around a `thermal_bc = 1` or `3` circle or sphere [m]; 0 = none. |
-| `rho_solid`, `cp_solid` | Real | Solid density [kg/m³] and heat capacity [J/kg/K] (`thermal_bc = 3`). |
+| `rho_solid`, `cp_solid` | Real | Solid density [kg/m^3] and heat capacity [J/kg/K] (`thermal_bc = 3`). |
 | `emissivity`, `T_rad` | Real   | Surface emissivity and radiative surroundings temperature [K] (`thermal_bc = 3`; default 0, no radiation). |
 | `heat_power`         | Real    | Heat supplied to the body [W; W/m per unit depth in 2D], e.g. Joule heating (`thermal_bc = 3`). |
 | `wall_column`        | Logical | Sub-grid wall conduction column per first-layer ghost of a fixed, inert `thermal_bc = 1` circle or sphere (default F). |
@@ -468,9 +466,9 @@ Additional details on this specification can be found in [NACA airfoil](https://
 
 - `Twall` specifies the prescribed surface temperature when `thermal_bc = 1` (the initial temperature when `thermal_bc = 3`) and must be positive in that case. With chemistry it must also be within `T_surface_min` = 200 K and `T_surface_max` = 5000 K (`m_constants.fpp`), the range of the NASA polynomial fits.
 
-- `thermal_layer` = δ > 0 starts the gas around a `thermal_bc = 1` or `3` circle (geometry 2) or sphere (geometry 8) in the conduction solution for a wall brought to `Twall` (the initial `Twall` for `thermal_bc = 3`) a time t₀ = δ²/(4α) earlier: T = T∞ + (`Twall` − T∞)(R/r)^((d−1)/2) erfc((r − R)/δ), with pressure and composition unchanged. It is exact for a sphere and the leading-order term for a cylinder. Without it a hot wall meets ambient gas as a temperature step at t = 0, and the near-wall cells heat faster than they can expand; on coarse grids that transient can drive the state non-physical. Resolve δ with a few cells: the profile is evaluated at the cell centres, not cell-averaged, so the cell-mean density differs from it by O((h/δ)²), about 1 % at δ = 2 cells. Where layers overlap, the IB with the largest temperature change sets the cell, and periodic directions use the nearest image.
+- `thermal_layer` = \f$\delta\f$ > 0 starts the gas around a `thermal_bc = 1` or `3` circle (geometry 2) or sphere (geometry 8) in the conduction solution for a wall brought to `Twall` (the initial `Twall` for `thermal_bc = 3`) a time \f$t_0 = \delta^2/(4\alpha)\f$ earlier: \f$T = T_\infty + (T_\mathrm{wall} - T_\infty)(R/r)^{(d-1)/2}\,\mathrm{erfc}((r - R)/\delta)\f$, with pressure and composition unchanged. It is exact for a sphere and the leading-order term for a cylinder. Without it a hot wall meets ambient gas as a temperature step at t = 0, and the near-wall cells heat faster than they can expand; on coarse grids that transient can drive the state non-physical. Resolve \f$\delta\f$ with a few cells: the profile is evaluated at the cell centres, not cell-averaged, so the cell-mean density differs from it by O((h/\f$\delta\f$)^2), about 1 % at \f$\delta\f$ = 2 cells. Where layers overlap, the IB with the largest temperature change sets the cell, and periodic directions use the nearest image.
 
-- `wall_column` = T gives each first-layer ghost of the wall a one-dimensional low-Mach conduction column along the wall normal, from the wall at `Twall` to a distance max(3h, `wall_column_len`), with the body's curvature, frozen composition and the gas temperature and pressure at its top (a Lagrange probe). The ghost's conduction temperature (see `thermal_bc = 1` above) mirrors the first gas cell's temperature, which carries at most about 2λΔT/h through the face, far below the flux of a wall layer thinner than a cell. The column advances once per step from the state of the step's first stage; its step-mean wall flux enters the gas as one equivalent conduction temperature per ghost, with the diffusion flux's own face conductivity and the steady radial weight of each gas face. A one-sided guard cuts the drain of a gas cell colder than the column averaged over its own area (zero in steady state). With `ib_heat_wrt` the body books the column's flux: the gas faces' flux plus the guard's cut. `wall_column_dt_frac` adds a time-step limit (`WCOL`) that keeps a step's column drain within that fraction of a near-wall cell's heat span. The option requires `chemistry`, `chem_params%%diffusion`, `chem_params%%transport_model = 1`, `surface_reaction = 0`, fixed bodies, no AMR, and `cfl_adap_dt` or `cfl_const_dt`. With `cfl_const_dt` the limit is evaluated once, at the first step, from the column's initial (semi-infinite-wall) flux estimate, and stays in the constant dt: conservative, possibly much smaller than needed. The default F leaves every result unchanged.
+- `wall_column` = T gives each first-layer ghost of the wall a one-dimensional low-Mach conduction column along the wall normal, from the wall at `Twall` to a distance max(3h, `wall_column_len`), with the body's curvature, frozen composition and the gas temperature and pressure at its top (a Lagrange probe). The ghost's conduction temperature (see `thermal_bc = 1` above) mirrors the first gas cell's temperature, which carries at most about \f$2\lambda\Delta T/h\f$ through the face, far below the flux of a wall layer thinner than a cell. The column advances once per step from the state of the step's first stage; its step-mean wall flux enters the gas as one equivalent conduction temperature per ghost, with the diffusion flux's own face conductivity and the steady radial weight of each gas face. A one-sided guard cuts the drain of a gas cell colder than the column averaged over its own area (zero in steady state). With `ib_heat_wrt` the body books the column's flux: the gas faces' flux plus the guard's cut. `wall_column_dt_frac` adds a time-step limit (`WCOL`) that keeps a step's column drain within that fraction of a near-wall cell's heat span. The option requires `chemistry`, `chem_params%%diffusion`, `chem_params%%transport_model = 1`, `surface_reaction = 0`, fixed bodies, no AMR, and `cfl_adap_dt` or `cfl_const_dt`. With `cfl_const_dt` the limit is evaluated once, at the first step, from the column's initial (semi-infinite-wall) flux estimate, and stays in the constant dt: conservative, possibly much smaller than needed. The default F leaves every result unchanged.
 
 - `v_blow` (simulation) adds an outward wall-normal velocity `v_blow` to the ghost-point velocity of the body, so the surface injects gas. With `chemistry` and `inj_species > 0` the ghost composition is that species alone, at the image-point pressure and temperature (independent of `v_blow`). With `burn_rate_pref > 0` the speed follows Vieille's law, \f$v = v_{blow}\,(\max(p, 0)/p_{ref})^{n}\f$, with \f$p\f$ the image-point pressure of each ghost point, \f$p_{ref}\f$ = `burn_rate_pref` and \f$n\f$ = `burn_rate_exp`, in the case's pressure units (`examples/2D_ibm_burning_grain`). The validator rejects `burn_rate_exp < 0`.
 
@@ -508,9 +506,9 @@ Additional details on this specification can be found in [NACA airfoil](https://
 
 - `ib_second_order_vel` replaces the default ghost-point velocity, which imposes the wall velocity at the ghost point, with the linear extrapolation of Mittal et al. (2008) through the boundary intercept and replaces the interpolation scheme with a bilinear weight interpolation.
 
-- `ib_ip_min_dist` sets \f$d_{IP} = \max(d_{GP}, \text{ib\_ip\_min\_dist}\,\Delta)\f$, with \f$\Delta\f$ the smallest local cell width, so image points of near-wall ghost points interpolate from fluid cells. The default 0 is the pure mirror (\f$d_{IP} = d_{GP}\f$). About \f$\sqrt{2}\f$ in 2D (\f$\sqrt{3}\f$ in 3D) keeps the stencil off a locally planar wall.
+- `ib_ip_min_dist` sets \f$d_{IP} = \max(d_{GP}, \mathtt{ib\_ip\_min\_dist}\,\Delta)\f$, with \f$\Delta\f$ the smallest local cell width, so image points of near-wall ghost points interpolate from fluid cells. The default 0 is the pure mirror (\f$d_{IP} = d_{GP}\f$). About \f$\sqrt{2}\f$ in 2D (\f$\sqrt{3}\f$ in 3D) keeps the stencil off a locally planar wall.
 
-- `ib_flux_wall = T` sets the face fluxes of a reacting wall (`surface_reaction = 1`) from its surface solve instead of from the Riemann and diffusion stencils acting on the ghost state, which the ghost fill does not tie to the surface balance (an inert species leaks through the wall and the gas gains more mass than the surface gasifies). At each face between a fluid cell and a cell of a reacting body, the species fluxes into the gas are \f$a\,\theta\,\dot m_k''\f$, with \f$\dot m_k'' = W_k \omega_k\f$ from the solve of that body cell (a ghost point with a fluid face neighbor), \f$a = 1/(|n_x| + |n_y| + |n_z|)\f$ its share of the wall area (a planar wall of area \f$A\f$ has \f$(|n_x| + |n_y| + |n_z|)A\f$ of staircase faces), and \f$\theta \le 1\f$ a positivity factor of the fluid cell, set so that its wall faces take at most 0.9 of any species in one forward-Euler step (a species carrying less than \f$10^{-6}\f$ of the cell's wall consumption, a radical the cell holds almost none of, does not set it; it would starve the whole wall). The mass flux is their sum and the energy flux is \f$a\,\theta \sum_k \dot m_k'' (h_k(T_s) + v_n^2/2)\f$; conduction, pressure and viscous stresses are kept, and the momentum flux is the pressure terms plus that of the blowing gas, \f$\dot m'' v_n \mathbf{n}\f$ (the momentum the ghost-state mass flux carried is dropped). Diffusion keeps only conduction at those faces. A face whose solve failed is impermeable and inert. With `ib_surface_wrt`, the records of a reacting body then come only from the ghost points that set the face fluxes, each weighted by \f$a\,\theta\f$ times the area of its fluid faces, so summing `area`·`mdot` gives the mass the gas receives. The total wall area the faces carry is printed at start-up. Requires `chemistry`, `model_eqns = 2`, one fluid, HLLC, Cartesian coordinates, no `igr`, hypoelasticity or particle clouds, every body fixed (`moving_ibm = 0`), and the reacting bodies not blowing (`v_blow`, `inj_species`). An inert body (`surface_reaction = 0`) that is no-slip and not blowing has a zero source: its faces carry no mass or species, and only conduction, pressure and viscous stresses; an inert body that slips or blows keeps the ghost-state wall. Without this the ghost cells of a fixed isothermal wall exchange gas with the fluid across the staircase faces, which does not conserve the gas mass of a closed box (wall gas at `Twall` is denser than gas heated by the flow, and the no-slip mirror does not conserve volume). The wall rates are formed at the end of each Runge-Kutta stage and are not saved in restart files, so the first stage after a start or restart sees an impermeable, inert wall. `examples/2D_ibm_wall_mass_budget` closes the gas budget of a reacting cylinder in a periodic box with and without the option.
+- `ib_flux_wall = T` sets the face fluxes of a reacting wall (`surface_reaction = 1`) from its surface solve instead of from the Riemann and diffusion stencils acting on the ghost state, which the ghost fill does not tie to the surface balance (an inert species leaks through the wall and the gas gains more mass than the surface gasifies). At each face between a fluid cell and a cell of a reacting body, the species fluxes into the gas are \f$a\,\theta\,\dot m_k''\f$, with \f$\dot m_k'' = W_k \omega_k\f$ from the solve of that body cell (a ghost point with a fluid face neighbor), \f$a = 1/(|n_x| + |n_y| + |n_z|)\f$ its share of the wall area (a planar wall of area \f$A\f$ has \f$(|n_x| + |n_y| + |n_z|)A\f$ of staircase faces), and \f$\theta \le 1\f$ a positivity factor of the fluid cell, set so that its wall faces take at most 0.9 of any species in one forward-Euler step (a species carrying less than \f$10^{-6}\f$ of the cell's wall consumption, a radical the cell holds almost none of, does not set it; it would starve the whole wall). The mass flux is their sum and the energy flux is \f$a\,\theta \sum_k \dot m_k'' (h_k(T_s) + v_n^2/2)\f$; conduction, pressure and viscous stresses are kept, and the momentum flux is the pressure terms plus that of the blowing gas, \f$\dot m'' v_n \mathbf{n}\f$ (the momentum the ghost-state mass flux carried is dropped). Diffusion keeps only conduction at those faces. A face whose solve failed is impermeable and inert. With `ib_surface_wrt`, the records of a reacting body then come only from the ghost points that set the face fluxes, each weighted by \f$a\,\theta\f$ times the area of its fluid faces, so summing `area`*`mdot` gives the mass the gas receives. The total wall area the faces carry is printed at start-up. Requires `chemistry`, `model_eqns = 2`, one fluid, HLLC, Cartesian coordinates, no `igr`, hypoelasticity or particle clouds, every body fixed (`moving_ibm = 0`), and the reacting bodies not blowing (`v_blow`, `inj_species`). An inert body (`surface_reaction = 0`) that is no-slip and not blowing has a zero source: its faces carry no mass or species, and only conduction, pressure and viscous stresses; an inert body that slips or blows keeps the ghost-state wall. Without this the ghost cells of a fixed isothermal wall exchange gas with the fluid across the staircase faces, which does not conserve the gas mass of a closed box (wall gas at `Twall` is denser than gas heated by the flow, and the no-slip mirror does not conserve volume). The wall rates are formed at the end of each Runge-Kutta stage and are not saved in restart files, so the first stage after a start or restart sees an impermeable, inert wall. `examples/2D_ibm_wall_mass_budget` closes the gas budget of a reacting cylinder in a periodic box with and without the option.
 - `ib_ip_interp` selects how the state at a ghost point's image point is interpolated from the grid. `1` is the inverse-distance weighting over the 2x2(x2) cells around the point, which drops solid cells from the stencil. `2` uses triangular-shaped-cloud (quadratic B-spline) weights over the 3x3(x3) cells around the nearest cell (Ezra, Peles & Kozak 2025, Int. J. Heat Mass Transf. 252:127314). The kernel is a partition of unity and smooth across cell boundaries, so a wall quantity interpolated from it converges one order faster than from inverse-distance weights, which are only continuous. The TSC stencil reads solid cells, which carry the ghost values of the last correction; a point buried in a body gets no fluid weight and takes the neighbor average. The exception is a body with `inj_species`: its ghost cells hold the injected state, so its image points sample fluid cells only. It does not combine with `ib_second_order_vel`. `2` is the default (it resolves to `1` when `ib_second_order_vel = T`); set `ib_ip_interp = 1` for the earlier inverse-distance behaviour.
 - `ib_slip_ccst = T` completes the curvature-corrected symmetry technique (Dadone & Grossman) at slip walls, on top of the curvature term of the ghost pressure. The ghost density follows the isentrope through the image point, \f$\rho_g = \rho_{IP}\,((p_g + B)/(p_{IP} + B))^{1/n}\f$ with \f$n\f$ and \f$B\f$ the stiffened-gas constants, instead of the temperature of the image point, and the ghost tangential speed (relative to the wall) follows from conserved total enthalpy between the image point and the ghost, \f$|u_{t,g}|^2 = |u_{t,IP}|^2 + u_{n,IP}^2 + 2(h_{IP} - h_g)\f$, instead of copying the image point's. The scaling of the tangential speed is bounded to [0.5, 2] so a nearly stagnant image point is not given a large velocity, and the copy is kept where no real solution exists. A ghost whose image point has a non-positive \f$p + B\f$ (a gap closing towards vacuum) keeps the pressure-scaled density and the copied tangential speed. Conserved total enthalpy holds only for steady flow, so the option is for steady or slowly varying slip flow; it is also much more accurate with `ib_ip_interp = 2` than with inverse-distance weights. Requires `model_eqns = 2`, no `chemistry` or `bubbles_euler`, no `ib_second_order_vel`, and no blowing patch. The default `F` leaves every result unchanged.
 - `ib_wall_order = 2` fills the ghost velocity of each no-slip wall point from a quadratic wall-normal profile through the wall value and two probes at one and two cell widths from the wall along the surface normal, interpolated with the same TSC weights as `ib_ip_interp = 2` (the option works with either `ib_ip_interp` setting; it does not require 2). The ghost value is what enforces no-slip in the solve. Where the outer probe has too little fluid around it (a narrow gap, a rim, a neighbouring body) a ghost point falls back to the linear mirror, or to the wall value when the first probe also lacks fluid; a probe of a ghost point several cells deep that would lie beyond the halo also drops the point a tier, decided from its own geometry so the result does not depend on the domain decomposition; the share of each tier is printed at the end of the run (`[WALLFILL]`, for every case with `ib_wall_order = 2`). Ghost cells keep the values of the last correction while the option is on, which is also what `ib_ip_interp = 2` does. Slip walls, the pressure and the energy (temperature) of the ghost are unchanged, and the option does not combine with `ib_second_order_vel`. `2` is the default (it resolves to `1` when `ib_second_order_vel = T`); `ib_wall_order = 1` gives the earlier ghost fill (the wall value).
@@ -547,10 +545,10 @@ A particle cloud is a compact specification of a bed of identical circular (2D) 
   - `2` uses `x[y,z]_centroid`, `shell_inner_radius`, `shell_outer_radius`, and `shell_axis` to define a half-annulus in 2D and a hemisphere shell in 3D. Particle centres are sampled between `shell_inner_radius + radius` and `shell_outer_radius - radius`, and the flat plane is kept clear by one particle radius. `shell_axis` (`1`=x, `2`=y, `3`=z; default `3`) selects which axis the shell opens toward from its flat face at that axis's centroid; in 2D there is no z-axis, so any value other than `1` opens toward `+y` (matching the fixed behavior before `shell_axis` existed). The open axis needs one particle radius of clearance on its flat-face side and the full `shell_outer_radius` on its open side; the other axis (2D) or two axes (3D) need the full shell extent (`centroid +/- shell_outer_radius`) inside the domain. A hemisphere shell also requires at least two dimensions (`n > 0`).
 - `packing_method` selects how the `num_particles` are positioned within the cloud region:
   - `1` (rejection sampling) draws random positions and rejects any that violate `min_spacing`, producing a disordered bed. `seed` makes the placement reproducible.
-  - `2` (lattice) places the particles on the optimally dense lattice for the geometry — a triangular lattice in 2D and a face-centered cubic lattice in 3D. The lattice spacing is derived from the particle density (`num_particles` over the region area/volume); if that spacing is below the required `2*radius + min_spacing`, the region is too dense and the run aborts.
+  - `2` (lattice) places the particles on the optimally dense lattice for the geometry - a triangular lattice in 2D and a face-centered cubic lattice in 3D. The lattice spacing is derived from the particle density (`num_particles` over the region area/volume); if that spacing is below the required `2*radius + min_spacing`, the region is too dense and the run aborts.
   - Hemisphere-shell clouds currently support rejection sampling only; `cloud_geometry = 2` with `packing_method = 2` is rejected during input validation.
 
-### 5. Fluid Material's {#sec-fluid-materials}
+### 5. Fluid Materials {#sec-fluid-materials}
 
 | Parameter | Type   | Description                                    |
 | ---:      | :----: |          :---                                  |
@@ -559,7 +557,7 @@ A particle cloud is a compact specification of a bed of identical circular (2D) 
 | `Re(1)` * | Real   | Shear viscosity of fluid.                      |
 | `Re(2)` * | Real   | Volume viscosity of fluid.                     |
 | `k_therm` | Real   | Thermal conductivity of fluid (Fourier heat conduction). |
-| `cv`   ** | Real   | Sffened-gas parameter $c_v$ of fluid.          |
+| `cv`   ** | Real   | Stiffened-gas parameter $c_v$ of fluid.          |
 | `qv`   ** | Real   | Stiffened-gas parameter $q$ of fluid.          |
 | `qvp`  ** | Real   | Stiffened-gas parameter $q'$ of fluid.         |
 | `sigma`   | Real   | Surface tension coefficient                    |
@@ -572,11 +570,11 @@ A particle cloud is a compact specification of a bed of identical circular (2D) 
 | `vinet_k0`, `vinet_k0p`, `vinet_rho0`, `vinet_gruneisen` | Real | Vinet (``eos = 'vinet'``): bulk modulus, its pressure derivative, reference density, Gruneisen coefficient (required). |
 | `vinet_gruneisen_a`, `vinet_t0` | Real | Vinet: density slope of the Gruneisen coefficient, reference temperature (optional, default 0). |
 
-Fluid material's parameters. All parameters except for sigma should be prepended with `fluid_pp(i)` where $i$ is the fluid index.
+Fluid material parameters. All parameters except for sigma should be prepended with `fluid_pp(i)` where $i$ is the fluid index.
 
-*: Parameters that work only with `model_eqns = 2`.
+\*: Parameters that work only with `model_eqns = 2`.
 
-**: Parameters that work only with `model_eqns = 3`.
+\*\*: Parameters that work only with `model_eqns = 3`.
 
 The table lists the fluid material's parameters.
 The parameters define material's property of compressible fluids that are used in simulation.
@@ -618,8 +616,8 @@ See @ref equations "Equations" for the mathematical models these parameters cont
 | Parameter                  | Type    | Description                                    |
 | ---:                       | :----:  |          :---                                  |
 | `bc_[x,y,z]%%beg[end]`     | Integer | Beginning [ending] boundary condition in the $[x,y,z]$-direction (negative integer, see table [Boundary Conditions](#boundary-conditions)) |
-| `bc_[x,y,z]%%vb[1,2,3]`‡   | Real    | Velocity in the (x,1), (y, 2), (z,3) direction applied to `bc_[x,y,z]%%beg` |
-| `bc_[x,y,z]%%ve[1,2,3]`‡   | Real    | Velocity in the (x,1), (y, 2), (z,3) direction applied to `bc_[x,y,z]%%end` |
+| `bc_[x,y,z]%%vb[1,2,3]`\f$^\ddagger\f$   | Real    | Velocity in the (x,1), (y, 2), (z,3) direction applied to `bc_[x,y,z]%%beg` |
+| `bc_[x,y,z]%%ve[1,2,3]`\f$^\ddagger\f$   | Real    | Velocity in the (x,1), (y, 2), (z,3) direction applied to `bc_[x,y,z]%%end` |
 | `model_eqns`               | Integer | Multicomponent model: [1] \f$\Gamma/\Pi_\infty\f$; [2] 5-equation; [3] 6-equation |
 | `alt_soundspeed` *         | Logical | Alternate sound speed and \f$K \nabla \cdot u\f$ for 5-equation model |
 | `adv_n`   	               | Logical | Solving directly for the number density (in the method of classes) and compute void fraction from the number density |
@@ -683,8 +681,8 @@ See @ref equations "Equations" for the mathematical models these parameters cont
 | `num_igr_warm_start_iters` | Integer | Number of iterations for the IGR elliptic solve at the first time step (default 50) |
 
 - \* Options that work only with `model_eqns = 2`.
-- † Options that work only with ``cyl_coord = 'F'``.
-- ‡ Options that work only with `bc_[x,y,z]%[beg,end] = -15` and/or `bc_[x,y,z]%[beg,end] = -16`.
+- \f$^\dagger\f$ Options that work only with ``cyl_coord = 'F'``.
+- \f$^\ddagger\f$ Options that work only with `bc_[x,y,z]%[beg,end] = -15` and/or `bc_[x,y,z]%[beg,end] = -16`.
 
 The table lists simulation algorithm parameters.
 The parameters are used to specify options in algorithms that are used to integrate the governing equations of the multi-component flow based on the initial condition.
@@ -741,7 +739,7 @@ It is recommended to set `weno_eps` to $10^{-6}$ for WENO-JS, and to $10^{-40}$ 
 
 - `teno_CT` specifies the threshold for the TENO scheme. This dimensionless constant, also known as $C_T$, sets a threshold to identify smooth and non-smooth stencils. Larger values make the scheme more robust but also more dissipative. A recommended value for teno_CT is `1e-6`. When adjusting this parameter, it is recommended to try values like `1e-5` or `1e-7` for TENO5. A smaller value can be used for TENO7.
 
-- `null_weights` activates nullification of the nonlinear WENO weights at the buffer regions outside the domain boundaries when the Riemann extrapolation boundary condition is specified (`bc_[x,y,z]%%beg[end]} = -4`).
+- `null_weights` activates nullification of the nonlinear WENO weights at the buffer regions outside the domain boundaries when the Riemann extrapolation boundary condition is specified (`bc_[x,y,z]%%beg[end] = -4`).
 
 - `mp_weno` activates monotonicity preservation in the WENO reconstruction (MPWENO) such that the values of reconstructed variables do not reside outside the range spanned by WENO stencil (\cite Balsara00; \cite Suresh97).
 
@@ -782,7 +780,7 @@ With `viscous`, the HLLC viscous work \f$\mathbf{u}\cdot\boldsymbol\tau\f$ at a 
 If this option is false, velocity gradient is computed using finite difference scheme of order 2 which is independent of the WENO order.
 
 - `weno_Re_flux_compact` (requires `weno_Re_flux`, Cartesian coordinates) replaces, on every face, the face-normal velocity gradient of the viscous flux by the difference across the face, `(u_{j+1} - u_j)/(x_{j+1} - x_j)`, the gradient that `weno_Re_flux = F` uses. The tangential and cross gradients keep the WENO chain. It is on by default wherever it applies (`weno_Re_flux = T` in Cartesian coordinates); `weno_Re_flux_compact = F` gives the earlier WENO-chain face gradient. With it on, the viscous time-step cap is the face-difference one (0.56/0.61/0.64 in 1D/2D/3D) instead of 1.
-  The WENO chain (face values, divergence-theorem cell gradient, reconstruction of that gradient, face mean) has a damping rate of exactly zero at the checkerboard wavenumber: a periodic box with a seeded u(y) = (-1)^j mode decays at rate 0.000 with `weno_Re_flux`, at 4 nu/dy^2 (20.5 at nu = 0.005, 32 cells) with `weno_Re_flux = F` or this option, and a smooth mode decays at the exact nu k^2 either way.
+  The WENO chain (face values, divergence-theorem cell gradient, reconstruction of that gradient, face mean) has a damping rate of exactly zero at the checkerboard wavenumber: a periodic box with a seeded \f$u(y) = (-1)^j\f$ mode decays at rate 0.000 with `weno_Re_flux`, at \f$4\nu/\Delta y^2\f$ (20.5 at \f$\nu = 0.005\f$, 32 cells) with `weno_Re_flux = F` or this option, and a smooth mode decays at the exact nu k^2 either way.
   At a no-slip wall (`bc_y%%beg = -16`) the odd-mirror ghost forces that band, and the velocity next to the wall alternates about the exact profile (up to 6 % of the bulk velocity in the first four cells of a 32-cell channel with HLLC, 12 % in the hot-wall thermal channel); the option removes it.
   The face difference has the explicit viscous time-step limit of `weno_Re_flux = F`, below that of the WENO chain, and the adaptive viscous step is capped to it (see `cfl_target`).
   It does not touch the tangential and cross terms or the immersed-boundary walls (use `ib_visc_compact`, whose band covers faces near a body; the two can be combined). `weno_Re_flux` requires `weno_avg = T` (see `weno_avg`).
@@ -839,7 +837,7 @@ To restart the simulation from $k$-th time step, set `t_step_start = k`; see @re
 When `t_step_start > 0`, `./mfc.sh run` skips `pre_process` by default, since it would otherwise overwrite the
 restart data being resumed from. Pass `-t pre_process` explicitly (as in the restart workflow) if regenerating it is intended.
 
-##### Adaptive Time-Stepping
+#### Adaptive Time-Stepping
 
 - `cfl_adap_dt` enables adaptive time stepping with a constant CFL when true
 
@@ -872,7 +870,7 @@ To restart the simulation from $k$-th time step, see @ref running "Restarting Ca
 | `cons_vars_wrt`         | Logical | Write conservative variables |
 | `prim_vars_wrt`         | Logical | Write primitive variables	|
 | `rank_time_wrt`         | Logical | Print the per-phase wall-time budget of the AMR step, the block-balance report and the AMR memory table |
-| `alpha_rho_wrt(i)`      | Logical | Add the partial density of the fluid $i$ to the database \|
+| `alpha_rho_wrt(i)`      | Logical | Add the partial density of the fluid $i$ to the database |
 | `rho_wrt`               | Logical | Add the mixture density to the database	 |
 | `mom_wrt(i)`            | Logical | Add the $i$-direction momentum to the database	 |
 | `vel_wrt(i)`            | Logical | Add the $i$-direction velocity to the database	  |
@@ -959,7 +957,7 @@ If `file_per_process` is true, then pre_process, simulation, and post_process mu
 
 - `ib_force_wrt` records the force, torque and kinematics of every immersed boundary in a single shared text file, `D/ib_forces.dat`, described below, and needs no other output flag: with no moving body it turns on the force and torque calculation itself. It is off by default: the history is written every step, which at large rank counts is a cost a run should opt into rather than inherit. `ib_force_stride` writes only every N-th step, for runs long enough that the history itself becomes large.
 
-- `ib_surface_wrt` writes, at every save, one text file per rank, `D/ib_surface_<rank>_<save>.dat`, with a line per surface point of each non-injecting IB (`inj_species` = 0) of a chemistry run, and no header, columns `x y z ib nx ny nz area T_wall mdot`. `ib` is the global IB index, `(nx, ny, nz)` the level-set normal, `T_wall` the surface temperature [K] and `mdot` the gasified mass flux [kg/m²/s] from the surface solve (0 on an inert surface). `area` [m², or m per unit depth in 2D] is the surface each point stands for: summing `area`·`mdot` over an IB's lines gives its mass loss rate [kg/s], and `mdot`/ρ_solid is the local surface regression rate. The points are the ghost points within two cell sizes h = (cell volume)^(1/d) of the surface, each weighted by cell volume/(2h); for circles, spheres and cylinder sides the weight is also scaled by (R/(R − depth))^(d−1), the area ratio between the surface and the layer the point sits in. The areas then sum to the surface area without bias (a sphere at R = 12h: within 0.3%; a circle at R = 20h: within about 1%); other shapes keep the uncorrected band, which underestimates a convex surface by about (d−1)·h/R.
+- `ib_surface_wrt` writes, at every save, one text file per rank, `D/ib_surface_<rank>_<save>.dat`, with a line per surface point of each non-injecting IB (`inj_species` = 0) of a chemistry run, and no header, columns `x y z ib nx ny nz area T_wall mdot`. `ib` is the global IB index, `(nx, ny, nz)` the level-set normal, `T_wall` the surface temperature [K] and `mdot` the gasified mass flux [kg/m^2/s] from the surface solve (0 on an inert surface). `area` [m^2, or m per unit depth in 2D] is the surface each point stands for: summing `area` times `mdot` over an IB's lines gives its mass loss rate [kg/s], and `mdot`/`rho_solid` is the local surface regression rate. The points are the ghost points within two cell sizes \f$h = V_\mathrm{cell}^{1/d}\f$ of the surface, each weighted by cell volume/(2h); for circles, spheres and cylinder sides the weight is also scaled by \f$(R/(R - \mathrm{depth}))^{d-1}\f$, the area ratio between the surface and the layer the point sits in. The areas then sum to the surface area without bias (a sphere at R = 12h: within 0.3%; a circle at R = 20h: within about 1%); other shapes keep the uncorrected band, which underestimates a convex surface by about \f$(d-1)\,h/R\f$.
 
 #### Immersed-boundary force history {#sec-ib-force-history}
 
@@ -969,12 +967,12 @@ If `file_per_process` is true, then pre_process, simulation, and post_process mu
 | ---:    | :---     |
 | 1       | body id (the global `patch_ib` index) |
 | 2       | time |
-| 3–5     | force, x/y/z |
-| 6–8     | torque, x/y/z |
-| 9–11    | velocity, x/y/z |
-| 12–14   | angular velocity, x/y/z |
-| 15–17   | angles about x/y/z |
-| 18–20   | centroid, x/y/z |
+| 3-5     | force, x/y/z |
+| 6-8     | torque, x/y/z |
+| 9-11    | velocity, x/y/z |
+| 12-14   | angular velocity, x/y/z |
+| 15-17   | angles about x/y/z |
+| 18-20   | centroid, x/y/z |
 
 The force and torque are the momentum the fluid exchanges with the body: the inviscid and viscous fluxes of the latest RK stage, summed over the faces between body cells and fluid cells, with the torque taken about the centroid using each face's centre. These are the fluxes the right-hand side differences; with hypoelastic HLLD, which assembles two flux sets, the hat-L flux at a fluid cell's right face and the hat-R flux at its left. For a moving body (`moving_ibm` > 0) the momentum flux is taken through a face that moves with the wall: the momentum density of the face (the mean of its fluid and body cell) times the wall's normal velocity (`vel` + `angular_vel` x the lever arm, along the face normal) is removed from the flux, so the force is that of the body frame and does not depend on the body's velocity through the grid. This uses the state, not the face mass flux, so a leak of the staircase ghost cells does not enter it. Collision and body forces (`bf_x` etc. times `mass`) are added to them.
 
@@ -1004,14 +1002,14 @@ Rows are written in global body-id order, so the file is byte-identical however 
 | 5       | heat rate Q [W], positive into the body |
 | 6       | `Twall` [K] |
 
-The gasification rate is the surface-solve mass flux integrated over the body, \f$\sum\f$ `area`\f$\cdot\f$`mdot` of the `ib_surface_wrt` points (0 for an inert body): the body's mass loss. Columns 4 and 5 are the step's mass out of and energy into the body summed over its faces, as for `thermal_bc = 3` above; for a `thermal_bc = 3` body, Q also includes \f$c_s (T - 298.15\,\mathrm{K})\f$ times column 3, so there Q is exactly the fluid's part of \f$m c_s\, dT/dt\f$ (add `heat_power` and radiation for the whole balance). The face mass outflow is not the gasification rate: it also carries the mass the ghost-cell reconstruction does not conserve, which on a reacting cylinder at 20 cells per diameter can be a net inflow several times the gasification rate. As for the force, a row carries the exchange over the previous step and `Twall` at its end, so with `ib_force_stride = 1` \f$\sum\f$ (column 3)\f$\cdot\Delta t\f$ over the rows approximates the mass the body lost (the gasification rate is the last Runge-Kutta stage's, not stage-weighted like columns 4 and 5); with a larger stride a row holds one step of every `ib_force_stride`, so the sum no longer applies. Every body is summed, so a fixed-`Twall` reacting surface gets its mass loss and a heated wall its heat transfer. `ib_heat_wrt` and `thermal_bc = 3` require `chemistry` and Cartesian coordinates; `thermal_bc = 3` also requires fixed bodies, while `ib_heat_wrt` also records moving bodies (not with `amr`). A moving body's heat is booked in its own frame: each face's energy flux is taken as \f$f_E - \mathbf{V}_b\cdot\mathbf{f}_{mom} + \tfrac12|\mathbf{V}_b|^2 f_m\f$ (\f$\mathbf{V}_b = \mathbf{V} + \boldsymbol\omega\times\mathbf{r}\f$ at the face), because the lab flux also carries the wall's pressure and viscous work and the energy of the gas it moves through, which are not heat into the body; the gas energy \f$E - \rho\mathbf{u}\cdot\mathbf{V}_b + \tfrac12\rho|\mathbf{V}_b|^2\f$ and the mass of every cell the body covers or uncovers at each Runge-Kutta placement are added to columns 5 and 4 (the swept cells), since the grid faces do not move with the wall. Column 5 is the energy the body takes, not the conducted heat alone: the mass of column 4 carries its enthalpy with it. A wall that should be impermeable still exchanges a little mass through the ghost cells and the swept cells (column 4 is then not zero), so an adiabatic wall (`thermal_bc = 0`) books a small spurious \f$Q\f$, of either sign, for a held body as well as a moving one. Pressure work is not in it (a moving body is booked in its own frame, above). Measured for a circle at 100 m/s in 1000 K gas, \f$\int Q\,dt\f$ at 80 us (J/m) is -0.023, -0.008 and -0.0035 at 16, 32 and 64 cells per diameter, and +0.003, +0.020 and +0.016 for the same body held in gas at -100 m/s. For an impermeable adiabatic wall, \f$Q_c = Q + h_0\,\dot m_\mathrm{out}\f$, with \f$\dot m_\mathrm{out}\f$ column 4 and \f$h_0\f$ the specific total enthalpy of the undisturbed gas in the body frame (\f$h + |\mathbf{V}_b|^2/2\f$), removes the enthalpy of the exchanged mass: \f$\int Q_c\,dt\f$ is then +0.004, +0.002, +0.001 (moving) and +0.002, +0.001, +0.0008 (held), the same for the twin to a factor of two and halving per grid doubling. At 200 m/s in 500 K gas the moving and held \f$Q_c\f$ also agree (0.011 and 0.012 at 16 cells per diameter, 0.006 and 0.006 at 32, at 10 us) and halve, but they do not vanish. \f$Q_c\f$ does not apply to an isothermal wall, where the exchanged mass carries an enthalpy between that of the wall and of the gas, or to a gasifying surface, whose mass flow is real. A restart reads `Twall` from `restart_data/ib_state` only for `thermal_bc = 3` bodies; state files from before the record grew to 21 fields cannot be restarted. A restart reads `Twall` from `restart_data/ib_state` only for `thermal_bc = 3` bodies; state files from before the record grew to 22 fields (the last is the `ib_mass_relax` bank) cannot be restarted; the run stops with a message naming the file.
+The gasification rate is the surface-solve mass flux integrated over the body, \f$\sum\f$ `area`\f$\cdot\f$`mdot` of the `ib_surface_wrt` points (0 for an inert body): the body's mass loss. Columns 4 and 5 are the step's mass out of and energy into the body summed over its faces, as for `thermal_bc = 3` above; for a `thermal_bc = 3` body, Q also includes \f$c_s (T - 298.15\,\mathrm{K})\f$ times column 3, so there Q is exactly the fluid's part of \f$m c_s\, dT/dt\f$ (add `heat_power` and radiation for the whole balance). The face mass outflow is not the gasification rate: it also carries the mass the ghost-cell reconstruction does not conserve, which on a reacting cylinder at 20 cells per diameter can be a net inflow several times the gasification rate. As for the force, a row carries the exchange over the previous step and `Twall` at its end, so with `ib_force_stride = 1` \f$\sum\f$ (column 3)\f$\cdot\Delta t\f$ over the rows approximates the mass the body lost (the gasification rate is the last Runge-Kutta stage's, not stage-weighted like columns 4 and 5); with a larger stride a row holds one step of every `ib_force_stride`, so the sum no longer applies. Every body is summed, so a fixed-`Twall` reacting surface gets its mass loss and a heated wall its heat transfer. `ib_heat_wrt` and `thermal_bc = 3` require `chemistry` and Cartesian coordinates; `thermal_bc = 3` also requires fixed bodies, while `ib_heat_wrt` also records moving bodies (not with `amr`). A moving body's heat is booked in its own frame: each face's energy flux is taken as \f$f_E - \mathbf{V}_b\cdot\mathbf{f}_{mom} + \tfrac12|\mathbf{V}_b|^2 f_m\f$ (\f$\mathbf{V}_b = \mathbf{V} + \boldsymbol\omega\times\mathbf{r}\f$ at the face), because the lab flux also carries the wall's pressure and viscous work and the energy of the gas it moves through, which are not heat into the body; the gas energy \f$E - \rho\mathbf{u}\cdot\mathbf{V}_b + \tfrac12\rho|\mathbf{V}_b|^2\f$ and the mass of every cell the body covers or uncovers at each Runge-Kutta placement are added to columns 5 and 4 (the swept cells), since the grid faces do not move with the wall. Column 5 is the energy the body takes, not the conducted heat alone: the mass of column 4 carries its enthalpy with it. A wall that should be impermeable still exchanges a little mass through the ghost cells and the swept cells (column 4 is then not zero), so an adiabatic wall (`thermal_bc = 0`) books a small spurious \f$Q\f$, of either sign, for a held body as well as a moving one. Pressure work is not in it (a moving body is booked in its own frame, above). Measured for a circle at 100 m/s in 1000 K gas, \f$\int Q\,dt\f$ at 80 us (J/m) is -0.023, -0.008 and -0.0035 at 16, 32 and 64 cells per diameter, and +0.003, +0.020 and +0.016 for the same body held in gas at -100 m/s. For an impermeable adiabatic wall, \f$Q_c = Q + h_0\,\dot m_\mathrm{out}\f$, with \f$\dot m_\mathrm{out}\f$ column 4 and \f$h_0\f$ the specific total enthalpy of the undisturbed gas in the body frame (\f$h + |\mathbf{V}_b|^2/2\f$), removes the enthalpy of the exchanged mass: \f$\int Q_c\,dt\f$ is then +0.004, +0.002, +0.001 (moving) and +0.002, +0.001, +0.0008 (held), the same for the twin to a factor of two and halving per grid doubling. At 200 m/s in 500 K gas the moving and held \f$Q_c\f$ also agree (0.011 and 0.012 at 16 cells per diameter, 0.006 and 0.006 at 32, at 10 us) and halve, but they do not vanish. \f$Q_c\f$ does not apply to an isothermal wall, where the exchanged mass carries an enthalpy between that of the wall and of the gas, or to a gasifying surface, whose mass flow is real. A restart reads `Twall` from `restart_data/ib_state` only for `thermal_bc = 3` bodies; state files from before the record grew to 22 fields (the last is the `ib_mass_relax` bank) cannot be restarted; the run stops with a message naming the file.
 
 - `output_partial_domain` activates the output of part of the domain specified by `[x,y,z]_output%%beg` and `[x,y,z]_output%%end`.
 This is useful for large domains where only a portion of the domain is of interest.
 It is not supported when `precision = 1` and `format = 1`.
-It also cannot be enabled with `flux_wrt`, `heat_ratio_wrt`, `pres_inf_wrt`, `c_wrt`, `omega_wrt`, `ib`, `schlieren_wrt`, `qm_wrt`, or 'liutex_wrt'.
+It also cannot be enabled with `flux_wrt`, `heat_ratio_wrt`, `pres_inf_wrt`, `c_wrt`, `omega_wrt`, `ib`, `schlieren_wrt`, `qm_wrt`, or `liutex_wrt`.
 
-### 7.1. Adaptive Mesh Refinement (AMR) {#sec-amr}
+#### 7.1 Adaptive Mesh Refinement (AMR) {#sec-amr}
 
 Block-structured AMR (experimental): refined blocks over the base grid, rebuilt around high density gradients every
 `amr_regrid_int` steps, coupled to the base grid by conservative ghost fills, refluxing and restriction. Algorithm,
@@ -1136,30 +1134,30 @@ Details of the transducer acoustic source model can be found in \cite Maeda17.
 | `Web`              | Real    | Weber number |
 | `Re_inv`           | Real    | Inverse Reynolds number |
 | `fluid_rho`        | Real    | Reference fluid density |
-| `bub_pp%%R0ref`*†‡  | Real    | Reference bubble radius |
-| `bub_pp%%p0ref`*†‡  | Real    | Reference pressure |
-| `bub_pp%%rho0ref`*†‡| Real    | Reference density |
-| `bub_pp%%T0ref`†‡   | Real    | Reference temperature |
-| `bub_pp%%ss`*†‡     | Real    | Surface tension between host and gas (bubble) |
-| `bub_pp%%pv`*†‡     | Real    | Vapor pressure of host |
-| `bub_pp%%vd`† ‡     | Real    | Vapor diffusivity in gas (bubble) |
-| `bub_pp%%mu_l`*†‡   | Real    | Viscosity of host in liquid state |
-| `bub_pp%%mu_v`†     | Real    | Viscosity of host in vapor state |
-| `bub_pp%%mu_g`†     | Real    | Viscosity of gas (bubble) |
-| `bub_pp%%gam_v`†‡   | Real    | Specific heat ratio of host in vapor state |
-| `bub_pp%%gam_g`*†‡  | Real    | Specific heat ratio of gas (bubble) |
-| `bub_pp%%M_v`†‡     | Real    | Molecular weight of host |
-| `bub_pp%%M_g`†‡     | Real    | Molecular weight of gas (bubble) |
-| `bub_pp%%k_v`†‡     | Real    | Thermal conductivity of host in vapor state |
-| `bub_pp%%k_g`†‡     | Real    | Thermal conductivity of gas (bubble) |
-| `bub_pp%%cp_v`‡     | Real    | Specific heat capacity in constant pressure of host in vapor state |
-| `bub_pp%%cp_g`‡     | Real    | Specific heat capacity in constant pressure of gas (bubble) |
-| `bub_pp%%R_v`†‡     | Real    | Gas constant of host in vapor state |
-| `bub_pp%%R_g`†‡     | Real    | Gas constant of gas (bubble) |
+| `bub_pp%%R0ref`*\f$^{\dagger\ddagger}\f$  | Real    | Reference bubble radius |
+| `bub_pp%%p0ref`*\f$^{\dagger\ddagger}\f$  | Real    | Reference pressure |
+| `bub_pp%%rho0ref`*\f$^{\dagger\ddagger}\f$| Real    | Reference density |
+| `bub_pp%%T0ref`\f$^{\dagger\ddagger}\f$   | Real    | Reference temperature |
+| `bub_pp%%ss`*\f$^{\dagger\ddagger}\f$     | Real    | Surface tension between host and gas (bubble) |
+| `bub_pp%%pv`*\f$^{\dagger\ddagger}\f$     | Real    | Vapor pressure of host |
+| `bub_pp%%vd`\f$^\dagger\f$ \f$^\ddagger\f$     | Real    | Vapor diffusivity in gas (bubble) |
+| `bub_pp%%mu_l`*\f$^{\dagger\ddagger}\f$   | Real    | Viscosity of host in liquid state |
+| `bub_pp%%mu_v`\f$^\dagger\f$     | Real    | Viscosity of host in vapor state |
+| `bub_pp%%mu_g`\f$^\dagger\f$     | Real    | Viscosity of gas (bubble) |
+| `bub_pp%%gam_v`\f$^{\dagger\ddagger}\f$   | Real    | Specific heat ratio of host in vapor state |
+| `bub_pp%%gam_g`*\f$^{\dagger\ddagger}\f$  | Real    | Specific heat ratio of gas (bubble) |
+| `bub_pp%%M_v`\f$^{\dagger\ddagger}\f$     | Real    | Molecular weight of host |
+| `bub_pp%%M_g`\f$^{\dagger\ddagger}\f$     | Real    | Molecular weight of gas (bubble) |
+| `bub_pp%%k_v`\f$^{\dagger\ddagger}\f$     | Real    | Thermal conductivity of host in vapor state |
+| `bub_pp%%k_g`\f$^{\dagger\ddagger}\f$     | Real    | Thermal conductivity of gas (bubble) |
+| `bub_pp%%cp_v`\f$^\ddagger\f$     | Real    | Specific heat capacity in constant pressure of host in vapor state |
+| `bub_pp%%cp_g`\f$^\ddagger\f$     | Real    | Specific heat capacity in constant pressure of gas (bubble) |
+| `bub_pp%%R_v`\f$^{\dagger\ddagger}\f$     | Real    | Gas constant of host in vapor state |
+| `bub_pp%%R_g`\f$^{\dagger\ddagger}\f$     | Real    | Gas constant of gas (bubble) |
 
 - \* These parameters are required for ensemble-averaged bubble model.
-- †  These parameters are required for ensemble-averaged bubble model with `polytropic = F`.
-- ‡  These parameters are required for volume-averaged bubble model with `polytropic = F`.
+- \f$^\dagger\f$  These parameters are required for ensemble-averaged bubble model with `polytropic = F`.
+- \f$^\ddagger\f$  These parameters are required for volume-averaged bubble model with `polytropic = F`.
 
 This table lists the sub-grid bubble model parameters, which can be utilized in both the ensemble-averaged and volume-averaged bubble models.
 
@@ -1366,7 +1364,7 @@ The parameters are optionally used to define initial velocity profiles and pertu
 
 - `mixlayer_vel_coef` is a parameter for the hyperbolic tangent profile of a mixing layer when ``mixlayer_vel_profile = 'T'``. The mean streamwise velocity profile is given as:
 
-\f[ u = \text{patch\_icpp(1)\%vel(1)} \cdot \tanh( y_{cc} \cdot \text{mixlayer\_vel\_coef}) \f]
+\f[ u = \mathtt{patch\_icpp(1)\%vel(1)} \cdot \tanh( y_{cc} \cdot \mathtt{mixlayer\_vel\_coef}) \f]
 
 - `mixlayer_perturb` activates the velocity perturbation for a temporal mixing layer with hyperbolic tangent mean streamwise velocity profile, using an inverter version of the spectrum-based synthetic turbulence generation method proposed by \cite Guo23. This option only works for `p > 0` and ``mixlayer_vel_profile = 'T'``.
 
@@ -1389,10 +1387,10 @@ The parameters are optionally used to define initial velocity profiles and pertu
 ### 12. Artificial Mach Number {#sec-artificial-mach-number}
 | Parameter              | Type    | Description                                    |
 | ---:                   | :----:  |          :---                                  |
-| `pi_fac`               | Real    | Ratio of artificial and true `pi_\infty` values|
+| `pi_fac`               | Real    | Ratio of artificial and true \f$\pi_\infty\f$ values|
 
-- `pi_fac` specifies the ratio of artificial and true `pi_\infty` values (`=` artificial `pi_\infty` / true `pi_\infty`).
-This parameter enables the use of true `pi_\infty` in bubble dynamics models when the `pi_\infty` given in the `case.py` file is an artificial value.
+- `pi_fac` specifies the ratio of artificial and true \f$\pi_\infty\f$ values (artificial \f$\pi_\infty\f$ / true \f$\pi_\infty\f$).
+This parameter enables the use of the true \f$\pi_\infty\f$ in bubble dynamics models when the \f$\pi_\infty\f$ given in the `case.py` file is an artificial value.
 
 ### 13. Body Forces
 
@@ -1524,7 +1522,7 @@ Note: For relativistic flow, the conservative and primitive densities are differ
 
 - `cont_damage` activates the continuum damage model for hypoelastic solid materials (requires `hypoelasticity = T`; HLL/HLLC only). Damage is produced by tensile maximum principal Cauchy stress beyond `tau_star` (\f$\geq 0\f$) at rate `(alpha_bar*(sigma_1 - tau_star))**cont_damage_s` and is transported with the damageable-solid partial mass; see @ref equations for the model statement (\cite Cao19; \cite Spratt24). `tau_star`, `cont_damage_s` (\f$> 0\f$), and `alpha_bar` (\f$\geq 0\f$) are empirically determined.
 
-- `reactive_burn` converts a "reactant" fluid into a "product" fluid (`num_fluids = 2`, ``chemistry = 'F'``) via a programmed pressure burn `dlambda/dt = rburn%%k (1 - lambda) ((p - rburn%%pign)/rburn%%pref)^rburn%%n`. The two fluids share the same `gamma`/`pi_inf` and differ only in `qv`, so the conversion releases `qv` through the mixture EOS — a reactive-Euler/ZND detonation model on the diffuse-interface framework. It runs on the 5-equation (`model_eqns = 2`) and 6-equation (`model_eqns = 3`) multi-fluid models. Setting `rburn%%ta > 0` multiplies the rate by an Arrhenius factor `exp(-rburn%%ta/T)`, where `T` is the reactant phasic temperature, giving temperature-driven ignition instead of a pure pressure switch. With `rburn%%substeps = N > 0` the burn is not added to the flow right-hand side: after each full time step the flow is frozen and the burn equation is integrated over `dt` in N equal sub-steps per cell, re-evaluating the mixture pressure from the frozen internal energy each sub-step, so a burn faster than the acoustic step does not limit it. A sub-step that would carry the progress variable past one converts the remaining reactant and ends that cell's burn for the step. It is not supported with `amr`.
+- `reactive_burn` converts a "reactant" fluid into a "product" fluid (`num_fluids = 2`, ``chemistry = 'F'``) via a programmed pressure burn `dlambda/dt = rburn%%k (1 - lambda) ((p - rburn%%pign)/rburn%%pref)^rburn%%n`. The two fluids share the same `gamma`/`pi_inf` and differ only in `qv`, so the conversion releases `qv` through the mixture EOS - a reactive-Euler/ZND detonation model on the diffuse-interface framework. It runs on the 5-equation (`model_eqns = 2`) and 6-equation (`model_eqns = 3`) multi-fluid models. Setting `rburn%%ta > 0` multiplies the rate by an Arrhenius factor `exp(-rburn%%ta/T)`, where `T` is the reactant phasic temperature, giving temperature-driven ignition instead of a pure pressure switch. With `rburn%%substeps = N > 0` the burn is not added to the flow right-hand side: after each full time step the flow is frozen and the burn equation is integrated over `dt` in N equal sub-steps per cell, re-evaluating the mixture pressure from the frozen internal energy each sub-step, so a burn faster than the acoustic step does not limit it. A sub-step that would carry the progress variable past one converts the remaining reactant and ends that cell's burn for the step. It is not supported with `amr`.
 
 ### 16. Cylindrical Coordinates
 
@@ -1560,18 +1558,18 @@ When ``cyl_coord = 'T'`` is set in 2D the following constraints must be met:
 | `surface_phase`               | String  | Cantera interface phase name for heterogeneous surface chemistry |
 
 - `chem_params%%transport_model` specifies the methodology for calculating diffusion coefficients and other transport properties, `1` for mixture-average, `2` for Unity-Lewis
-- With ``chemistry = 'T'``, species mass fractions are kept in [0, 1] by construction: reconstructed face values are limited onto the simplex (Zhang & Shu 2010), so the species fluxes sum to the mass flux (Larrouturou 1991), and with HLLC they are the upwind mass fractions times the mass flux (other Riemann solvers keep only the sum consistency); the diffusion correction velocity carries the van Leer-limited upwind mass fractions (second order where smooth, between the neighbouring values, renormalised to sum 1); and the α-QSS reaction substep keeps non-negative compositions non-negative without clipping. As a last resort, any cell still outside the bounds at the end of an RK stage is cleaned as in PeleC (clean_massfrac): partial densities clipped to [0, ρ], ρ reset to their sum, velocity and specific energy kept, with the number of fluid-cell cleanings (per cell per RK stage) printed. Cell averages provably stay non-negative when, in every cell, dt times the outgoing mass flux per unit length, summed over directions, is at most the reconstruction's Gauss–Lobatto endpoint weight (1/12 for WENO5, 1/6 for WENO3, 1/2 for MUSCL) times ρ; at usual CFL numbers, and for the diffusion terms, the limiter and upwinding are standard practice rather than a proof, and the fallback cleanup is the safety net.
-- `chem_params%%reaction_substeps` controls how the reaction source is integrated. With `0` (default) the net production rates are added to the flow right-hand side and advanced by the flow time stepper. That is stable only while `dt` times the largest chemical eigenvalue stays below the RK3 limit of 2.5. For H2/O2 that eigenvalue is about 7e7 1/s at 1500 K and 3e8 1/s at 2000 K, so an ignition kernel needs `dt` of a few 1e-8 s or less; a larger `dt` (a coarse grid at a fixed CFL) diverges at the kernel, as `examples/2D_ibm_burning_grain` does. With a value `> 0`, the reaction is instead integrated by operator splitting after each flow update: every cell's constant-density, constant-internal-energy reactor is advanced over the timestep with that many sub-steps of an **α-QSS** (quasi-steady-state) integrator — a matrix-free, Jacobian-free predictor–corrector (Mott/CHEMEQ2) that splits the net rate into creation/destruction parts and applies a Padé α-weighting, so it stays stable on stiff mechanisms where an explicit source diverges. This decouples the (often much faster) chemical timescale from the flow timestep and is required for stiff mechanisms — e.g. hydrocarbons such as GRI-Mech methane, which otherwise diverge on the first step
+- With ``chemistry = 'T'``, species mass fractions are kept in [0, 1] by construction: reconstructed face values are limited onto the simplex (Zhang & Shu 2010), so the species fluxes sum to the mass flux (Larrouturou 1991), and with HLLC they are the upwind mass fractions times the mass flux (other Riemann solvers keep only the sum consistency); the diffusion correction velocity carries the van Leer-limited upwind mass fractions (second order where smooth, between the neighbouring values, renormalised to sum 1); and the \f$\alpha\f$-QSS reaction substep keeps non-negative compositions non-negative without clipping. As a last resort, any cell still outside the bounds at the end of an RK stage is cleaned as in PeleC (clean_massfrac): partial densities clipped to [0, \f$\rho\f$], \f$\rho\f$ reset to their sum, velocity and specific energy kept, with the number of fluid-cell cleanings (per cell per RK stage) printed. Cell averages provably stay non-negative when, in every cell, dt times the outgoing mass flux per unit length, summed over directions, is at most the reconstruction's Gauss-Lobatto endpoint weight (1/12 for WENO5, 1/6 for WENO3, 1/2 for MUSCL) times \f$\rho\f$; at usual CFL numbers, and for the diffusion terms, the limiter and upwinding are standard practice rather than a proof, and the fallback cleanup is the safety net.
+- `chem_params%%reaction_substeps` controls how the reaction source is integrated. With `0` (default) the net production rates are added to the flow right-hand side and advanced by the flow time stepper. That is stable only while `dt` times the largest chemical eigenvalue stays below the RK3 limit of 2.5. For H2/O2 that eigenvalue is about 7e7 1/s at 1500 K and 3e8 1/s at 2000 K, so an ignition kernel needs `dt` of a few 1e-8 s or less; a larger `dt` (a coarse grid at a fixed CFL) diverges at the kernel, as `examples/2D_ibm_burning_grain` does. With a value `> 0`, the reaction is instead integrated by operator splitting after each flow update: every cell's constant-density, constant-internal-energy reactor is advanced over the timestep with that many sub-steps of an <b>\f$\alpha\f$-QSS</b> (quasi-steady-state) integrator - a matrix-free, Jacobian-free predictor-corrector (Mott/CHEMEQ2) that splits the net rate into creation/destruction parts and applies a Pade \f$\alpha\f$-weighting, so it stays stable on stiff mechanisms where an explicit source diverges. This decouples the (often much faster) chemical timescale from the flow timestep and is required for stiff mechanisms - e.g. hydrocarbons such as GRI-Mech methane, which otherwise diverge on the first step
 - With `reaction_substeps = 0` and `run_time_info = T` the simulation prints one `WARNING: explicit chemistry is outside its stability limit` line (step and time) the first time `dt` times the largest species loss rate of any cell exceeds the real-axis stability limit of the Runge-Kutta scheme (2.51 for `time_stepper = 3`, 2 otherwise), and `Explicit chemistry: max dt*|lambda_max|` at the end of the run. The loss rate bounds the spectral radius of the chemical Jacobian (within a factor of about 0.8 to 1.1 for H2/O2). The limit is crossed some steps before species leave [0, 1]; reduce `dt` or set `reaction_substeps > 0`. A cell with exactly zero radicals is not detected until the radicals are nonzero.
-- `chem_params%%adap_substeps` (default `F`) makes each rank choose its α-QSS sub-step count per flow step from the largest chemical stiffness among its own cells: the count sits at `reaction_substeps` (the floor) in inert or burned gas and rises toward `reaction_substeps_max` (the ceiling) only across the reaction front. It uses no MPI collectives. When enabled, `reaction_substeps >= 1` and `reaction_substeps_max >= reaction_substeps` are required
+- `chem_params%%adap_substeps` (default `F`) makes each rank choose its \f$\alpha\f$-QSS sub-step count per flow step from the largest chemical stiffness among its own cells: the count sits at `reaction_substeps` (the floor) in inert or burned gas and rises toward `reaction_substeps_max` (the ceiling) only across the reaction front. It uses no MPI collectives. When enabled, `reaction_substeps >= 1` and `reaction_substeps_max >= reaction_substeps` are required
 
-- `chem_params%%transport_dt` (default `F`) replaces the constant `fluid_pp%%Re` in the viscous time-step limit with the local mixture transport: dt <= `cfl_target`·Δx²/(d·D), with d the number of dimensions (explicit diffusion is stable while the d per-direction diffusion numbers sum below the limit) and D the largest of μ/ρ (with `viscous`), and λ/(ρ c_v) and the mixture-averaged diffusivities of the species present, Y_k ≠ 0 (with `chem_params%%diffusion`). c_v, not c_p, because a cell cannot expand within a step; an absent species has no diffusion to destabilize. The Y_k ≠ 0 test is a step: a species at 1e-30 counts and at 0 does not, so dt can drop by that species' diffusivity ratio as it appears (about 2.6 for H2 and 4.3 for H against hot air at 1500 K, 1 atm, mixture-averaged transport). With `cfl_const_dt`, dt is set once from the initial state, so it does not follow hot gas, flames or radicals that appear later; use `cfl_adap_dt` for those. Mixture transport grows steeply with temperature, so near hot walls and flames a dt limited by the free-stream viscosity can exceed the explicit diffusion limit. Requires `cfl_adap_dt` or `cfl_const_dt`, and `viscous` or `chem_params%%diffusion`. A non-Newtonian `mu_max` or bulk viscosity (`fluid_pp%%Re(2)`) still bounds dt when it is tighter. Not supported with `igr`
+- `chem_params%%transport_dt` (default `F`) replaces the constant `fluid_pp%%Re` in the viscous time-step limit with the local mixture transport: dt <= `cfl_target`*\f$\Delta x^2\f$/(d*D), with d the number of dimensions (explicit diffusion is stable while the d per-direction diffusion numbers sum below the limit) and D the largest of \f$\mu\f$/\f$\rho\f$ (with `viscous`), and \f$\lambda\f$/(\f$\rho\f$ c_v) and the mixture-averaged diffusivities of the species present, Y_k != 0 (with `chem_params%%diffusion`). c_v, not c_p, because a cell cannot expand within a step; an absent species has no diffusion to destabilize. The Y_k != 0 test is a step: a species at 1e-30 counts and at 0 does not, so dt can drop by that species' diffusivity ratio as it appears (about 2.6 for H2 and 4.3 for H against hot air at 1500 K, 1 atm, mixture-averaged transport). With `cfl_const_dt`, dt is set once from the initial state, so it does not follow hot gas, flames or radicals that appear later; use `cfl_adap_dt` for those. Mixture transport grows steeply with temperature, so near hot walls and flames a dt limited by the free-stream viscosity can exceed the explicit diffusion limit. Requires `cfl_adap_dt` or `cfl_const_dt`, and `viscous` or `chem_params%%diffusion`. A non-Newtonian `mu_max` or bulk viscosity (`fluid_pp%%Re(2)`) still bounds dt when it is tighter. Not supported with `igr`
 
 - `cantera_file` specifies the chemical mechanism file. If the file is part of the standard Cantera library, only the filename is required. Otherwise, the file must be located in the same directory as your `case.py` file
 
 - `surface_cantera_file` and `surface_phase` specify the Cantera mechanism file and interface phase used for heterogeneous surface chemistry. These parameters must be specified together when a surface mechanism is used.
 
-MFC generates and compiles the mechanism's Fortran routines itself. Supported mechanism features and the Cantera-only mixing-layer initialization are described in @ref thermochemistry "Thermochemistry implementation".
+MFC generates and compiles the mechanism's Fortran routines itself. Supported mechanism features and the Cantera-only mixing-layer initialization are described in @ref thermochemistry "Thermochemistry Implementation".
 
 ### 18. Chemistry-Specific Boundary Conditions
 
@@ -1582,7 +1580,7 @@ MFC generates and compiles the mechanism's Fortran routines itself. Supported me
 | `bc_[x,y,z]%%Twall_in`         | Real    | Temperature [K] of the entrance isothermal wall.                            |
 | `bc_[x,y,z]%%Twall_out`        | Real    | Temperature [K] of the exit isothermal wall.                                |
 
-This boundary condition can be used for fixed-temperature (isothermal) walls at the domain extremities. It requires a heat-conduction path so the wall flux can be evaluated: either a reacting flow with ``chemistry = 'T'`` and ``chem_params%%diffusion = 'T'``, or Fourier conduction with ``fluid_pp(i)%%k_therm`` > 0. The corresponding domain boundary must be set to a slip wall (`bc_[x,y,z]%%[beg,end]` = -15) or a no-slip wall (`bc_[x,y,z]%%[beg,end]` = -16). With chemistry it evaluates both heat and species fluxes; with Fourier conduction it evaluates the heat flux.
+This boundary condition can be used for fixed-temperature (isothermal) walls at the domain extremities. It requires a heat-conduction path so the wall flux can be evaluated: either a reacting flow with ``chemistry = 'T'`` and ``chem_params%%diffusion = 'T'``, or Fourier conduction with ``fluid_pp(i)%%k_therm`` > 0. The corresponding domain boundary must be set to a slip wall (`bc_[x,y,z]%[beg,end]` = -15) or a no-slip wall (`bc_[x,y,z]%[beg,end]` = -16). With chemistry it evaluates both heat and species fluxes; with Fourier conduction it evaluates the heat flux.
 
 
 
@@ -1637,7 +1635,7 @@ Usage notes:
 
 - These parameters are for NVIDIA Grace-Hopper and similar architectures with hardware-managed unified memory. They allow MFC to run problems larger than GPU memory by paging data between host and device.
 
-### 20. Synthetic Turbulence
+### 21. Synthetic Turbulence
 
 | Parameter                          | Type    | Description                                            |
 | ---:                                | :---:   | :---                                                    |
@@ -1805,10 +1803,10 @@ Description of the acoustic support types:
 - `%%support = 1` specifies an infinite source plane that is normal to the $x$-axis and intersects with the axis at $x=$ `%%loc(1)` in 1D simulation. `%%dir > 0` specifies a rightward propagating wave, and `%%dir < 0` specifies a leftward propagating wave. `%%dir = 0` is not allowed.
 
 - `%%support = 2` specifies a semi-infinite source plane in 2D simulation.
-The midplane location is [`%%loc(1)`, `%%loc(2)`] and the normal vector is [\f$\mathrm{cos}\f$(`%%dir`), \f$\mathrm{sin}\f$(`%%dir`)]. The length of the source plane is `%%length`, and the plane is perpendicular to the direction of wave propagation (defined by `%%dir`).
+The midplane location is [`%%loc(1)`, `%%loc(2)`] and the normal vector is [cos(`%%dir`), sin(`%%dir`)]. The length of the source plane is `%%length`, and the plane is perpendicular to the direction of wave propagation (defined by `%%dir`).
 
 - `%%support = 3` specifies a semi-infinite source plane in 3D simulation.
-The midplane location is [`%%loc(1)`, `%%loc(2)`] and the normal vector is [\f$\mathrm{cos}\f$(`%%dir`), \f$\mathrm{sin}\f$(`%%dir`)]. The length of the source plane is `%%length`, and the plane is perpendicular to the direction of wave propagation (defined by `%%dir`). Note that the plane is infinite in the $z$-direction, so `%%loc(3)` is not required.
+The midplane location is [`%%loc(1)`, `%%loc(2)`] and the normal vector is [cos(`%%dir`), sin(`%%dir`)]. The length of the source plane is `%%length`, and the plane is perpendicular to the direction of wave propagation (defined by `%%dir`). Note that the plane is infinite in the $z$-direction, so `%%loc(3)` is not required.
 
 - `%%support = 5` specifies a circular transducer in 2D simulation. The transducer is centered at [`%%loc(1)`, `%%loc(2)`] with a focal length of `%%foc_length` and an aperture of `%%aperture`. The center location is not the focal point; it is the tip of the circular arc (intersection of the arc and the x-axis). The aperture is the length of the projection of the circular arc onto the y-axis. If a semi-circle is desired, set the aperture to double the focal length. Note that this is physically a cylindrical transducer, and due to the complexity of Green's function for 2D wave, no closed-form solution is available for the 2D circular transducer, and an approximate is used (see \cite Maeda17 for details). For the mass source term correction factor, the theoretical approximation factor of -0.5 in ($r_{foc}^{-0.5}$) is replaced by an empirically determined factor of -0.85.
 

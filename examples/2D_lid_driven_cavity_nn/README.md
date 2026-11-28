@@ -3,7 +3,7 @@
 Qualitative demonstration of MFC's Herschel-Bulkley non-Newtonian viscosity in a
 recirculating flow. A shear-thinning fluid fills a unit square cavity driven by a
 moving top lid. Unlike the Poiseuille examples, **this case has no closed-form
-analytic solution** — it is a qualitative demonstration of the expected
+analytic solution** - it is a qualitative demonstration of the expected
 shear-thinning trend (a primary vortex center shifted toward the moving lid, with
 stronger near-wall velocity gradients relative to the Newtonian case).
 
@@ -37,7 +37,7 @@ stays comparatively viscous.
 
 **What to look for** (qualitative, no analytic match): a primary recirculating
 vortex whose center, relative to a Newtonian cavity at the same Reynolds number, is
-shifted toward the moving lid, with stronger near-wall velocity gradients — the
+shifted toward the moving lid, with stronger near-wall velocity gradients - the
 expected shear-thinning trend. Do not expect a quantitative
 error; the committed grid (`m = n = 99`) is intentionally coarse. For quantitative
 comparison use `m = n = 499` or finer with a longer `t_step_stop`.

@@ -27,7 +27,7 @@ and shows how the error falls with the grid.
 
 ## Reference data
 
-- Billig \cite Billig1967: \f$\Delta/R = 0.143\exp(3.24/M^2)\f$ (sphere), \f$0.386\exp(4.67/M^2)\f$ (cylinder). An inviscid, high-Reynolds-number fit; the paper's equation number was not re-read.
+- Billig (\cite Billig1967): \f$\Delta/R = 0.143\exp(3.24/M^2)\f$ (sphere), \f$0.386\exp(4.67/M^2)\f$ (cylinder). An inviscid, high-Reynolds-number fit; the paper's equation number was not re-read.
 - The normal-shock pressure ratio of the Rankine-Hugoniot jump (p2/p1 = 4.5 at Mach 2) and the Rayleigh pitot pressure (1.253 p2 at Mach 2) for the nose-pressure check.
 - Body-fitted reference: `examples/2D_ibm_cylinder_standoff/bodyfitted_sphere.py`, an axisymmetric Euler solver on a polar mesh around the sphere
   (finite volumes weighted by the cylindrical radius, MUSCL-minmod, HLLC on the rotated face normal, SSP-RK3; no immersed boundary).

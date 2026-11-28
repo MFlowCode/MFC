@@ -10,17 +10,17 @@ Two-way coupled bodies (`moving_ibm = 2`) are advanced from the force on them. P
 
 | Item | Value |
 | :--- | :--- |
-| Body | circle, R = 50 µm, 1000 kg/m, `moving_ibm = 2` |
-| Gas | air at rest, 1e5 Pa, 1.2 kg/m³, inviscid; the gas force is negligible against the body force |
-| Drive | `bf_x = T`, `g_x = 1e5` m/s², `k_x = w_x = p_x = 0` |
+| Body | circle, R = 50 um, 1000 kg/m, `moving_ibm = 2` |
+| Gas | air at rest, 1e5 Pa, 1.2 kg/m^3, inviscid; the gas force is negligible against the body force |
+| Drive | `bf_x = T`, `g_x = 1e5` m/s^2, `k_x = w_x = p_x = 0` |
 | Numerics | first-order reconstruction, HLLC, SSP-RK3, fixed \f$\Delta t\f$ at acoustic CFL 0.4, 200 steps, 6R half-width, extrapolation boundaries |
 | Reference | exact kinematics: \f$x = g t^2/2\f$, \f$v = g t\f$ |
 | Measured | final centroid and velocity from `restart_data/ib_state_*.dat`, checked by `check_kinematics.py` |
 
 | Cells per radius | Position error | Velocity error |
 | ---: | ---: | ---: |
-| 5 | −3.6e-13 | −2.3e-13 |
-| 10 | −2.9e-13 | −1.9e-13 |
+| 5 | -3.6e-13 | -2.3e-13 |
+| 10 | -2.9e-13 | -1.9e-13 |
 
 Both are round-off. A build with the stage weights of the position update from before #2040 gave a position error of 1.2e-3 with an exact velocity (measured earlier on a build without #2040; not repeated). The check cannot see a wrong stage velocity in the velocity, only in the position, which is why it uses a position.
 
@@ -33,25 +33,25 @@ Limits: only constant acceleration is checked. For a prescribed body (`moving_ib
 | Body | sphere, R = 5 m, mass 1e6 (gas force negligible), impact speed 3.9 m/s |
 | Wall | `y = 0`, `bc_y%%beg = -15`; other boundaries extrapolation |
 | Model | `collision_model = 1`, `collision_time` = N\f$\Delta t\f$, \f$\Delta t\f$ = 5e-6 s, `coefficient_of_restitution` e, `coefficient_of_friction` \f$\mu\f$ |
-| Numerics | first-order reconstruction, HLLC, SSP-RK3, fixed \f$\Delta t\f$, 16³ cells, air at 1e5 Pa (the gas plays no role) |
-| Reference | rigid-body impact of a sphere on a fixed wall with Coulomb friction and no tangential elasticity (\cite Maw1976): \f$v_n' = -e v_n\f$; sliding throughout (\f$\tan\theta \ge 3.5\mu(1+e)\f$): \f$v_t' = v_t - \mu(1+e)|v_n|\f$; sticking (\f$\tan\theta < 3.5\mu(1+e)\f$): \f$v_t' = \frac{5}{7}v_t\f$. Setup after \cite DiMaio2004 |
+| Numerics | first-order reconstruction, HLLC, SSP-RK3, fixed \f$\Delta t\f$, 16^3 cells, air at 1e5 Pa (the gas plays no role) |
+| Reference | rigid-body impact of a sphere on a fixed wall with Coulomb friction and no tangential elasticity (\cite Maw1976): \f$v_n' = -e v_n\f$; sliding throughout (\f$\tan\theta \ge 3.5\mu(1+e)\f$): \f$v_t' = v_t - \mu(1+e)\vert v_n\vert \f$; sticking (\f$\tan\theta < 3.5\mu(1+e)\f$): \f$v_t' = \frac{5}{7}v_t\f$. Setup after \cite DiMaio2004 |
 | Measured | \f$e_n = -v_y^\text{out}/v_y^\text{in}\f$ and \f$v_x^\text{out}\f$ from the last `ib_state` record, by `check_collision.py` |
 
 | Case | Prescribed | Measured | Error |
 | :--- | ---: | ---: | ---: |
-| normal, e = 0.5 | 0.5000 | 0.4765 | −4.70 % |
-| normal, e = 0.8 | 0.8000 | 0.7877 | −1.54 % |
-| normal, e = 0.98 | 0.9800 | 0.97948 | −0.05 % |
-| 30°, \f$\mu\f$ = 0, e = 0.98: \f$v_x^\text{out}\f$ | 1.9500 | 1.94998 | 0.00 % |
-| 30°, \f$\mu\f$ = 0.092, e = 0.98: \f$v_x^\text{out}\f$ (sticking) | 1.3929 | 1.3958 | +0.21 % |
-| 50°, \f$\mu\f$ = 0.092, e = 0.98: \f$v_x^\text{out}\f$ (sliding) | 2.5309 | 2.5310 | +0.00 % |
+| normal, e = 0.5 | 0.5000 | 0.4765 | -4.70 % |
+| normal, e = 0.8 | 0.8000 | 0.7877 | -1.54 % |
+| normal, e = 0.98 | 0.9800 | 0.97948 | -0.05 % |
+| 30 deg, \f$\mu\f$ = 0, e = 0.98: \f$v_x^\text{out}\f$ | 1.9500 | 1.94998 | 0.00 % |
+| 30 deg, \f$\mu\f$ = 0.092, e = 0.98: \f$v_x^\text{out}\f$ (sticking) | 1.3929 | 1.3958 | +0.21 % |
+| 50 deg, \f$\mu\f$ = 0.092, e = 0.98: \f$v_x^\text{out}\f$ (sliding) | 2.5309 | 2.5310 | +0.00 % |
 
 Error in \f$e_n\f$ against the steps per collision:
 
 | e | 20 | 40 | 80 |
 | ---: | ---: | ---: | ---: |
-| 0.5 | −4.70 % | −2.33 % | −1.16 % |
-| 0.8 | −1.54 % | not run | −0.37 % |
+| 0.5 | -4.70 % | -2.33 % | -1.16 % |
+| 0.8 | -1.54 % | not run | -0.37 % |
 
 The restitution error is first order in the steps per collision. At the default of 20 steps, expect a few percent in e at low e. Its size and sign depend on where in a step the contact begins: an earlier run with the contact beginning on a step boundary gave +2.17 % and +0.69 % for e = 0.5 and 0.8 at 20 steps. Without friction the tangential velocity is conserved exactly. The sticking and sliding regimes both match the rigid-body result.
 

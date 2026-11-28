@@ -1,7 +1,5 @@
 @page validation_tsc_annulus Isothermal Conduction Annulus: Image-Point Interpolation
 
-# Isothermal Conduction Annulus: Image-Point Interpolation
-
 **Status:** partially validated (wall temperature and whole-gap error validated at three resolutions; wall gradient measured only as a fit estimate).
 **Code:** `master` at d1e6852c1, with `ib_ip_interp` ([#2165](https://github.com/MFlowCode/MFC/pull/2165)). TSC was opt-in when this page was written; it is now the default (`ib_ip_interp = 1` gives the inverse-distance weights).
 **Example:** `examples/2D_ibm_conduction_annulus`. **Last run:** 2026-11-21.
@@ -43,16 +41,16 @@ Measured on AMD MI300A (amdflang), one rank, the code version above.
 
 | Cells per R | Inner wall, idw | Inner wall, TSC | Outer wall, idw | Outer wall, TSC |
 | ---: | ---: | ---: | ---: | ---: |
-| 10 | −1.83e-2 | +3.68e-3 | +1.18e-2 | +1.31e-4 |
-| 20 | −1.18e-2 | +7.67e-4 | +7.71e-3 | +6.05e-5 |
-| 40 | −5.00e-3 | +1.87e-4 | +3.42e-3 | +2.96e-5 |
-| Order (10→20, 20→40) | 0.6, 1.2 | 2.3, 2.0 | 0.6, 1.2 | 1.1, 1.0 |
+| 10 | -1.83e-2 | +3.68e-3 | +1.18e-2 | +1.31e-4 |
+| 20 | -1.18e-2 | +7.67e-4 | +7.71e-3 | +6.05e-5 |
+| 40 | -5.00e-3 | +1.87e-4 | +3.42e-3 | +2.96e-5 |
+| Order (10->20, 20->40) | 0.6, 1.2 | 2.3, 2.0 | 0.6, 1.2 | 1.1, 1.0 |
 
 | Cells per R | L2, idw | L2, TSC | Max, idw | Max, TSC | Inner gradient, idw | Inner gradient, TSC |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10 | 9.36e-3 | 1.45e-3 | 4.57e-2 | 2.66e-3 | −5.0e-3 | −2.3e-2 |
-| 20 | 5.32e-3 | 3.90e-4 | 1.98e-2 | 8.68e-4 | +2.7e-3 | −5.8e-3 |
-| 40 | 2.02e-3 | 1.86e-4 | 8.94e-3 | 3.39e-4 | +1.4e-2 | −4.3e-4 |
+| 10 | 9.36e-3 | 1.45e-3 | 4.57e-2 | 2.66e-3 | -5.0e-3 | -2.3e-2 |
+| 20 | 5.32e-3 | 3.90e-4 | 1.98e-2 | 8.68e-4 | +2.7e-3 | -5.8e-3 |
+| 40 | 2.02e-3 | 1.86e-4 | 8.94e-3 | 3.39e-4 | +1.4e-2 | -4.3e-4 |
 
 Comparison with an earlier measurement of the same geometry (a start from a uniform temperature, a build before the current master; not repeated here): the wall errors agree within a factor of 1.5
 (inner idw 2.6e-2, 1.7e-2, 5.0e-3; inner TSC 5.8e-3, 1.0e-3, 3.0e-4; outer idw 1.1e-2, 7.6e-3, 3.5e-3; outer TSC 3.1e-4, 4.5e-5, 2.0e-5). The gap errors do not: that measurement

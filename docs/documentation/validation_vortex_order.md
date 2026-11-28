@@ -18,10 +18,10 @@ the viscous terms.
 | Item | Value |
 | :--- | :--- |
 | Flow | the vortex of `examples/2D_isentropicvortex` \cite Coralic14 (after \cite Yee1999), \f$\varepsilon\f$ = 5, on a uniform state (1, 1, 1), \f$\gamma\f$ = 1.4: \f$T = 1 - \frac{\varepsilon^2}{16(\gamma+1)\pi^2}e^{2(1-r^2)}\f$, \f$\rho = T^{\gamma}\f$, \f$p = T^{\gamma+1}\f$, \f$u_\theta = \frac{\varepsilon}{2\pi} r e^{1-r^2}\f$ (min \f$\rho\f$ = 0.39), translating at (1, 0.5). Its pressure balances the rotation exactly, so it is an exact solution of the Euler equations (its entropy varies with r) |
-| Domain | [-5, 5]², periodic, N × N uniform cells |
-| Initial condition | exact conservative cell averages (`hcid = 283`, 3 × 3 Gauss) |
+| Domain | [-5, 5]^2, periodic, N x N uniform cells |
+| Initial condition | exact conservative cell averages (`hcid = 283`, 3 x 3 Gauss) |
 | Numerics | WENO (orders 3, 5, 7; JS, mapped, Z) or TENO5, HLLC, SSP-RK3, fixed \f$\Delta t\f$ at CFL 0.4 on a bound of \|u\| + c, t = 2 |
-| Reference | the initial vortex moved by (2, 1), averaged over each cell with 5 × 5 Gauss points |
+| Reference | the initial vortex moved by (2, 1), averaged over each cell with 5 x 5 Gauss points |
 | Measured | density error, L1 and L2 normalized by the box area, and the max norm, by `check_vortex.py` |
 
 L1 density error (order between successive grids in parentheses):
@@ -126,9 +126,9 @@ conversion is exact there too. Its order of 3.0 at CFL 0.4 is the SSP-RK3 time e
 | Item | Value |
 | :--- | :--- |
 | Flow | \f$u = U_0 \sin(x/L_0)\cos(y/L_0)\f$, \f$v = -U_0\cos(x/L_0)\sin(y/L_0)\f$ \cite TaylorGreen1937 (`patch_icpp%%geometry = 20`), \f$U_0\f$ = 0.1, \f$L_0\f$ = 1, \f$\rho\f$ = 1.22, p = 1e5, \f$\mu\f$ = 1e4 (\f$U_0L_0/\nu\f$ = 1.2e-5, Mach 3e-4) |
-| Domain | [-\f$\pi\f$, \f$\pi\f$]², periodic, N × N cells |
+| Domain | [-\f$\pi\f$, \f$\pi\f$]^2, periodic, N x N cells |
 | Numerics | WENO5-M, HLLC, SSP-RK3, `weno_Re_flux`, `weno_avg`, \f$\Delta t\f$ = 1e-8, 10000 steps (\f$4\nu t/L_0^2\f$ = 3.28), 100 saves |
-| Reference | exact incompressible solution, velocity decaying as \f$e^{-2\nu t/L_0^2}\f$, so the kinetic energy decays at the rate \f$4\nu/L_0^2\f$ = 3.27869e4 s⁻¹ |
+| Reference | exact incompressible solution, velocity decaying as \f$e^{-2\nu t/L_0^2}\f$, so the kinetic energy decays at the rate \f$4\nu/L_0^2\f$ = 3.27869e4 s^-^1 |
 | Measured | rate fitted to ln KE over all saves, and KE at the last save against the exact decay, by `check_tgv.py` |
 
 | N | KE drop \f$4\nu t\f$ | Fitted rate | Rate error | KE(t) error |

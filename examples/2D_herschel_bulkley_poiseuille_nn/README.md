@@ -3,7 +3,7 @@
 Validates the **combined** non-Newtonian terms of MFC's Herschel-Bulkley viscosity
 against a closed-form analytic Poiseuille profile: a shear-thinning power law
 (`nn = 0.5 < 1`) **and** a yield stress (`tau0 > 0`) acting together. The companion
-examples isolate each effect — `2D_poiseuille_nn` / `2D_poiseuille_thickening_nn`
+examples isolate each effect -  `2D_poiseuille_nn` / `2D_poiseuille_thickening_nn`
 (power-law only, `tau0 = 0`) and `2D_bingham_poiseuille_nn` (yield only, `nn = 1`).
 The signature of a correct general Herschel-Bulkley model is a rigid **plug** near the
 centerline (where `|tau| < tau0`) joined to a shear-thinning sheared profile at the walls.

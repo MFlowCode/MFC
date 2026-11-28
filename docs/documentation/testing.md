@@ -1,7 +1,5 @@
 @page testing Testing
 
-## Testing
-
 To run MFC's test suite, run
 ```shell
 ./mfc.sh test -j <thread count>
@@ -12,10 +10,10 @@ It will generate and run test cases, comparing their output to previous runs fro
 A test is considered passing when our error tolerances are met in order to maintain a high level of stability and accuracy.
 `./mfc.sh test` has the following unique options:
 - `-l` outputs the full list of tests
-- `--from` (`-f)` and `--to` (`t`) restrict testing to a range of contiguous slugs
+- `--from` (`-f`) and `--to` (`-t`) restrict testing to a range of contiguous slugs
 - `--only` (`-o`) restricts testing to a non-contiguous range of tests whose trace contains a given whole trace element (see [Selection and Execution Pitfalls](#selection-and-execution-pitfalls) for the exact matching rules)
-- `--test-all` (`a`) test post process and ensure the Silo database files are correct
-- `--percent` (`%`) to specify a percentage of the test suite to select at random and test
+- `--test-all` (`-a`) test post process and ensure the Silo database files are correct
+- `--percent` (`-%`) to specify a percentage of the test suite to select at random and test
 - `--max-attempts` (`-m`) the maximum number of attempts to make on a test before considering it failed
 - `--max-tests` caps the run at that many tests, evenly spaced through the selected ones; the canary tests and any test whose own files changed run beyond the cap
 - `--no-examples` skips the testing of cases in the examples folder
@@ -125,20 +123,20 @@ Each of these fails quietly rather than loudly.
   golden directory.
 - **Sibling `define_case_d` calls at the same stack level are never combined.** Two switches
   that only matter together therefore get no effective coverage unless one is pushed onto
-  the stack and the other defined beneath it — `avg_state=1`, for instance, is only read
+  the stack and the other defined beneath it -  `avg_state=1`, for instance, is only read
   when `wave_speeds=2`. Check reachability before trusting that a flag is tested.
 - **`--no-build` silently runs whatever binary is already on disk**, including one built for
-  a different configuration. Chemistry has its own configuration that a plain `./mfc.sh
-  build` never produces, so a `--no-build` run can report failures from stale binaries and
+  a different configuration. Chemistry has its own configuration that a plain
+  `./mfc.sh build` never produces, so a `--no-build` run can report failures from stale binaries and
   hide real compile breaks. Run chemistry-touching sets without it.
 - **A case that needs a build of its own is red on exactly one lane.** Anything that changes
-  what `MFCTarget.get_slug` hashes — most often an analytic initial condition, i.e. a
-  `patch_icpp` value written as an expression rather than a number — gives the case its own
+  what `MFCTarget.get_slug` hashes - most often an analytic initial condition, i.e. a
+  `patch_icpp` value written as an expression rather than a number - gives the case its own
   `case.fpp` and its own install directory. Most lanes pre-build every such variant with
   `./mfc.sh test --dry-run -a`, but Frontier AMD gpu-omp cannot afford to (each amdflang
   device link is ~1 h), so it pre-builds only the default and the chemistry configurations;
-  the test job then runs `--no-build` and `srun` reports `execve(): .../pre_process: No such
-  file or directory`, which reads like a filesystem fault an hour and a half into the run.
+  the test job then runs `--no-build` and `srun` reports
+  `execve(): .../pre_process: No such file or directory`, which reads like a filesystem fault an hour and a half into the run.
   Prefer geometric variation to analytic (cuboid bounds are plain numbers), or skip the
   example via `casesToSkip`. `toolchain/mfc/lint_test_suite.py` enforces this in the lint
   gate, before any cluster job is queued.

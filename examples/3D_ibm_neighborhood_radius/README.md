@@ -3,7 +3,7 @@
 `ib_neighborhood_radius` is a count of **rank hops**. A rank keeps an immersed-boundary patch only while the
 patch's centroid lies inside its own subdomain grown outward by that many hops
 (`s_get_neighbor_bounds`, `f_neighborhood_ranks_own_location`), and drops it otherwise. So the radius has to be
-large enough that the body is reachable within that many hops **in every direction** — and the hop that needs
+large enough that the body is reachable within that many hops **in every direction** - and the hop that needs
 the most is the one stepping across the *thinnest* rank.
 
 When the radius is not set in the case file, MFC chooses it from the body's half-extent divided by a rank
@@ -23,8 +23,8 @@ small, and ranks that should have kept the patch drop it.
 ## The case
 
 A thin plate in a long, narrow channel: 20 chords by 8 by 6, with 400 x 50 x 50 cells chosen so MFC's topology
-search settles on **16 x 2 x 2** at 64 ranks. That is an ordinary shape for a wake, a jet or a channel — the
-flow direction resolved far more finely than the cross-stream ones — and it makes the ranks strongly
+search settles on **16 x 2 x 2** at 64 ranks. That is an ordinary shape for a wake, a jet or a channel - the
+flow direction resolved far more finely than the cross-stream ones - and it makes the ranks strongly
 anisotropic:
 
 | direction | ranks | extent per rank |
@@ -54,8 +54,8 @@ Automatic choice of ib_neighborhood_radius selected:  N
 | before | **1** |
 | after | **2** |
 
-Both runs complete; the case is 1 M cells and takes a few minutes on two CPU nodes. `SUMMARY=1 python3
-case.py` prints the half-extent, the rank extents and the arithmetic above without running anything.
+Both runs complete; the case is 1 M cells and takes a few minutes on two CPU nodes.
+`SUMMARY=1 python3 case.py` prints the half-extent, the rank extents and the arithmetic above without running anything.
 
 ## It is not only this case
 
@@ -73,5 +73,5 @@ Both pick 1 where 2 is required.
 The new width is never larger than the old one, so the chosen radius never decreases: the change can only make
 the neighbourhood more conservative, at the cost of more hops in the force reduction. Cases that set
 `ib_neighborhood_radius` explicitly are untouched, and so is any decomposition whose ranks are close to cubic,
-where the widest and narrowest extents coincide — which is why a uniform grid with a balanced topology shows no
+where the widest and narrowest extents coincide - which is why a uniform grid with a balanced topology shows no
 difference.

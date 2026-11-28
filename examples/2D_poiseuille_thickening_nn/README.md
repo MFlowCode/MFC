@@ -1,7 +1,7 @@
 # 2D Power-Law (Shear-Thickening) Poiseuille Channel
 
 Validates the **power-law term** of MFC's Herschel-Bulkley non-Newtonian viscosity
-against a closed-form analytic Poiseuille profile, in the shear-**thickening** regime
+against a closed-form analytic Poiseuille profile, in the **shear-thickening** regime
 (`nn > 1`): the velocity profile is more **pointed** (sharper-topped) than a parabola.
 Companion to `examples/2D_poiseuille_nn` (shear-thinning, `nn = 0.7`).
 
@@ -27,7 +27,7 @@ periodic in `x`. Grid `m = 24` (x), `n = 63` (y).
 For `n > 1` the maximum physical viscosity is at the **wall** (highest shear rate),
 `mu_wall = K^(1/n) * (rho*g*H)^((n-1)/n) = 0.0232`. `mu_max = 0.035 ~ 1.5*mu_wall` sits
 just above that maximum, so the clamp **never activates** (the analytic profile stays
-exact everywhere) while keeping the explicit viscous timestep large — the timestep
+exact everywhere) while keeping the explicit viscous timestep large - the timestep
 scales as `1/mu_max`, so set `mu_max` just above the physical maximum viscosity.
 
 ## Governing physics and analytic solution

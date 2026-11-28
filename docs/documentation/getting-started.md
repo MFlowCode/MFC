@@ -1,7 +1,5 @@
 @page getting-started Getting Started
 
-# Getting Started
-
 ## Fetching MFC
 
 You can either download MFC's [latest release from GitHub](https://github.com/MFlowCode/MFC/releases/latest) or clone the repository:
@@ -39,7 +37,7 @@ Notes:
 MFC can be built in multiple ways on various operating systems.
 Please select your desired configuration from the list below:
 
-  <summary><h2>*nix</h2></summary>
+### \*nix
 
 - **On supported clusters:** Load environment modules
 
@@ -62,7 +60,7 @@ sudo apt install tar wget make cmake gcc g++      \
 If you wish to build MFC using [NVIDIA's NVHPC SDK](https://developer.nvidia.com/hpc-sdk), first follow the instructions [here](https://developer.nvidia.com/nvidia-hpc-sdk-downloads).
 
 
-  <summary><h2>Windows</h2></summary>
+### Windows
 
 On Windows, you can either use Intel Compilers with the standard Microsoft toolchain,
 or the [Windows Subsystem for Linux (WSL)](https://docs.microsoft.com/en-us/windows/wsl/)
@@ -96,8 +94,8 @@ Once you have WSL installed, you can follow the instructions for *nix systems ab
 
 Install the latest version of:
 - [Microsoft Visual Studio Community](https://visualstudio.microsoft.com/)
-- Intel® oneAPI Base Toolkit
-- Intel® oneAPI HPC Toolkit
+- Intel(R) oneAPI Base Toolkit
+- Intel(R) oneAPI HPC Toolkit
 - [Strawberry Perl](https://strawberryperl.com/) (Install and add `C:\strawberry\perl\bin\perl.exe` or your installation path to your [PATH](https://www.architectryan.com/2018/03/17/add-to-the-path-on-windows-10/))
 Please note that Visual Studio must be installed first, and the oneAPI Toolkits need to be configured with the installed Visual Studio, even if you plan to use a different IDE.
 
@@ -118,9 +116,7 @@ You will also have access to the `.sln` Microsoft Visual Studio solution files f
 
   </details>
 
-  <details>
-
-  <summary><b>MacOS</b></summary>
+### macOS
 
 Using [Homebrew](https://brew.sh/) you can install the necessary dependencies
 before configuring your environment:
@@ -133,8 +129,6 @@ echo -e "export BOOST_INCLUDE='$(brew --prefix --installed boost)/include'" | te
 ```
 
 They will download the dependencies MFC requires to build itself.
-
-</details>
 
 ## Building MFC
 
@@ -150,7 +144,7 @@ MFC can be built with support for various (compile-time) features:
 | **Unified Memory** | `--unified` | `--no-unified` | Off     | Build MFC with unified CPU/GPU memory (GH200 superchip only)  |
 | **Single**         | `--single`  | `--no-single`  | Off     | Build MFC in single precision                                   |
 
-_⚠️ The `--gpu` option requires a supported compiler: NVHPC for NVIDIA GPUs (OpenACC or OpenMP), Cray for AMD GPUs (OpenACC or OpenMP), or AMD compilers for AMD GPUs (OpenMP only)._
+_Warning: The `--gpu` option requires a supported compiler: NVHPC for NVIDIA GPUs (OpenACC or OpenMP), Cray for AMD GPUs (OpenACC or OpenMP), or AMD compilers for AMD GPUs (OpenMP only)._
 
 When these options are given to `mfc.sh`, they will be remembered when you issue future commands.
 You can enable and disable features anytime by passing any of the arguments above.
@@ -203,7 +197,7 @@ Please refer to the @ref running "Running" document for more information on `cas
 
 MFC is **unit-agnostic**: the solver performs no internal unit conversions. Whatever units you provide for initial conditions, boundary conditions, and material properties, the same units appear in the output.
 
-The only requirement is **consistency** — all inputs must use the same unit system. Note that some parameters use **transformed stored forms** rather than standard physical values (e.g., `gamma` expects \f$1/(\gamma-1)\f$, not \f$\gamma\f$ itself). See @ref sec-stored-forms for details.
+The only requirement is **consistency** - all inputs must use the same unit system. Note that some parameters use **transformed stored forms** rather than standard physical values (e.g., `gamma` expects \f$1/(\gamma-1)\f$, not \f$\gamma\f$ itself). See @ref sec-stored-forms for details.
 
 ## Visualizing Results
 

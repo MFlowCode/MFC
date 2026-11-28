@@ -1,7 +1,5 @@
 @page docker Containers
 
-# Containers
-
 ## Navigating Docker
 
 Install Docker on 

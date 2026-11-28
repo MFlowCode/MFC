@@ -1,3 +1,5 @@
+# Convergence Test (1D)
+
 This example case contains an automated convergence test using a 1D, two-component advection case.
 The case can be run by executing the bash script `./submitJobs.sh` in a terminal after enabling
 execution permissions with `chmod +x ./submitJobs.sh` and setting the `ROOT_DIR` and `MFC_DIR`

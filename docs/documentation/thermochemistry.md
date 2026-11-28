@@ -1,4 +1,4 @@
-@page thermochemistry Thermochemistry implementation
+@page thermochemistry Thermochemistry Implementation
 
 # Mechanism generation
 

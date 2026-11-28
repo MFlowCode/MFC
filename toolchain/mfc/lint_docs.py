@@ -1,8 +1,10 @@
-"""Check that file paths, cite keys, parameters, and @ref targets in docs still exist."""
+"""Check that file paths, cite keys, parameters, and @ref targets in docs still exist, and that docs render under Doxygen."""
 
 import json
+import os
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 # Docs to scan for file path references (all hand-written docs with code refs)
@@ -31,8 +33,9 @@ PATH_RE = re.compile(r"`((?:src|toolchain|\.github|\.claude|docs|examples|tests)
 # Skip paths with placeholders, globs, or patterns (not real file paths)
 SKIP_RE = re.compile(r"[<>*()\[\]{}]|/\.\.\.|%|\$")
 
-# Match \cite Key references in markdown (Doxygen-style)
-CITE_RE = re.compile(r"\\cite\s+(\w+)")
+# Match \cite Key references in markdown (Doxygen-style). The key runs to the next space, as in Doxygen:
+# "\cite Key:" looks up "Key:". Trailing . , ; ) are not taken into the key.
+CITE_RE = re.compile(r"\\cite\s+([^\s.,;)]+)")
 
 # Match backtick-quoted parameter names like `param = value`, `param > 0`, or `param`
 PARAM_RE = re.compile(r"`([a-z_][a-z0-9_%]*)(?:\s*[=><][^`]*)?\s*`")
@@ -85,12 +88,12 @@ CASE_MD_SKIP = {
 
 # Docs to check for parameter references, with per-file skip sets
 PARAM_DOCS = {
-    "docs/documentation/equations.md": {"bub_pp%%"},
+    "docs/documentation/equations.md": {"bub_pp%"},
     "docs/documentation/case.md": CASE_MD_SKIP,
 }
 
 # Match @ref and @subpage page_id patterns (page IDs may contain hyphens)
-REF_RE = re.compile(r"@(ref|subpage)\s+([\w-]+)")
+REF_RE = re.compile(r"@(ref|subpage)\s+([^\s.,;)\"]+)")
 
 
 def check_docs(repo_root: Path) -> list[str]:
@@ -131,12 +134,17 @@ def check_cite_keys(repo_root: Path) -> list[str]:
     if not doc_dir.exists():
         return []
 
-    for md_file in sorted(doc_dir.glob("*.md")):
+    for md_file in sorted(doc_dir.glob("*.md")) + _readmes(repo_root):
         text = md_file.read_text(encoding="utf-8")
         rel = md_file.relative_to(repo_root)
         for match in CITE_RE.finditer(text):
             key = match.group(1)
-            if key.lower() not in valid_keys:
+            if key.lower() in valid_keys:
+                continue
+            bare = re.sub(r"\W+$", "", key)
+            if bare.lower() in valid_keys:
+                errors.append(f"  {rel} uses \\cite {key}: Doxygen takes '{key}' as the key and prints it raw. Fix: separate the punctuation, e.g. (\\cite {bare}){key[len(bare):]}")
+            else:
                 errors.append(f"  {rel} uses \\cite {key} but no bib entry found. Fix: add entry to docs/references.bib or fix the key")
 
     return errors
@@ -411,7 +419,12 @@ def check_page_refs(repo_root: Path) -> list[str]:
         rel = md_file.relative_to(repo_root)
         for match in REF_RE.finditer(text):
             cmd, ref_target = match.groups()
-            if ref_target not in page_ids:
+            if ref_target in page_ids:
+                continue
+            bare = re.sub(r"\W+$", "", ref_target)
+            if bare in page_ids:
+                errors.append(f"  {rel} uses @{cmd} {ref_target}: Doxygen takes '{ref_target}' as the target and drops the link. Fix: separate the punctuation from @{cmd} {bare}")
+            else:
                 errors.append(f"  {rel} uses @{cmd} {ref_target} but no @page with that ID exists. Fix: check the page ID or add @page declaration")
 
     return errors
@@ -489,7 +502,7 @@ def check_physics_docs_coverage(repo_root: Path) -> list[str]:
     # Methods without PHYSICS_DOCS entries. Add a PHYSICS_DOCS entry (with math,
     # references, and explanation) to case_validator.py to remove from this set.
     skip = {
-        # Private helpers — called from check_* methods, not check methods themselves
+        # Private helpers - called from check_* methods, not check methods themselves
         "_check_order_fits_grid",
         "_check_mean_controller_gain",
         "_get_recon_type",
@@ -783,62 +796,231 @@ def check_single_quote_in_backtick(repo_root: Path) -> list[str]:
     return errors
 
 
-# LaTeX commands that require AMSmath but are not reliably loaded by the
-# MathJax configuration (config.js).  Use the standard alternatives instead.
-_AMSMATH_ONLY_CMDS = {
-    "dfrac": "frac",
-    "tfrac": "frac",
-    "dbinom": "binom",
-    "tbinom": "binom",
-    "dddot": "dot",
-    "ddddot": "dot",
-}
+def check_mathjax_config(repo_root: Path) -> list[str]:
+    """Check that docs/config.js keeps the AMS extensions.
 
-
-def check_amsmath_in_doxygen_math(repo_root: Path) -> list[str]:
-    """Flag AMSmath-only commands in Doxygen math that may not render."""
-    doc_dir = repo_root / "docs" / "documentation"
-    if not doc_dir.exists():
+    Its MathJax.Hub.Config call replaces the extension list of Doxygen's own config; without
+    TeX/AMSmath.js every \\tfrac, \\dfrac and align environment renders as a red error.
+    """
+    config = repo_root / "docs" / "config.js"
+    if not config.exists():
         return []
+    text = config.read_text(encoding="utf-8")
+    return [f"  docs/config.js does not load {ext}. Fix: keep it in the extensions list" for ext in ("TeX/AMSmath.js", "TeX/AMSsymbols.js") if ext not in text]
 
-    ignored = _gitignored_docs(repo_root)
-    # Match \f$...\f$ inline or content between \f[ and \f]
-    inline_re = re.compile(r"\\f\$(.*?)\\f\$")
-    cmd_names = "|".join(re.escape(c) for c in sorted(_AMSMATH_ONLY_CMDS))
-    ams_re = re.compile(rf"\\({cmd_names})\b")
 
+def check_param_math_symbols(repo_root: Path) -> list[str]:
+    """Check that every math= symbol in the parameter registry is wrapped in \\f$...\\f$ (the Symbol column prints it as is)."""
+    toolchain_dir = str(repo_root / "toolchain")
+    if toolchain_dir not in sys.path:
+        sys.path.insert(0, toolchain_dir)
+    try:
+        from mfc.params import REGISTRY
+    except ImportError:
+        return []
     errors = []
-    for md_file in sorted(doc_dir.glob("*.md")):
-        if md_file.name in ignored:
+    for name, param in REGISTRY.all_params.items():
+        sym = param.math_symbol
+        if sym and (not sym.startswith("\\f$") or sym.count("\\f$") % 2):
+            errors.append(f"  toolchain/mfc/params/definitions.py: math symbol of {name} is not wrapped in \\f$...\\f$: {sym}")
+    return errors
+
+
+# Doxygen markdown pitfalls. Each rule names a construct that Doxygen renders differently from
+# GitHub, found on the live site (toolchain/mfc/doxygen_md.py escapes generated pages the same way).
+
+_SPAN_RE = re.compile(r"(`+).+?\1|<code[^>]*>.*?</code>", re.S)
+_DMATH_RE = re.compile(r"\\f\$.*?\\f\$|\\f\[.*?\\f\]", re.S)
+_GMATH_RE = re.compile(r"(?<![\\$])\$[^$\n]+?\$")
+_URL_RE = re.compile(r"https?://[^\s)>]+|\]\([^)]*\)")
+
+
+def _readmes(repo_root: Path) -> list[Path]:
+    """Example READMEs: docs/examples.sh splices them into the Example Cases page."""
+    return sorted((repo_root / "examples").glob("*/README.md"))
+
+
+def _hand_docs(repo_root: Path) -> list[Path]:
+    """Hand-written docs/documentation pages (generated, gitignored pages are checked through their generators)."""
+    doc_dir = repo_root / "docs" / "documentation"
+    ignored = _gitignored_docs(repo_root)
+    return sorted(f for f in doc_dir.glob("*.md") if f.name not in ignored)
+
+
+def _paragraphs(text: str):
+    """Yield (first line number, paragraph text) outside fenced code. Spans and quotes may wrap lines."""
+    para, start, in_code = [], 0, False
+    for i, raw in enumerate(text.split("\n") + [""], 1):
+        fence = raw.strip().startswith("```")
+        if fence:
+            in_code = not in_code
+        line = "" if fence else raw
+        if in_code or not line.strip():
+            if para:
+                yield start, "\n".join(para)
+            para = []
             continue
-        text = md_file.read_text(encoding="utf-8")
-        rel = md_file.relative_to(repo_root)
-        in_code = False
-        in_display = False
+        if not para:
+            start = i
+        para.append(line)
 
-        for i, line in enumerate(text.split("\n"), 1):
-            if line.strip().startswith("```"):
-                in_code = not in_code
-                continue
-            if in_code:
-                continue
 
-            # Check inline math \f$...\f$
-            for m in inline_re.finditer(line):
-                for cm in ams_re.finditer(m.group(1)):
-                    alt = _AMSMATH_ONLY_CMDS[cm.group(1)]
-                    errors.append(f"  {rel}:{i} uses \\{cm.group(1)} (AMSmath) in math. Fix: use \\{alt} instead")
+def _blank(m: re.Match, fill: str = " ") -> str:
+    """Replace a match by fill characters, keeping newlines so offsets still map to lines."""
+    return re.sub(r"[^\n]", fill, m.group(0))
 
-            # Check display math lines between \f[ and \f]
-            if "\\f[" in line:
-                in_display = True
-            if in_display:
-                for cm in ams_re.finditer(line):
-                    alt = _AMSMATH_ONLY_CMDS[cm.group(1)]
-                    errors.append(f"  {rel}:{i} uses \\{cm.group(1)} (AMSmath) in math. Fix: use \\{alt} instead")
-            if "\\f]" in line:
-                in_display = False
 
+def _solid(m: re.Match) -> str:
+    """Like _blank, but with a non-space fill: code and math still count as text next to a ** marker."""
+    return _blank(m, "x")
+
+
+def _markdown_issues(para: str, hand_written: bool) -> list[tuple[int, str]]:
+    """(line offset in para, message) for each Doxygen pitfall in one paragraph."""
+    issues = []
+
+    def at(pos: int, msg: str):
+        issues.append((para.count("\n", 0, pos), msg))
+
+    no_code = _SPAN_RE.sub(_blank, para)
+    no_math = _GMATH_RE.sub(_blank, _DMATH_RE.sub(_blank, no_code))
+    prose = _URL_RE.sub(_blank, no_math)
+    solid = _GMATH_RE.sub(_solid, _DMATH_RE.sub(_solid, _SPAN_RE.sub(_solid, para)))
+
+    for line_start, line in ((m.start(), m.group(0)) for m in re.finditer(r"[^\n]+", para)):
+        if line.lstrip().startswith("|"):
+            spans = list(_DMATH_RE.finditer(line)) + list(_GMATH_RE.finditer(_DMATH_RE.sub(_blank, line))) + list(_SPAN_RE.finditer(line))
+            for m in spans:
+                if re.search(r"(?<!\\)\|", m.group(0)):
+                    at(line_start, f"a | inside {m.group(0)[:40]!r} ends the table cell and prints the whole table as text. Fix: \\vert in math; reword code")
+        delims = list(re.finditer(r"\\f\$", line))
+        for close in delims[1::2]:
+            if re.match(r"\d", line[close.end() : close.end() + 1]):
+                at(line_start, f"a digit right after \\f$ ({line[max(0, close.start() - 20) : close.end() + 4]!r}) is swallowed with the formula. Fix: move the number inside the math or add a space")
+
+    for m in re.finditer(r"(?<!`)`([^`]+)`(?!`)", para):
+        if "\n" in m.group(1):
+            at(m.start(), f"code span {m.group(0)[:40]!r} breaks across lines and renders with the line break. Fix: keep it on one line")
+    for m in re.finditer(r"\]\(([^)#:\s]+\.md)(?:#[^)]*)?\)", para):
+        at(m.start(), f'markdown link to {m.group(1)} points at a page Doxygen does not generate. Fix: @ref <page id> "text"')
+    for m in re.finditer(r"(?<![\\*])\*\*(?=\S)([^\n]+?)(?<=[^\s\\])\*\*", no_code):
+        if "\\f$" in m.group(1) or "\\f[" in m.group(1) or _GMATH_RE.search(m.group(1)):
+            at(m.start(), "**bold** containing math is not bolded by Doxygen. Fix: <b>...</b>")
+    no_esc = solid.replace("\\*", "xx")  # an escaped \* is a literal star, not a marker
+    stars = list(re.finditer(r"(?<!\*)\*\*(?!\*)", no_esc))
+    for opening, closing in zip(stars[0::2], stars[1::2]):
+        before = no_esc[opening.start() - 1] if opening.start() else " "
+        after = no_esc[closing.end()] if closing.end() < len(no_esc) else " "
+        if not (before.isspace() or before in "([") or after.isalnum():
+            at(
+                opening.start(),
+                f"Doxygen prints these ** literally: {para[max(0, opening.start() - 15) : closing.end() + 5]!r}. Fix: whitespace or ( before the opening **, no letter after the closing **",
+            )
+    for m in re.finditer(r'"[^"\n]*(?:\n[^"\n]*)?"', para):
+        if "`" in m.group(0) or "**" in m.group(0):
+            at(m.start(), f"Doxygen does not process markdown inside double quotes: {m.group(0)[:60]!r}. Fix: move the code or bold out of the quotes")
+
+    if hand_written:
+        for m in re.finditer(r"(?<![\w`-])--[A-Za-z][\w-]*", prose):
+            at(m.start(), f"{m.group(0)} in prose renders with an en-dash. Fix: `{m.group(0)}`")
+        for m in re.finditer(r"%%(?![A-Za-z_])", _DMATH_RE.sub(_blank, para)):
+            at(m.start(), "%% not followed by a letter prints as %%. Fix: a single %")
+        for m in re.finditer(r"(?<!%)%(?=[A-Za-z_])", _URL_RE.sub(_blank, _DMATH_RE.sub(_blank, para))):
+            at(m.start(), "Doxygen deletes a % before a letter, even in code. Fix: %%")
+        for m in re.finditer(r"docs/documentation/([\w-]+)\.md", _URL_RE.sub(_blank, para)):
+            at(m.start(), f"{m.group(0)} links to a page Doxygen does not generate. Fix: @ref <page id of {m.group(1)}.md>")
+    return issues
+
+
+# Files whose text reaches the documentation site: pages, READMEs, templates, and the generators and
+# the validator messages, parameter descriptions and CLI help that the generated pages print.
+_ASCII_GLOBS = (
+    "docs/documentation/*.md",
+    "docs/documentation/*.md.in",
+    "examples/*/README.md",
+    "docs/*.py",
+    "docs/*.sh",
+    "docs/*.html",
+    "docs/*.js",
+    "docs/*.css",
+    "docs/references.bib",
+    "toolchain/mfc/doxygen_md.py",
+    "toolchain/mfc/lint_docs.py",
+    "toolchain/mfc/gen_*.py",
+    "toolchain/mfc/case_validator.py",
+    "toolchain/mfc/params/descriptions.py",
+    "toolchain/mfc/params/definitions.py",
+    "toolchain/mfc/params/ast_analyzer.py",
+    "toolchain/mfc/params/generators/docs_gen.py",
+    "toolchain/mfc/cli/docs_gen.py",
+    "toolchain/mfc/cli/commands.py",
+)
+
+
+def _non_ascii(path: Path, rel) -> list[str]:
+    errors = []
+    for i, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        bad = sorted({c for c in line if ord(c) > 126})
+        if bad:
+            shown = " ".join(f"U+{ord(c):04X}" for c in bad)
+            errors.append(f"  {rel}:{i} has non-ASCII characters ({shown}). Fix: plain ASCII; math as \\f$...\\f$ (\\rho, ^2, \\dagger), - for dashes")
+    return errors
+
+
+def check_ascii(repo_root: Path) -> list[str]:
+    """Check that every source of documentation text is plain ASCII."""
+    ignored = _gitignored_docs(repo_root)
+    errors = []
+    for pattern in _ASCII_GLOBS:
+        for path in sorted(repo_root.glob(pattern)):
+            if path.name not in ignored:
+                errors.extend(_non_ascii(path, path.relative_to(repo_root)))
+    return errors
+
+
+def check_duplicate_titles(repo_root: Path) -> list[str]:
+    """Check that no page repeats its @page title as its first heading (it shows twice, and again in the sidebar)."""
+    errors = []
+    for path in _hand_docs(repo_root):
+        text = _strip_code_blocks(path.read_text(encoding="utf-8"))
+        title = re.search(r"^\s*@page\s+\S+\s+(.+?)\s*$", text, flags=re.MULTILINE)
+        first = re.search(r"^#{1,6}\s+(.+?)\s*(?:\{#[\w-]+\})?\s*$", text, flags=re.MULTILINE)
+        if title and first and first.group(1).casefold() == title.group(1).casefold():
+            errors.append(f"  {path.relative_to(repo_root)} repeats its @page title '{title.group(1)}' as its first heading. Fix: drop the heading (Doxygen shows the @page title)")
+    return errors
+
+
+def check_readme_names(repo_root: Path) -> list[str]:
+    """Check that example READMEs are named README.md exactly: docs/examples.sh skips readme.md on case-sensitive file systems (CI)."""
+    errors = []
+    for case_dir in sorted(p for p in (repo_root / "examples").iterdir() if p.is_dir()):
+        for name in os.listdir(case_dir):
+            if name.lower() == "readme.md" and name != "README.md":
+                errors.append(f"  examples/{case_dir.name}/{name} is not on the Example Cases page (docs/examples.sh reads README.md). Fix: git mv it to README.md")
+    return errors
+
+
+def check_readme_titles(repo_root: Path) -> list[str]:
+    """Check that every example README starts with a '# ' title (docs/examples.sh splices them into one page)."""
+    return [
+        f"  {p.relative_to(repo_root)} does not start with a '# Title' line, so its text runs into the previous example on the Example Cases page"
+        for p in _readmes(repo_root)
+        if not p.read_text(encoding="utf-8").lstrip().startswith("# ")
+    ]
+
+
+def check_doxygen_markdown(repo_root: Path) -> list[str]:
+    """Check hand-written docs and example READMEs for markdown that Doxygen renders wrong.
+
+    READMEs are GitHub-facing; docs/examples.sh escapes %, --flags, doc paths and $ math for
+    them, so only the rules that escaping cannot fix apply there.
+    """
+    errors = []
+    for files, hand_written in ((_hand_docs(repo_root), True), (_readmes(repo_root), False)):
+        for path in files:
+            rel = path.relative_to(repo_root)
+            for start, para in _paragraphs(path.read_text(encoding="utf-8")):
+                errors.extend(f"  {rel}:{start + off} {msg}" for off, msg in _markdown_issues(para, hand_written))
     return errors
 
 
@@ -935,8 +1117,110 @@ def check_page_date_footers(repo_root: Path) -> list[str]:
     return errors
 
 
+# Built-site checks (python3 toolchain/mfc/lint_docs.py --html <doxygen html dir> [--warnings <log>]):
+# the rendered result of the generated pages, which the source checks above cannot see.
+
+
+class _ProseParser(HTMLParser):
+    """Collect the visible text of a Doxygen page body as (kind, text) with kind "text" or "code", and its links."""
+
+    _VOID = {"br", "img", "hr", "input", "meta", "link", "wbr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, str]] = []
+        self.parts: list[tuple[str, str]] = []
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "a" and a.get("href"):
+            self.links.append(a["href"])
+        if tag in self._VOID:
+            return
+        cls = (a.get("class") or "").split()
+        kind = "skip" if tag in ("script", "style", "pre") or "fragment" in cls else "code" if tag == "code" or "tt" in cls else ""
+        self.stack.append((tag, kind))
+
+    def handle_endtag(self, tag):
+        if any(t == tag for t, _ in self.stack):
+            while self.stack and self.stack.pop()[0] != tag:
+                pass
+
+    def handle_data(self, data):
+        kinds = {k for _, k in self.stack}
+        if "skip" not in kinds:
+            self.parts.append(("code" if "code" in kinds else "text", data))
+
+
+_HTML_MATH_RE = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\\begin\{(\w+\*?)\}.*?\\end\{\1\}|(?<!\\)\$[^$\n]+?\$", re.S)
+
+_HTML_TEXT_RULES = [
+    (re.compile(r"(?:^|\s)\|[^|\n]{1,200}\|[^|\n]{0,200}\|(?:\s|$)|\|\s*[\u2014\u2013-]+:?\s*\|"), "a markdown table printed as text (a | in a cell's code or math)"),
+    (re.compile(r"\[[A-Za-z][\w-]*[:;]\]"), "an unresolved \\cite key"),
+    (re.compile(r"\w\*\*|\*\*\w"), "** that Doxygen did not turn into bold"),
+    (re.compile(r"`"), "a backtick that did not open a code span"),
+    (re.compile("(?:^|[\\s(\\[])\u2013[a-zA-Z][\\w-]*"), "a --flag rendered with an en-dash"),
+    (re.compile(r"(?<![\w\\])[@\\](?:cite|ref|subpage|f\$|f\[|f\])(?![a-zA-Z])"), "an unprocessed Doxygen command"),
+    (re.compile(r"\\(?:frac|tfrac|mathrm|text|alpha|beta|gamma|delta|rho|sigma|tau|mu|nu|pi|infty|partial|nabla|sum|sqrt|cdot|times|Delta)(?![a-zA-Z])"), "TeX outside math"),
+    (re.compile(r"\{[^{}\n]*(?:\.join\(|\.items\(\)|\bfor \w+ in\b)[^{}\n]*\}|'\s*,\s*'\.join\("), "Python source printed instead of its value"),
+    (re.compile(r"%%"), "a literal %%"),
+]
+
+
+def check_built_html(html_dir: Path) -> list[str]:
+    """Scan built Doxygen HTML for markup that did not render: raw tables, citations, bold, flags, TeX and links."""
+    errors = []
+    for page in sorted(html_dir.glob("*.html")):
+        text = page.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r'<div class="contents">(.*)', text, re.S)
+        parser = _ProseParser()
+        parser.feed(m.group(1) if m else text)
+        prose = _HTML_MATH_RE.sub(" ", "".join(d if k == "text" else " " for k, d in parser.parts))
+        code = [d for k, d in parser.parts if k == "code"]
+        for rx, what in _HTML_TEXT_RULES:
+            for hit in {prose[max(0, x.start() - 40) : x.end() + 40].replace("\n", " ").strip() for x in rx.finditer(prose)}:
+                errors.append(f"  {page.name}: {what}: ...{hit}...")
+        errors.extend(f"  {page.name}: a literal %% in code: `{c}`" for c in code if "%%" in c)
+        for href in parser.links:
+            target = href.split("#")[0]
+            if target and not re.match(r"[a-z]+:|\.\./", target) and not (html_dir / target).exists():
+                errors.append(f"  {page.name}: link to missing page {href}")
+    return errors
+
+
+# Doxygen warnings that mean a page renders wrong (raw \cite keys, dropped links, eaten formulas, raw TeX)
+_DOXYGEN_WARNING_RE = re.compile(
+    r"\\cite command|unable to resolve reference|Wrong formula id|unknown command|Unsupported xml/html tag|Unexpected html tag|end of comment block while|outside of section context"
+)
+
+
+def check_doxygen_warnings(log: Path) -> list[str]:
+    """Report the Doxygen warnings that correspond to broken rendering."""
+    if not log.exists():
+        return [f"  {log} not found"]
+    return [f"  {line.strip()}" for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if _DOXYGEN_WARNING_RE.search(line)]
+
+
 def main():
     repo_root = Path(__file__).resolve().parents[2]
+
+    if "--html" in sys.argv:
+        # Post-build mode (docs workflow): lint_docs.py --html <html dir> [--warnings <doxygen log>]
+        args = sys.argv[1:]
+        errors = check_built_html(Path(args[args.index("--html") + 1]))
+        # The generated pages exist only after a build: check they came out ASCII too
+        for name in sorted(_gitignored_docs(repo_root)):
+            if name.endswith(".md"):
+                path = repo_root / "docs" / "documentation" / name
+                errors += _non_ascii(path, path.relative_to(repo_root))
+        if "--warnings" in args:
+            errors += check_doxygen_warnings(Path(args[args.index("--warnings") + 1]))
+        if errors:
+            print("Built documentation check failed:")
+            print("\n".join(errors))
+            sys.exit(1)
+        return
 
     all_errors = []
     all_errors.extend(check_docs(repo_root))
@@ -949,7 +1233,13 @@ def main():
     all_errors.extend(check_doxygen_percent(repo_root))
     all_errors.extend(check_doxygen_commands_in_backticks(repo_root))
     all_errors.extend(check_single_quote_in_backtick(repo_root))
-    all_errors.extend(check_amsmath_in_doxygen_math(repo_root))
+    all_errors.extend(check_mathjax_config(repo_root))
+    all_errors.extend(check_param_math_symbols(repo_root))
+    all_errors.extend(check_doxygen_markdown(repo_root))
+    all_errors.extend(check_readme_names(repo_root))
+    all_errors.extend(check_readme_titles(repo_root))
+    all_errors.extend(check_duplicate_titles(repo_root))
+    all_errors.extend(check_ascii(repo_root))
     all_errors.extend(check_section_anchors(repo_root))
     all_errors.extend(check_physics_docs_coverage(repo_root))
     all_errors.extend(check_identifier_refs(repo_root))

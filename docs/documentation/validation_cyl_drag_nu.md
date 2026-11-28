@@ -27,9 +27,9 @@ from the face heat of `ib_heat_wrt`, against references and against a force that
 
 ## Reference data
 
-- Dennis and Chang \cite DennisChang1970: Cd 2.05 (Re 20) and 1.52 (Re 40); L/D 0.94 and 2.35. Fornberg \cite Fornberg1980: Cd 2.00 and 1.50 (values as compiled in the literature; the original tables were not re-read).
+- Dennis and Chang (\cite DennisChang1970): Cd 2.05 (Re 20) and 1.52 (Re 40); L/D 0.94 and 2.35. Fornberg (\cite Fornberg1980): Cd 2.00 and 1.50 (values as compiled in the literature; the original tables were not re-read).
 - Henderson \cite Henderson1995 (Cd 1.35) and Park et al. \cite Park1998 (Cd 1.33, Cl amplitude 0.332, St 0.165) at Re 100.
-- Williamson \cite Williamson1989: St = -3.3265/Re + 0.1816 + 1.6e-4 Re (0.1643 at Re 100).
+- Williamson (\cite Williamson1989): St = -3.3265/Re + 0.1816 + 1.6e-4 Re (0.1643 at Re 100).
 - Nu: Lange et al. \cite Lange1998 (2D DNS fit, Pr = 0.7) and Churchill and Bernstein \cite ChurchillBernstein1977 (evaluated at the film Pr = 0.712).
 
 ## Quantities

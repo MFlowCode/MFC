@@ -1,7 +1,5 @@
 @page running Running
 
-# Running
-
 MFC can be run using `mfc.sh`'s `run` command.
 It supports interactive and batch execution.
 Batch mode is designed for multi-node distributed systems (supercomputers) equipped with a scheduler such as PBS, SLURM, or LSF.
@@ -31,6 +29,7 @@ mfc <path/to/case.py> -n 2
 > browse that directory and contribute your own files. Since systems and their schedulers
 > do not have a standardized syntax to request certain resources, MFC can only provide
 > support for a restricted subset of common or user-contributed configuration options.
+> If `-c <computer name>` is left unspecified, it defaults to `-c default`.
 >
 > Adding a new template file or modifying an existing one will most likely be required if:
 > - You are on a cluster that does not have a template yet.
@@ -38,8 +37,6 @@ mfc <path/to/case.py> -n 2
 >   using `srun`. You might need to invoke `mpirun` instead.
 > - Something in the existing default or computer template file is incompatible with
 >   your system or does not provide a feature you need.
->
-> If `-c <computer name>` is left unspecified, it defaults to `-c default`.
 
 Please refer to `./mfc.sh run -h` for a complete list of arguments and options, along with their defaults.
 
@@ -303,7 +300,7 @@ If you want to restart a simulation,
     - `t_step_start` : $t_i$
     - `t_step_stop`  : $t_f$
     - `t_step_save`  : $SF$ in which $t_i$ is the starting time, $t_f$ is the final time, and $SF$ is the saving frequency time.
-    For a simulation that uses adaptive time-stepping, set up the initial case file with:
+- For a simulation that uses adaptive time-stepping, set up the initial case file with:
     - `n_start` : $t_i$
     - `t_stop`  : $t_f$
     - `t_save`  : $SF$ in which $t_i$ is the starting time, $t_f$ is the final time, and $SF$ is the saving frequency time.
@@ -311,45 +308,44 @@ If you want to restart a simulation,
 - Run `pre_process` and `simulation` on the case.
     - `./mfc.sh run case.py -t pre_process simulation `
 - As the simulation runs, Lustre files will be created for each saved timestep in `./restart_data`.
-- When the simulation stops, choose any Lustre file as the restarting point (lustre_ $t_s$.dat)
+- When the simulation stops, choose any Lustre file as the restarting point (`lustre_<t_s>.dat`)
 - Create a new duplicate input file (e.g., `restart_case.py`), which should have:
 
-1. For the Computational Domain Parameters
-    - Have the following removed __except__ `m`, `n`, and `p`:
-		- All domain/mesh information
-			- `(xyz)_domain%%beg`
-			- `(xyz)_domain%%end`
-			- `stretch_(xyz)`
-			- `a_(xyz)`
-			- `(xyz)_a`
-			- `(xyz)_b`
-	- When using a constant time-step, alter the following:
-		- `t_step_start` : $t_s$ (the point at which the simulation will restart)
-		- `t_step_stop`  : $t_{f2}$ (new final simulation time, which can be the same as $t_f$)
-		- `t_step_save`  : ${SF}_2$ (if interested in changing the saving frequency)
+    1. For the Computational Domain Parameters
+        - Have the following removed __except__ `m`, `n`, and `p`:
+            - All domain/mesh information
+                - `(xyz)_domain%%beg`
+                - `(xyz)_domain%%end`
+                - `stretch_(xyz)`
+                - `a_(xyz)`
+                - `(xyz)_a`
+                - `(xyz)_b`
+        - When using a constant time-step, alter the following:
+            - `t_step_start` : $t_s$ (the point at which the simulation will restart)
+            - `t_step_stop`  : $t_{f2}$ (new final simulation time, which can be the same as $t_f$)
+            - `t_step_save`  : ${SF}_2$ (if interested in changing the saving frequency)
+        - When using a CFL-based time-step, alter the following:
+            - `n_start` : $t_s$ (the save file at which the simulation will restart)
+            - `t_stop`  : $t_{f2}$ (new final simulation time, which can be the same as $t_f$)
+            - `t_save`  : ${SF}_2$ (if interested in changing the saving frequency)
 
-        If using a CFL-based time-step, alter the following:
-		- `n_start` : $t_s$ (the save file at which the simulation will restart)
-		- `t_stop`  : $t_{f2}$ (new final simulation time, which can be the same as $t_f$)
-		- `t_save`  : ${SF}_2$ (if interested in changing the saving frequency)
+        - Add the following:
+            - `old_ic` : 'T' (to specify that we have initial conditions from previous simulations)
+            - `old_grid` : 'T' (to specify that we have a grid from previous simulations)
+            - `t_step_old` : $t_i$ (the time step used as the `t_step_start` of the original `case.py` file)
+    2. For the Simulation Algorithm Parameters
+        - Substitute `num_patches` to reflect the number of ADDED patches in the `restart_case.py` file. If no patches are added, set `num_patches: 0`
 
-	- Add the following:
-		- `old_ic` : 'T' (to specify that we have initial conditions from previous simulations)
-		- `old_grid` : 'T' (to specify that we have a grid from previous simulations)
-		- `t_step_old` : $t_i$ (the time step used as the `t_step_start` of the original `case.py` file)
-2. For the Simulation Algorithm Parameters
-	- Substitute `num_patches` to reflect the number of ADDED patches in the `restart_case.py` file. If no patches are added, set `num_patches: 0`
+    3. For Patches
+        - Have all information about old patches (used in the `case.py` file) removed.
+            - `patch_icpp(1)%%all variables`
+            - `patch_icpp(2)%%all variables`
+            - `patch_icpp(num_patches)%%all variables`
+        - Add information about new patches that will be introduced, if any. The parameter num_patches should reflect this addition.
+            - e.g. `patch_icpp(1)%%some variables of interest`
 
-3. For Patches
-	- Have all information about old patches (used in the `case.py` file) removed.
-		- `patch_icpp(1)%%all variables`
-		- `patch_icpp(2)%%all variables`
-		- `patch_icpp(num_patches)%%all variables`
-	- Add information about new patches that will be introduced, if any. The parameter num_patches should reflect this addition.
-		- e.g. `patch_icpp(1)%%some variables of interest`
-
-4. For Fluid properties
-	- Keep information about the fluid properties
+    4. For Fluid properties
+        - Keep information about the fluid properties
 
 - Run pre-process and simulation on `restart_case.py`
     - `./mfc.sh run restart_case.py -t pre_process simulation `

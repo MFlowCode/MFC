@@ -1,10 +1,8 @@
 @page amr Adaptive Mesh Refinement
 
-# Adaptive Mesh Refinement
-
 > **Experimental.** AMR is off by default (`amr = F`). The case validator rejects unsupported combinations by name.
 
-## Overview {#amr-overview}
+## Overview
 
 AMR adds refined rectangular blocks on top of the base grid (level 0) where the flow needs resolution: shocks,
 interfaces, wakes, bodies. The base grid is advanced by the ordinary solver; refined blocks run the same solver on

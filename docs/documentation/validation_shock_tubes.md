@@ -17,11 +17,11 @@ Osher against a converged reference.
 
 | Item | Value |
 | :--- | :--- |
-| Problems | Sod \cite Sod1978: (1, 0, 1) / (0.125, 0, 0.1), t = 0.2. Lax \cite Lax1954: (0.445, 0.698, 3.528) / (0.5, 0, 0.571), t = 0.14. 123 (Toro test 2 \cite Toro09): (1, -2, 0.4) / (1, 2, 0.4), t = 0.15. States are (\f$\rho\f$, u, p), \f$\gamma\f$ = 1.4, jump at x = 0.5 on [0, 1] |
+| Problems | Sod (\cite Sod1978): (1, 0, 1) / (0.125, 0, 0.1), t = 0.2. Lax (\cite Lax1954): (0.445, 0.698, 3.528) / (0.5, 0, 0.571), t = 0.14. 123 (Toro test 2 \cite Toro09): (1, -2, 0.4) / (1, 2, 0.4), t = 0.15. States are (\f$\rho\f$, u, p), \f$\gamma\f$ = 1.4, jump at x = 0.5 on [0, 1] |
 | Boundaries | extrapolation (`bc_x = -3`) at both ends |
 | Numerics | default WENO5-M (`mapped_weno`, `weno_eps` = 1e-40), HLLC, SSP-RK3, fixed \f$\Delta t\f$ at CFL 0.3 on a bound of the signal speed (`examples/1D_sod_convergence/case.py`) |
 | Reference | exact Riemann solution (Toro chapter 4, `riemann_exact.py`), averaged over each cell with 64 sub-points |
-| Measured | L1 norm \f$\sum_i |q_i - q_i^\mathrm{exact}|\,\Delta x\f$ of density, velocity and pressure at the final time, by `check_riemann.py` |
+| Measured | L1 norm \f$\sum_i \vert q_i - q_i^\mathrm{exact}\vert \,\Delta x\f$ of density, velocity and pressure at the final time, by `check_riemann.py` |
 | Hardware | GNU 13.3, CPU, one rank; the A100 rows below are NVHPC 25.11, OpenACC |
 
 `riemann_exact.py` reproduces the star states of Toro's table 4.2 (Sod: p* = 0.30313, u* = 0.92745; 123: p* = 0.00189, u* = 0).
@@ -84,7 +84,7 @@ examples above agree with the GNU CPU values to all printed digits; the final de
 
 | Item | Value |
 | :--- | :--- |
-| Problem | a Mach 3 shock running into the density wave \f$\rho = 1 + 0.2\sin 5x\f$ \cite ShuOsher1989: (3.857, 2.629, 10.333) for x < 1, (\f$1 + 0.2\sin 5x\f$, 0, 1) for x > 1 on [0, 10], t = 1.8, extrapolation boundaries |
+| Problem | a Mach 3 shock running into the density wave \f$\rho = 1 + 0.2\sin 5x\f$ (\cite ShuOsher1989): (3.857, 2.629, 10.333) for x < 1, (\f$1 + 0.2\sin 5x\f$, 0, 1) for x > 1 on [0, 10], t = 1.8, extrapolation boundaries |
 | Numerics | as in `examples/1D_shuosher_*` (WENO5-JS, -M, -Z, TENO5, TENO7; HLLC, SSP-RK3, 2000 steps at 1001 cells, CFL about 0.4) |
 | Reference | `examples/1D_shuosher_wenoz5` run with `-N 16016` (WENO5-Z, 32032 steps), averaged onto each run's cells |
 | Measured | L1 density error over the domain, and over 5.5 \f$\le\f$ x \f$\le\f$ 7.5 (the steepened entropy waves behind the shock and the shock), by `check_shuosher.py` |

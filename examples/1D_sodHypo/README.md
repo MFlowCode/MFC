@@ -1,8 +1,8 @@
 # 1D hypoelastic water shock tube
 
-Water (stiffened gas, $\gamma$ = 4.4, $\pi_\infty$ = 6e8 Pa, 1000 kg/m³) with a shear modulus G = 10 GPa
+Water (stiffened gas, $\gamma$ = 4.4, $\pi_\infty$ = 6e8 Pa, 1000 kg/m^3) with a shear modulus G = 10 GPa
 (`hypoelasticity = T`), at rest, with a pressure jump at x = 0.5 m: 1e8 Pa on the left (`--pL`), 1e5 Pa on the right;
-WENO5, HLL, SSP-RK3, 64 µs. The jump in the normal stress $\sigma = -p + \tau_{xx}$ splits into two longitudinal waves at
+WENO5, HLL, SSP-RK3, 64 us. The jump in the normal stress $\sigma = -p + \tau_{xx}$ splits into two longitudinal waves at
 $c_L = \sqrt{(K + 4G/3)/\rho}$, $K = \gamma(p + \pi_\infty)$, about 4000 m/s here against a sound speed of 1625 m/s.
 
 `check_elastic.py` compares the last save with the linear elastodynamic Riemann solution: the plateau velocity

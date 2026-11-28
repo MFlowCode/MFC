@@ -7,11 +7,11 @@ smoothed linear ramp adopted by the AIAA Fluid Dynamics Technical Committee's Lo
 Group as a canonical maneuver. Half the span is simulated with a symmetry plane at the root and a free tip. The
 plate holds at 45 degrees after the ramp.
 
-| | |
+| Quantity | Value |
 |---|---|
 | Chord Reynolds number | 300 |
 | Mach number | 0.2 |
-| Reduced pitch rate `K = Omega c / 2 U` | pi/8 — the plate pitches over one chord of travel (case *C1*) |
+| Reduced pitch rate `K = Omega c / 2 U` | pi/8 - the plate pitches over one chord of travel (case *C1*) |
 | Eldredge smoothing `a` | 21 |
 | Pivot | leading edge |
 
@@ -26,7 +26,7 @@ run time from `kin_pitch_rate`, `kin_smooth`, `kin_theta0` and `kin_t0` rather t
 same binary therefore runs the whole `C1`/`C2`/`C4`/`C6` family, which differ only in pitch rate and smoothing.
 
 The plate is defined to reach 0.5 c past the symmetry plane, so its root is a continuation of the wing rather
-than a no-slip face — an immersed boundary marks only cells inside the body, and a plate ending exactly on the
+than a no-slip face - an immersed boundary marks only cells inside the body, and a plate ending exactly on the
 plane would see fluid on the far side of its root.
 
 ## Numerics
@@ -39,11 +39,11 @@ per chord with the section 0.05 c thick, so it holds four cells across.
 from the fluid outside; with too few cells across there is no interior left. A companion 2D study of this same
 maneuver, holding the physical thickness fixed at 2.5 percent of chord and varying only the mesh, found the lift
 through the ramp 30 to 40 percent high at two cells across and converged by four. Two cells *appeared* to agree
-better with the reference than four did, because two errors cancelled — so do not tune this by the agreement.
+better with the reference than four did, because two errors cancelled - so do not tune this by the agreement.
 
 ## Validation
 
-Reference: Jantzen, Taira, Granlund & Ol (2014), Fig. 10, AR 4 panel, curve C1 — an immersed-boundary projection
+Reference: Jantzen, Taira, Granlund & Ol (2014), Fig. 10, AR 4 panel, curve C1 - an immersed-boundary projection
 DNS at the same Reynolds number, with a plate of zero thickness.
 
 **What agrees.** The pitch history matches the closed-form ramp to 1e-11. The lift reaches 76 percent of the
@@ -60,8 +60,8 @@ to its surface, so `C_D / C_L` should be about 1. It is at the instant the rotat
 | 2.0 | 0.11 |
 | 4.0 | 0.10 |
 
-A control-volume momentum balance on the saved fields — evaluated on grid planes away from the body, so
-independent of the immersed-boundary reconstruction — gives `C_D = 1.04` where the volume integral reports 0.12,
+A control-volume momentum balance on the saved fields - evaluated on grid planes away from the body, so
+independent of the immersed-boundary reconstruction - gives `C_D = 1.04` where the volume integral reports 0.12,
 while the two agree on lift. At half this resolution the reported drag goes negative, which is impossible. This
 is a defect in the force diagnostic for thin inclined plates, tracked as issue #1849; the `C_D / C_L` ratio after
 the ramp is a reproducer that needs no reference data at all.
@@ -75,7 +75,7 @@ resolved.
 ./mfc.sh run examples/3D_ibm_pitchup_plate/case.py -n 8 --gpu
 ```
 
-34 M cells, 9 600 steps — roughly 40 minutes on eight MI250X GCDs. `ib_neighborhood_radius` is set explicitly
+34 M cells, 9 600 steps - roughly 40 minutes on eight MI250X GCDs. `ib_neighborhood_radius` is set explicitly
 because the plate spans more than one rank's subdomain at larger decompositions, where leaving it automatic
 faults.
 

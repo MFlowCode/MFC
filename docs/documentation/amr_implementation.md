@@ -1,7 +1,5 @@
 @page amr_implementation AMR Implementation Reference
 
-# AMR Implementation Reference
-
 @ref amr says what AMR does; this page says how it is built: modules, index spaces, data layout, the step, regrid and
 communication, and the invariants that are easy to break. Routines are cited by name (greppable in
 `src/simulation/m_amr*.fpp`, `m_global_parameters.fpp`, `m_time_steppers.fpp`).

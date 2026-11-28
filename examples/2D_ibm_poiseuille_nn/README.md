@@ -63,14 +63,14 @@ and `nn1` modes into two scratch copies and compare:
 
 ## Validation results
 
-**A — n = 1 Newtonian equivalence (IBM mu_eff degeneracy).** A power-law fluid
+**A - n = 1 Newtonian equivalence (IBM mu_eff degeneracy).** A power-law fluid
 with `nn = 1, tau0 = 0, K = 0.02` is analytically the same fluid as a Newtonian
 one with `mu = 0.02`. Running both modes with the same fixed `dt = 6e-5` to
 `t = 0.3` gives **bitwise identical** velocity fields (max abs and rel L2
-difference `0.0`) *and* bitwise identical IB wall forces — the
+difference `0.0`) *and* bitwise identical IB wall forces - the
 non-Newtonian IBM path reduces exactly to the Newtonian one.
 
-**B — analytic power-law profile (n = 1.5).** Relative L2 error of the steady
+**B - analytic power-law profile (n = 1.5).** Relative L2 error of the steady
 x-averaged gap profile vs. the analytic solution: **5.8%** with the nominal
 `H = 0.1` (slab faces), **2.6%** with `H = 0.1016` fitted from the `u -> 0`
 crossings (IBM walls are sharp only to ~half a cell; the fitted walls sit
@@ -80,7 +80,7 @@ saves 2.0e-3; profile bluntness (mean/peak) 0.640 vs. the `n = 1.5` theory
 The BC-walled template achieves 1.46% on the same fluid; the extra error is the
 diffuse-wall representation, not the viscosity model.
 
-**C — IB wall force.** The IB force, the momentum flux the solver applies across
+**C - IB wall force.** The IB force, the momentum flux the solver applies across
 the faces between slab and fluid cells, reaches **9.97e-4** per wall at
 `t = 0.9` (both walls identical by symmetry) vs. the analytic
 `tau_w*L_x = 1.0e-3`, a ratio of **0.997**. The earlier volume-integration

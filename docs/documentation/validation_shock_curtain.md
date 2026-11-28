@@ -32,7 +32,7 @@ a shock-tube experiment.
 ## Quantities
 
 - **Cd(t)** = \f$F_x/(\tfrac12\rho_2 u_2^2 \pi D^2/4)\f$ with the post-shock state, from `D/ib_forces.dat` (`check_curtain.py --drag`).
-- **ũ(x)** = \f$\langle I\rho u\rangle/\langle I\rho\rangle\f$ over the cross-stream slabs (I = 1 for cell centres outside every body), over \f$u_{ps}\f$. The comparison error is the mean \f$|\tilde u - \tilde u_\mathrm{ref}|/u_{ps}\f$ over \f$-0.35 < (x-x_0)/L < 1\f$, excluding \f$\pm 0.05 L\f$ around the reflected and transmitted shocks. Saves fall at \f$t/\tau_L\f$ within 0.25 of a reference panel (the nearest panel is used).
+- <b>\f$\tilde u(x)\f$</b> = \f$\langle I\rho u\rangle/\langle I\rho\rangle\f$ over the cross-stream slabs (I = 1 for cell centres outside every body), over \f$u_{ps}\f$. The comparison error is the mean \f$|\tilde u - \tilde u_\mathrm{ref}|/u_{ps}\f$ over \f$-0.35 < (x-x_0)/L < 1\f$, excluding \f$\pm 0.05 L\f$ around the reflected and transmitted shocks. Saves fall at \f$t/\tau_L\f$ within 0.25 of a reference panel (the nearest panel is used).
 
 ## Results
 

@@ -70,7 +70,7 @@ This table was measured at 3e4c53258 on the CPU with NVHPC 25.11 (four ranks) an
   conversion to primitives and on the Riemann-solver face states. The energy is not changed with them, so where alpha_air
   undershoots by \f$\delta\f$ the clip moves the water pressure by about \f$\delta\,\gamma\pi_\infty\f$ = 2.35e9
   \f$\delta\f$ Pa: \f$\delta\f$ = 1e-7 gives the 250 Pa. Without the clip the volume fractions do undershoot at 50 cells
-  (min alpha_air = −2.7e-5, min alpha_water = −3.4e-7, partial densities down to −3.4e-4 kg/m³; none at 100 and 200 cells),
+  (min alpha_air = -2.7e-5, min alpha_water = -3.4e-7, partial densities down to -3.4e-4 kg/m^3; none at 100 and 200 cells),
   but the equation of state stays consistent with the advected alpha and energy, and the run is stable. `face_bound = 1` (bounds
   on the face density and p + pi_inf, `model_eqns = 2`) does not change the result with or without `mpp_lim`.
 

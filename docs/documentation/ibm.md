@@ -1,7 +1,5 @@
 @page ibm Immersed Boundaries
 
-# Immersed Boundaries
-
 This page is a map of the immersed-boundary (IB) options.
 The parameters and their constraints are in [Immersed Boundary Patches](@ref sec-immersed-boundary-patches) of the case-file documentation; this page only says which option does what and where it is checked.
 Enable the model with `ib = T` and `num_ibs`; each body is a `patch_ib(i)` entry whose geometry is listed in [Immersed Boundary Patch Types](@ref immersed-boundary-patch-types).

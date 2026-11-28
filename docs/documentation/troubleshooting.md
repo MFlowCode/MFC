@@ -1,7 +1,5 @@
 @page troubleshooting Troubleshooting Guide
 
-# Troubleshooting Guide
-
 This guide covers debugging tools, common issues, and troubleshooting workflows for MFC.
 
 ## Quick Reference
@@ -129,7 +127,7 @@ MFC supports three verbosity levels for builds:
 
 MFC has two debug build modes:
 
-**Full Debug** (`--debug`) — for local development and deep investigation:
+**Full Debug** (`--debug`) - for local development and deep investigation:
 
 ```bash
 ./mfc.sh build --debug
@@ -140,7 +138,7 @@ Sets `CMAKE_BUILD_TYPE=Debug`. Enables all runtime checks (`-fcheck=all` on gfor
 (`-O0` or `-Og`), and adds debug symbols. Catches the widest range of bugs but runs
 ~5x slower than Release.
 
-**RelDebug** (`--reldebug`) — lightweight debug used by CI:
+**RelDebug** (`--reldebug`) - lightweight debug used by CI:
 
 ```bash
 ./mfc.sh build --reldebug

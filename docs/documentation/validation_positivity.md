@@ -23,11 +23,11 @@ blast centre.
 
 | Case | Replica | MFC, `face_bound = 0` |
 | :--- | :--- | :--- |
-| 5:1 blast, 96³, WENO5 | negative face pressure at step 205 | NaN at step 206 (cell next to the centre) |
-| 5:1 blast, 128³, WENO5 | negative face pressure at step 275 | NaN at step 276 (step 280 in #2469) |
-| 10:1 blast, 64³, mapped WENO5 | negative face pressure at step 180 | NaN at step 181, cell (31, 31, 28) as in #2344 |
-| 10:1 blast, 128³, WENO5 | negative face pressure at t = 0.284 | NaN by t = 0.31 (#2344) |
-| centre \f$\rho\f$, \f$p\f$ at t = 0.1875 (5:1) | 0.0187, 0.0038 (96³) | 0.018, 0.0037 (128³, #2469) |
+| 5:1 blast, 96^3, WENO5 | negative face pressure at step 205 | NaN at step 206 (cell next to the centre) |
+| 5:1 blast, 128^3, WENO5 | negative face pressure at step 275 | NaN at step 276 (step 280 in #2469) |
+| 10:1 blast, 64^3, mapped WENO5 | negative face pressure at step 180 | NaN at step 181, cell (31, 31, 28) as in #2344 |
+| 10:1 blast, 128^3, WENO5 | negative face pressure at t = 0.284 | NaN by t = 0.31 (#2344) |
+| centre \f$\rho\f$, \f$p\f$ at t = 0.1875 (5:1) | 0.0187, 0.0038 (96^3) | 0.018, 0.0037 (128^3, #2469) |
 
 The 1D spherical reference below gives 0.0163 and 0.0031 at t = 0.1875: the run is accurate up to the collapse. In the replica
 every cell average stays positive through every RK stage, and the failure is 3 to 6 face states next to the centre. Scaling
@@ -81,12 +81,12 @@ the binding ones.
 
 | Case | `face_bound = 0` | `face_bound = 2` |
 | :--- | :--- | :--- |
-| 5:1 blast, 96³, 240 steps (t = 0.25) | NaN at step 206 | completes; A100 vs CPU 2.5e-13 |
-| 5:1 blast, 128³, 400 steps (t = 0.3125) | NaN at step 276 | completes |
-| 10:1 blast, 64³, mapped WENO5, 300 steps | NaN at step 181 | completes |
-| 10:1 blast, 128³, 400 steps | NaN by t = 0.31 (#2344) | completes |
-| `examples/3D_amr_blast`, 64³ base, one subcycled level, 200 steps | NaN at step 140 | completes |
-| 2D collapse, 128², 1 fluid, 5-equation | NaN at step 271 | completes; A100 vs CPU 1.0e-12 |
+| 5:1 blast, 96^3, 240 steps (t = 0.25) | NaN at step 206 | completes; A100 vs CPU 2.5e-13 |
+| 5:1 blast, 128^3, 400 steps (t = 0.3125) | NaN at step 276 | completes |
+| 10:1 blast, 64^3, mapped WENO5, 300 steps | NaN at step 181 | completes |
+| 10:1 blast, 128^3, 400 steps | NaN by t = 0.31 (#2344) | completes |
+| `examples/3D_amr_blast`, 64^3 base, one subcycled level, 200 steps | NaN at step 140 | completes |
+| 2D collapse, 128^2, 1 fluid, 5-equation | NaN at step 271 | completes; A100 vs CPU 1.0e-12 |
 | 2D collapse, 2 fluids, 5-equation | NaN at step 232 | completes; A100 vs CPU 1.9e-12 |
 | 2D collapse, 2 fluids, 6-equation | NaN at step 246 | completes; A100 vs CPU 1.6e-12 |
 
@@ -100,7 +100,7 @@ contact and the reflected shock agree. The spread at a given r is the 3D grid's 
 
 <img src="../res/positivity/vacuum_collapse_density.png" style="width: 100%"/>
 
-2D collapse, one fluid, 128², `face_bound = 2`: \f$\log_{10}\rho\f$ before, at and after the collapse onto the disc centre (+).
+2D collapse, one fluid, 128^2, `face_bound = 2`: \f$\log_{10}\rho\f$ before, at and after the collapse onto the disc centre (+).
 `check_collapse.py` passes for all three models. Minimum density and pressure stay positive at every save, and total mass and
 energy are unchanged to 4e-13 until the outer rarefaction reaches the boundary.
 

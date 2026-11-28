@@ -1,7 +1,5 @@
 @page validation_wall_order_couette Wall-Normal Ghost Velocity at Viscous Walls
 
-# Wall-Normal Ghost Velocity at Viscous Walls
-
 **Status:** partially validated (`ib_wall_order = 2` is measured on a flat wall and on a rotating curved wall; 2D only, two grids per regime beyond the first; the near-wall shear of order 2 has a floor of 1 to 2 % with inverse-distance image points and the WENO gradient, 0.1 to 0.8 % with TSC and compact gradients).
 **Code:** channel: `master` at dd9778b26; annulus: `master` at 13b4d8b (contains #2176 `ib_wall_order`, #2169 centripetal ghost pressure, #2165 TSC image points, #2212 compact viscous gradients and #2383 wall-point ghost velocity), unmodified. NVIDIA A100, NVHPC 25.11, OpenACC, double precision, one rank.
 **Last run:** 2026-11-24 (order 2 wall shear: options, Mach number and the compressible reference); 2026-11-22 (the rest). **Examples:** `examples/2D_ibm_plane_poiseuille`, `examples/2D_ibm_taylor_couette`.
@@ -14,7 +12,7 @@
 | :--- | :--- | :--- |
 | Geometry | two static rectangle walls at y = 0 and y = H = 1, periodic in x | inner circle R = 1 (rotating, `moving_ibm = 1`), outer wall an STL ring at r = 2R (fixed); both no slip |
 | Gas | rho = 1, sound speed 1, constant mu, 1 fluid | same |
-| Drive, regime | body acceleration, peak Mach 0.05, Re = u_max H / nu = 1 | tip Mach 0.05, Re = Omega R^2 / nu = 10 |
+| Drive, regime | body acceleration, peak Mach 0.05, \f$\mathrm{Re} = u_\mathrm{max} H/\nu\f$ = 1 | tip Mach 0.05, \f$\mathrm{Re} = \Omega R^2/\nu\f$ = 10 |
 | Run | from rest, 12 slowest viscous times, fixed dt at acoustic CFL 0.3 | same |
 | Grids | 8, 16, 32 cells across the gap; wall on a cell face or 0.37 cell inside it (8, 16) | 10, 20, 40 cells per R, grid centred on the body |
 | Numerics | WENO5, HLLC, SSP-RK3, `fd_order = 4`, `weno_Re_flux = T`, `ib_wall_order` 1 or 2 | same |
@@ -23,7 +21,7 @@
 
 1. Channel: \f$u = g y (H-y)/(2\nu)\f$, \f$u_\text{max} = g H^2/(8\nu)\f$, flow rate \f$g H^3/(12\nu)\f$, wall shear \f$\rho g H/2\f$.
 2. Annulus (incompressible): \f$u_\theta = A r + B/r\f$ with \f$A = -\Omega R^2/(r_2^2-R^2)\f$, \f$B = \Omega R^2 r_2^2/(r_2^2-R^2)\f$; torque on the inner body per unit depth \f$-4\pi\mu B\f$ (the outer wall receives \f$+4\pi\mu B\f$).
-3. Compressibility (O(M^2)), viscous heating and the density drift of the immersed boundary are not in the references. The mean density rises over the run (about 2 % at 10 and 0.4 % at 40 cells per R in an earlier measurement, not repeated here).
+3. Compressibility (\f$O(M^2)\f$), viscous heating and the density drift of the immersed boundary are not in the references. The mean density rises over the run (about 2 % at 10 and 0.4 % at 40 cells per R in an earlier measurement, not repeated here).
 
 ## Quantities
 

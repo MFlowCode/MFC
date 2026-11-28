@@ -7,7 +7,7 @@ the streamwise axis through a hinge at the wing root; pitch is about the body sp
 hinge, leading roll by a quarter cycle so the wing feathers through stroke reversal. Half the span is simulated
 with a symmetry plane at the root and a free tip.
 
-| | |
+| Quantity | Value |
 |---|---|
 | Chord Reynolds number | 1 000 |
 | Mach number | 0.2 |
@@ -16,7 +16,7 @@ with a symmetry plane at the root and a free tip.
 | Strouhal number | 0.3, on the peak-to-peak tip excursion |
 | Onset | flapping ramps up over half a cycle after 2 convective times of glide |
 
-The motion is set by `patch_ib(1)%kin_model = 1` — the body state is evaluated from the current time at each
+The motion is set by `patch_ib(1)%kin_model = 1`  - the body state is evaluated from the current time at each
 Runge-Kutta stage, rather than integrated from analytic velocity expressions. Two consequences worth knowing:
 one case-optimized binary serves every Strouhal number and every ensemble member, because nothing about the
 motion is compiled in; and restarts reproduce the trajectory exactly, because nothing is integrated.
@@ -53,8 +53,8 @@ with `A` the raised-cosine onset envelope. All of these agree to round-off (1e-1
 
 The angular velocity is the interesting one. It is **not** the vector of Euler-angle rates: with the rotation
 composed as `R = Rx(phi) Ry(theta)`, the lab-frame angular velocity is `phi' e_x + theta' Rx(phi) e_y`. Using
-`(phi', theta', 0)` instead — which is what the analytic-expression path effectively does, since it advances the
-angles componentwise and then uses the same array as a vector — is wrong once both angles are moving. Sampling
+`(phi', theta', 0)` instead - which is what the analytic-expression path effectively does, since it advances the
+angles componentwise and then uses the same array as a vector - is wrong once both angles are moving. Sampling
 the velocity carried by the body cells adjacent to the fluid and comparing with the rigid-body velocity
 distinguishes them: 8e-13 with the correct vector, and 4e-3 to 1e-1 with the Euler rates, at roll angles near 30
 degrees.
@@ -68,7 +68,7 @@ Two physical checks are worth running as well, because they need no reference ei
 ## A caution on the forces
 
 The lift from `D/ib1_forces.dat` behaves sensibly here, but **the streamwise force on a thin inclined plate is
-currently unreliable** — see issue #1849. The transverse component is unaffected. If you need drag or thrust
+currently unreliable** - see issue #1849. The transverse component is unaffected. If you need drag or thrust
 from a case like this one, cross-check it against a control-volume momentum balance rather than taking the
 volume integral at face value.
 

@@ -12,7 +12,7 @@ what happens every time a case is re-run in place after a parameter change. The 
 of the first's, nothing in the file marks the join, and the time column simply resets partway down. A reader
 sees one monotonic series and is silently wrong.
 
-There is no warning, no header and no separator. The two runs need not even share a grid — a case whose
+There is no warning, no header and no separator. The two runs need not even share a grid - a case whose
 resolution changed between runs produces a file whose first half was recorded at different probe locations.
 
 ## Reproducing
@@ -25,7 +25,7 @@ wc -l D/probe1_prim.dat
 
 | | rows in `D/probe1_prim.dat` |
 | --- | --- |
-| before | **40** — two runs of 20, spliced |
+| before | **40** - two runs of 20, spliced |
 | after | **20** |
 
 And the time column, read straight through, before the fix:
@@ -48,7 +48,7 @@ gets the same treatment.
 ## Why it matters beyond tidiness
 
 This produced three separate wrong numbers in one project before it was noticed. The worst was a jet whose
-probe files held a t = 15 run of 4,962 rows followed by a t = 40 run of 13,233 — **on different grids**.
+probe files held a t = 15 run of 4,962 rows followed by a t = 40 run of 13,233 - **on different grids**.
 Read together they manufactured a velocity drop of 0.99 U_j in a single sample, which was time running
 backwards at the seam and was diagnosed as a physical instability first.
 

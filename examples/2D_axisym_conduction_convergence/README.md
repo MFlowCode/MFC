@@ -27,7 +27,7 @@ cylindrical geometric source vanishes and the entire right-hand side is conducti
 and compares it to that expression.
 
 `B = 0` (the default) makes the exact answer a **constant**: every radial cell, axis included,
-must return the same number. That is the point of the profile — a sign error or a stray factor
+must return the same number. That is the point of the profile - a sign error or a stray factor
 in the axis cell is unmissable against a flat field, where a sinusoid would hide it. `B > 0`
 makes the answer vary with `r` and turns the same case into an ordinary convergence test.
 

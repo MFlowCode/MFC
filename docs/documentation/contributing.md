@@ -30,9 +30,9 @@ Understanding MFC's structure helps you know where to make changes and what they
 
 MFC runs simulations in three phases, each a separate Fortran executable:
 
-1. **pre_process** — Reads case parameters, generates initial conditions (patch geometries, flow states), writes binary grid and flow data to disk.
-2. **simulation** — Reads the initial state, advances the solution in time via TVD Runge-Kutta integration, writes solution snapshots at specified intervals.
-3. **post_process** — Reads simulation snapshots, computes derived quantities (vorticity, Schlieren, sound speed, etc.), writes Silo (HDF5-backed) or binary output for visualization.
+1. **pre_process** - Reads case parameters, generates initial conditions (patch geometries, flow states), writes binary grid and flow data to disk.
+2. **simulation** - Reads the initial state, advances the solution in time via TVD Runge-Kutta integration, writes solution snapshots at specified intervals.
+3. **post_process** - Reads simulation snapshots, computes derived quantities (vorticity, Schlieren, sound speed, etc.), writes Silo (HDF5-backed) or binary output for visualization.
 
 All three share code in `src/common/`. Only `simulation` is GPU-accelerated.
 
@@ -43,7 +43,7 @@ All three share code in `src/common/`. Only `simulation` is GPU-accelerated.
 | `src/simulation/` | Time-stepping, RHS, Riemann solvers, WENO, physics models (GPU-accelerated) |
 | `src/pre_process/` | Initial condition generation |
 | `src/post_process/` | Derived variable computation and formatted output |
-| `src/common/` | Derived types, global parameters, MPI, precision, I/O — shared by all three executables |
+| `src/common/` | Derived types, global parameters, MPI, precision, I/O - shared by all three executables |
 | `toolchain/` | Python CLI, parameter system, case validation, build orchestration |
 | `tests/` | Golden files for 500+ regression tests |
 | `examples/` | Sample case files |
@@ -55,19 +55,19 @@ Each time step, `simulation` computes the right-hand side through this pipeline:
 
 ```
 q_cons_vf (conservative variables: density, momentum, energy, volume fractions)
-    → convert to primitive (density, velocity, pressure)
-    → fill halo/ghost cells (MPI exchange + boundary conditions)
-    → WENO or MUSCL reconstruction (left/right states at cell faces)
-    → Riemann solve (numerical fluxes)
-    → flux divergence + source terms (viscous, surface tension, body forces)
-    → RHS assembly
-    → Runge-Kutta update → q_cons_vf (next stage/step)
+    -> convert to primitive (density, velocity, pressure)
+    -> fill halo/ghost cells (MPI exchange + boundary conditions)
+    -> WENO or MUSCL reconstruction (left/right states at cell faces)
+    -> Riemann solve (numerical fluxes)
+    -> flux divergence + source terms (viscous, surface tension, body forces)
+    -> RHS assembly
+    -> Runge-Kutta update -> q_cons_vf (next stage/step)
 ```
 
 Key data structures (defined in `src/common/m_derived_types.fpp`):
-- `scalar_field` — wraps a 3D `real(stp)` array (`%%sf(i,j,k)`)
-- `vector_field` — array of `scalar_field` (`%%vf(1:sys_size)`)
-- `q_cons_vf` / `q_prim_vf` — conservative and primitive state vectors
+- `scalar_field` - wraps a 3D `real(stp)` array (`%%sf(i,j,k)`)
+- `vector_field` - array of `scalar_field` (`%%vf(1:sys_size)`)
+- `q_cons_vf` / `q_prim_vf` - conservative and primitive state vectors
 
 ### Build Toolchain
 
@@ -86,12 +86,12 @@ between them is narrow.
 
 ```
 mfc.sh (env bootstrap: CMake, Python venv)
-  └─ toolchain/main.py → toolchain/mfc/build.py (config slugs, case.fpp, cmake invocation)
-       └─ CMakeLists.txt + cmake/{GPU,Fypp,ParamsCodegen,MFCTargets}.cmake
-            └─ toolchain/mfc/params/generators/cmake_gen.py (writes 18 generated .fpp includes)
+  `- toolchain/main.py -> toolchain/mfc/build.py (config slugs, case.fpp, cmake invocation)
+       `- CMakeLists.txt + cmake/{GPU,Fypp,ParamsCodegen,MFCTargets}.cmake
+            `- toolchain/mfc/params/generators/cmake_gen.py (writes 18 generated .fpp includes)
 ```
 
-**`mfc.sh` → `build.py`.**  `mfc.sh` is a thin shell wrapper that bootstraps CMake and the
+**`mfc.sh` -> `build.py`.**  `mfc.sh` is a thin shell wrapper that bootstraps CMake and the
 Python virtual environment, then runs `toolchain/main.py`, which dispatches to `build.py`
 (HPC modules are loaded separately, via `source ./mfc.sh load`).  `build.py` calls
 `get_slug` to compute a variant identifier (`<prefix>-<10-hex>`, e.g.
@@ -170,8 +170,8 @@ Aim for these in new and modified code. Existing code may not meet all of them.
 
 | Element | Guideline |
 |---------|-----------|
-| Routine size | Prefer subroutine ≤ 500 lines, helper ≤ 150, function ≤ 100, file ≤ 1000 |
-| Arguments | Prefer ≤ 6; consider a derived-type params struct for more |
+| Routine size | Prefer subroutine <= 500 lines, helper <= 150, function <= 100, file <= 1000 |
+| Arguments | Prefer <= 6; consider a derived-type params struct for more |
 | DRY | Avoid duplicating logic; factor shared code into helpers |
 
 ## Common Pitfalls
@@ -226,12 +226,12 @@ Reviewers check contributions against this section.
 
 ### Parameter Plumbing
 
-- **A new derived-type parameter is not auto-broadcast.** `generated_bcast.fpp` covers registered scalars, `FORTRAN_ARRAY_DIMS` arrays, and the derived types that have a hand-written `_emit_<name>` in `toolchain/mfc/params/generators/fortran_gen.py` (`fluid_pp`, `bub_pp`, `lag_params`, `chem_params`, `rburn`). A new one needs its own emitter plus a call site in each target branch that reads it, and, if it is read on device, an explicit ``$:GPU_UPDATE(device='[name]')`` in both the target's `m_global_parameters.fpp` and `src/simulation/m_start_up.fpp` — `GPU_DECLARE` alone does not make it device-resident. Regrouping existing scalars into a derived type silently drops their broadcast, leaving every non-root rank holding the `dflt_real` sentinel. Single-rank golden files cannot catch this, so pair such a change with a `ppn=2` test and confirm it fails without the emitter. Conversely, never hand-write an `MPI_BCAST` of a registry scalar in `m_mpi_proxy.fpp`; the source lint rejects it.
+- **A new derived-type parameter is not auto-broadcast.** `generated_bcast.fpp` covers registered scalars, `FORTRAN_ARRAY_DIMS` arrays, and the derived types that have a hand-written `_emit_<name>` in `toolchain/mfc/params/generators/fortran_gen.py` (`fluid_pp`, `bub_pp`, `lag_params`, `chem_params`, `rburn`). A new one needs its own emitter plus a call site in each target branch that reads it, and, if it is read on device, an explicit ``$:GPU_UPDATE(device='[name]')`` in both the target's `m_global_parameters.fpp` and `src/simulation/m_start_up.fpp` - `GPU_DECLARE` alone does not make it device-resident. Regrouping existing scalars into a derived type silently drops their broadcast, leaving every non-root rank holding the `dflt_real` sentinel. Single-rank golden files cannot catch this, so pair such a change with a `ppn=2` test and confirm it fails without the emitter. Conversely, never hand-write an `MPI_BCAST` of a registry scalar in `m_mpi_proxy.fpp`; the source lint rejects it.
 - **A `patch_ib` member that immersed-boundary ghost-point code reads must also be set for particle-cloud IBs in `s_assign_particle_cloud_ib_defaults`** (`src/simulation/m_start_up.fpp`). Pre-process writes only position, kinematics and radius to the IB state file; simulation builds every other property there, writing into a reused `patch_ib` slot. Anything it leaves unset keeps whatever that slot held, which may be a namelist patch's value or uninitialized memory, and shows up only where that memory is not already zero-filled. A platform-only NaN is the signature of this class: a garbage `v_blow` once failed an AMD lane with `ICFL is NaN` while every NVIDIA lane and all local runs passed.
 - **Runtime checks go where they run.** Shared constraints belong in `src/common/m_checker_common.fpp`, simulation-only ones in `src/simulation/m_checker.fpp`, and pre- and post-process ones in their own `m_checker.fpp`. Those two `s_check_inputs` are currently empty; that is still the correct home for their checks, not `m_checker_common`. Fortran checkers hold only checks that need runtime state (compiler, MPI decomposition, Cantera); a `@:PROHIBIT` comparing only input parameters belongs in `toolchain/mfc/case_validator.py`. The source lint rejects any `@:PROHIBIT` in `m_checker*.fpp` unless its subroutine is in `RUNTIME_CHECKER_SUBROUTINES` (`lint_source.py`) or it is preceded by `! lint: runtime-check <reason>`.
 - **Analytic initial conditions are compiled into the binary** and their expressions are AST-validated when the case's Fypp include is generated, before compilation, so syntax errors and unknown variables surface immediately and by name. Each IC variable maps to an `eqn_idx` expression in `QPVF_IDX_VARS` (`toolchain/mfc/case.py`); adding a patch-settable conserved variable means updating that map and the Fortran `eqn_idx` builder together, because a mismatch is a silent wrong index.
 - **Under `--case-optimization` the baked-in constants are dropped from the namelist**, so changing one requires a rebuild rather than a case-file edit.
-- **A Fypp variable that the generated `case.fpp` sets also needs a default in `cmake/Fypp.cmake`.** `./mfc.sh` writes a per-case `case.fpp` whose `#:set` lines define those variables, so every `./mfc.sh build` sees them. The checked-in fallback `src/common/include/case.fpp` defines none of them, and that is what the documentation build and any bare CMake build use — the `-D <name>=False` list in `cmake/Fypp.cmake` is the only thing keeping those builds alive. A new `#:set` without a matching `-D` therefore preprocesses fine everywhere a developer looks and fails only in the documentation lane, with a bare `name ... is not defined` from the file that reads it.
+- **A Fypp variable that the generated `case.fpp` sets also needs a default in `cmake/Fypp.cmake`.** `./mfc.sh` writes a per-case `case.fpp` whose `#:set` lines define those variables, so every `./mfc.sh build` sees them. The checked-in fallback `src/common/include/case.fpp` defines none of them, and that is what the documentation build and any bare CMake build use - the `-D <name>=False` list in `cmake/Fypp.cmake` is the only thing keeping those builds alive. A new `#:set` without a matching `-D` therefore preprocesses fine everywhere a developer looks and fails only in the documentation lane, with a bare `name ... is not defined` from the file that reads it.
 
 ### Compiler Portability
 
@@ -351,7 +351,7 @@ Scalar declarations, GPU declare lines, Doxygen descriptions, and namelist bindi
 auto-generated at build time (ninja-tracked custom command) from the registry and the
 `_nv()`/`_decl()` target sets in `toolchain/mfc/params/definitions.py` (arrays and structs via
 `FORTRAN_ARRAY_DIMS` and `TYPED_DECLS`). For a plain scalar registered with
-`_r()` / `_nv()` above, no manual Fortran edit is needed — the next build regenerates the
+`_r()` / `_nv()` above, no manual Fortran edit is needed - the next build regenerates the
 include in `m_global_parameters_common.fpp` (compiled per target) automatically: the
 generation command is ninja-tracked against every file under `toolchain/mfc/params/`.
 
@@ -368,7 +368,7 @@ Still manual (not auto-generated):
 
 Editing any existing file under `toolchain/mfc/params/` (tables or generators) triggers
 regeneration on the next build automatically. Only *adding a new file* there requires one
-reconfigure — the dependency list is globbed at configure time.
+reconfigure - the dependency list is globbed at configure time.
 
 **Step 6: Use in Fortran code**
 
@@ -590,7 +590,7 @@ Each family of checks has one page; nothing about it is repeated elsewhere.
 
 **Step 1: Create the file**
 
-Name it `src/<target>/m_<feature>.fpp`. CMake auto-discovers `.fpp` files — no build system changes needed.
+Name it `src/<target>/m_<feature>.fpp`. CMake auto-discovers `.fpp` files - no build system changes needed.
 
 **Step 2: Use this boilerplate:**
 
@@ -703,9 +703,9 @@ $:END_GPU_PARALLEL_LOOP()
 For non-RDMA MPI, add host/device transfers around the MPI call:
 
 ```fortran
-$:GPU_UPDATE(host='[buff_send]')       ! GPU → CPU before send
+$:GPU_UPDATE(host='[buff_send]')       ! GPU -> CPU before send
 call MPI_SENDRECV(buff_send, ..., buff_recv, ..., ierr)
-$:GPU_UPDATE(device='[buff_recv]')     ! CPU → GPU after receive
+$:GPU_UPDATE(device='[buff_recv]')     ! CPU -> GPU after receive
 ```
 
 **Step 4: Add unpack loop** mirroring the pack loop with `unpack_offset`.
@@ -785,7 +785,7 @@ PHYSICS_DOCS = {
 }
 ```
 
-The @ref physics_constraints "Physics Constraints" page is **auto-generated** — run `./mfc.sh generate` to rebuild it.
+The @ref physics_constraints "Physics Constraints" page is **auto-generated** - run `./mfc.sh generate` to rebuild it.
 The generator merges your `PHYSICS_DOCS` entry with the AST-extracted `prohibit()`/`warn()` calls,
 so stage, severity, and parameter information appear automatically.
 
@@ -819,14 +819,14 @@ Every push to a PR triggers CI. Understanding the pipeline helps you fix failure
 
 All six checks must pass before any builds start. `./mfc.sh precheck` runs them locally, plus example-case validation, but skips the slow rendering and Fortran-compile unit tests in the toolchain lint:
 
-1. **Formatting** — `./mfc.sh format` must leave no diff
-2. **Spelling** — `./mfc.sh spelling`
-3. **Toolchain lint** — `./mfc.sh lint` (ruff + Python unit tests)
-4. **Source lint** — `toolchain/mfc/lint_source.py`, including:
+1. **Formatting** - `./mfc.sh format` must leave no diff
+2. **Spelling** - `./mfc.sh spelling`
+3. **Toolchain lint** - `./mfc.sh lint` (ruff + Python unit tests)
+4. **Source lint** - `toolchain/mfc/lint_source.py`, including:
    - Raw `!$acc` or `!$omp` directives (must use Fypp GPU macros)
    - Double-precision intrinsics (`dsqrt`, `dexp`, `dble`, etc.)
-5. **Doc references** — validates documentation cross-references
-6. **Parameter docs** — `toolchain/mfc/lint_param_docs.py`
+5. **Doc references** - validates documentation cross-references
+6. **Parameter docs** - `toolchain/mfc/lint_param_docs.py`
 
 ### Build and Test Matrix
 

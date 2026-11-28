@@ -27,9 +27,9 @@ sphere against the standard correlations, and the drag against a momentum balanc
 
 ## Reference data
 
-- Schiller and Naumann \cite SchillerNaumann1933: \f$C_d = 24/Re\,(1 + 0.15\,Re^{0.687})\f$ (quoted accuracy 5 % for Re < 800); incompressible, so the Prandtl-Glauert effect of about 2 % at M = 0.2 is not removed.
-- Ranz and Marshall \cite RanzMarshall1952: \f$Nu = 2 + 0.6\,Re^{1/2}Pr_f^{1/3}\f$; Whitaker \cite Whitaker1972: \f$Nu = 2 + (0.4\,Re^{1/2} + 0.06\,Re^{2/3})\,Pr_f^{0.4}\f$ (viscosity ratio 1); at the free-stream Re and the film Prandtl number \f$Pr_f\f$ = 0.712.
-- Johnson and Patel \cite JohnsonPatel1999: no recirculation below Re of about 24; recirculation length L/D = 0.88 at Re 100 (value as quoted, the paper's table was not re-read).
+- Schiller and Naumann (\cite SchillerNaumann1933): \f$C_d = 24/Re\,(1 + 0.15\,Re^{0.687})\f$ (quoted accuracy 5 % for Re < 800); incompressible, so the Prandtl-Glauert effect of about 2 % at M = 0.2 is not removed.
+- Ranz and Marshall (\cite RanzMarshall1952): \f$Nu = 2 + 0.6\,Re^{1/2}Pr_f^{1/3}\f$; Whitaker (\cite Whitaker1972): \f$Nu = 2 + (0.4\,Re^{1/2} + 0.06\,Re^{2/3})\,Pr_f^{0.4}\f$ (viscosity ratio 1); at the free-stream Re and the film Prandtl number \f$Pr_f\f$ = 0.712.
+- Johnson and Patel (\cite JohnsonPatel1999): no recirculation below Re of about 24; recirculation length L/D = 0.88 at Re 100 (value as quoted, the paper's table was not re-read).
 
 ## Quantities
 

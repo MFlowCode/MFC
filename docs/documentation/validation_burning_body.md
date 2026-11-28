@@ -16,7 +16,7 @@ A carbon body at fixed temperature gasifies in hot, high-pressure moist air with
 | Boundaries | extrapolation on all faces (the diffusion front reaches about 2 R by 60 us) |
 | Numerics | mapped WENO5, HLLC, SSP-RK3, `weno_Re_flux`, adaptive CFL 0.5 with `transport_dt`, split alpha-QSS reactions (2 substeps, adaptive to 16) |
 | Reference | `ref1d.py`: finite volumes on r in [R, 200 R] with geometric stretching (N = 400, first cell 0.002 R), cell unknowns T and Y; Cantera thermodynamics, mixture-averaged transport and kinetics; the wall receives the surface-solve fluxes; BDF time integration. Tabulated in `ref_cylinder.txt`, `ref_sphere.txt` |
-| Measured | `compare_burn_rate.py`: `D/ib_heat.dat` column 4 (face mass outflow of the flux wall) and column 3 (surface-solve rate) against the reference \f$2\pi R\sum_k W_k s_k\f$ (cylinder) or \f$4\pi R^2\sum_k W_k s_k\f$ (sphere), averaged over \f$\pm\f$0.5 us; flame peak temperature and radius from the temperature binned in r |
+| Measured | `compare_burn_rate.py`: `D/ib_heat.dat` column 4 (face mass outflow of the flux wall) and column 3 (surface-solve rate) against the reference \f$2\pi R\sum_k W_k s_k\f$ (cylinder) or \f$4\pi R^2\sum_k W_k s_k\f$ (sphere), averaged over \f$\pm 0.5\ \mu\mathrm{s}\f$; flame peak temperature and radius from the temperature binned in r |
 
 ### Cylinder
 
@@ -42,7 +42,7 @@ The cause of the gap to the earlier study was traced by rerunning the 12-cell cy
 | `master`, `ib_smooth_contact = T` (an option since removed) | +1.87 % | not run |
 | `master`, `ib_mass_relax = 30` or `1` | +1.86 % | not run |
 | `master`, `weno_Re_flux_compact = T` | +1.86 % | +1.85 % (end of run) |
-| `master` before #2248 (wall conduction through the unbounded mirror temperature) | burn rate equal to `master` to 5 digits through 5 us | |
+| `master` before #2248 (wall conduction through the unbounded mirror temperature) | burn rate equal to `master` to 5 digits (compared through 5 us) | not compared |
 
 The earlier study's build reproduces its numbers exactly with this case file, so the case and the reference are not the difference. The default that moves the burn rate is the image-point interpolation: the earlier build used triangular-shaped-cloud weights (`ib_ip_interp = 2`), `master` then used inverse-distance weights (`ib_ip_interp = 1`; TSC is now the default). Setting it recovers about half of the gap at 12 cells per diameter and nearly all of it at 24 (below). The other options of the earlier build do not matter here (`ib_smooth_contact`, `ib_mass_relax`, which the flux wall makes redundant, `weno_Re_flux_compact`). What remained at 12 cells per diameter (+0.5 and +0.7 percentage points at 10 and 20 us) is the species ghost (next section). The recommended setting for these cases, `ib_ip_interp = 2`, is now the default.
 
@@ -80,7 +80,7 @@ Same setup in 3D (`--ndim 3`), 12 cells per diameter (72 x 72 x 72 cells) to 30 
 | 20 | 1.5750e-8 | 1.6730e-8 | +6.22 % | 1.6785e-8 | +6.57 % |
 | 30 | 1.4490e-8 | 1.5416e-8 | +6.39 % | 1.5464e-8 | +6.72 % |
 
-With TSC image points (`ib_ip_interp = 2`, the recommended setting) the error is +4.05 % at 5 us, +3.17 % at 10 us and +2.49 % at 20 us (default: +9.14 %, +7.35 %, +6.22 %), against +2.07 %, +1.14 % (10, 20 us) of the earlier study (pre-merge build with `ib_ip_interp = 2` as the default and an older flux-wall face rule); with the per-species ghost mirror weight +2.72 %, +2.07 % and +1.15 % (above). The flame peak is 2247.5 K at r = 1.59 R at 30 us with the default settings (reference 2236.1 K at 1.61 R). The remaining 1 to 1.3 percentage points were the shared species mirror weight (see the cylinder). Finer grids were not run (a 24-cell sphere is 144^3 cells). Status: partially validated with `ib_ip_interp = 2` (within 2.1 % from 10 us on at 12 cells per diameter, one grid), open discrepancy with the default image points.
+With TSC image points (`ib_ip_interp = 2`, the recommended setting) the error is +4.05 % at 5 us, +3.17 % at 10 us and +2.49 % at 20 us (default: +9.14 %, +7.35 %, +6.22 %), against +2.07 %, +1.14 % (10, 20 us) of the earlier study (pre-merge build with `ib_ip_interp = 2` as the default and an older flux-wall face rule); with the per-species ghost mirror weight +2.72 %, +2.07 % and +1.15 % (above). The flame peak is 2247.5 K at r = 1.59 R at 30 us with the default settings (reference 2236.1 K at 1.61 R). The remaining 1 to 1.3 percentage points were the shared species mirror weight (see the cylinder). Finer grids were not run (a 24-cell sphere is \f$144^3\f$ cells). Status: partially validated with `ib_ip_interp = 2` (within 2.1 % from 10 us on at 12 cells per diameter, one grid), open discrepancy with the default image points.
 
 ## Known limitations {#sec-validation-burning-body-limits}
 

@@ -8,7 +8,7 @@ Periodic flow with a heated or cooled wall never reaches a uniform temperature, 
 
 | Item | Value |
 | :--- | :--- |
-| Geometry | 2D plane channel, gap \f$H\f$ = 34.28 µm (\f$D_h = 2H\f$), periodic length 25 cells |
+| Geometry | 2D plane channel, gap \f$H\f$ = 34.28 um (\f$D_h = 2H\f$), periodic length 25 cells |
 | Gas | air (O2 0.233, N2 0.767 by mass, `h2o2.yaml`, reactions off), 1 atm, mixing-cup \f$T_m\f$ held at 300 K, bulk Mach 0.1 (\f$U_b\f$ = 34.8 m/s), \f$\mathrm{Re}_{D_h}\f$ = 150, \f$\mathrm{Pe}_H\f$ = 53.3 |
 | Boundaries | `x` periodic; `y` no-slip isothermal walls (`bc_y%%beg = bc_y%%end = -16`) at \f$T_s\f$ = 330 K (hot) or 270 K (cold) |
 | Numerics | WENO5 (mapped), HLLC, SSP-RK3, `fd_order = 4`, mixture-averaged transport, fixed \f$\Delta t\f$ = 0.4 \f$\Delta y/(U_b + a)\f$ |
@@ -30,7 +30,7 @@ The rows above predate the removal of the viscous dissipation in this mode (`mea
 | 0.1 | 7.375 / 7.746 | 7.342 / 7.771 | 7.553 (+0.16 %) / 7.549 (+0.09 %) | 7.507 / 7.141 |
 | 0.3 | 7.380 / 7.745 | 7.300 / 7.771 | 7.556 (+0.19 %) / 7.527 (-0.20 %) | 8.565 / 5.385 |
 
-- Before the removal a single run was biased by viscous heating and by the property change across the gap, with opposite sign for the hot and the cold wall (32 cells: \f$\mathrm{Nu}_\mathrm{src}\f$ 7.507 (−0.46 %) hot, 7.600 (+0.77 %) cold; \f$\mathrm{Nu}_\mathrm{grad}\f$ 7.141 (−5.3 %) and 7.998 (+6.1 %)). With the dissipation removed the two estimates of a single run agree within 0.4 % at Mach 0.1, and what is left (hot −2.2 %, cold +2.7 %) is the property asymmetry, which the pair cancels. At Mach 0.3 the hot run's estimates differ by 1.1 %: the near-wall part of the dissipation that the cell-centre \f$\tau : \nabla u\f$ misses.
+- Before the removal a single run was biased by viscous heating and by the property change across the gap, with opposite sign for the hot and the cold wall (32 cells: \f$\mathrm{Nu}_\mathrm{src}\f$ 7.507 (-0.46 %) hot, 7.600 (+0.77 %) cold; \f$\mathrm{Nu}_\mathrm{grad}\f$ 7.141 (-5.3 %) and 7.998 (+6.1 %)). With the dissipation removed the two estimates of a single run agree within 0.4 % at Mach 0.1, and what is left (hot -2.2 %, cold +2.7 %) is the property asymmetry, which the pair cancels. At Mach 0.3 the hot run's estimates differ by 1.1 %: the near-wall part of the dissipation that the cell-centre \f$\tau : \nabla u\f$ misses.
 - \f$\beta H\f$ of the pair mean is 0.1414 at 32 cells (+0.15 % against 0.1412) and 0.1413 at 64 (+0.06 %); the hot and the cold value differ from it by the property effect on the Peclet number.
 - The source total and the wall gradient agree within 0.1 % after pairing: the source removes the heat that crosses the walls, which closes the fluid energy budget.
 - The mixing-cup temperature is held to 2e-8 (32 cells) and 7e-9 (64 cells) of its target.

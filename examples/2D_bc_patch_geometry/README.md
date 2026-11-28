@@ -14,7 +14,7 @@ There is no `else`. A geometry belonging to the other dimensionality falls strai
 never applied, nothing is printed, and the face silently keeps whatever `bc_[xyz]` gave it.**
 
 That is quiet in the worst way. A nozzle cut into a no-slip wall with a 3D geometry in a 2D case simply stays
-a solid wall — the run completes, writes output, and the jet has a velocity of exactly zero for all time with
+a solid wall - the run completes, writes output, and the jet has a velocity of exactly zero for all time with
 no indication anything was ignored.
 
 ## Running it
@@ -35,7 +35,7 @@ The 3D direction is symmetric: geometry 1 in a 3D case is equally ignored, and i
 
 The case carries a second initial-condition patch a few cells thick at the inlet, and it is load-bearing:
 the Dirichlet buffer is filled by pre_process from the **initial condition at the boundary face**. A domain
-initialised at rest stores rest in that buffer, and the "inflow" then delivers zero for all time — again with
+initialised at rest stores rest in that buffer, and the "inflow" then delivers zero for all time - again with
 no warning. This is not what the validator change addresses; it is noted here because the two failures look
 identical from the outside, and knowing that saves working out which one is in play.
 
