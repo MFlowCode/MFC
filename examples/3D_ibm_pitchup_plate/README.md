@@ -63,11 +63,11 @@ to its surface, so `C_D / C_L` should be about 1. It is at the instant the rotat
 A control-volume momentum balance on the saved fields - evaluated on grid planes away from the body, so
 independent of the immersed-boundary reconstruction - gives `C_D = 1.04` where the volume integral reports 0.12,
 while the two agree on lift. At half this resolution the reported drag goes negative, which is impossible. This
-is a defect in the force diagnostic for thin inclined plates, tracked as issue #1849; the `C_D / C_L` ratio after
+was a defect in the force diagnostic for thin inclined plates, reported as issue #1849; the `C_D / C_L` ratio after
 the ramp is a reproducer that needs no reference data at all.
 
-So: **use this case to validate lift and kinematics; do not take its drag at face value** until #1849 is
-resolved.
+So: **use this case to validate lift and kinematics; do not take its drag at face value** from runs before #2162.
+#1849 was closed when #2162 replaced the volume-integral IB force with the face-flux force, so the force path described here no longer exists; the numbers below were measured with the old force and have not been re-measured.
 
 ## Running
 

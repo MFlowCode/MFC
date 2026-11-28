@@ -119,7 +119,7 @@ DESCRIPTIONS = {
     "run_time_info": "Output run-time information",
     "prim_vars_wrt": "Write primitive variables",
     "rank_time_wrt": "Print the per-phase wall-time budget of the AMR step and the AMR instrument reports",
-    "amr": "(Experimental) Block-structured AMR: 2:1 refined level-1 block with gradient-based dynamic regrid and conservative coupling with refluxing.",
+    "amr": "Block-structured AMR: refined blocks (ratio 2 or 4, one or more levels) with gradient-based dynamic regrid and conservative coupling with refluxing.",
     "amr_block_beg": "Refined-block start cell index per axis (level-0 index space; 0-based, inclusive). Required when amr = T",
     "amr_block_end": "Refined-block end cell index per axis (level-0 index space; 0-based, inclusive; block covers beg..end). Required when amr = T",
     "amr_regrid_int": "Steps between AMR regrid events (0 = static block)",

@@ -118,3 +118,19 @@ def test_ascii_and_readme_names(tmp_path):
     case.mkdir(parents=True)
     (case / "readme.md").write_text("# X\n")
     assert len(check_readme_names(tmp_path)) == 1
+
+
+def test_code_references(tmp_path):
+    from mfc.lint_docs import check_code_references
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "m_a.fpp").write_text("module m_a\n#:def GPU_X(a=None)\n#:enddef\ncontains\n  subroutine s_real()\n  end subroutine\nend module\n")
+    (tmp_path / "examples" / "1D_here").mkdir(parents=True)
+    doc = tmp_path / "docs" / "documentation"
+    doc.mkdir(parents=True)
+    (doc / "p.md").write_text("@page p P\n\n`s_real`, `m_a`, `$:GPU_X(...)`, examples/1D_here, examples/1D_prefix_\n")
+    assert check_code_references(tmp_path) == []
+    (doc / "p.md").write_text("@page p P\n\n`s_gone`, `$:GPU_GONE(...)`, examples/1D_gone, `patch_icpp(1)%%no_such_attr`\n")
+    errors = "\n".join(check_code_references(tmp_path))
+    for what in ("`s_gone`", "GPU_GONE", "examples/1D_gone", "no_such_attr"):
+        assert what in errors, what

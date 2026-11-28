@@ -1,6 +1,6 @@
 @page amr Adaptive Mesh Refinement
 
-> **Experimental.** AMR is off by default (`amr = F`). The case validator rejects unsupported combinations by name.
+> AMR is off by default (`amr = F`). The case validator rejects unsupported combinations by name.
 
 ## Overview
 

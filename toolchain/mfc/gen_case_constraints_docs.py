@@ -335,7 +335,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     lines.append("<details>")
     lines.append("<summary><b>Adaptive Mesh Refinement (AMR)</b></summary>\n")
     lines.append("```python")
-    lines.append("'amr': 'T',                   # Block-structured AMR (experimental)")
+    lines.append("'amr': 'T',                   # Block-structured AMR")
     lines.append("'amr_block_beg(1)': lo,        # Initial refined block, level-0 cell indices")
     lines.append("'amr_block_end(1)': hi,        # (and (2), (3) in 2D/3D)")
     lines.append("'amr_regrid_int': 8,           # Regrid every 8 steps (0 keeps the initial block)")
@@ -572,7 +572,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     amr_rules = [r for r in rules if "amr" in (r.trigger, *r.params) and r.severity == "error" and r.message.startswith("amr ") and "IGR" not in r.message]
     if amr_rules:
         lines.append("## Adaptive Mesh Refinement {#amr-constraints}\n")
-        lines.append('Block-structured AMR is experimental. Parameters: @ref case "Case Files" (Adaptive Mesh Refinement); algorithm and validation: @ref amr.\n')
+        lines.append('Parameters: @ref case "Case Files" (Adaptive Mesh Refinement); algorithm and validation: @ref amr.\n')
         for kind, header in (("requirement", "Requirements"), ("incompatibility", "Not supported")):
             msgs = sorted({r.message for r in amr_rules if classify_message(r.message) == kind})
             if msgs:

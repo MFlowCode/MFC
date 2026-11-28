@@ -42,8 +42,8 @@ And the time column, read straight through, before the fix:
 ## The fix
 
 Append only when continuing: `t_step_start > 0`, or `n_start > 0` under `cfl_dt`. A fresh start replaces the
-file, which is what every other output MFC writes already does. `s_open_com_files` had the same pattern and
-gets the same treatment.
+file, which is what every other output MFC writes already does. The center-of-mass output files had the same pattern and
+get the same treatment.
 
 ## Why it matters beyond tidiness
 

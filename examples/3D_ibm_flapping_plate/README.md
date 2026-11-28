@@ -67,8 +67,8 @@ Two physical checks are worth running as well, because they need no reference ei
 
 ## A caution on the forces
 
-The lift from `D/ib1_forces.dat` behaves sensibly here, but **the streamwise force on a thin inclined plate is
-currently unreliable** - see issue #1849. The transverse component is unaffected. If you need drag or thrust
+The lift from `D/ib1_forces.dat` behaves sensibly here, but **the streamwise force on a thin inclined plate was
+unreliable** - see issue #1849. #1849 was closed when #2162 replaced the volume-integral IB force with the face-flux force, so the force path described here no longer exists; the numbers below were measured with the old force and have not been re-measured. The transverse component is unaffected. If you need drag or thrust
 from a case like this one, cross-check it against a control-volume momentum balance rather than taking the
 volume integral at face value.
 

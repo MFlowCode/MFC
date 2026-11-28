@@ -156,7 +156,7 @@ These are enforced. CI and reviewers will flag violations.
 | Indentation | 4 spaces; continuation lines begin with `&`, one level deeper |
 | Case | Lowercase keywords and intrinsics (`do`, `end subroutine`, ...) |
 | Modules | `m_<feature>` (e.g. `m_riemann_solvers`) |
-| Public subroutines | `s_<verb>_<noun>` (e.g. `s_compute_flux`) |
+| Public subroutines | `s_<verb>_<noun>` (e.g. `s_compute_rhs`) |
 | Public functions | `f_<verb>_<noun>` (e.g. `f_create_bbox`) |
 | Variables | Every argument has explicit `intent`; use `implicit none`, `dimension`/`allocatable`/`pointer` as appropriate |
 | Forbidden | `goto`, `COMMON` blocks, global `save` variables |

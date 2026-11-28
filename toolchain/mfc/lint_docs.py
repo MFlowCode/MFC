@@ -978,6 +978,100 @@ def check_ascii(repo_root: Path) -> list[str]:
     return errors
 
 
+def _fortran_names(repo_root: Path) -> tuple[set, set]:
+    """(lowercase identifiers declared or defined in src/, Fypp macro names defined in src/)."""
+    names, macros = set(), set()
+    for path in (repo_root / "src").rglob("*.[fF]*"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        names.update(m.lower() for m in re.findall(r"(?im)^\s*(?:[a-z]+\s+)*(?:subroutine|function|module|program|type)\s+(\w+)", text))
+        for decl in re.findall(r"(?m)::\s*([^!\n]+)", text):
+            names.update(t.lower() for t in re.findall(r"\b([A-Za-z_]\w*)\b", decl))
+        names.update(m.lower() for m in re.findall(r"(?im)^\s*use\s+(\w+)", text))  # includes generated modules (m_thermochem)
+        macros.update(re.findall(r"(?m)^\s*#:def\s+(\w+)", text))
+    return names, macros
+
+
+def _macro_signatures(repo_root: Path) -> dict:
+    """GPU_* macro name -> argument names, from src/common/include/parallel_macros.fpp."""
+    import ast  # pylint: disable=import-outside-toplevel
+
+    path = repo_root / "src" / "common" / "include" / "parallel_macros.fpp"
+    if not path.exists():
+        return {}
+    sigs = {}
+    for m in re.finditer(r"#:def (GPU_\w+)\((.*?)\)\s*$", path.read_text(encoding="utf-8"), re.S | re.M):
+        args = re.sub(r"&\s*\n\s*&?", "", m.group(2))
+        sigs[m.group(1)] = {a.arg for a in ast.parse(f"def f({args}): pass").body[0].args.args} - {"code"}
+    return sigs
+
+
+def check_code_references(repo_root: Path) -> list[str]:
+    """Check that code the docs name still exists: Fortran routines and modules, Fypp macros and their
+    documented arguments, example directories, ./mfc.sh flags, and family%attr parameters."""
+    toolchain_dir = str(repo_root / "toolchain")
+    if toolchain_dir not in sys.path:
+        sys.path.insert(0, toolchain_dir)
+    try:
+        from mfc.cli.commands import MFC_CLI_SCHEMA
+        from mfc.cli.docs_gen import _get_command_arguments
+        from mfc.params import REGISTRY
+    except ImportError:
+        return []
+
+    names, macros = _fortran_names(repo_root)
+    sigs = _macro_signatures(repo_root)
+    families = {n.split("%")[0].split("(")[0] for n in REGISTRY.all_params if "%" in n}
+    build_flags = {"--mpi", "--gpu", "--debug", "--reldebug", "--gcov", "--single", "--mixed", "--help"}
+    flags = {}
+    for cmd in MFC_CLI_SCHEMA.commands:
+        accepted = set(build_flags)
+        for arg in _get_command_arguments(cmd, MFC_CLI_SCHEMA) + [a for sc in cmd.subcommands or [] for a in sc.arguments]:
+            accepted.add("--" + arg.name)
+        for name in [cmd.name, *(cmd.aliases or [])]:
+            flags[name] = accepted
+
+    errors = []
+    for path in _hand_docs(repo_root) + _readmes(repo_root):
+        rel = path.relative_to(repo_root)
+        text = path.read_text(encoding="utf-8")
+        for m in re.finditer(r"`([sfm]_[a-z]\w*)`", text):
+            if m.group(1).lower() not in names:
+                errors.append(f"  {rel} names `{m.group(1)}`, which is not defined or declared in src/. Fix: update the name")
+        for m in re.finditer(r"\$:([A-Z_]+)\b|`(GPU_[A-Z_]+)\b|#:call\s+([A-Z_]+)", text):
+            name = m.group(1) or m.group(2) or m.group(3)
+            if name not in macros:
+                errors.append(f"  {rel} uses the Fypp macro {name}, which src/ does not define. Fix: update or remove it")
+        for m in re.finditer(r"(?<![\w/])examples/([A-Za-z0-9][\w.-]*[A-Za-z0-9])(?![_*\w])", text):
+            if not (repo_root / "examples" / m.group(1)).exists():
+                errors.append(f"  {rel} refers to examples/{m.group(1)}, which does not exist. Fix: update or remove the reference")
+        for line in text.splitlines():
+            for m in re.finditer(r"\./mfc\.sh\s+([a-z][\w-]*)([^`\n|]*)", line):
+                accepted = flags.get(m.group(1))
+                for flag in re.findall(r"(?<![\w-])(--[a-z][\w-]*)", m.group(2).split(" -- ")[0]) if accepted and m.group(1) != "run" else []:
+                    if flag not in accepted and flag.replace("--no-", "--") not in accepted:
+                        errors.append(f"  {rel}: ./mfc.sh {m.group(1)} has no {flag} option. Fix: update the command line")
+        for m in re.finditer(r"`([a-z_]+)(\([^`)]*\))?%%?([a-z_]\w*)(\([^`)]*\))?`", text):
+            if m.group(1) not in families or re.search(r"[<\[]", m.group(0)):
+                continue
+            idx = ("(1)", "(2)") if m.group(2) else ("",)  # some members exist only from the second patch on
+            sub = "(1)" if m.group(4) else ""
+            if not any(f"{m.group(1)}{i}%{m.group(3)}{sub}" in REGISTRY.all_params for i in idx):
+                errors.append(f"  {rel} names the parameter `{m.group(0).strip('`')}`, which is not in the registry. Fix: update the name")
+
+    gpu_doc = repo_root / "docs" / "documentation" / "gpuParallelization.md"
+    if gpu_doc.exists() and sigs:
+        for block in re.finditer(r"<summary><code>(GPU_\w+)</code>(.*?)</details>", gpu_doc.read_text(encoding="utf-8"), re.S):
+            documented = set(re.findall(r"^\|\s*`(\w+)`\s*\|", block.group(2), re.M)) - {"code"}
+            real = sigs.get(block.group(1))
+            if real is None:
+                continue  # reported above as an undefined macro
+            for arg in sorted(real - documented):
+                errors.append(f"  {gpu_doc.relative_to(repo_root)}: {block.group(1)} has an argument {arg} that its table does not document")
+            for arg in sorted(documented - real):
+                errors.append(f"  {gpu_doc.relative_to(repo_root)}: {block.group(1)} documents an argument {arg} that it no longer takes")
+    return errors
+
+
 def check_duplicate_titles(repo_root: Path) -> list[str]:
     """Check that no page repeats its @page title as its first heading (it shows twice, and again in the sidebar)."""
     errors = []
@@ -1202,8 +1296,45 @@ def check_doxygen_warnings(log: Path) -> list[str]:
     return [f"  {line.strip()}" for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if _DOXYGEN_WARNING_RE.search(line)]
 
 
+# Stale issue references (python3 toolchain/mfc/lint_docs.py --issues; needs the gh CLI and network, run by the
+# Lint Gate in test.yml): text that calls a closed issue open.
+_ISSUE_REF_RE = re.compile(r"(?:(?<![\w/&])#|MFlowCode/MFC/(?:issues|pull)/)(\d{3,5})\b")
+_STILL_OPEN_RE = re.compile(r"\bopen\b|\bpending\b|\buntil\b|\bnot yet\b|\btracked\b|\bunfixed\b|to be fixed|\bwaiting\b", re.I)
+
+
+def check_issue_states(repo_root: Path) -> list[str]:
+    """Flag docs that describe a closed MFC issue or merged PR as still open, by the words around the reference."""
+    import subprocess  # pylint: disable=import-outside-toplevel
+
+    refs = []
+    for path in _hand_docs(repo_root) + _readmes(repo_root):
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for m in _ISSUE_REF_RE.finditer(line):
+                if "github.com/" in line[max(0, m.start() - 60) : m.start()] and "MFlowCode/MFC" not in line[max(0, m.start() - 60) : m.end()]:
+                    continue  # another repository's issue
+                refs.append((m.group(1), path.relative_to(repo_root), i, line[max(0, m.start() - 80) : m.end() + 60]))
+    states = {}
+    for num in sorted({r[0] for r in refs}, key=int):
+        query = f'query{{repository(owner:"MFlowCode",name:"MFC"){{issueOrPullRequest(number:{num}){{... on Issue{{state}} ... on PullRequest{{state}}}}}}}}'
+        res = subprocess.run(["gh", "api", "graphql", "-f", f"query={query}", "--jq", ".data.repository.issueOrPullRequest.state"], capture_output=True, text=True, check=False)
+        states[num] = res.stdout.strip()
+    return [
+        f"  {rel}:{line} calls #{num} open or pending, but it is {states[num].lower()}: ...{context.strip()}... Fix: update the text"
+        for num, rel, line, context in refs
+        if states.get(num) in ("CLOSED", "MERGED") and _STILL_OPEN_RE.search(context)
+    ]
+
+
 def main():
     repo_root = Path(__file__).resolve().parents[2]
+
+    if "--issues" in sys.argv:
+        errors = check_issue_states(repo_root)
+        if errors:
+            print("Stale issue references:")
+            print("\n".join(errors))
+            sys.exit(1)
+        return
 
     if "--html" in sys.argv:
         # Post-build mode (docs workflow): lint_docs.py --html <html dir> [--warnings <doxygen log>]
@@ -1240,6 +1371,7 @@ def main():
     all_errors.extend(check_readme_titles(repo_root))
     all_errors.extend(check_duplicate_titles(repo_root))
     all_errors.extend(check_ascii(repo_root))
+    all_errors.extend(check_code_references(repo_root))
     all_errors.extend(check_section_anchors(repo_root))
     all_errors.extend(check_physics_docs_coverage(repo_root))
     all_errors.extend(check_identifier_refs(repo_root))

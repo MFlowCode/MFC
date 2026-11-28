@@ -63,6 +63,7 @@ This wraps the lines in `code` with parallelization calls to openACC or openMP, 
 | `parallelism`    | string list         | '\[gang,vector\]' | Parallelism granularity to use for this loop                                              |
 | `default`        | string              | 'present'         | Implicit assumptions compiler should make                                                 |
 | `private`        | string list         | None              | Variables that are private to each iteration/thread                                       |
+| `privateArrays`  | string list         | None              | Local arrays private to each iteration; on OpenMP they are mapped `alloc` so they are not copied each launch |
 | `firstprivate`   | string list         | None              | Initialized variables that are private to each iteration/thread                           |
 | `reduction`      | 2-level string list | None              | Variables unique to each iteration and reduced at the end                                 |
 | `reductionOp`    | string list         | None              | Operator that each list of reduction will reduce with                                     |
@@ -550,6 +551,7 @@ Uses FYPP eval directive using `$:`
 | `parallelism`   | string list | None          | Parallelism granularity to use for this routine              |
 | `nohost`        | boolean     | False         | Do not compile procedure code for CPU                        |
 | `cray_inline`   | boolean     | False         | Inline procedure on cray compiler                            |
+| `cray_noinline` | boolean     | False         | Never inline the procedure on the Cray compiler (exclusive with `cray_inline`; needs `function_name`) |
 | `extraAccArgs`  | string      | None          | String of any extra arguments added to the OpenACC directive |
 | `extraOmpArgs`  | string      | None          | String of any extra arguments added to the OpenMP directive  |
 
@@ -576,32 +578,6 @@ Uses FYPP eval directive using `$:`
 
 </details>
 
-<details>
- <summary><code>GPU_CACHE</code>: Data to be cache in software-managed cache</summary>
-
-**Macro Invocation**
-
-Uses FYPP eval directive using `$:`
-
-`$:GPU_CACHE(...)`
-
-**Parameters**
-
-| name             | data type   | Default Value | description                                                  |
-|------------------|-------------|---------------|--------------------------------------------------------------|
-| `cache`          | string list | Required      | Data that should to stored in cache                          |
-| `extraAccArgs`   | string      | None          | String of any extra arguments added to the OpenACC directive |
-
-**NOTE**
-Does not do anything for OpenMP currently
-
-**Example**
-
-```python
- $:GPU_CACHE(cache='[pixels_arr]')
-```
-
-</details>
 
 ------------------------------------------------------------------------------------------
 
