@@ -29,4 +29,4 @@ with the same exact velocity (measured earlier, not repeated here).
 
 Only a constant acceleration is checked, not a force that varies in time. With `moving_ibm = 1` and an analytic velocity such as
 `U0 sin(w t)`, the velocity is evaluated at the step time rather than the stage time, and the centroid is off by about 1e-3
-relative (cause not verified). See @ref validation.
+relative (cause not verified). See @ref validation_moving_kinematics.

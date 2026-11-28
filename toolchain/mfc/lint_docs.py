@@ -19,36 +19,8 @@ DOCS = [
     "docs/documentation/troubleshooting.md",
     "docs/documentation/visualization.md",
     "docs/documentation/expectedPerformance.md",
-    "docs/documentation/validation.md",
-    "docs/documentation/validation_wall_order_couette.md",
-    "docs/documentation/validation_gas_chemistry.md",
-    "docs/documentation/validation_detonation.md",
-    "docs/documentation/validation_flame_vortex.md",
-    "docs/documentation/validation_burning_body.md",
-    "docs/documentation/validation_tsc_annulus.md",
-    "docs/documentation/validation_cyl_drag_nu.md",
-    "docs/documentation/validation_particle_array.md",
-    "docs/documentation/validation_shock_curtain.md",
     "docs/documentation/ib_accuracy_limits.md",
-    "docs/documentation/validation_slip_walls.md",
-    "docs/documentation/validation_species_transport.md",
-    "docs/documentation/validation_wall_thermal.md",
-    "docs/documentation/validation_moving_body_budget.md",
-    "docs/documentation/validation_sphere_drag_nu.md",
-    "docs/documentation/validation_standoff.md",
-    "docs/documentation/validation_multiphase_riemann.md",
-    "docs/documentation/validation_bubbles.md",
-    "docs/documentation/validation_positivity.md",
-    "docs/documentation/validation_surface_tension.md",
-    "docs/documentation/validation_interface_instabilities.md",
-    "docs/documentation/validation_acoustics.md",
-    "docs/documentation/validation_mhd.md",
-    "docs/documentation/validation_elastic_waves.md",
-    "docs/documentation/validation_coordinates.md",
-    "docs/documentation/validation_shock_tubes.md",
-    "docs/documentation/validation_vortex_order.md",
-    "docs/documentation/validation_blast.md",
-    "docs/documentation/validation_amr.md",
+    *sorted(f"docs/documentation/{p.name}" for p in (Path(__file__).resolve().parents[2] / "docs" / "documentation").glob("validation*.md")),
     ".github/copilot-instructions.md",
     ".claude/CLAUDE.md",
 ]
@@ -442,6 +414,64 @@ def check_page_refs(repo_root: Path) -> list[str]:
             if ref_target not in page_ids:
                 errors.append(f"  {rel} uses @{cmd} {ref_target} but no @page with that ID exists. Fix: check the page ID or add @page declaration")
 
+    return errors
+
+
+VALIDATION_HUB = "validation.md"
+VALIDATION_GROUP_GLOB = "validation_group_*.md"
+VALIDATION_STATUS_LINES = 12
+
+
+def _page_id(text: str):
+    m = re.search(r"^\s*@page\s+([\w-]+)", text, flags=re.MULTILINE)
+    return m.group(1) if m else None
+
+
+def _subpages(text: str) -> list[str]:
+    return [t for cmd, t in REF_RE.findall(_strip_code_blocks(text)) if cmd == "subpage"]
+
+
+def check_validation_tree(repo_root: Path) -> list[str]:
+    """Check that every validation page sits in exactly one group page, every group is in the hub, and each page has a status line."""
+    doc_dir = repo_root / "docs" / "documentation"
+    hub = doc_dir / VALIDATION_HUB
+    if not hub.exists():
+        return []
+
+    groups = {}  # group page id -> (file name, subpage ids)
+    for g in sorted(doc_dir.glob(VALIDATION_GROUP_GLOB)):
+        text = g.read_text(encoding="utf-8")
+        groups[_page_id(text) or g.stem] = (g.name, _subpages(text))
+    group_files = ", ".join(name for name, _ in groups.values())
+
+    errors = []
+    hub_subs = _subpages(hub.read_text(encoding="utf-8"))
+    for gid, (name, _) in groups.items():
+        if gid not in hub_subs:
+            errors.append(f"  docs/documentation/{name} (@page {gid}) is not listed in {VALIDATION_HUB}. Fix: add '- @subpage {gid}' to docs/documentation/{VALIDATION_HUB}")
+    for sub in hub_subs:
+        if sub not in groups:
+            errors.append(f"  docs/documentation/{VALIDATION_HUB} lists @subpage {sub}, which is not a group page. Fix: move it to one of {group_files}")
+
+    group_files_set = {name for name, _ in groups.values()}
+    for md in sorted(doc_dir.glob("*.md")):
+        if md.name == VALIDATION_HUB or md.name in group_files_set:
+            continue
+        text = md.read_text(encoding="utf-8")
+        pid = _page_id(text)
+        if not (md.name.startswith("validation_") or md.name == "ib_accuracy_limits.md" or (pid or "").startswith("validation")):
+            continue
+        rel = md.relative_to(repo_root)
+        if pid is None:
+            errors.append(f"  {rel} has no @page line. Fix: start it with '@page <id> <Title>'")
+            continue
+        homes = [name for name, subs in groups.values() if pid in subs]
+        if not homes:
+            errors.append(f"  {rel} (@page {pid}) is in no validation group, so it is orphaned in the sidebar. Fix: add '- @subpage {pid}' to one of {group_files}")
+        elif len(homes) > 1:
+            errors.append(f"  {rel} (@page {pid}) is listed in several validation groups ({', '.join(homes)}). Fix: keep it in one")
+        if "**Status:**" not in "\n".join(text.splitlines()[:VALIDATION_STATUS_LINES]):
+            errors.append(f"  {rel} has no '**Status:**' line in its first {VALIDATION_STATUS_LINES} lines. Fix: state its status near the top with the status words of {VALIDATION_HUB}")
     return errors
 
 
@@ -913,6 +943,7 @@ def main():
     all_errors.extend(check_cite_keys(repo_root))
     all_errors.extend(check_param_refs(repo_root))
     all_errors.extend(check_page_refs(repo_root))
+    all_errors.extend(check_validation_tree(repo_root))
     all_errors.extend(check_math_syntax(repo_root))
     all_errors.extend(check_unpaired_math(repo_root))
     all_errors.extend(check_doxygen_percent(repo_root))
