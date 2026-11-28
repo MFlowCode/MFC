@@ -229,12 +229,12 @@ function chart(slug) {
 
     // Commits at which the benchmark case itself (its input file or arguments) changed.
     const changed = new Set(ss.flatMap(s => s.pts.filter((p, i) => i && p.cdef !== s.pts[i - 1].cdef).map(p => p.t)));
-    // Commits at which the machine's compiler and module set (its lines of toolchain/modules) changed.
+    // Commits at which the machine's compiler or environment changed (`env`: see environment() in .github/scripts/bench-record.py).
     const envChanged = new Set(ss.flatMap(s => s.pts.filter((p, i) => i && p.env !== s.pts[i - 1].env).map(p => p.t)));
     for (const t of envChanged) {
         el("line", { x1: x(t), x2: x(t), y1: T, y2: H - B, stroke: "var(--ink-2)", "stroke-width": 1, "stroke-dasharray": "1 3" }, svg);
         el("rect", { x: x(t) - 3, y: T - 8, width: 6, height: 6, fill: "var(--ink-2)" }, svg);
-        mark(x(t), T - 5, `Compiler or module set changed at or just before ${named(pointAt(t))}`);
+        mark(x(t), T - 5, `Compiler or environment changed at or just before ${named(pointAt(t))}`);
     }
     for (const t of changed) {
         el("line", { x1: x(t), x2: x(t), y1: T, y2: H - B, stroke: "var(--ink-2)", "stroke-width": 1, "stroke-dasharray": "3 3" }, svg);
@@ -243,7 +243,7 @@ function chart(slug) {
     }
     const off = all.filter(p => p.out).length;
     if (off) noteFor(`${off} off-scale ${off === 1 ? "run" : "runs"}`);
-    if (envChanged.size) noteFor(`modules changed ${envChanged.size === 1 ? "once" : envChanged.size + " times"}`);
+    if (envChanged.size) noteFor(`toolchain changed ${envChanged.size === 1 ? "once" : envChanged.size + " times"}`);
     if (changed.size) noteFor(`case changed ${changed.size === 1 ? "once" : changed.size + " times"}`);
 
     for (const s of ss) {
@@ -299,7 +299,7 @@ function chart(slug) {
             + `<div class="commit"><code>${c.sha.slice(0, 7)}</code>${PR_OF(c) ? ` · PR #${PR_OF(c)}` : ""} ${esc(c.subject)}</div>`
             + (c.covers > 1 ? `<div class="when">First benchmark of ${c.covers} commits</div>` : "")
             + (changed.has(t) ? `<div class="when">◆ Benchmark case changed at this commit</div>` : "")
-            + (envChanged.has(t) ? `<div class="when">■ Compiler or module set changed at this commit</div>` : "")
+            + (envChanged.has(t) ? `<div class="when">■ Compiler or environment changed at this commit</div>` : "")
             + rows.map(r => `<div class="row"><span class="swatch" style="background:${r.s.lane.color}"></span>${r.s.lane.label}${r.ps.length > 1 ? ` <span class="when">(${r.ps.length} runs)</span>` : ""}<b>${fmt(r.v, state.metric)}</b></div>`).join("")
             + `<div class="when">Click to pin · Drag to zoom</div>`;
         tip.hidden = false;

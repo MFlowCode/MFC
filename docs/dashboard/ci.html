@@ -107,7 +107,7 @@
     <div class="panel"><svg class="wide" id="builds"></svg></div>
 
     <h2 id="built-h">Built with</h2>
-    <p class="note">The modules each lane loads on <code>master</code> today (<code>toolchain/modules</code>), and when its set last changed.</p>
+    <p class="note">The modules each lane loads on <code>master</code> today (<code>toolchain/modules</code>), and when its toolchain (modules, loader commands, batch template) last changed.</p>
     <div class="scrollx"><table id="built"></table></div>
 
     <h2 id="pr-h">Pull request</h2>
@@ -449,10 +449,10 @@ Promise.all([MFCCI.load.usage(), MFCCI.load.builds(), MFCCI.load.runs()]).then((
     if (!runs.length && !usage.length) { $("statusline").innerHTML = `<span class="note">No CI history is available yet.</span>`; return; }
     MFCCI.updated($("updated"), runs.at(-1)?.t, 3);
     MFCCI.sortable($("lanes")); MFCCI.sortable($("now"));
-    // What each current lane is built with. The benchmark history says when a lane's module set last changed.
+    // What each current lane is built with. The benchmark history says when a lane's toolchain last changed.
     Promise.all([MFCCI.load.modules(), MFCCI.load.bench()]).then(([modulesOf, bench]) => {
         const current = new Set(MFCCI.laneStatus(runs).rows.map(r => r.lane.key));
-        $("built").innerHTML = `<tr><th>Lane</th><th>Modules</th><th>Set last changed</th></tr>` + MFCCI.CI_LANES.filter(l => current.has(l.key)).map(l => {
+        $("built").innerHTML = `<tr><th>Lane</th><th>Modules</th><th>Toolchain last changed</th></tr>` + MFCCI.CI_LANES.filter(l => current.has(l.key)).map(l => {
             const mine = bench.filter(r => r.cluster === l.cluster && r.env && !r.approx), now = mine.at(-1), first = now && mine.find((r, i) => mine.slice(i).every(x => x.env === now.env));
             const since = !first ? "–" : first === mine[0] ? `before ${MFCCI.day(first.t)}` : `${MFCCI.day(first.t)} · ${MFCCI.commitLink(first.sha, first.pr)}`;
             return `<tr><td>${l.label}</td><td style="white-space:normal;text-align:left">${modulesOf(l).map(m => `<code>${esc(m)}</code>`).join(" ") || "–"}</td><td>${since}</td></tr>`; }).join("");
