@@ -247,7 +247,7 @@ const MFCCI = (() => {
     // A lasting change in level, per lane and case: at each benchmarked commit, the median of the (up to) six
     // commits before against the six from it on, at least four on each side. It counts when it is at least
     // 3% and five times the scatter on either side, and it is placed at the commit where that contrast peaks.
-    // Runs across a change to the case or to the modules are never compared; a run over 3x its neighbours
+    // Runs across a change to the case or to the toolchain (`env`) are never compared; a run over 3x its neighbours
     // and a run whose commit is only estimated are left out. One case moving alone has to move 10%;
     // otherwise two cases on the lane must.
     // The suspects are the commits after the lane's last benchmark at the old level, up to its first at the

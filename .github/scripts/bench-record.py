@@ -7,7 +7,7 @@ Run from the root of the benchmarked checkout. Prints a JSON object: the commit 
 subject, pull request), the lane (with the GPU model where a cluster has several), and for each case its grind time (ns per grid point, equation and RK
 stage) and `def`, a hash of what the case is: its input file, its arguments and the
 benchmark invocation. A grind time is only comparable with another of the same `def`, and of
-the same `env`: a hash of the cluster's own lines of toolchain/modules at that commit.
+the same `env`: a hash of what sets the cluster's compiler and environment at that commit (see environment()).
 With compare.json (the API's `compare/<previously benchmarked commit>...<sha>`), the line also
 lists `covers`: every commit since the previous benchmark, as [sha, subject, pull request]. Any
 of them can be behind a change in the numbers.
@@ -67,17 +67,81 @@ def covers(compare_path: str) -> list:
     return out
 
 
-SLUGS = {"frontier": "f", "frontier_amd": "famd", "phoenix": "p"}  # each cluster's entries in toolchain/modules
+SLUGS = {"frontier": "f", "frontier_amd": "famd", "phoenix": "p"}  # each cluster's `mfc.sh load -c` slug
+TEMPLATES = {"phoenix": "phoenix-bench"}  # the batch template a lane runs with (`-c`), when not named after the cluster
+
+TEST = re.compile(r"""\$\{?u_c\}?"?\s+['"]?(==|=|!=)['"]?\s+['"]?([\w-]+)""")  # modules.sh's test of the slug
+QUIET = ("log", "log_n", "ok", "warn", "error", "echo")  # messages: they change no environment
+
+
+def loader_lines(text: str, slug: str) -> list:
+    """The commands toolchain/bootstrap/modules.sh runs only for some computers, and runs for `slug`.
+
+    A line counts when every `if`/`elif`/`else` arm around it holds for the slug and at least one
+    of them tests the slug (`"$u_c" == 'famd'`, `!= 'c'`, ...): so AFAR's path counts for famd
+    alone, and the loader's code for every computer counts for none. A test of anything else
+    (the mode, a file) may hold. Comments, messages and the if/fi lines themselves are left out,
+    so moving a command into a new branch changes nothing while it still runs.
+    """
+
+    def arm(cond: str):  # -> (holds, tests the slug)
+        holds, about, op = True, False, "&&"
+        for part in re.split(r"(&&|\|\|)", cond):
+            if part in ("&&", "||"):
+                op = part
+                continue
+            m = TEST.search(part)
+            value = (m.group(2) == slug) == (m.group(1) != "!=") if m else True
+            about |= bool(m)
+            holds = (holds and value) if op == "&&" else (holds or value)
+        return holds, about
+
+    stack, out = [], []  # per open `if`: [this arm holds, it depends on the slug, an earlier arm surely ran, the chain tests the slug]
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line == "then":
+            continue
+        word, _, rest = line.partition(" ")
+        cond = re.sub(r";?\s*then$", "", rest)
+        if word == "if" and not re.search(r"\bfi$", line):  # (a one-line if is a command)
+            holds, about = arm(cond)
+            stack.append([holds, about, holds and about, about])
+        elif word == "elif" and stack:
+            holds, about = arm(cond)
+            _, _, taken, tested = stack[-1]
+            stack[-1] = [holds and not taken, about or tested, taken or (holds and about), tested or about]
+        elif word == "else" and stack:
+            _, _, taken, tested = stack[-1]
+            stack[-1] = [not taken, tested, True, tested]
+        elif word == "fi" and stack:
+            stack.pop()
+        elif word not in QUIET and all(f[0] for f in stack) and any(f[1] for f in stack):
+            out.append(line)
+    return out
 
 
 def environment(cluster: str, read=None) -> str:
-    """Hash of the cluster's own lines of toolchain/modules: its compiler and module set as declared here."""
-    try:
-        text = (read("toolchain/modules") if read else open("toolchain/modules", "rb").read()).decode(errors="replace")
-    except (OSError, ValueError):
-        return ""
-    mine = [line.strip() for line in text.splitlines() if re.match(rf"^{SLUGS.get(cluster, cluster)}(-|\s)", line)]
-    return hashlib.sha1("\n".join(mine).encode()).hexdigest()[:10]
+    """Hash of what decides the cluster's compiler and environment, as the repository states it.
+
+    Each lane builds and runs after `mfc.sh load -c <slug>`, and its jobs run from the cluster's batch
+    template, so the hash covers: the slug's lines of toolchain/modules (module set and variables),
+    the commands toolchain/bootstrap/modules.sh runs for that slug (e.g. Frontier AMD's AFAR path,
+    see loader_lines), and toolchain/templates/<cluster>.mako. A change to another computer's
+    lines leaves it alone. `read(path)` returns a file's bytes at the benchmarked commit (default:
+    from disk); a file that is not there adds nothing.
+    """
+
+    def text(path):
+        try:
+            return (read(path) if read else open(path, "rb").read()).decode(errors="replace")
+        except (OSError, ValueError):
+            return ""
+
+    slug = SLUGS.get(cluster, cluster)
+    modules = [line.strip() for line in text("toolchain/modules").splitlines() if re.match(rf"^{slug}(-|\s)", line)]
+    loader = loader_lines(text("toolchain/bootstrap/modules.sh"), slug)
+    template = text(f"toolchain/templates/{TEMPLATES.get(cluster, cluster)}.mako")
+    return hashlib.sha1(json.dumps([modules, loader, template]).encode()).hexdigest()[:10]
 
 
 def record(path: str, cluster: str, device: str, interface: str, sha: str, date: str, subject: str, hardware: str = "", compare: str = "", read=None) -> dict:
