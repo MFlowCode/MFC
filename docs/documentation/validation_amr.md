@@ -1,4 +1,4 @@
-@page validation_amr Adaptive Mesh Refinement
+@page validation_amr Adaptive Mesh Refinement: Shock Tube, Conservation, Seams, Blast and Wake
 
 # AMR validation
 
