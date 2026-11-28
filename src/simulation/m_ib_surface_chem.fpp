@@ -228,7 +228,6 @@ contains
         integer, intent(in)   :: thermal_bc
         real(wp), intent(out) :: Ys_s(num_species), T_s, mdot_s
         logical, intent(out)  :: converged
-        real(wp)              :: omega_s(num_species)
 
         converged = .false.
         Ys_s = Ys_IP
@@ -240,14 +239,16 @@ contains
         case (1)
             T_s = T_wall
         case (2)
-            call s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, Ys_s, T_s, mdot_s, converged)
-            return
+            T_s = min(max(T_IP, T_surface_min), T_surface_max)
         case default
             T_s = T_IP
             return
         end select
 
-        call s_solve_surface_species(pres, T_s, d, Ys_IP, W_species, species_tol, Ys_s, omega_s, mdot_s, converged)
+        ! Every thermal_bc goes through the one species-solve call site of s_solve_surface_energy. With a second, direct call
+        ! here for a fixed T_s, NVHPC OpenACC (whose cross-file IPO inlines both into this routine) returned non-converged
+        ! species solves at ghost points the CPU build solved, and the wall fell back to inert.
+        call s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, thermal_bc == 2, Ys_s, T_s, mdot_s, converged)
 
     end subroutine s_solve_surface
 
@@ -354,7 +355,8 @@ contains
 
     end subroutine s_solve_surface_species
 
-    !> Energy balance F(T_s) = k (T_s - T_IP)/d - q(T_s) = 0 for thermal_bc = 2, with the species balance solved at each T_s.
+    !> Energy balance F(T_s) = k (T_s - T_IP)/d - q(T_s) = 0 for thermal_bc = 2, with the species balance solved at each T_s. With
+    !! solve_temperature false (thermal_bc = 0, 1) it is one species solve at the given T_s.
     !!
     !! F(T_s) can have up to three roots. For burning carbon these are the kinetic root near T_IP, an unstable middle root, and
     !! the diffusion-limited root far above the gas. The root returned is the first sign change of F met when walking from T_IP
@@ -372,23 +374,25 @@ contains
     !! the bracket. A kinetic root closer than one 5% step to its unstable partner, that is near the ignition turning point,
     !! can be stepped over. A root pair inside a stretch where |F| grows would need F to turn and cross zero twice within one
     !! step of up to 20%. No root before T_surface_min or T_surface_max is reported as not converged.
-    subroutine s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, Ys_s, T_s, mdot_s, converged)
+    subroutine s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, solve_temperature, Ys_s, T_s, mdot_s, converged)
 
         $:GPU_ROUTINE(parallelism='[seq]')
 
-        real(wp), intent(in)  :: pres, T_IP, d
-        real(wp), intent(in)  :: Ys_IP(num_species), W_species(num_species)
-        real(wp), intent(out) :: Ys_s(num_species), T_s, mdot_s
-        logical, intent(out)  :: converged
-        integer, parameter    :: max_eval = 160
-        real(wp), parameter   :: step_frac = 0.05_wp, max_step_mult = 4._wp, fd_eps_T = 1.e-6_wp
+        real(wp), intent(in)    :: pres, T_IP, d
+        real(wp), intent(in)    :: Ys_IP(num_species), W_species(num_species)
+        logical, intent(in)     :: solve_temperature       !< False: only the species balance, at the given T_s
+        real(wp), intent(inout) :: Ys_s(num_species), T_s  !< In: initial composition and temperature
+        real(wp), intent(out)   :: mdot_s
+        logical, intent(out)    :: converged
+        integer, parameter      :: max_eval = 160
+        real(wp), parameter     :: step_frac = 0.05_wp, max_step_mult = 4._wp, fd_eps_T = 1.e-6_wp
         ! F inherits the species solve's error as noise of about tol*flux_scale/(diffusive flux). At a hot surface the
         ! image-point scale is ~1e4 times the diffusive flux, so species_tol would leave F with 1e-5 noise and stall the root
         ! solve. While walking only the sign of F is used, so species_tol suffices there; the bracket and the accepted state
         ! drive the species residual further, to where its own roundoff stops it.
         real(wp), parameter :: nested_tol = 1.e-12_wp
         real(wp)            :: omega_s(num_species)
-        real(wp)            :: T_c, F_c, q_c, T_a, F_a, T_b, F_b, T_p, F_p, dir, step, step_mult, dT_secant, width
+        real(wp)            :: T_c, F_c, q_c, T_a, F_a, T_b, F_b, T_p, F_p, dir, step, step_mult, dT_secant, width, tol
         logical             :: ok, started, tight, bracketed
         integer             :: n, nslow
 
@@ -400,14 +404,17 @@ contains
         dir = 1._wp
         step_mult = 1._wp
         T_a = 0._wp; F_a = 0._wp; T_b = 0._wp; F_b = 0._wp; T_p = 0._wp; F_p = 0._wp; width = 0._wp
-        T_c = min(max(T_IP, T_surface_min), T_surface_max)
-        Ys_s = Ys_IP
-        T_s = T_c
+        mdot_s = 0._wp
+        T_c = T_s
 
         ! One species solve and energy residual per pass, at T_c, warm-started from the previous pass's composition
         do n = 1, max_eval
-            call s_solve_surface_species(pres, T_c, d, Ys_IP, W_species, merge(nested_tol, species_tol, tight), Ys_s, omega_s, &
-                                         & mdot_s, ok)
+            tol = merge(nested_tol, species_tol, tight)
+            call s_solve_surface_species(pres, T_c, d, Ys_IP, W_species, tol, Ys_s, omega_s, mdot_s, ok)
+            if (.not. solve_temperature) then
+                converged = ok
+                return
+            end if
             if (.not. ok) return
             call s_surface_energy_residual(pres, T_IP, T_c, d, Ys_s, F_c, q_c)
             T_s = T_c
