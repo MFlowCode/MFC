@@ -95,6 +95,10 @@ def bench(targets=None):
             cons.print(f"> Log:     [bold]{os.path.relpath(log_filepath)}[/bold]")
             cons.print(f"> Summary: [bold]{os.path.relpath(summary_filepath)}[/bold]")
 
+            # Same offload diagnostics the test harness uses: these cases run on GPUs too, and a
+            # fault here was previously reported as a bare address.
+            env = fault_diagnostic_env(dict(os.environ))
+
             try:
                 for attempt in range(1, max_attempts + 1):
                     try:
@@ -103,10 +107,7 @@ def bench(targets=None):
                                 ["./mfc.sh", "run", case.path] + ["--targets"] + [t.name for t in targets] + ["--output-summary", summary_filepath] + case.args + ["--", "--gbpp", str(ARG("mem"))],
                                 stdout=log_file,
                                 stderr=subprocess.STDOUT,
-                                # Same offload diagnostics the test harness uses:
-                                # these cases run on GPUs too, and a fault here
-                                # was previously reported as a bare address.
-                                env=fault_diagnostic_env(dict(os.environ)),
+                                env=env,
                             )
 
                         # Check return code (handle CompletedProcess or int defensively)
@@ -166,6 +167,8 @@ def bench(targets=None):
                         results["cases"][case.slug] = {
                             "description": dataclasses.asdict(case),
                             "output_summary": summary,
+                            # What bench.py set beyond the caller's environment: part of how the case ran.
+                            "env": {k: v for k, v in env.items() if os.environ.get(k) != v},
                         }
                         cons.print(f"[bold green]✓[/bold green] Case {case.slug} completed successfully")
                         break
