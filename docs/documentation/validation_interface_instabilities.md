@@ -1,4 +1,4 @@
-@page validation_interface_instabilities Validation: Interface Instabilities
+@page validation_interface_instabilities Interface Instabilities
 
 # Interface instabilities: viscous Rayleigh-Taylor growth rate
 

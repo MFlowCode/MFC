@@ -1,4 +1,4 @@
-@page validation_wall_thermal Validation: Solid-Wall Thermal Models
+@page validation_wall_thermal Solid-Wall Thermal Models
 
 # Lumped cooling of a cylinder, and a cold wall in hot gas
 

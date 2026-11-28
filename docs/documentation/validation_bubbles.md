@@ -1,4 +1,4 @@
-@page validation_bubbles Validation: Bubble Dynamics
+@page validation_bubbles Bubble Dynamics
 
 # Bubble dynamics: Keller-Miksis collapse in a uniform bubbly liquid
 

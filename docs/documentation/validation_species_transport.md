@@ -1,4 +1,4 @@
-@page validation_species_transport Validation: Species Diffusion, Heat Conduction and the Transport Time Step
+@page validation_species_transport Species Diffusion, Heat Conduction and the Transport Time Step
 
 # 1D species diffusion, conduction and `chem_params%%transport_dt`
 

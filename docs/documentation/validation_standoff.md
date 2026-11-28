@@ -1,4 +1,4 @@
-@page validation_standoff Validation: Bow-Shock Stand-Off of a Cylinder and a Sphere
+@page validation_standoff Bow-Shock Stand-Off of a Cylinder and a Sphere
 
 # Supersonic bluff bodies: bow-shock stand-off at Mach 1.5-3 (documented over-prediction)
 

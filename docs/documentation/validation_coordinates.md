@@ -1,4 +1,4 @@
-@page validation_coordinates Validation: Cylindrical Coordinates and Stretched Grids
+@page validation_coordinates Cylindrical Coordinates and Stretched Grids
 
 # Coordinates and grids: axisymmetric focusing, the cylindrical viscous operator and a stretched 1D grid
 

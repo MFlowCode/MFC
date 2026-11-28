@@ -1,4 +1,4 @@
-@page validation_sphere_drag_nu Validation: Sphere Drag and Nusselt Number
+@page validation_sphere_drag_nu Sphere Drag and Nusselt Number
 
 # Sphere at Mach 0.2, Re 20 and 100: drag, wake and heat transfer
 

@@ -1,4 +1,4 @@
-@page validation_vortex_order Validation: Isentropic Vortex Order of Accuracy and Taylor-Green Decay
+@page validation_vortex_order Isentropic Vortex Order of Accuracy and Taylor-Green Decay
 
 # Smooth-flow accuracy: the translating isentropic vortex and the viscous Taylor-Green vortex
 

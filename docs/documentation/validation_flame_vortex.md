@@ -1,4 +1,4 @@
-@page validation_flame_vortex Flame-vortex interaction
+@page validation_flame_vortex Flame-Vortex Interaction
 
 # Flame-vortex interaction validation
 

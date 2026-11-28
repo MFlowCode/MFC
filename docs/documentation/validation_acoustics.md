@@ -1,4 +1,4 @@
-@page validation_acoustics Validation: Acoustic Sources
+@page validation_acoustics Acoustic Sources
 
 # Acoustic sources: planar pulses and a focused transducer
 

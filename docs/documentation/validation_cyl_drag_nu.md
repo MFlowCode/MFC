@@ -1,4 +1,4 @@
-@page validation_cyl_drag_nu Validation: Circular Cylinder Drag and Nusselt Number
+@page validation_cyl_drag_nu Circular Cylinder Drag and Nusselt Number
 
 # Circular cylinder, Re 20-100: drag, wake, shedding and heat transfer
 

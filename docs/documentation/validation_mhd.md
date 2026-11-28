@@ -1,4 +1,4 @@
-@page validation_mhd Validation: Ideal MHD
+@page validation_mhd Ideal MHD
 
 # Ideal MHD: Alfven wave, Brio-Wu shock tube, Orszag-Tang divergence error
 

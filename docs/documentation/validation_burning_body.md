@@ -1,4 +1,4 @@
-@page validation_burning_body Burning carbon body
+@page validation_burning_body Burning Carbon Body
 
 # Burning carbon body validation
 
