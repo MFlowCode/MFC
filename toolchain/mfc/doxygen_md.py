@@ -12,6 +12,8 @@ Doxygen differs from GitHub markdown in ways that silently corrupt pages:
 Generators escape their output here; ``lint_docs.py`` checks hand-written pages for the same patterns.
 """
 
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path
