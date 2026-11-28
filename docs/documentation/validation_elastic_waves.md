@@ -1,4 +1,4 @@
-@page validation_elastic_waves Validation: Hypoelastic Wave Speeds
+@page validation_elastic_waves Hypoelastic Wave Speeds
 
 # Hypoelastic solids: longitudinal and shear Riemann problems
 

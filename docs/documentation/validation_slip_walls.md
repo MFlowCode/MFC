@@ -1,4 +1,4 @@
-@page validation_slip_walls Validation: Slip Immersed Walls
+@page validation_slip_walls Slip Immersed Walls
 
 # Slip immersed walls: mass conservation, curvature pressure and the CCST ghost state
 

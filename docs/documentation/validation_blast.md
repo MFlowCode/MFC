@@ -1,4 +1,4 @@
-@page validation_blast Validation: Circular Blast Wave
+@page validation_blast Circular Blast Wave
 
 # Circular blast wave against a radial reference, uniform and adaptive grids
 

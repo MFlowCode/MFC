@@ -1,4 +1,4 @@
-@page validation_surface_tension Validation: Surface Tension
+@page validation_surface_tension Surface Tension
 
 # Surface tension: Laplace pressure jump of a static drop
 

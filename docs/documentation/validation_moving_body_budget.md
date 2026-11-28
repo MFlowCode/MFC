@@ -1,4 +1,4 @@
-@page validation_moving_body_budget Validation: Moving-Body Mass Budget and Galilean Twin
+@page validation_moving_body_budget Moving-Body Mass Budget and Galilean Twin
 
 # Moving immersed boundary: gas mass created at the surface, and the heat and force of a body against its Galilean twin
 

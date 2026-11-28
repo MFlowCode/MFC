@@ -1,4 +1,4 @@
-@page validation_amr Adaptive mesh refinement
+@page validation_amr Adaptive Mesh Refinement
 
 # AMR validation
 

@@ -1,4 +1,4 @@
-@page validation_shock_tubes Validation: Shock Tubes and the Shu-Osher Problem
+@page validation_shock_tubes Shock Tubes and the Shu-Osher Problem
 
 # 1D Riemann problems against the exact solution, and the Shu-Osher problem
 

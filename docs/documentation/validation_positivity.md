@@ -1,4 +1,4 @@
-@page validation_positivity Validation: Positivity of Face States at a Near-Vacuum Collapse
+@page validation_positivity Positivity of Face States at a Near-Vacuum Collapse
 
 # Positivity at a near-vacuum collapse: the Zhang-Shu face bound (`face_bound = 2`)
 

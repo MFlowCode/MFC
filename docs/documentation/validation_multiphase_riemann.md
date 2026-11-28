@@ -1,4 +1,4 @@
-@page validation_multiphase_riemann Validation: Two-Fluid Shock Tube, Interface Advection and Phase-Change Equilibrium
+@page validation_multiphase_riemann Two-Fluid Shock Tube, Interface Advection and Phase-Change Equilibrium
 
 # Two-fluid flows: shock tube, interface advection, phase-change equilibrium
 

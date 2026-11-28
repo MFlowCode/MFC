@@ -1,4 +1,4 @@
-@page validation_shock_curtain Validation: Shock-Particle Interaction and Dense Curtains
+@page validation_shock_curtain Shock-Particle Interaction and Dense Curtains
 
 # Shock-particle interaction: unsteady drag of a sphere and a shock through a dense curtain
 

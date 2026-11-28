@@ -1,4 +1,4 @@
-@page validation_particle_array Validation: Periodic Particle Arrays
+@page validation_particle_array Periodic Particle Arrays
 
 # Periodic arrays of fixed particles: drag, heat transfer and the reacting-array budget
 

@@ -1,4 +1,4 @@
-@page validation_gas_chemistry Gas-phase chemistry
+@page validation_gas_chemistry Gas-Phase Chemistry
 
 # Gas-phase chemistry validation
 
