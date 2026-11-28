@@ -1,7 +1,6 @@
 @page running Running
 
-MFC can be run using `mfc.sh`'s `run` command.
-It supports interactive and batch execution.
+MFC can be run using `mfc.sh`'s `run` command, which supports interactive and batch execution.
 Batch mode is designed for multi-node distributed systems (supercomputers) equipped with a scheduler such as PBS, SLURM, or LSF.
 A full (and up-to-date) list of available arguments can be acquired with `./mfc.sh run -h`.
 
@@ -17,9 +16,9 @@ mfc <path/to/case.py> -n 2
 ```
 
 - Use `-n X` to control the number of MPI processes (ranks).
-- The Homebrew package uses a simplified syntax: just `mfc <case.py>` to run cases.
+- The Homebrew package uses a simplified syntax in which just `mfc <case.py>` runs cases.
 - To use developer commands (`build`, `test`, `clean`, etc.), clone the repository and use `./mfc.sh`.
-- The wrapper passes through runtime flags like `-t pre_process simulation`, `-n`, and others; it always runs with preinstalled binaries.
+- The wrapper, which always runs with preinstalled binaries, passes through runtime flags like `-t pre_process simulation`, `-n`, and others.
 - Examples live at `$(brew --prefix mfc)/examples/`.
 
 > [!IMPORTANT]
@@ -52,7 +51,7 @@ To run all stages of MFC, that is [pre_process](https://github.com/MFlowCode/MFC
 
 If you want to run a subset of the available stages, you can use the `-t` argument.
 To use multiple threads, use the `-n` option along with the number of threads you wish to use.
-If a (re)build is required, it will be done automatically, with the number of threads
+If a (re)build is required, it is done automatically with the number of threads
 specified with the `-j` option.
 
 For example,
@@ -212,7 +211,7 @@ MFC integrates with vendor profiling tools for performance analysis.
 
 ## Batch Execution
 
-The MFC detects which scheduler your system is using and handles the creation and execution of batch scripts.
+MFC detects which scheduler your system is using and handles the creation and execution of batch scripts.
 Use batch mode for running on HPC clusters with job schedulers (SLURM, PBS, LSF).
 
 ### Basic Usage
@@ -296,7 +295,7 @@ The user can also choose to add new patches at the intermediate timestep.
 
 If you want to restart a simulation,
 
-- For a simulation that uses a constant time step set up the initial case file with:
+- For a simulation that uses a constant time step, set up the initial case file with:
     - `t_step_start` : $t_i$
     - `t_step_stop`  : $t_f$
     - `t_step_save`  : $SF$ in which $t_i$ is the starting time, $t_f$ is the final time, and $SF$ is the saving frequency time.
@@ -351,15 +350,15 @@ If you want to restart a simulation,
     - `./mfc.sh run restart_case.py -t pre_process simulation `
 
 - Run the post_process
-	- There are several ways to do this. Keep in mind that, regardless of the .py file used, the post_process command will generate output files in the [`t_step_start`, `t_step_stop`] range, with `t_step_save` as the spacing between files.
-	- One way is to set `t_step_stop` to the restarting point $t_s$ in `case.py`. Then, run the commands below. The first command will run on timesteps $[t_i, t_s]$. The second command will run on $[t_s, t_{f2}]$. Therefore, the whole range $[t_i, t_{f2}]$ will be post-processed.
+	- There are several ways to do this. Keep in mind that, regardless of the .py file used, the post_process command will generate output files spaced by `t_step_save` in the [`t_step_start`, `t_step_stop`] range.
+	- One way is to set `t_step_stop` to the restarting point $t_s$ in `case.py`. Then, run the commands below. The first command will run on timesteps $[t_i, t_s]$. The second will run on $[t_s, t_{f2}]$. Thus, the whole range $[t_i, t_{f2}]$ will be post-processed.
 
 ```shell
 ./mfc.sh run case.py -t post_process
 ./mfc.sh run restart_case.py -t post_process
 ```
 
-We have provided an example, `case.py` and `restart_case.py` in `/examples/1D_vacuum_restart/`. This simulation is a duplicate of the `1D_vacuum` case. It demonstrates stopping at timestep 7000, adding a new patch, and restarting the simulation. To test this code, run:
+We have provided an example that consists of `case.py` and `restart_case.py` in `/examples/1D_vacuum_restart/`. This simulation, a duplicate of the `1D_vacuum` case, demonstrates stopping at timestep 7000, adding a new patch, and restarting the simulation. To test this code, run:
 
 ```shell
 ./mfc.sh run examples/1D_vacuum_restart/case.py -t pre_process simulation

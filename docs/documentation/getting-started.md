@@ -29,7 +29,7 @@ mfc case.py -n 2
 Notes:
 - The Homebrew package uses a simplified syntax: just `mfc <case.py>` to run cases.
 - Developer commands like `build`, `test`, `clean` are available when you clone the repo and use `./mfc.sh`.
-- The package bundles a Python venv and prebuilt binaries; no additional setup is required.
+- The package bundles a Python venv and prebuilt binaries. No additional setup is required.
 - Examples are installed at `$(brew --prefix mfc)/examples/`.
 
 ## Build Environment
@@ -128,7 +128,7 @@ echo -e "export BOOST_INCLUDE='$(brew --prefix --installed boost)/include'" | te
 ! [ -z "${BOOST_INCLUDE+x}" ] && echo 'Environment is ready!' || echo 'Error: $BOOST_INCLUDE is unset. Please adjust the previous commands to fit with your environment.'
 ```
 
-They will download the dependencies MFC requires to build itself.
+These commands download the dependencies MFC requires to build itself.
 
 ## Building MFC
 
@@ -146,11 +146,11 @@ MFC can be built with support for various (compile-time) features:
 
 _Warning: The `--gpu` option requires a supported compiler: NVHPC for NVIDIA GPUs (OpenACC or OpenMP), Cray for AMD GPUs (OpenACC or OpenMP), or AMD compilers for AMD GPUs (OpenMP only)._
 
-When these options are given to `mfc.sh`, they will be remembered when you issue future commands.
+These options, when given to `mfc.sh`, are remembered when you issue future commands.
 You can enable and disable features anytime by passing any of the arguments above.
-For example, if you previously built MFC with MPI support and no longer wish to run using MPI, you can pass `--no-mpi` once, making the change permanent.
+For example, if you previously built MFC with MPI support and no longer wish to run using MPI, you can pass `--no-mpi` once to make the change permanent.
 
-MFC comprises three codes, each being a separate _target_.
+MFC comprises three codes, each of which is a separate _target_.
 By default, all targets (`pre_process`, `simulation`, and `post_process`) are selected.
 To only select a subset, use the `-t` (i.e., `--targets`) argument.
 For a detailed list of options, arguments, and features, please refer to `./mfc.sh build --help`.
@@ -195,9 +195,9 @@ Please refer to the @ref running "Running" document for more information on `cas
 
 ## Units and Dimensions
 
-MFC is **unit-agnostic**: the solver performs no internal unit conversions. Whatever units you provide for initial conditions, boundary conditions, and material properties, the same units appear in the output.
+MFC is **unit-agnostic** in that the solver performs no internal unit conversions. The output uses the same units that you provide for initial conditions, boundary conditions, and material properties.
 
-The only requirement is **consistency** - all inputs must use the same unit system. Note that some parameters use **transformed stored forms** rather than standard physical values (e.g., `gamma` expects \f$1/(\gamma-1)\f$, not \f$\gamma\f$ itself). See @ref sec-stored-forms for details.
+The only requirement is **consistency**, which means that all inputs must use the same unit system. Note that some parameters use **transformed stored forms** instead of standard physical values (e.g., `gamma` expects \f$1/(\gamma-1)\f$, not \f$\gamma\f$ itself). See @ref sec-stored-forms for details.
 
 ## Visualizing Results
 

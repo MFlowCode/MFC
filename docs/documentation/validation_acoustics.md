@@ -2,17 +2,20 @@
 
 # Acoustic sources: planar pulses and a focused transducer
 
-**Status:** validated for 1D planar sources. The emitted pulses arrive on time and converge to linear acoustics at third order, down to a floor of about 2e-4. **Code:** `master` at 3e4c53258 with the stage-time fix of [#2462](https://github.com/MFlowCode/MFC/issues/2462). **Examples:** `examples/1D_acoustic_gauss_sigmatime`, `examples/1D_acoustic_gauss_sigmadist`, `examples/1D_acoustic_sine_frequency`, `examples/1D_acoustic_dipole`. See also @ref validation and @ref validation_coordinates (the same pulse on a stretched grid).
+**Status:** validated for 1D planar sources. The emitted pulses arrive on time and converge to linear acoustics at third order down to a floor of about 2e-4. **Code:** `master` at 3e4c53258 with the stage-time fix of [#2462](https://github.com/MFlowCode/MFC/issues/2462). **Examples:** `examples/1D_acoustic_gauss_sigmatime`, `examples/1D_acoustic_gauss_sigmadist`, `examples/1D_acoustic_sine_frequency`, `examples/1D_acoustic_dipole`. See also @ref validation and @ref validation_coordinates (the same pulse on a stretched grid).
 
-The tables were measured on the CPU with NVHPC 25.11 (one rank, double precision), except the stage-time rows of the time-step refinement, which ran on the A100. On an NVIDIA A100 (NVHPC 25.5, OpenACC) the 400-cell Gaussian run and the dipole deck give the CPU values to the digits shown.
+The tables were measured on the CPU with NVHPC 25.11 (one rank, double precision), except the stage-time rows of the time-step refinement, which ran on the A100. The 400-cell Gaussian run and the dipole deck on an NVIDIA A100 (NVHPC 25.5, OpenACC) give the CPU values to the digits shown.
 
 ## Source model
 
-The source adds \f$S = \mathrm{mag}\,g(t)\,f(\mathbf{x})\f$ to the momentum along the emission direction, \f$S/c\f$ to the mass and \f$S c/(\gamma - 1)\f$ to the energy, so \f$\partial_t p = c S\f$ and only the invariant travelling along the emission direction, \f$p + \rho c u\f$, is driven.
-With `dipole = T` the mass and energy terms are doubled and the momentum term is dropped, so both invariants are driven and two pulses of the same sign leave the source, one each way.
-In 1D (`support = 1`) the support \f$f\f$ is a Gaussian of standard deviation \f$1.25\Delta x\f$ normalized to unit integral, and linear acoustics gives, away from the support,
+The source adds \f$S = \mathrm{mag}\,g(t)\,f(\mathbf{x})\f$ to the momentum along the emission direction, \f$S/c\f$ to the mass and \f$S c/(\gamma - 1)\f$ to the energy. This forcing gives \f$\partial_t p = c S\f$ and drives only the invariant travelling along the emission direction, \f$p + \rho c u\f$.
+For `dipole = T`, the mass and energy terms are doubled and the momentum term is dropped, so that both invariants are driven.
+Two pulses of the same sign then leave the source in opposite directions.
+In 1D (`support = 1`), the support \f$f\f$ is a Gaussian of standard deviation \f$1.25\Delta x\f$ normalized to unit integral.
+Away from the support, linear acoustics gives
 \f[ p'(x, t) = \mathrm{mag} \sum_j f_j \Delta x_j\, g\big(t - t_d - |x - x_j|/c\big), \f]
-which `check_acoustic.py` evaluates with the discrete weights \f$f_j\f$ of the run. The support width therefore enters the reference, and the comparison isolates the propagation and the time integration of the source.
+which `check_acoustic.py` evaluates with the discrete weights \f$f_j\f$ of the run. The support width therefore enters the reference.
+The comparison isolates the propagation and the time integration of the source.
 
 ## Planar Gaussian and sine pulses {#sec-validation-acoustics-planar}
 
@@ -43,10 +46,11 @@ The other decks, at their own resolution (200 cells):
 | `1D_acoustic_dipole` (sine, both directions) | -3.8e-4 | 0.000 | 1.35e-3 | 1.30e-3 |
 | `1D_acoustic_sine_frequency` (15 cells per wavelength) | -4.6e-2 | +0.021 | 6.25e-2 | 4.21e-2 |
 
-The pulses arrive on time (\f$|\tau| \le 0.002\,\Delta t\f$, against \f$-0.50\,\Delta t\f$ before the fix), so the plain L2 error now equals the error left after the fit and falls at third order (2.92 from 200 to 400 cells; it was first order, 3.45e-2, 1.75e-2, 8.8e-3 and 4.4e-3, while the pulse lagged).
-From 800 cells on the error stops falling. At `mag` = 1 Pa the floor rises with the number of steps (2.3e-4 at 1000 steps, 4.3e-4 at 2000). This is round-off: a 1 Pa signal is 1.4e-9 of the energy \f$(p + \gamma p_\infty)/(\gamma - 1)\f$ = 7.2e8 Pa it is computed from, and the `master` code shows the same floor after its shift is removed (2.2e-4 and 4.1e-4). With `mag` = 1e3 Pa, still linear (\f$p'/\rho c^2\f$ = 4e-7), the error is 2.3e-4 at 800 cells and 9.5e-5 at 1600 (last column), the level the unfixed code reaches after its shift is removed (1.9e-4 and 1.7e-4).
-The \f$-4.6\f$ % amplitude of the sine deck is the dissipation of WENO5 at 15 cells per wavelength over 9 wavelengths of travel; it was not refined (the deck has no resolution argument).
-The dipole sends one pulse each way with the amplitude `mag`, as the doubled mass and energy terms predict.
+The pulses arrive on time (\f$|\tau| \le 0.002\,\Delta t\f$, compared with \f$-0.50\,\Delta t\f$ before the fix), so that the plain L2 error now equals the error left after the fit and decreases at third order (2.92 from 200 to 400 cells).
+The same error was first order while the pulse lagged (3.45e-2, 1.75e-2, 8.8e-3 and 4.4e-3).
+From 800 cells on, the error stops decreasing. For `mag` = 1 Pa, the floor rises with the number of steps (2.3e-4 at 1000 steps, 4.3e-4 at 2000). This floor is round-off, with a 1 Pa signal at 1.4e-9 of the energy \f$(p + \gamma p_\infty)/(\gamma - 1)\f$ = 7.2e8 Pa it is computed from. The `master` code shows the same floor after its shift is removed (2.2e-4 and 4.1e-4). For `mag` = 1e3 Pa, which is still linear (\f$p'/\rho c^2\f$ = 4e-7), the error is 2.3e-4 at 800 cells and 9.5e-5 at 1600 (last column). The unfixed code has this level of error after its shift is removed (1.9e-4 and 1.7e-4).
+The \f$-4.6\f$ % amplitude of the sine deck is the dissipation of WENO5 at 15 cells per wavelength over 9 wavelengths of travel. The deck was not refined (it has no resolution argument).
+As the doubled mass and energy terms predict, the dipole sends one pulse each way with the amplitude `mag`.
 
 Time-step refinement, 800 cells, `mag` = 1e3 Pa, \f$\Delta t\f$ = 0.5 ns / q (`master`: CPU; stage times: A100): the relative L2 difference of p' between successive \f$\Delta t\f$.
 
@@ -56,9 +60,9 @@ Time-step refinement, 800 cells, `mag` = 1e3 Pa, \f$\Delta t\f$ = 0.5 ns / q (`m
 | stage times, WENO5 with TENO (the deck) | 9.1e-5 | 3.1e-5 | 1.3e-4 |
 | stage times, WENO5-M | 2.7e-4 | 6.4e-5 (2.06) | 5.2e-6 (3.63) |
 
-The step-start source time made the whole solution first order in \f$\Delta t\f$. With the stage times the time error of WENO5-M falls at second to third order. With TENO (`teno_CT` = 1e-8) it stays at the 1e-4 level and does not fall regularly, consistent with the stencil selection switching between runs of different \f$\Delta t\f$; that was not traced further.
+The step-start source time made the whole solution first order in \f$\Delta t\f$. For the stage times, the time error of WENO5-M decreases at second to third order. For TENO (`teno_CT` = 1e-8), it stays at the 1e-4 level and does not decrease regularly, consistent with the stencil selection switching between runs of different \f$\Delta t\f$; that was not traced further.
 
-Limits: 1D planar sources only on this page; two linear amplitudes (1 Pa and 1e3 Pa on 1e5 Pa); the square and broadband pulses (`pulse = 3, 4`) and the 2D and 3D planar supports are not checked. Multifluid sources are the subject of [#1921](https://github.com/MFlowCode/MFC/issues/1921).
+Limits: this page covers only 1D planar sources and two linear amplitudes (1 Pa and 1e3 Pa on 1e5 Pa). The square and broadband pulses (`pulse = 3, 4`) and the 2D and 3D planar supports are not checked. Multifluid sources are the subject of [#1921](https://github.com/MFlowCode/MFC/issues/1921).
 
 ## Focused transducer
 

@@ -2,21 +2,21 @@
 
 ## Case Set Up
 
-This case file is an example of the convergence of the viscous drag over the surface of a 2D cylinder. We directly compare this result with the results of Canuto and Taira [1] which are the drag coefficient around a 2D cylinder in low-mach viscous flows for varying Mach and Reynolds numbers. The case set up is the exact parameters used by Taira and Colonius [2] with the additional determination of the freestream pressure from the freestream Mach number. A full list of coefficient and flow parameters can be determined in Table 4 of [1]. This case matches their setup for `Re = 40` and `Ma = 0.1`.
+This case file is an example of the convergence of the viscous drag over the surface of a 2D cylinder. We directly compare this result with that of Canuto and Taira [1], who report the drag coefficient around a 2D cylinder in low-mach viscous flows for varying Mach and Reynolds numbers. The case set up uses the exact parameters of Taira and Colonius [2] with the additional determination of the freestream pressure from the freestream Mach number. Table 4 of [1] gives a full list of coefficient and flow parameters. This case matches their setup for `Re = 40` and `Ma = 0.1`.
 
 ## Numerics
 
-Of particular note in getting the numerics of this case to match closely to those of Canuto and Taira, we used two techniques:
+We used two techniques to match the numerics of this case closely to those of Canuto and Taira:
 
-1. `"low_mach": 2` enables an improved WENO reconstruction scheme which reduces low-mach disipation from Thornbet et al. [3]
+1. `"low_mach": 2` enables an improved WENO reconstruction scheme from Thornber et al. [3] that reduces low-mach dissipation.
 
-2. `"mp_weno": "F"` disables MPWENO from Dinshaw, Balsara, and Shu [4] which clamps the WENO flux terms in an attempt to correct in the case of sharp discontinuities. However, these low-Mach low-Renolds cases are very smooth. So the clipping is not needed, but any triggerings could reduce our numeric accuracy. This proved to be a significant improvement.
+2. `"mp_weno": "F"` disables MPWENO from Dinshaw, Balsara, and Shu [4], which clamps the WENO flux terms in an attempt to correct them in the case of sharp discontinuities. However, these low-Mach low-Reynolds cases are very smooth. Thus, the clipping is not needed, but any triggering of it could reduce our numeric accuracy. Disabling MPWENO proved to be a significant improvement.
 
 ## Result
 
-To test the required convergence, comparisons to 4 different pressure and viscous drag force integration methods was made: surface integration and volume integration both computed at 2nd and 4th order. These values were compared in a post-processing step. In this case file, we make use of `fd_order: 4`, which enabled 4th order finite differencing techniques to be used in the IB drag force volume integration method of MFC. The following plot demonstrates that the MFC calculation matches the post-processing implementation of 4th-order, and that this technique gives the appropriate convergence.
+To test the required convergence, comparisons were made with 4 different pressure and viscous drag force integration methods: surface integration and volume integration, both computed at 2nd and 4th order. These values were compared in a post-processing step. In this case file, we set `fd_order: 4`, which enabled 4th order finite differencing in the IB drag force volume integration method of MFC. The following plot shows that the MFC calculation matches the 4th-order post-processing implementation and that this technique gives the appropriate convergence.
 
-The plot and the value below come from MFC's earlier IB force, a volume integral of the pressure gradient and viscous-stress divergence over the body's cells. MFC now takes the IB force from the momentum fluxes the solver applies across the faces between body and fluid cells, since the volume integral missed part of the friction drag (#2013).
+The plot and the value below come from MFC's earlier IB force, a volume integral of the pressure gradient and viscous-stress divergence over the body's cells. Because the volume integral missed part of the friction drag (#2013), MFC now takes the IB force from the momentum fluxes the solver applies across the faces between body and fluid cells.
 
 ![Drag coefficient against grid resolution for the surface and volume integration methods](drag_coeffs.png)
 

@@ -4,15 +4,12 @@
 
 **Status:** validated (first order in the jump, at small jumps). **Code:** `master` at 5838b641c. **Examples:** `examples/1D_sodHypo`, `examples/2D_hypo_shear_contact`. See also @ref validation.
 
-With `hypoelasticity = T` the deviatoric stress obeys \f$\dot\tau = 2G\,\mathrm{dev}(D)\f$ plus the objective rotation terms, so a 1D compression changes \f$\tau_{xx}\f$ at the rate \f$\frac{4}{3}G\,\partial_x u\f$ and a shear changes \f$\tau_{xy}\f$ at \f$G\,\partial_x v\f$.
-Linear elastodynamics then gives longitudinal waves at \f$c_L = \sqrt{(K + 4G/3)/\rho}\f$, with \f$K = \gamma(p + \pi_\infty)\f$ the bulk modulus of the stiffened gas, and shear waves at \f$c_S = \sqrt{G/\rho}\f$.
-For a jump at rest, the Riemann solution of the linear system is
+For `hypoelasticity = T`, the deviatoric stress obeys \f$\dot\tau = 2G\,\mathrm{dev}(D)\f$ plus the objective rotation terms. Thus, a 1D compression changes \f$\tau_{xx}\f$ at the rate \f$\frac{4}{3}G\,\partial_x u\f$, and a shear changes \f$\tau_{xy}\f$ at \f$G\,\partial_x v\f$. Linear elastodynamics then predicts longitudinal waves at \f$c_L = \sqrt{(K + 4G/3)/\rho}\f$, with \f$K = \gamma(p + \pi_\infty)\f$ the bulk modulus of the stiffened gas, and shear waves at \f$c_S = \sqrt{G/\rho}\f$. For a jump at rest, the Riemann solution of the linear system is
 
-- normal stress \f$\sigma = -p + \tau_{xx}\f$: \f$u^* = (\sigma_R - \sigma_L)/(Z_l + Z_r)\f$ with \f$Z = \rho c_L\f$; across each longitudinal wave \f$dp = -(K/M)\,d\sigma\f$ and \f$d\tau_{xx} = (4G/3)/M\,d\sigma\f$, \f$M = K + 4G/3\f$;
+- normal stress \f$\sigma = -p + \tau_{xx}\f$: \f$u^* = (\sigma_R - \sigma_L)/(Z_l + Z_r)\f$ with \f$Z = \rho c_L\f$. Across each longitudinal wave, \f$dp = -(K/M)\,d\sigma\f$ and \f$d\tau_{xx} = (4G/3)/M\,d\sigma\f$, with \f$M = K + 4G/3\f$.
 - shear stress: \f$v^* - v_0 = (\tau_{xy,R} - \tau_{xy,L})/(Z_l + Z_r)\f$ with \f$Z = \rho c_S\f$, and \f$\tau_{xy}^* = \tau_{xy,L} + Z_l (v^* - v_0)\f$.
 
-`examples/1D_sodHypo/check_elastic.py` measures the plateau values (median over the middle 60 % of each plateau) and the front positions (where u, or \f$v - v_0\f$, crosses half its plateau value) and prints their errors against these formulas.
-All tables were measured with GNU 13.3 (CPU, one rank, double precision) on `master` at 5838b641c; one resolution of each was repeated on an NVIDIA A100 (NVHPC 25.11, OpenACC) with the same digits shown, except where noted.
+`examples/1D_sodHypo/check_elastic.py` measures the plateau values (median over the middle 60 % of each plateau) and the front positions (where u, or \f$v - v_0\f$, crosses half its plateau value) before printing their errors against these formulas. All tables were measured with GNU 13.3 (CPU, one rank, double precision) on `master` at 5838b641c. One resolution of each was repeated on an NVIDIA A100 (NVHPC 25.11, OpenACC) and gave the same digits shown, except where noted.
 
 ## Longitudinal waves {#sec-validation-elastic-longitudinal}
 
@@ -32,9 +29,9 @@ Small jump (`--pL 1e6`, \f$\Delta\sigma/M\f$ = 6e-5):
 | 808 | +7.6e-7 | +2.6e-5 | +8.6e-5 | +1.1e-4 |
 | 1616 | +1.2e-7 | +2.4e-5 | +3.5e-5 | +6.1e-5 |
 
-The front speeds converge to \f$c_L\f$ (to 4e-5 at 1616 cells); the plateau stresses level off at 2.4e-5 of the jump, which is the size of the neglected second-order terms (\f$\Delta\sigma/M\f$ = 6e-5). The 404-cell run on the A100 gives the same values to the digits printed.
+The front speeds converge to \f$c_L\f$ (to 4e-5 at 1616 cells). The plateau stresses level off at 2.4e-5 of the jump, which is the size of the neglected second-order terms (\f$\Delta\sigma/M\f$ = 6e-5). The 404-cell run on the A100 gives the same values to the digits printed.
 
-Example jump (1e8 Pa, \f$\Delta\sigma/M\f$ = 6e-3), 202 cells: \f$u^*\f$ +6.1e-5, worst plateau stress +2.8e-3, front speeds -1.4e-3 and +2.3e-3. The errors are O(\f$\Delta\sigma/M\f$), as expected of a first-order prediction for a jump this size; the speed of the compressive (right-moving) wave is above \f$c_L\f$ and that of the expansion below it.
+For the example jump (1e8 Pa, \f$\Delta\sigma/M\f$ = 6e-3) on 202 cells, the errors are +6.1e-5 in \f$u^*\f$, +2.8e-3 in the worst plateau stress, and -1.4e-3 and +2.3e-3 in the front speeds. The errors are O(\f$\Delta\sigma/M\f$), as expected of a first-order prediction for a jump this size. The speed of the compressive (right-moving) wave is above \f$c_L\f$ and that of the expansion below it.
 
 ## Shear waves {#sec-validation-elastic-shear}
 
@@ -52,10 +49,10 @@ Example jump (1e8 Pa, \f$\Delta\sigma/M\f$ = 6e-3), 202 cells: \f$u^*\f$ +6.1e-5
 | 256 | +1.3e-10 | -3.6e-11 | +3.7e-3 | -3.7e-3 |
 | 512 | +7.8e-11 | -3.2e-11 | +1.9e-3 | -1.8e-3 |
 
-The plateau is exact to round-off once the waves have left the contact region (at 64 cells the plateau is only a few cells wide).
-The front speeds converge at first order, the order of the scheme: both measured fronts sit about 0.2 cells to the left of the linear positions at every resolution, which makes the left wave look fast and the right one slow by the same amount. The 128-cell run on the A100 gives the same values.
+The plateau is exact to round-off once the waves have left the contact region (at 64 cells the plateau is only a few cells wide). The front speeds converge at first order, which is the order of the scheme. At every resolution, both measured fronts sit about 0.2 cells to the left of the linear positions, which makes the left wave look fast and the right one slow by the same amount. The 128-cell run on the A100 gives the same values.
 
-Limits: linear waves only (the jumps are small or their nonlinear error is reported); one material per test; no plastic or damage models; the hyperelastic model (`hyperelasticity`) is not covered.
+Limits: the tests cover only linear waves (the jumps are small or their nonlinear error is reported) in one material per test, without plastic or damage models. The hyperelastic model
+(`hyperelasticity`) is not covered.
 
 ## Reproduce {#sec-validation-elastic-run}
 

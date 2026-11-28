@@ -19,7 +19,7 @@ pre_process --> simulation --> post_process
 | **Simulation** | `src/simulation/p_main.fpp` | Reads the initial state and advances the governing equations in time. Periodically writes solution snapshots. |
 | **Post-Process** | `src/post_process/p_main.fpp` | Reads snapshots, computes derived quantities (vorticity, Schlieren, etc.), and writes Silo/HDF5 files for VisIt or ParaView. |
 
-Each phase is an independent MPI program. The simulation phase is where nearly all compute time is spent.
+Each phase is an independent MPI program, of which the simulation phase takes nearly all compute time.
 
 ## Directory Layout
 
@@ -35,7 +35,7 @@ Shared modules in `src/common/` include MPI communication, derived types, variab
 
 ## Key Data Structures
 
-Two arrays carry the solution through the entire simulation:
+Two arrays store the solution through the entire simulation:
 
 | Variable | Contents | When Used |
 |----------|----------|-----------|
@@ -80,9 +80,9 @@ p_main (time-step loop)
 
 ### What happens at each stage
 
-1. **Conservative -> Primitive**: Convert stored `q_cons_vf` to `q_prim_vf` (density, velocity, pressure) using the equation of state. This is done by `m_variables_conversion`.
+1. **Conservative -> Primitive**: Convert stored `q_cons_vf` to `q_prim_vf` (density, velocity, pressure) using the equation of state (done by `m_variables_conversion`).
 
-2. **MPI Halo Exchange**: Ghost cells at subdomain boundaries are filled by communicating with neighbor ranks. Handled by `m_mpi_proxy`.
+2. **MPI Halo Exchange**: Communication with neighbor ranks, handled by `m_mpi_proxy`, fills the ghost cells at subdomain boundaries.
 
 3. **WENO Reconstruction** (`m_weno`): For each coordinate direction, reconstruct left and right states at cell faces from cell-average primitives using high-order weighted essentially non-oscillatory stencils.
 

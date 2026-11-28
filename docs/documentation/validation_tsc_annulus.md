@@ -1,15 +1,14 @@
 @page validation_tsc_annulus Isothermal Conduction Annulus: Image-Point Interpolation
 
-**Status:** partially validated (wall temperature and whole-gap error validated at three resolutions; wall gradient measured only as a fit estimate).
-**Code:** `master` at d1e6852c1, with `ib_ip_interp` ([#2165](https://github.com/MFlowCode/MFC/pull/2165)). TSC was opt-in when this page was written; it is now the default (`ib_ip_interp = 1` gives the inverse-distance weights).
+**Status:** partially validated. The wall temperature and whole-gap error are validated at three resolutions. The wall gradient is measured only as a fit estimate.
+**Code:** `master` at d1e6852c1, with `ib_ip_interp` ([#2165](https://github.com/MFlowCode/MFC/pull/2165)). TSC, which was opt-in when this page was written, is now the default (`ib_ip_interp = 1` gives the inverse-distance weights).
 **Example:** `examples/2D_ibm_conduction_annulus`. **Last run:** 2026-11-21.
 
 ## Purpose
 
-The ghost-cell immersed boundary method imposes an isothermal wall temperature through the state interpolated at an image point inside the gas.
-The weights of that interpolation set the accuracy of the imposed wall temperature. This page compares the inverse-distance weights (`ib_ip_interp = 1`, the default when this page was written)
-with the triangular-shaped-cloud weights (`ib_ip_interp = 2`; the kernel is described by Ezra, Peles and Kozak, Int. J. Heat Mass Transf. 252:127314, 2025)
-against the exact conduction solution of an annulus.
+The ghost-cell immersed boundary method imposes an isothermal wall temperature through the state interpolated at an image point inside the gas. The weights of that interpolation set the
+accuracy of the imposed wall temperature. This page uses the exact conduction solution of an annulus to compare the inverse-distance weights (`ib_ip_interp = 1`, the default when this page was
+written) with the triangular-shaped-cloud weights (`ib_ip_interp = 2`; the kernel is described by Ezra, Peles and Kozak, Int. J. Heat Mass Transf. 252:127314, 2025).
 
 ## Setup
 
@@ -25,7 +24,8 @@ against the exact conduction solution of an annulus.
 
 ## Reference
 
-Exact steady conduction at constant conductivity: \f$T(r) = T_1 + (T_2 - T_1)\ln(r/R)/\ln(r_2/R)\f$. It holds for a gas at rest at any uniform pressure.
+The reference is exact steady conduction at constant conductivity, \f$T(r) = T_1 + (T_2 - T_1)\ln(r/R)/\ln(r_2/R)\f$, which holds for a gas at rest at
+any uniform pressure.
 
 ## Quantities
 
@@ -37,7 +37,7 @@ Errors are (MFC - exact) divided by \f$T_2 - T_1\f$ (`check_annulus.py`).
 
 ## Results
 
-Measured on AMD MI300A (amdflang), one rank, the code version above.
+The results were measured on AMD MI300A (amdflang), on one rank, with the code version above.
 
 | Cells per R | Inner wall, idw | Inner wall, TSC | Outer wall, idw | Outer wall, TSC |
 | ---: | ---: | ---: | ---: | ---: |
@@ -52,24 +52,27 @@ Measured on AMD MI300A (amdflang), one rank, the code version above.
 | 20 | 5.32e-3 | 3.90e-4 | 1.98e-2 | 8.68e-4 | +2.7e-3 | -5.8e-3 |
 | 40 | 2.02e-3 | 1.86e-4 | 8.94e-3 | 3.39e-4 | +1.4e-2 | -4.3e-4 |
 
-Comparison with an earlier measurement of the same geometry (a start from a uniform temperature, a build before the current master; not repeated here): the wall errors agree within a factor of 1.5
-(inner idw 2.6e-2, 1.7e-2, 5.0e-3; inner TSC 5.8e-3, 1.0e-3, 3.0e-4; outer idw 1.1e-2, 7.6e-3, 3.5e-3; outer TSC 3.1e-4, 4.5e-5, 2.0e-5). The gap errors do not: that measurement
-gave a whole-gap L2 of 5.1e-2, 2.5e-2, 1.3e-2 for both weightings. The present table starts from the exact profile; a uniform start on the current master gives a TSC gap L2 of 2.6e-3, 5.5e-3, 6.0e-3
-and an inverse-distance one of 7.8e-3, 3.3e-3, 4.5e-3.
+An earlier measurement of the same geometry, not repeated here, used a start from a uniform temperature and a build before the current master. Compared with that measurement, the wall errors agree
+within a factor of 1.5 (inner idw 2.6e-2, 1.7e-2, 5.0e-3; inner TSC 5.8e-3, 1.0e-3, 3.0e-4; outer idw 1.1e-2, 7.6e-3, 3.5e-3; outer TSC 3.1e-4, 4.5e-5, 2.0e-5). The gap errors do not agree with that
+measurement, which gave a whole-gap L2 of 5.1e-2, 2.5e-2, 1.3e-2 for both weightings. The present table starts from the exact profile. On the current master, a uniform start gives a TSC gap L2 of
+2.6e-3, 5.5e-3, 6.0e-3 and an inverse-distance one of 7.8e-3, 3.3e-3, 4.5e-3.
 
 ## Assessment
 
-- TSC lowers the imposed wall temperature error by a factor of 5 to 130 at every resolution; on the inner wall it converges at about second order, on the outer wall at first order from a much lower level. Inverse distance is first order or worse.
-- The whole-gap L2 error is 6 to 14 times lower with TSC and converges at order 1.9 then 1.1; inverse distance gives 0.8 then 1.4.
-- The wall gradient from a fit through the first cells converges for TSC on the inner wall and not for inverse distance. This is an estimator, not the heat flux the solver applies to the wall.
+- TSC lowers the imposed wall temperature error by a factor of 5 to 130 at every resolution. It converges at about second order on the inner wall and on the outer wall at first order from a much lower level. Inverse distance is first order or worse.
+- The whole-gap L2 error is 6 to 14 times lower with TSC and converges at order 1.9 then 1.1. Inverse distance converges at order 0.8 then 1.4.
+- The wall gradient from a fit through the first cells converges for TSC on the inner wall and not for inverse distance. This fit is an estimator and not the heat flux the solver applies to the wall.
 
 ## Known limitations
 
-- Constant conductivity and a quiescent gas only. A temperature-dependent conductivity and the wall heat flux need chemistry (`ib_heat_wrt`) and are not covered.
+- Only constant conductivity and a quiescent gas are covered. A temperature-dependent conductivity and the wall heat flux need chemistry (`ib_heat_wrt`) and are
+  not covered.
 - A start from a uniform temperature leaves acoustic ringing in the closed gap (Mach number near 1e-2, no damping in an inviscid run) that sets a floor of a few 1e-3 on the gap error. The example starts from the exact profile for that reason.
-- Viscous runs (`viscous = T`, `Re(1) = 10`) completed at 12 cells/R and returned NaN in the last step at 20 cells/R for both weightings (cause not investigated).
+- Viscous runs (`viscous = T`, `Re(1) = 10`) completed at 12 cells/R and returned NaN in the last step at 20 cells/R for both weightings (cause not
+  investigated).
 - Rotating (Taylor-Couette) walls, the minimum image-point distance (`ib_ip_min_dist`) and the quadratic wall fill are not covered.
-- Isothermal ghost conduction through the unbounded mirror temperature is under review in [#2248](https://github.com/MFlowCode/MFC/pull/2248); the numbers above are without it.
+- Isothermal ghost conduction through the unbounded mirror temperature is under review in [#2248](https://github.com/MFlowCode/MFC/pull/2248), which the numbers above do not
+  include.
 
 ## Reproduce
 
@@ -78,4 +81,5 @@ and an inverse-distance one of 7.8e-3, 3.3e-3, 4.5e-3.
 python3 examples/2D_ibm_conduction_annulus/check_annulus.py examples/2D_ibm_conduction_annulus
 ```
 
-The suite runs `2D -> IBM -> Conduction Annulus -> Inverse Distance` and `-> TSC` at 12 cells/R and 300 steps; the goldens are regression guards and the checker validates the physics.
+The suite runs `2D -> IBM -> Conduction Annulus -> Inverse Distance` and `-> TSC` at 12 cells/R and 300 steps. The goldens are regression guards, and the checker validates the
+physics.

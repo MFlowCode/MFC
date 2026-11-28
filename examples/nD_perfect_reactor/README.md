@@ -8,12 +8,12 @@ Reference:
 ## Validation
 
 After running the simulation, compare MFC species mass fractions and induction
-time against a Cantera 0-D ideal-gas reactor reference:
+time with a Cantera 0-D ideal-gas reactor reference:
 
 ```bash
 python analyze.py
 ```
 
-This reads the Silo output, runs an equivalent Cantera reactor, prints the
+The script reads the Silo output, runs an equivalent Cantera reactor, prints the
 induction times (Skinner et al. / Cantera / (Che)MFC), and saves `plots.png`.
 All dependencies are installed automatically by the MFC toolchain.

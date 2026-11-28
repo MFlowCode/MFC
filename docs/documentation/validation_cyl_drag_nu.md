@@ -7,10 +7,11 @@
 
 ## Purpose
 
-A ghost-cell immersed boundary with chemistry-based thermodynamics and transport is the code path of particle-resolved reacting
-runs. This checks the drag from the face-flux force of `ib_force_wrt` (it replaced a volume integral that missed part of the
-friction drag, [#2013](https://github.com/MFlowCode/MFC/issues/2013)), the wake and shedding frequency, and the Nusselt number
-from the face heat of `ib_heat_wrt`, against references and against a force that does not use the immersed-boundary code.
+Particle-resolved reacting runs use a ghost-cell immersed boundary with chemistry-based thermodynamics and transport.
+This page checks the drag from the face-flux force of `ib_force_wrt`, the wake and shedding frequency, and the Nusselt
+number from the face heat of `ib_heat_wrt`. The face-flux force replaced a volume integral that missed part of the
+friction drag ([#2013](https://github.com/MFlowCode/MFC/issues/2013)). The quantities are checked with references and
+with a force that does not use the immersed-boundary code.
 
 ## Setup
 
@@ -35,10 +36,13 @@ from the face heat of `ib_heat_wrt`, against references and against a force that
 ## Quantities
 
 - **Cd_IB**: \f$\langle F_x\rangle/(\tfrac12\rho U^2 D)\f$ from `D/ib_forces.dat`.
-- **Cd_CV**: the same from a steady momentum balance on the square of half-width 1, 2 or 4 D, from the saved fields (`check_cylinder.py`); it drops the unsteady and acoustic terms.
+- **Cd_CV**: the same coefficient from a steady momentum balance, which drops the unsteady and acoustic terms, on the
+  square of half-width 1, 2 or 4 D from the saved fields (`check_cylinder.py`).
 - **L/D**: first u = 0 crossing on the wake centreline behind the rear stagnation point, last save.
 - **St** from the dominant frequency of the lift history (second half of the run).
-- **Nu** = \f$-(Q_\mathrm{hot}-Q_\mathrm{cold})\,D/(\pi D\,k_f\,(T_w-T_\infty))\f$ with Q the heat the body takes (`D/ib_heat.dat`, face fluxes), \f$k_f\f$ at the film temperature, and the cold (Tw = T_inf) twin removing the viscous heating of the wall.
+- **Nu** = \f$-(Q_\mathrm{hot}-Q_\mathrm{cold})\,D/(\pi D\,k_f\,(T_w-T_\infty))\f$. Here, Q is the heat the body takes
+  (`D/ib_heat.dat`, face fluxes), \f$k_f\f$ is taken at the film temperature and the cold (Tw = T_inf) twin removes the
+  viscous heating of the wall.
 
 ## Results
 
@@ -49,11 +53,11 @@ from the face heat of `ib_heat_wrt`, against references and against a force that
 | 40 | 10 | 1.500 | -1.3 % | 1.525 | 1.498 | 1.490 | 1.932 | 2.35 |
 | 40 | 20 | 1.521 | +0.1 % | 1.534 | 1.519 | 1.511 | 2.064 | 2.35 |
 
-Errors of Cd_IB are against Dennis and Chang (Re 20: 2.05, Re 40: 1.52).
+Errors of Cd_IB are relative to Dennis and Chang (Re 20: 2.05, Re 40: 1.52).
 
-Re 100, 20 cells/D, \f$t U/D\f$ = 120 (smaller domain, Cl amplitude saturated by about 90): mean Cd_IB 1.354 (+0.3 % against 1.35,
-+1.8 % against 1.33); Cd_CV 1.344, 1.332, 1.302 for 1, 2, 4 D; Cl amplitude 0.287 (references 0.332 and 0.339); St 0.1668
-(+1.5 % against Williamson).
+For Re 100 at 20 cells/D and \f$t U/D\f$ = 120 (smaller domain, Cl amplitude saturated by about 90), the mean Cd_IB is
+1.354 (+0.3 % relative to 1.35, +1.8 % relative to 1.33). Cd_CV is 1.344, 1.332 and 1.302 for 1, 2 and 4 D. The Cl
+amplitude is 0.287 (references 0.332 and 0.339) and St is 0.1668 (+1.5 % relative to Williamson).
 
 Heat transfer, Tw/T_inf = 1.1, 20 cells/D:
 
@@ -65,18 +69,28 @@ Heat transfer, Tw/T_inf = 1.1, 20 cells/D:
 
 ## Assessment
 
-- The face-flux force agrees with the momentum balance (box 2 D) to 0.1 % at Re 20 and 0.1-0.3 % at Re 40 at 20 cells/D, and with the references to within 1.0 % at Re 20 and 40 and 0.3-1.8 % at Re 100. It moves toward the reference from 10 to 20 cells/D (Cd changes by 2.4 % at Re 20 and 1.4 % at Re 40).
-- The Strouhal number is +1.5 % against Williamson at 20 cells/D.
-- Nu is within 1.4 % of Lange at Re 20 and 40 and 3.2 % low at Re 100.
-- Status is partially validated: 40 cells per diameter, the grid-convergence order and Re 100 on the larger domain were not measured here.
+- For 20 cells/D, the face-flux force agrees with the momentum balance (box 2 D) to 0.1 % at Re 20 and 0.1-0.3 % at
+  Re 40. It agrees with the references to within 1.0 % at Re 20 and 40 and 0.3-1.8 % at Re 100. From 10 to 20 cells/D,
+  it moves toward the reference (Cd changes by 2.4 % at Re 20 and 1.4 % at Re 40).
+- For 20 cells/D, the Strouhal number differs from Williamson by +1.5 %.
+- Nu is within 1.4 % of Lange at Re 20 and 40 and is 3.2 % low at Re 100.
+- The status is partially validated. Not measured here are 40 cells per diameter, the grid-convergence order and Re 100
+  on the larger domain.
 
 ## Known limitations
 
-- **L/D is first order and low** (0.818 against 0.94 at Re 20, 2.064 against 2.35 at Re 40: 13 % and 12 % low at 20 cells/D, 23 % and 18 % low at 10). These runs used the wall-value ghost (`ib_wall_order = 1`), not a reflection, so the effective wall sits up to a cell inside the surface ([#2014](https://github.com/MFlowCode/MFC/issues/2014)). The quadratic fill, `ib_wall_order = 2`, is now the default; these tables were not repeated with it.
-- Not re-measured (cost, about 5 GPU-hours per run on the 40 D x 32 D domain): 40 cells per diameter, and Re 100 on the domain of Re 20 and 40.
-- Re 100 uses a 6.25 % blockage; Cd_CV depends on the box there (1.302 for 4 D, which comes within 4 D of the inflow and lateral faces).
-- Nu varies by 2-4 % between correlations. The face-heat Nu carries no wall-gradient fit: an earlier drift of Nu with refinement at Re 40 came from fitting the wall gradient of the temperature field, not from the solver.
-- The film Prandtl number of dry air in `h2o2.yaml` is 0.712; Lange's fit is for 0.7.
+- **L/D is first order and low** (0.818 compared to 0.94 at Re 20, 2.064 compared to 2.35 at Re 40: 13 % and 12 % low at
+  20 cells/D, 23 % and 18 % low at 10). These runs used the wall-value ghost (`ib_wall_order = 1`), not a reflection,
+  such that the effective wall sits up to a cell inside the surface
+  ([#2014](https://github.com/MFlowCode/MFC/issues/2014)). These tables were not repeated with the quadratic fill,
+  `ib_wall_order = 2`, which is now the default.
+- Not re-measured: 40 cells per diameter, and Re 100 on the domain of Re 20 and 40. The cost is about 5 GPU-hours per
+  run on the 40 D x 32 D domain.
+- Re 100 uses a 6.25 % blockage. Cd_CV depends on the box there (1.302 for 4 D, which comes within 4 D of the inflow and
+  lateral faces).
+- Nu varies by 2-4 % between correlations. The face-heat Nu carries no wall-gradient fit. An earlier drift of Nu with
+  refinement at Re 40 came from fitting the wall gradient of the temperature field, not from the solver.
+- The film Prandtl number of dry air in `h2o2.yaml` is 0.712. Lange's fit is for 0.7.
 
 ## Reproduce
 

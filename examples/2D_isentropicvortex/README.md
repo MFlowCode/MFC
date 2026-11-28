@@ -13,14 +13,15 @@ Reference:
 
 ## Order of accuracy (`--convect`)
 
-`case.py --convect` translates the vortex at (1, 0.5) through a periodic box $[-5, 5]^2$ on a uniform $N \times N$ grid, started from
-exact conservative cell averages (`hcid = 283`); it takes `-N`, `--order`, `--scheme wenojs|wenom|wenoz|teno`, `--cfl`, `--t-end`
-and `--time-stepper`. `check_vortex.py` prints the density error against the exact translated vortex and the observed order:
+`case.py --convect` translates the vortex at (1, 0.5) through a periodic box $[-5, 5]^2$ on a uniform $N \times N$ grid,
+started from exact conservative cell averages (`hcid = 283`). The case takes `-N`, `--order`,
+`--scheme wenojs|wenom|wenoz|teno`, `--cfl`, `--t-end` and `--time-stepper`. `check_vortex.py` prints the observed order
+and the density error with respect to the exact translated vortex:
 
     ./mfc.sh run examples/2D_isentropicvortex/case.py -t pre_process simulation -n 1 -- --convect -N 128 --order 5
     python3 examples/2D_isentropicvortex/check_vortex.py <run N=64> <run N=128> <run N=256>
 
-Every WENO and TENO order converges at second order on this flow (L1 1.37e-5 at N = 256 for WENO5 and WENO7 alike). That is the
-expected order: MFC reconstructs primitive variables from cell averages, and its dimension-by-dimension fluxes use one point per
-face; both limit nonlinear smooth flows to second order (#2464).
-Results and limits: @ref validation_vortex_order.
+On this flow, every WENO and TENO order converges at second order (L1 1.37e-5 at N = 256 for WENO5 and WENO7 alike).
+That is the expected order for MFC, which reconstructs primitive variables from cell averages and uses one point per
+face in its dimension-by-dimension fluxes. Both choices limit nonlinear smooth flows to second order (#2464). Results
+and limits: @ref validation_vortex_order.

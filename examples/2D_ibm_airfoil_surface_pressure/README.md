@@ -3,7 +3,7 @@
 This test documents improvements made to the IBM airfoil patch.
 A 2D inviscid NACA 0012 at M = 0.3 and \f$\alpha\f$ = 2 deg is modeled as a slip-wall immersed boundary with 200 cells per chord.
 The surface pressure coefficient is compared to a vortex panel solution [1] corrected to M = 0.3 with the Karman-Tsien rule [2, 3], using the NACA four-digit geometry [4].
-The flow is inviscid, attached, and subcritical, so the reference gives $C_l = 0.256$ and $C_d = 0$.
+Since the flow is inviscid, attached, and subcritical, the reference gives $C_l = 0.256$ and $C_d = 0$.
 
 ![Surface pressure coefficient compared to the panel reference](convergence.png)
 
