@@ -43,4 +43,4 @@ between compilers), as `2D -> Chemistry -> Thermal Channel -> Wall Temperature`.
 
 Only the plane channel is verified. In periodic arrays of particles $\beta$ is not converged and the hot and cold runs disagree
 (see the note under `mean_temp_wall` in @ref case). The streamwise velocity in the first four cells next to each wall alternates about the
-Poiseuille profile by up to 12 % of the bulk velocity (cause not verified; the Nusselt numbers are not affected at the 0.2 % level). See @ref validation.
+Poiseuille profile by up to 12 % of the bulk velocity (cause not verified; the Nusselt numbers are not affected at the 0.2 % level). See @ref validation_thermal_channel.

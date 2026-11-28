@@ -2,6 +2,8 @@
 
 # AMR validation
 
+**Status:** validated (each check below states its own status). **Examples:** `examples/1D_amr_sod`, `examples/2D_amr_conservation`, `examples/2D_amr_isentropic_vortex`, `examples/3D_amr_sedov`, `examples/2D_amr_cylinder_wake`.
+
 AMR (@ref amr) must give the uniform fine-grid answer where the blocks cover the flow, keep the uniform grid's order of accuracy through coarse/fine seams, and must not create or destroy mass, momentum or energy at coarse/fine faces, in regrids or in subcycling. See also @ref validation.
 
 The Sod and conservation checks read the fine data from the serial restart files (level 0 in `q_cons_vf*.dat`, the blocks in `amr_fine.dat`, via `mfc.viz.read_amr_restart`).

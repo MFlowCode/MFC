@@ -16,7 +16,7 @@ Enable the model with `ib = T` and `num_ibs`; each body is a `patch_ib(i)` entry
 | `collision_model = 1` | soft-sphere collisions between circles or spheres and with walls (slip, no-slip, and reflective faces, which are frictionless mirror planes); `coefficient_of_restitution`, `collision_time`, `collision_temporal_resolution`, `coefficient_of_friction` |
 | `ib_friction_slip_eps` | regularises the friction direction at small slip speed, so contacts split across MPI ranks agree with a single rank |
 
-Moving-body kinematics and the restitution of a wall collision are checked in [Validation](@ref sec-validation-moving-kinematics).
+Moving-body kinematics and the restitution of a wall collision are checked in @ref validation_moving_kinematics.
 
 ## Wall treatment
 

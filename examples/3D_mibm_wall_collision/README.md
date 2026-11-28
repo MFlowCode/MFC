@@ -71,4 +71,4 @@ The tests are skipped in the single-precision lane, where one-step shifts of the
 One sphere against a wall, at 3.9 m/s and three angles. Body-body collisions, spin and other speeds are not covered. The
 collision force is first order in the time step; this check does not separate the force evaluation from the detection. The
 `3D_mibm_sphere_head_on_collision` example places the start position with `sin(angle)` in both offsets, where a straight approach
-needs `cos(angle)` for the y offset; this example uses `cos`. See @ref validation.
+needs `cos(angle)` for the y offset; this example uses `cos`. See @ref validation_moving_kinematics.

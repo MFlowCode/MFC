@@ -85,5 +85,5 @@ With TSC image points (`ib_ip_interp = 2`, the recommended setting) the error is
 ## Known limitations {#sec-validation-burning-body-limits}
 
 - The 1D reference converges at order 1.3 in its own grid (stretched mesh, first-order wall closure); its N = 400 cylinder value is within 0.08 % of its Richardson limit and the box (6 R and 8.5 R) changes it by 0.1 %, which bounds how far MFC can be checked (earlier).
-- Element conservation of the flux wall (closed-box O, H and N inventories to round-off) is checked by `2D_ibm_wall_mass_budget` (see @ref validation); the 64-particle array budget of the earlier study is not repeated here.
+- Element conservation of the flux wall (closed-box O, H and N inventories to round-off) is checked by `2D_ibm_wall_mass_budget` (see @ref ib_accuracy_limits); the 64-particle array budget of the earlier study is not repeated here.
 - The film-theory series and the stagnation-flow comparisons (Makino and co-workers) of the earlier study are not part of this page: they need the stagnation reference of a separate study and were not re-measured.

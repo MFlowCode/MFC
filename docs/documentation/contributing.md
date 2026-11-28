@@ -576,6 +576,16 @@ Golden files are text, stored as `tests/<UUID>/golden.txt` with `golden-metadata
 ./mfc.sh test -j $(nproc)
 ```
 
+### How to Add a Validation Family {#how-to-add-a-validation-family}
+
+Each family of checks has one page; nothing about it is repeated elsewhere.
+
+1. Create `docs/documentation/validation_<family>.md` starting with its `@page` line (id `validation_<family>`, then the title), then a `**Status:**` line within its first 12 lines giving a status word from @ref validation, the code version and the examples. Follow it with one setup table per check, the reference and how it was obtained, a results table with signed errors, the limits, and a Reproduce section. Cite with `\cite` keys from `docs/references.bib`.
+2. Put the example, its checker script and a README under `examples/<name>/`, and keep a small version as a registered test (see How to Add a Test Case).
+3. Add one `@subpage` line with the page id to the group page it belongs to (`docs/documentation/validation_group_*.md`). Do not list it on the @ref validation page or describe it in the group page.
+
+`python3 toolchain/mfc/lint_docs.py` (run by `./mfc.sh precheck`) fails if a validation page is in no group or in more than one, if a group page is missing from the Validation page, or if a page has no `**Status:**` line near the top.
+
 ### How to Create a New Fortran Module
 
 **Step 1: Create the file**
