@@ -96,6 +96,16 @@ PARAM_DOCS = {
 REF_RE = re.compile(r"@(ref|subpage)\s+([^\s.,;)\"]+)")
 
 
+def _exists(repo_root: Path, rel: str) -> bool:
+    """Path.exists with exact case, so a case-insensitive file system (macOS) fails where Linux CI does."""
+    here = repo_root
+    for part in Path(rel).parts:
+        if not here.is_dir() or part not in os.listdir(here):
+            return False
+        here = here / part
+    return True
+
+
 def check_docs(repo_root: Path) -> list[str]:
     """Check that file paths referenced in documentation still exist."""
     errors = []
@@ -110,7 +120,7 @@ def check_docs(repo_root: Path) -> list[str]:
                 continue
             # Strip trailing punctuation that may have leaked in
             path_str = path_str.rstrip(".,;:!?")
-            if not (repo_root / path_str).exists():
+            if not _exists(repo_root, path_str):
                 errors.append(f"  {doc} references '{path_str}' but it does not exist. Fix: update the path or remove the reference")
     return errors
 
@@ -1042,7 +1052,7 @@ def check_code_references(repo_root: Path) -> list[str]:
             if name not in macros:
                 errors.append(f"  {rel} uses the Fypp macro {name}, which src/ does not define. Fix: update or remove it")
         for m in re.finditer(r"(?<![\w/])examples/([A-Za-z0-9][\w.-]*[A-Za-z0-9])(?![_*\w])", text):
-            if not (repo_root / "examples" / m.group(1)).exists():
+            if not _exists(repo_root, f"examples/{m.group(1)}"):
                 errors.append(f"  {rel} refers to examples/{m.group(1)}, which does not exist. Fix: update or remove the reference")
         for line in text.splitlines():
             for m in re.finditer(r"\./mfc\.sh\s+([a-z][\w-]*)([^`\n|]*)", line):

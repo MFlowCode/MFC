@@ -130,6 +130,8 @@ def test_code_references(tmp_path):
     doc.mkdir(parents=True)
     (doc / "p.md").write_text("@page p P\n\n`s_real`, `m_a`, `$:GPU_X(...)`, examples/1D_here, examples/1D_prefix_\n")
     assert check_code_references(tmp_path) == []
+    (doc / "p.md").write_text("@page p P\n\nexamples/1d_here\n")
+    assert len(check_code_references(tmp_path)) == 1  # wrong case, even on a case-insensitive file system
     (doc / "p.md").write_text("@page p P\n\n`s_gone`, `$:GPU_GONE(...)`, examples/1D_gone, `patch_icpp(1)%%no_such_attr`\n")
     errors = "\n".join(check_code_references(tmp_path))
     for what in ("`s_gone`", "GPU_GONE", "examples/1D_gone", "no_such_attr"):
