@@ -6940,6 +6940,68 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.pop()
         stack.pop()
 
+        # A prescribed-motion (moving_ibm = 1) particle cloud: every fine stage rebuilds the bodies' fine IB state at its pose, so
+        # it subcycles like a single body. The particles rest (pre_process zeroes their velocity); ib_mass_relax is pinned off.
+        stack.push(
+            "AMR -> 2D -> moving particle cloud",
+            {
+                "m": 63,
+                "n": 63,
+                "p": 0,
+                "dt": 1.0e-3,
+                "t_step_stop": 4,
+                "t_step_save": 4,
+                "num_patches": 1,
+                "mixture_err": "T",
+                "x_domain%beg": 0.0,
+                "x_domain%end": 1.0,
+                "y_domain%beg": 0.0,
+                "y_domain%end": 1.0,
+                "bc_x%beg": -3,
+                "bc_x%end": -3,
+                "bc_y%beg": -3,
+                "bc_y%end": -3,
+                "patch_icpp(1)%geometry": 3,
+                "patch_icpp(1)%x_centroid": 0.5,
+                "patch_icpp(1)%y_centroid": 0.5,
+                "patch_icpp(1)%length_x": 1.0,
+                "patch_icpp(1)%length_y": 1.0,
+                "patch_icpp(1)%vel(1)": 0.1,
+                "patch_icpp(1)%vel(2)": 0.0,
+                "patch_icpp(1)%pres": 1.0,
+                "patch_icpp(1)%alpha_rho(1)": 1.0,
+                "patch_icpp(1)%alpha(1)": 1.0,
+                "ib": "T",
+                "num_ibs": 0,
+                "num_particle_clouds": 1,
+                "fd_order": 2,
+                "particle_cloud(1)%cloud_geometry": 1,
+                "particle_cloud(1)%packing_method": 1,
+                "particle_cloud(1)%x_centroid": 0.5,
+                "particle_cloud(1)%y_centroid": 0.5,
+                "particle_cloud(1)%length_x": 0.3,
+                "particle_cloud(1)%length_y": 0.3,
+                "particle_cloud(1)%num_particles": 32,
+                "particle_cloud(1)%radius": 0.015,
+                "particle_cloud(1)%mass": 1.0,
+                "particle_cloud(1)%min_spacing": 0.005,
+                "particle_cloud(1)%moving_ibm": 1,
+                "particle_cloud(1)%seed": 12345,
+                "ib_mass_relax": 0,
+                "amr": "T",
+                "amr_block_beg(1)": 16,
+                "amr_block_beg(2)": 16,
+                "amr_block_end(1)": 47,
+                "amr_block_end(2)": 47,
+                "amr_regrid_int": 0,
+                "amr_max_grid_size": 32,
+            },
+        )
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "dynamic regrid -> subcycle", {"amr_subcycle": "T", "amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "amr_max_blocks": 16}))
+        stack.pop()
+
         # multi-level (amr_max_level=2) restart roundtrip: the only golden with a second refinement level and the multi-level
         # restart path (a level-2 block's fine extent is amr_ref_ratio**2 times its region; the per-block level rebuilds it).
         # Static (a rebuilding L2 can flip a cell under FP reordering).

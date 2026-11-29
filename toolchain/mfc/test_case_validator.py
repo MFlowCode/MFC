@@ -791,6 +791,16 @@ class TestAmrDefaults(unittest.TestCase):
             validate_case_constraints({**ib, "amr_regrid_int": 0}, "simulation")
         self.assertIn("requires amr_regrid_int > 0", str(ctx.exception))
 
+    def test_subcycle_particle_cloud(self):
+        """A prescribed-motion cloud may subcycle; a force-driven one may not (its collisions run on the coarse stages)."""
+        ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 0, "fd_order": 2}
+        ib.update({"num_particle_clouds": 1, "particle_cloud(1)%num_particles": 4, "particle_cloud(1)%radius": 0.01, "amr_subcycle": "T"})
+        ib.update({"particle_cloud(1)%packing_method": 1, "particle_cloud(1)%mass": 1.0})
+        validate_case_constraints({**ib, "particle_cloud(1)%moving_ibm": 1}, "simulation")
+        with self.assertRaises(CaseConstraintError) as ctx:
+            validate_case_constraints({**ib, "particle_cloud(1)%moving_ibm": 2}, "simulation")
+        self.assertIn("amr_subcycle does not support force-driven particle clouds", str(ctx.exception))
+
     def test_subcycle_force_driven_ib(self):
         """A force-driven body may subcycle: its step impulse takes the fine faces after the substeps."""
         ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 1, "fd_order": 2}

@@ -2294,7 +2294,7 @@ class CaseValidator:
 
         # PHYSICS_DOCS: the fine advance is batched (one solver call over a stacked slab of equal-shape blocks), which needs
         # a Cartesian uniform grid and excludes every per-block hook a single call cannot dispatch per member:
-        # QBMM, moving particle clouds, and the null_weights edit of the WENO weights at bc = -4 faces (the slab
+        # QBMM, force-driven particle clouds under amr_subcycle, and the null_weights edit of the WENO weights at bc = -4 faces (the slab
         # applies it at the slab ends only; bc = -4 without null_weights is fine, the fine frames skip its edge-state
         # copy). Surface tension and Euler bubbles have no AMR golden. MHD, relativity, hypoelasticity, continuum damage,
         # Lagrangian and single-fluid polytropic Euler bubbles, chemistry, IGR, the 6-equation model, surface tension and
@@ -2366,7 +2366,7 @@ class CaseValidator:
         if self.get("amr_subcycle", "F") == "T":
             self.prohibit(time_stepper == 1, "amr_subcycle requires time_stepper = 2 or 3 (RK1 keeps no step-start state)")
             clouds = [v for k, v in self.params.items() if re.fullmatch(r"particle_cloud\(\d+\)%moving_ibm", k)]
-            self.prohibit(any(m not in (0, None) for m in clouds), "amr_subcycle does not support moving particle clouds")
+            self.prohibit(any(m not in (0, 1, None) for m in clouds), "amr_subcycle does not support force-driven particle clouds (moving_ibm >= 2): their collisions run on the coarse stages only")
         self.prohibit(
             amr_cluster_eff is not None and (amr_cluster_eff <= 0 or amr_cluster_eff > 1),
             "amr_cluster_eff must satisfy 0 < amr_cluster_eff <= 1",
