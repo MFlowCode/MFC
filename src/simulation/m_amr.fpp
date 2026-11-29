@@ -51,6 +51,7 @@ contains
         amr_fw_dev = rdma_mpi
 #endif
         amr_br_batch = amr_bat_lim
+        amr_npb = merge(2*nnode*nb, 0, qbmm .and. .not. polytropic); amr_nst = sys_size + amr_npb
 
         call s_amr_alloc_pool()
         amr_block_level = 1  ! init default (level-1); regrid re-tags each block's level for nesting
@@ -183,13 +184,13 @@ contains
         amr_cpat_hi = merge(amr_maxc_fit - 1 + 2*amr_cpat_mar, 0, amr_dim)
         ! CCE OpenMP-offload: allocating a bare module-scope scalar_field array aborts (lib-4425); allocate a local, then
         ! move_alloc.
-        allocate (tmp_cg(1:sys_size))
+        allocate (tmp_cg(1:amr_nst))
         @:ALLOCATE(amr_slab_tab(1:15, 1:64))
         @:ALLOCATE(amr_cfl_rf(0:m, 0:n, 0:p))
         @:ALLOCATE(amr_cov_box(1:6, 1:amr_max_blocks))
         call move_alloc(tmp_cg, amr_cg)
         $:GPU_ENTER_DATA(create='[amr_cg]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             @:ALLOCATE(amr_cg(i)%sf(0:amr_cpat_hi(1), 0:amr_cpat_hi(2), 0:amr_cpat_hi(3)))
             amr_cg(i)%sf = 0._stp  ! padding beyond a block's patch is never read; keep it finite for the device copy
             @:ACC_SETUP_SFs(amr_cg(i))
@@ -282,7 +283,7 @@ contains
             'amr_child_ptr', 'amr_child_idx', 'amr_cg_pz']
             if (allocated(${A}$)) deallocate (${A}$)
         #:endfor
-        do i = 1, sys_size
+        do i = 1, amr_nst
             @:DEALLOCATE(amr_cg(i)%sf)
         end do
         @:DEALLOCATE(amr_cg)

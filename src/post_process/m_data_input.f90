@@ -730,7 +730,7 @@ contains
         logical                              :: file_exist, owns
         integer                              :: k, i, nblk, ghdr(amr_restart_ghdr_ints), reg(6), lvl, rm, rn, rp
         integer                              :: sidx(3), ext(3), isect_lo(3), isect_hi(3), foff(3), fcnt(3), rr
-        integer                              :: have_loc, have_glb, ncoarse, ncoarse_glb
+        integer                              :: have_loc, have_glb, ncoarse, ncoarse_glb, nvf
         real(stp), allocatable               :: sbuf(:,:,:,:)
 
 #ifdef MFC_MPI
@@ -745,6 +745,8 @@ contains
         if (.not. amr) return
 
         call s_amr_local_domain(sidx, ext)
+        ! the file's fields per block: non-polytropic QBMM appends pb/mv, which the overlay skips
+        nvf = sys_size_io + merge(2*nb*nnode, 0, qbmm .and. .not. polytropic)
 
         file_loc = f_amr_restart_path(t_step)
         inquire (FILE=trim(file_loc), EXIST=file_exist)
@@ -762,7 +764,7 @@ contains
         if (.not. parallel_io) then
             open (2, FILE=trim(file_loc), form='unformatted', ACTION='read', STATUS='old')
             read (2) ghdr
-            call s_amr_restart_check_header(ghdr, sys_size_io, 'amr post', nblk)
+            call s_amr_restart_check_header(ghdr, nvf, 'amr post', nblk)
             allocate (amr_fine(nblk))
             amr_num_fine = 0
             ncoarse = 0
@@ -776,8 +778,8 @@ contains
                     cycle
                 end if
                 rr = f_amr_block_ratio(reg, lvl, rm)
-                allocate (sbuf(0:rm,0:rn,0:rp,1:sys_size_io))
-                do i = 1, sys_size_io
+                allocate (sbuf(0:rm,0:rn,0:rp,1:nvf))
+                do i = 1, nvf
                     read (2) sbuf(0:rm,0:rn,0:rp,i)
                 end do
                 if (owns) then
@@ -802,10 +804,10 @@ contains
 #ifdef MFC_MPI
             call MPI_FILE_OPEN(MPI_COMM_WORLD, file_loc, MPI_MODE_RDONLY, mpi_info_int, ifile, ierr)
             call MPI_FILE_READ_AT_ALL(ifile, int(0, MPI_OFFSET_KIND), ghdr, amr_restart_ghdr_ints, MPI_INTEGER, status, ierr)
-            call s_amr_restart_check_header(ghdr, sys_size_io, 'amr post', nblk)
+            call s_amr_restart_check_header(ghdr, nvf, 'amr post', nblk)
             allocate (amr_fine(nblk))
             amr_num_fine = 0
-            call s_amr_restart_read_catalog(ifile, nblk, sys_size_io, cat)
+            call s_amr_restart_read_catalog(ifile, nblk, nvf, cat)
             do k = 1, nblk
                 reg = cat%reg(:,k); lvl = cat%lvl(k)
                 call s_amr_block_isect(reg, sidx, ext, isect_lo, isect_hi, owns)
@@ -813,7 +815,7 @@ contains
                 rr = 1
                 if (owns) rr = f_amr_block_ratio(reg, lvl, cat%own(2, k))
                 cnt8 = 0
-                if (owns) cnt8 = int(sys_size_io, 8)*(cat%own(2, k) + 1)*(cat%own(3, k) + 1)*(cat%own(4, k) + 1)
+                if (owns) cnt8 = int(nvf, 8)*(cat%own(2, k) + 1)*(cat%own(3, k) + 1)*(cat%own(4, k) + 1)
                 if (cnt8 > huge(cnt)) call s_mpi_abort('amr post: a fine block exceeds the MPI read count limit')
                 cnt = int(cnt8)
                 allocate (buf(max(cnt, 1)))

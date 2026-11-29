@@ -126,7 +126,7 @@ contains
 
         !> the q_prim the block's RHS pass filled (pooled scratch)
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_b
-        real(stp), dimension(:,:,:,:,:), intent(inout)           :: pb_in, mv_in  !< unread: amr requires polytropic bubbles
+        real(stp), dimension(:,:,:,:,:), intent(inout)           :: pb_in, mv_in  !< unread: amr excludes ib with bubbles
         integer                                                  :: loc_cur  !< plain scalars for device routines (NVHPC -Minline)
 
         if (.not. ib) return
@@ -255,7 +255,8 @@ contains
                                              & amr_bat_w)
                 call s_amr_bat_ib_tables()
             end if
-            call s_compute_rhs(amr_cons_br, q_T_sf, amr_scr_prim, bc_type, amr_scr_rhs, pb_in, rhs_pb, mv_in, rhs_mv, t_step, s)
+            call s_compute_rhs(amr_cons_br, q_T_sf, amr_scr_prim, bc_type, amr_scr_rhs, amr_pb_br, amr_rhs_pb, amr_mv_br, &
+                               & amr_rhs_mv, t_step, s)
             call s_phase_toc(PH_RHS)
             call s_phase_tic(PH_SWAP)
             call s_amr_restore_coarse(sync_device=last_batch)
@@ -549,28 +550,39 @@ contains
     end subroutine s_amr_bat_layout
 
     !> Device RK stage update over the batch: q = (c1*q + c2*q_stor + c3*dt_in*rhs)/c4 (compute in wp, store stp), reading each
-    !! member's rhs at its slab offset. Keep in lockstep with the non-IGR rk_coef form in s_tvd_rk (m_time_steppers).
+    !! member's rhs at its slab offset; the pb/mv columns read amr_rhs_pb/amr_rhs_mv. Keep in lockstep with the non-IGR rk_coef form
+    !! in s_tvd_rk (m_time_steppers).
     impure subroutine s_amr_fine_rk_update_batch(nb, q_rhs, c1, c2, c3, c4, dt_in)
 
         integer, intent(in)                                 :: nb
         type(scalar_field), dimension(sys_size), intent(in) :: q_rhs
         real(wp), intent(in)                                :: c1, c2, c3, c4, dt_in
-        integer                                             :: ibm, i, fi, fj, fk, fm, fn, fp, loc
+        integer                                             :: ibm, i, fi, fj, fk, fm, fn, fp, loc, c, npbh, o1, o2, o3
+        real(wp)                                            :: r
 
-        fm = amr_bat_ext(1); fn = amr_bat_ext(2); fp = amr_bat_ext(3)
-        $:GPU_PARALLEL_LOOP(collapse=5, private='[loc]', copyin='[nb, fm, fn, fp]')
+        fm = amr_bat_ext(1); fn = amr_bat_ext(2); fp = amr_bat_ext(3); npbh = amr_npb/2
+        $:GPU_PARALLEL_LOOP(collapse=5, private='[loc, c, o1, o2, o3, r]', copyin='[nb, fm, fn, fp, npbh]')
         do ibm = 1, nb
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do fk = 0, fp
                     do fj = 0, fn
                         do fi = 0, fm
                             ! padding
                             if (fi > amr_bat_mext(1, ibm) .or. fj > amr_bat_mext(2, ibm) .or. fk > amr_bat_mext(3, ibm)) cycle
                             loc = amr_bat_loc(ibm)
+                            o1 = fi + amr_bat_off(1, ibm); o2 = fj + amr_bat_off(2, ibm); o3 = fk + amr_bat_off(3, ibm)
+                            if (i <= sys_size) then
+                                r = real(q_rhs(i)%sf(o1, o2, o3), wp)
+                            else
+                                c = i - sys_size - 1
+                                if (c < npbh) then
+                                    r = amr_rhs_pb(o1, o2, o3, mod(c, nnode) + 1, c/nnode + 1)
+                                else
+                                    r = amr_rhs_mv(o1, o2, o3, mod(c - npbh, nnode) + 1, (c - npbh)/nnode + 1)
+                                end if
+                            end if
                             amr_cons_st(fi, fj, fk, i, loc) = (c1*real(amr_cons_st(fi, fj, fk, i, loc), &
-                                        & wp) + c2*real(amr_stor_st(fi, fj, fk, i, loc), &
-                                        & wp) + c3*dt_in*real(q_rhs(i)%sf(fi + amr_bat_off(1, ibm), fj + amr_bat_off(2, ibm), &
-                                        & fk + amr_bat_off(3, ibm)), wp))/c4
+                                        & wp) + c2*real(amr_stor_st(fi, fj, fk, i, loc), wp) + c3*dt_in*r)/c4
                         end do
                     end do
                 end do

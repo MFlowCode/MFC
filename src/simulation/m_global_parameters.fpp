@@ -305,6 +305,9 @@ module m_global_parameters
     real(wp)                                    :: mytime  !< Current simulation time (start of the step)
     real(wp)                                    :: t_rhs   !< Time of the state the current RHS evaluates (its RK stage time)
     type(pres_field), allocatable, dimension(:) :: pb_ts
+    !> AMR fields per block: sys_size conserved variables, then with non-polytropic QBMM each R0 bin's pb then mv node values
+    !! (amr_npb columns, in the pb/mv file order). Store, patch, waves and restart move amr_nst; reflux and diagnostics sys_size.
+    integer                                     :: amr_npb = 0, amr_nst = 0
     type(pres_field), allocatable, dimension(:) :: mv_ts
 
     $:GPU_DECLARE(create='[t_rhs, pb_ts, mv_ts]')

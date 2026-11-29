@@ -96,8 +96,8 @@ contains
     !! is untouched. Writes the store at local index loc.
     impure subroutine s_amr_fill_fine_ghosts(q_coarse, loc)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-        integer, intent(in)                                 :: loc
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+        integer, intent(in)                                :: loc
 
         call s_amr_queue_ghost_slabs(loc, 0)
         call s_amr_fill_ghost_rows(q_coarse)
@@ -108,15 +108,15 @@ contains
     !! then the volume-fraction closure. Each row carries its block's store column, coarse origin and patch frame.
     impure subroutine s_amr_fill_ghost_rows(q_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-        integer                                             :: i, fi, fj, fk, ci, cj, ck, ox, oy, oz, loc
-        integer                                             :: rr, lo1, lo2, lo3, advb, adve
-        integer                                             :: s, nsl, lo, hi, md, g, r, n1, n2, stot
-        integer                                             :: ky, kz, wy, wz
-        logical                                             :: d2, d3, multi, quart, lin, shx, shy, shz
-        real(wp)                                            :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
-        real(wp)                                            :: av, asum
-        real(wp)                                            :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+        integer                                            :: i, fi, fj, fk, ci, cj, ck, ox, oy, oz, loc
+        integer                                            :: rr, lo1, lo2, lo3, advb, adve
+        integer                                            :: s, nsl, lo, hi, md, g, r, n1, n2, stot
+        integer                                            :: ky, kz, wy, wz
+        logical                                            :: d2, d3, multi, quart, lin, shx, shy, shz
+        real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
+        real(wp)                                           :: av, asum
+        real(wp)                                           :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
 
         ! patch-local coarse index = row coarse origin (global) + f/rr - patch frame; fine indices are block-local
 
@@ -159,7 +159,7 @@ contains
             lin = .not. quart
             if (quart) then
                 $:GPU_LOOP(parallelism='[seq]')
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     if (multi .and. i >= advb .and. i <= adve) cycle  ! volume fractions: closure below
                     do kz = -wz, wz
                         do ky = -wy, wy
@@ -177,7 +177,7 @@ contains
             end if
             if (lin) then
                 $:GPU_LOOP(parallelism='[seq]')
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     if (multi .and. i >= advb .and. i <= adve) cycle
                     u0 = real(q_coarse(i)%sf(ci, cj, ck), wp)
                     xm = real(q_coarse(i)%sf(ci - 1, cj, ck), wp); xp = real(q_coarse(i)%sf(ci + 1, cj, ck), wp)

@@ -17,7 +17,7 @@ module m_amr_stage
     use m_chemistry, only: s_chemistry_reaction_substep
     use m_icpp_patches, only: s_apply_icpp_patches
     use m_assign_variables, only: s_initialize_assign_variables_module
-    use m_variables_conversion, only: s_convert_primitive_to_conservative_variables
+    use m_variables_conversion, only: s_convert_primitive_to_conservative_variables, s_initialize_mv, s_initialize_pb
     use m_mpi_common, only: s_mpi_allreduce_sum
     use m_igr, only: jac
     use m_amr
@@ -51,7 +51,7 @@ contains
     !! q_T_sf, no igr).
     impure subroutine s_amr_stage_begin(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
 
         amr_cons_ghosts_valid = amr .and. amr_xchg_coarse_ghosts .and. (.not. euler_lagrange) .and. (.not. chemistry) &
             & .and. (.not. igr)
@@ -70,7 +70,8 @@ contains
 
         integer, intent(in)                                        :: s, t_step
         real(wp), intent(in)                                       :: coefs(4)
-        type(scalar_field), dimension(sys_size), intent(inout)     :: q_cons, rhs_vf
+        type(scalar_field), dimension(amr_nst), intent(inout)      :: q_cons
+        type(scalar_field), dimension(sys_size), intent(inout)     :: rhs_vf
         type(scalar_field), intent(inout)                          :: q_T_sf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         real(stp), dimension(:,:,:,:,:), intent(inout)             :: pb_in, mv_in
@@ -98,7 +99,7 @@ contains
     !! registers. The registers then correct the coarse state (Berger-Colella) and the caller's fold restricts.
     impure subroutine s_amr_subcycle_fine(q_new, q_old, coefs, q_T_sf, bc_type, pb_in, rhs_pb, mv_in, rhs_mv, t_step)
 
-        type(scalar_field), dimension(sys_size), intent(inout)     :: q_new, q_old
+        type(scalar_field), dimension(amr_nst), intent(inout)      :: q_new, q_old
         real(wp), intent(in)                                       :: coefs(:,:)
         type(scalar_field), intent(inout)                          :: q_T_sf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
@@ -141,7 +142,7 @@ contains
 
         integer, intent(in)                                        :: lev, t_step
         real(wp), intent(in)                                       :: th0, dth, dtl
-        type(scalar_field), dimension(sys_size), intent(inout)     :: q_new
+        type(scalar_field), dimension(amr_nst), intent(inout)      :: q_new
         real(wp), intent(in)                                       :: coefs(:,:)
         type(scalar_field), intent(inout)                          :: q_T_sf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
@@ -185,9 +186,9 @@ contains
     !> Ghost fill of level lev at the fraction th of its parent's current substep, which spans [th0, th0 + dth] of the coarse step.
     impure subroutine s_amr_fill_sub(lev, q_new, th, th0, dth)
 
-        integer, intent(in)                                    :: lev
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_new
-        real(wp), intent(in)                                   :: th, th0, dth
+        integer, intent(in)                                   :: lev
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_new
+        real(wp), intent(in)                                  :: th, th0, dth
 
         call s_amr_igr_sigma(-1, th0 + dth*th)  ! the fine sigma seeds read the coarse sigma at this time
         if (lev == 1) then
@@ -205,10 +206,10 @@ contains
     !! level gathers, since that block's parent patch reads them.
     impure subroutine s_amr_fill_levels(q_cons, lev_lo, lev_hi, theta)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
-        integer, intent(in)                                    :: lev_lo, lev_hi
-        real(wp), intent(in), optional                         :: theta
-        integer                                                :: ilev
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
+        integer, intent(in)                                   :: lev_lo, lev_hi
+        real(wp), intent(in), optional                        :: theta
+        integer                                               :: ilev
 
         call s_amr_refresh_lists()
         if (.not. amr_nest_seam) call s_amr_fine_fine_post()
@@ -234,8 +235,8 @@ contains
     !! start, 1: step end), once per coarse step; stages then blend in time with no wave or halo.
     impure subroutine s_amr_pc_gather(q, t)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q
-        integer, intent(in)                                    :: t
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer, intent(in)                                   :: t
 
         call s_amr_l1_fill_exchange(q, .false.)
         call s_amr_l1_pool_gather(q)
@@ -265,7 +266,7 @@ contains
         real(wp) :: th  !< host copy of theta for the kernel (theta can arrive as an optional dummy of an inlined caller)
 
         n1 = amr_cpat_hi(1) + 1; n2 = amr_cpat_hi(2) + 1; n3 = amr_cg_nuse*(amr_cpat_hi(3) + 1)
-        nl = sys_size*n1*n2*n3
+        nl = amr_nst*n1*n2*n3
         if (t == 0) then
             if (allocated(amr_pc)) then
                 if (size(amr_pc) < 2*nl) then
@@ -279,7 +280,7 @@ contains
         if (t >= 0) then
             o = t*nl
             $:GPU_PARALLEL_LOOP(collapse=4, private='[c]')
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g3 = 0, n3 - 1
                     do g2 = 0, n2 - 1
                         do g1 = 0, n1 - 1
@@ -294,7 +295,7 @@ contains
         end if
         th = theta
         $:GPU_PARALLEL_LOOP(collapse=4, private='[c]', firstprivate='[th]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = 0, n3 - 1
                 do g2 = 0, n2 - 1
                     do g1 = 0, n1 - 1
@@ -357,7 +358,7 @@ contains
     !! state-reflux each level>=2 block into its parent. Bottom-up (per-level waves), so covered cells hold the finest data.
     impure subroutine s_amr_step_fold(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
 
         call s_phase_tic(PH_RESTR)
         ! level>=2 freg exchange: the registers are final after the advance (subcycling synced level 2 already)
@@ -372,7 +373,7 @@ contains
     !! cells hold the average of the relaxed fine cells. The relaxation is cell-local, so block order is free.
     impure subroutine s_amr_relax_fine(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
 
         call s_amr_fine_cell_op(fine_op_relax)
         call s_amr_restrict_fold(q_cons)
@@ -466,8 +467,8 @@ contains
     !! data interpolated from level 0, then restrict. Skipped when the patches alone do not reproduce the level-0 data.
     impure subroutine s_amr_apply_ic_patches(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
-        integer                                                :: kk, nb, i
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
+        integer                                               :: kk, nb, i
 
         if (.not. ic_checked) call s_amr_check_ic_patches(q_cons)
         if (.not. ic_from_patches) return
@@ -477,11 +478,16 @@ contains
             call s_amr_select_slot(amr_my_blk(kk))
             call s_amr_fine_enter()
             ! the patches run on the host and fill the interior only
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 $:GPU_UPDATE(host='[amr_cons_br(i)%sf]')
             end do
             call s_amr_ic_on_frame(amr_cons_br)
-            do i = 1, sys_size
+            ! non-polytropic QBMM: the node pressures and vapour masses from the block's own moments, as pre_process does
+            if (amr_npb > 0) then
+                call s_initialize_mv(amr_cons_br, amr_mv_br(0:,0:,0:,:,:))
+                call s_initialize_pb(amr_cons_br, amr_mv_br(0:,0:,0:,:,:), amr_pb_br(0:,0:,0:,:,:))
+            end if
+            do i = 1, amr_nst
                 $:GPU_UPDATE(device='[amr_cons_br(i)%sf]')
             end do
             call s_amr_fine_leave()

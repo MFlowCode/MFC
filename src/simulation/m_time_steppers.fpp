@@ -38,6 +38,7 @@ module m_time_steppers
     use m_amr_stage, only: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_split_fine, &
         & s_amr_igr_keep_sigma
     use m_amr_advance, only: s_amr_fine_stage_ib
+    use m_amr_state, only: amr_q0, amr_q0s
     use m_amr_registers, only: s_amr_set_rk_table
 
     implicit none
@@ -506,7 +507,7 @@ contains
                                           & f_vel_ramp(bc_z%vel_in_ramp, bc_z%vel_in_t0, bc_z%vel_in_frac0, t_rhs)]
                 $:GPU_UPDATE(device='[bc_vel_ramp]')
             end if
-            call s_amr_stage_begin(q_cons_ts(1)%vf)
+            if (amr) call s_amr_stage_begin(amr_q0)
             call s_phase_tic(PH_COARSE)
             call s_compute_rhs(q_cons_ts(1)%vf, q_T_sf, q_prim_vf, bc_type, rhs_vf, pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv, &
                                & t_step, s)
@@ -539,7 +540,7 @@ contains
             if (s == 1 .and. bodyForces) call s_update_mean_sources(q_cons_ts(1)%vf, q_T_sf, t_step)
 
             ! subcycled: level 0 steps alone; the fine levels follow after its step (s_amr_subcycle_fine)
-            if (.not. amr_sub_on) call s_amr_stage_fine(s, t_step, rk_coef(s,:), q_cons_ts(1)%vf, q_T_sf, bc_type, rhs_vf, &
+            if (amr .and. .not. amr_sub_on) call s_amr_stage_fine(s, t_step, rk_coef(s,:), amr_q0, q_T_sf, bc_type, rhs_vf, &
                 & pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv)
             ! AMR: move the bodies once the fine frames have added their faces to this stage's forces, then run the fine IB
             ! rebuild and correction the fine stage left waiting, at this stage's pose as the coarse ones are; the fine
@@ -655,14 +656,13 @@ contains
         if (.not. amr_sub_on) call s_split_sources()
 
         if (amr_sub_on) then
-            call s_amr_subcycle_fine(q_cons_ts(1)%vf, q_cons_ts(stor)%vf, rk_coef, q_T_sf, bc_type, pb_ts(1)%sf, rhs_pb, &
-                                     & mv_ts(1)%sf, rhs_mv, t_step)
+            call s_amr_subcycle_fine(amr_q0, amr_q0s, rk_coef, q_T_sf, bc_type, pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv, t_step)
             ! after the substeps: their coarse ghosts blend the step-start and end states of the flow update alone
             call s_split_sources()
         end if
         amr_sub_on = .false.
         if (amr) call s_amr_split_fine(q_T_sf)
-        if (amr) call s_amr_step_fold(q_cons_ts(1)%vf)
+        if (amr) call s_amr_step_fold(amr_q0)
         ! after the fine substeps, so their counts land on this step
         if (chemistry) call s_report_species_cleanup(t_step)
         call s_report_chem_stiffness(t_step)

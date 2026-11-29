@@ -211,6 +211,14 @@ module m_amr_state
     !! step end (1), each flat with g1 fastest, then g2, g3, variable.
     real(stp), allocatable :: amr_pc(:)
 
+    !> Level 0 as amr_nst fields: q_cons_ts(1) and the step-start state, each with views of pb_ts/mv_ts appended
+    type(scalar_field), allocatable :: amr_q0(:), amr_q0s(:)
+    !> Slab-sized pb/mv (viewed by amr_cons_br's columns past sys_size) and their RHS for the batched fine advance; one-cell dummies
+    !! without non-polytropic QBMM
+    real(stp), allocatable, target, dimension(:,:,:,:,:) :: amr_pb_br, amr_mv_br
+    real(wp), allocatable, dimension(:,:,:,:,:)          :: amr_rhs_pb, amr_rhs_mv
+    $:GPU_DECLARE(create='[amr_pb_br, amr_mv_br, amr_rhs_pb, amr_rhs_mv]')
+
 contains
 
     !> Fill fcb/fcc/fdx by subdividing parent cells (s_amr_subdivide_cb); pcb_lb is lbound(pcb, 1). Only 0..nfine is filled.
@@ -394,7 +402,7 @@ contains
                 na = fm(${TA}$) + 1; nb = fm(${TB}$) + 1  ! scalars: kernel bounds use na-1/nb-1, not host fm(..) (nvfortran/Cray)
                 if (dir == 1) then  ! host <- device: pack on the device, copyout moves the contiguous buffer to host
                     $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]')
-                    do i = 1, sys_size
+                    do i = 1, amr_nst
                         do c = dlo, dhi
                             do b = 0, nb - 1
                                 do a = 0, na - 1
@@ -406,7 +414,7 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                 else  ! device <- host: copyin moves the contiguous buffer to device, then unpack on the device
                     $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
-                    do i = 1, sys_size
+                    do i = 1, amr_nst
                         do c = dlo, dhi
                             do b = 0, nb - 1
                                 do a = 0, na - 1
@@ -564,6 +572,61 @@ contains
 
     end function f_amr_quartic_child
 
+    !> Point fs(i) at column c = i - sys_size of the pb/mv pair (pb(:,:,:,q,b) for c <= nnode*nb, then mv's), lower bounds lo.
+    impure subroutine s_amr_view_pbmv(fs, i, pb, mv, lo)
+
+        type(scalar_field), dimension(:), intent(inout)        :: fs
+        integer, intent(in)                                    :: i, lo(3)
+        real(stp), dimension(:,:,:,:,:), target, intent(inout) :: pb, mv
+        integer                                                :: c, q, b
+
+        c = mod(i - sys_size - 1, nnode*nb); q = mod(c, nnode) + 1; b = c/nnode + 1
+        if (i - sys_size <= nnode*nb) then
+            fs(i)%sf(lo(1):,lo(2):,lo(3):) => pb(:,:,:,q, b)
+        else
+            fs(i)%sf(lo(1):,lo(2):,lo(3):) => mv(:,:,:,q, b)
+        end if
+        $:GPU_ENTER_DATA(copyin='[fs(i)%sf]')
+        $:GPU_ENTER_DATA(attach='[fs(i)%sf]')
+
+    end subroutine s_amr_view_pbmv
+
+    !> Level 0 as amr_nst fields (amr_q0 from q, amr_q0s from the step-start qs): views of the conserved variables and of
+    !! pb_ts/mv_ts, so the AMR fills, folds, regrids and restarts carry pb/mv with the rest.
+    impure subroutine s_amr_bind_coarse(q, qs)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q, qs
+
+        call s_bind(amr_q0, q, 1)
+        call s_bind(amr_q0s, qs, 2)
+
+    contains
+
+        impure subroutine s_bind(fs, qv, t)
+
+            type(scalar_field), allocatable, intent(inout)      :: fs(:)
+            type(scalar_field), dimension(sys_size), intent(in) :: qv
+            integer, intent(in)                                 :: t
+            type(scalar_field), allocatable                     :: tmp(:)
+            integer                                             :: i
+
+            ! CCE OpenMP-offload: allocate a local, move_alloc (as amr_cg)
+
+            allocate (tmp(1:amr_nst)); call move_alloc(tmp, fs)
+            $:GPU_ENTER_DATA(create='[fs]')
+            do i = 1, sys_size
+                fs(i)%sf => qv(i)%sf
+                $:GPU_ENTER_DATA(copyin='[fs(i)%sf]')
+                $:GPU_ENTER_DATA(attach='[fs(i)%sf]')
+            end do
+            do i = sys_size + 1, amr_nst
+                call s_amr_view_pbmv(fs, i, pb_ts(t)%sf, mv_ts(t)%sf, idwbuff(:)%beg)
+            end do
+
+        end subroutine s_bind
+
+    end subroutine s_amr_bind_coarse
+
     !> Allocate the pooled q_prim/rhs advance scratch (idempotent). The lockstep driver associates it for every block, so it must
     !! exist on every rank, including one that never allocates a slot. rhs gets the igr widening.
     impure subroutine s_amr_scr_init()
@@ -685,7 +748,7 @@ contains
 
         integer(8) :: b
 
-        b = product(int(mbuf_hi - mbuf_lo + 1, 8))*int(sys_size, 8)*int(storage_size(0._stp)/8, 8)
+        b = product(int(mbuf_hi - mbuf_lo + 1, 8))*int(amr_nst, 8)*int(storage_size(0._stp)/8, 8)
 
     end function f_amr_col_bytes
 

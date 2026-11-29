@@ -59,7 +59,7 @@ contains
         n1 = u1 - l1 + 1; n2 = u2 - l2 + 1; n3 = u3 - l3 + 1
         th = amr_par_theta
         $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]', copyin='[th]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = l3, u3
                 do g2 = l2, u2
                     do g1 = l1, u1
@@ -84,7 +84,7 @@ contains
         l1 = bl(1); l2 = bl(2); l3 = bl(3); u1 = bh(1); u2 = bh(2); u3 = bh(3)
         th = amr_par_theta
         $:GPU_PARALLEL_LOOP(collapse=4, copyin='[th]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = l3, u3
                 do g2 = l2, u2
                     do g1 = l1, u1
@@ -104,9 +104,9 @@ contains
         impure subroutine s_amr_${SFX}$_box_device(${'q_coarse, ' if PK else ''}$bl, bh, ${'o1, o2, o3' if PK else 'off'}$, buf)
 
             #:if PK
-                type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-                integer, intent(in)                                 :: bl(3), bh(3), o1, o2, o3
-                real(wp), intent(inout), contiguous                 :: buf(:)
+                type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+                integer, intent(in)                                :: bl(3), bh(3), o1, o2, o3
+                real(wp), intent(inout), contiguous                :: buf(:)
             #:else
                 integer, intent(in)              :: bl(3), bh(3), off(3)
                 real(wp), intent(in), contiguous :: buf(:)
@@ -126,7 +126,7 @@ contains
             #:else
                 $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
             #:endif
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g3 = l3, u3
                     do g2 = l2, u2
                         do g1 = l1, u1
@@ -211,7 +211,7 @@ contains
 
         nanv = real(ieee_value(0._wp, ieee_quiet_nan), stp)
         $:GPU_PARALLEL_LOOP(collapse=4)
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = 0, w3
                 do g2 = 0, w2
                     do g1 = 0, w1
@@ -229,15 +229,15 @@ contains
     !! fused kernel.
     impure subroutine s_amr_gather_own_rows(q_coarse, cg, o1, o2, o3)
 
-        type(scalar_field), dimension(sys_size), intent(in)    :: q_coarse
-        type(scalar_field), dimension(sys_size), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
-        integer, intent(in)                                    :: o1, o2, o3
-        integer                                                :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
+        type(scalar_field), dimension(amr_nst), intent(in)    :: q_coarse
+        type(scalar_field), dimension(amr_nst), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
+        integer, intent(in)                                   :: o1, o2, o3
+        integer                                               :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
 
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, g1, g2, g3]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g = 0, stot - 1
                 lo = 1; hi = nsl
                 do while (lo < hi)
@@ -276,7 +276,7 @@ contains
             amr_fx_pl(4:6,t) = w%bh(:,t) - w%bl(:,t) + 1
             amr_fx_pl(7, t) = w%off(t)
             amr_fx_pre(t) = e
-            e = e + sys_size*amr_fx_pl(4, t)*amr_fx_pl(5, t)*amr_fx_pl(6, t)
+            e = e + amr_nst*amr_fx_pl(4, t)*amr_fx_pl(5, t)*amr_fx_pl(6, t)
         end do
         amr_fx_pre(nt + 1) = e
 
@@ -301,11 +301,11 @@ contains
     !! wire bytes match the per-transfer packs.
     impure subroutine s_amr_fx_pack_box(q_coarse, t0, t1, o1, o2, o3, pl, pre, buf)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-        integer, intent(in)                                 :: t0, t1, o1, o2, o3
-        integer, intent(in), contiguous                     :: pl(:,:), pre(:)
-        real(wp), intent(inout), contiguous                 :: buf(:)
-        integer                                             :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+        integer, intent(in)                                :: t0, t1, o1, o2, o3
+        integer, intent(in), contiguous                    :: pl(:,:), pre(:)
+        real(wp), intent(inout), contiguous                :: buf(:)
+        integer                                            :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
 
         $:GPU_PARALLEL_LOOP(copyin='[pl, pre]', copyout='[buf]', private='[t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3]')
         do e = pre(t0) + 1, pre(t1 + 1)
@@ -358,11 +358,11 @@ contains
     !! plan rows 9:11.
     impure subroutine s_amr_fx_unpack(t0, t1, base, pl, pre, buf, cg)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
-        integer, intent(in)                                    :: t0, t1, base
-        integer, intent(in), contiguous                        :: pl(:,:), pre(:)
-        real(wp), intent(in), contiguous                       :: buf(:)
-        integer                                                :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
+        type(scalar_field), dimension(amr_nst), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
+        integer, intent(in)                                   :: t0, t1, base
+        integer, intent(in), contiguous                       :: pl(:,:), pre(:)
+        real(wp), intent(in), contiguous                      :: buf(:)
+        integer                                               :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
 
         $:GPU_PARALLEL_LOOP(copyin='[pl, pre, buf]', private='[t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3]')
         do e = pre(t0) + 1, pre(t1 + 1)
@@ -387,11 +387,11 @@ contains
     !! ring-clipped to the hollow shell unless full (init, regrid). Consume with s_amr_l1_fill_consume per owned box ascending.
     impure subroutine s_amr_l1_fill_exchange(q_cons_coarse, full)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_coarse
-        logical, intent(in)                                    :: full
-        integer                                                :: k, r, idx, ix, owner, o1, o2, o3, lo, hi, kk
-        integer                                                :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), msl
-        integer                                                :: tb(3, 6), te(3, 6)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_coarse
+        logical, intent(in)                                   :: full
+        integer                                               :: k, r, idx, ix, owner, o1, o2, o3, lo, hi, kk
+        integer                                               :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), msl
+        integer                                               :: tb(3, 6), te(3, 6)
 
         amr_wcur = 1
         if (amr_num_blocks <= 0) return
@@ -508,12 +508,12 @@ contains
     !! ascending order: transfers are box-major, so k's are the next run at the cursor.
     impure subroutine s_amr_l1_fill_consume(q_cons_coarse, k, full)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_coarse
-        integer, intent(in)                                 :: k
-        logical, intent(in)                                 :: full
-        integer                                             :: o1, o2, o3, msl, isl
-        integer                                             :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3)
-        integer                                             :: tb(3, 6), te(3, 6)
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_cons_coarse
+        integer, intent(in)                                :: k
+        logical, intent(in)                                :: full
+        integer                                            :: o1, o2, o3, msl, isl
+        integer                                            :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3)
+        integer                                            :: tb(3, 6), te(3, 6)
 
         call s_phase_tic(PH_GATHER)
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
@@ -547,7 +547,7 @@ contains
     !> Per-stage level-1 fill: the wave, then every owned level-1 box's consume and ghost fill at once.
     impure subroutine s_amr_stage_fill_wave(q_cons_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_coarse
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_coarse
 
         call s_amr_l1_fill_exchange(q_cons_coarse, .false.)
         call s_amr_l1_fill_batched(q_cons_coarse)
@@ -557,14 +557,14 @@ contains
     !> Unpack the queued slab rows (row 9: payload offset in buf) into the pooled amr_cg patches: a whole fill wave in one launch.
     impure subroutine s_amr_unpack_rows(buf, cg)
 
-        real(wp), intent(in), contiguous                       :: buf(:)
-        type(scalar_field), dimension(sys_size), intent(inout) :: cg
-        integer                                                :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
+        real(wp), intent(in), contiguous                      :: buf(:)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: cg
+        integer                                               :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
 
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(collapse=2, copyin='[buf]', private='[s, lo, hi, md, r, n1, n2, g1, g2, g3]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g = 0, stot - 1
                 lo = 1; hi = nsl
                 do while (lo < hi)
@@ -591,8 +591,8 @@ contains
         impure subroutine s_amr_restrict_rows_${SFX}$(${'coarse_tgt, o1, o2, o3' if SFX == 'sf' else 'buf'}$)
 
             #:if SFX == 'sf'
-                type(scalar_field), dimension(sys_size), intent(inout) :: coarse_tgt
-                integer, intent(in)                                    :: o1, o2, o3
+                type(scalar_field), dimension(amr_nst), intent(inout) :: coarse_tgt
+                integer, intent(in)                                   :: o1, o2, o3
             #:else
                 real(wp), intent(inout), contiguous :: buf(:)
             #:endif
@@ -609,7 +609,7 @@ contains
             #:else
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, acc]')
             #:endif
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g = 0, stot - 1
                     lo = 1; hi = nsl
                     do while (lo < hi)
@@ -652,7 +652,7 @@ contains
 
         if (np <= amr_cg_np) return
         amr_cg_np = max(np, 2*amr_cg_np)
-        do i = 1, sys_size
+        do i = 1, amr_nst
             @:ACC_TEARDOWN_SFs(amr_cg(i))
             @:DEALLOCATE(amr_cg(i)%sf)
             @:ALLOCATE(amr_cg(i)%sf(0:amr_cpat_hi(1), 0:amr_cpat_hi(2), 0:amr_cg_np*(amr_cpat_hi(3) + 1) - 1))
@@ -665,7 +665,7 @@ contains
     !> Level-1 consume and ghost fill for all owned boxes at once: patches pooled in amr_cg (s_amr_cg_reserve), one kernel each.
     impure subroutine s_amr_l1_fill_batched(q_cons_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_coarse
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_cons_coarse
 
         call s_amr_l1_pool_gather(q_cons_coarse)
         call s_amr_l1_pool_fill()
@@ -675,9 +675,9 @@ contains
     !> Consume the open level-1 fill wave into the pooled amr_cg: box k at dim-3 offset amr_cg_pz(k), amr_cg_nuse patches.
     impure subroutine s_amr_l1_pool_gather(q_cons_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_coarse
-        integer                                             :: k, kk, isl, msl, t
-        integer                                             :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), tb(3, 6), te(3, 6)
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_cons_coarse
+        integer                                            :: k, kk, isl, msl, t
+        integer                                            :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), tb(3, 6), te(3, 6)
 
         call s_phase_tic(PH_GATHER)
         if (.not. allocated(amr_cg_pz)) allocate (amr_cg_pz(amr_max_blocks))
@@ -928,7 +928,7 @@ contains
                 else
                     $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
                 #:endif
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     do l = 0, fm3
                         do k = 0, fm2
                             do j = 0, fm1

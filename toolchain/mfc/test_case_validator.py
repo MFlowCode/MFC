@@ -662,8 +662,8 @@ class TestAmrDefaults(unittest.TestCase):
                 validate_case_constraints({**self.AMR, k: "T"}, "simulation")
 
     def test_bubbles_euler_under_amr(self):
-        """Single-fluid polytropic Euler bubbles (with adv_n, polydisperse or QBMM) are allowed; adap_dt, non-polytropic (QBMM
-        included), more than one fluid, the quartic prolongation and immersed bodies are not."""
+        """Single-fluid Euler bubbles (polytropic or not, with adv_n, polydisperse or QBMM) are allowed; adap_dt, more than one
+        fluid, the quartic prolongation and immersed bodies are not."""
         bub = {**self.AMR, "bubbles_euler": "T", "nb": 1, "bubble_model": 2, "polytropic": "T", "thermal": 3}
         bub.update({"bub_pp%R0ref": 1.0, "bub_pp%p0ref": 1.0, "bub_pp%rho0ref": 1.0, "bub_pp%ss": 0.07, "bub_pp%pv": 0.02, "bub_pp%mu_l": 0.01})
         bub.update({"bub_pp%gam_g": 1.4, "fluid_pp(1)%eos": 1, "fluid_pp(1)%pi_inf": 3515.0, "patch_icpp(1)%r0": 1.0, "patch_icpp(1)%v0": 0.0})
@@ -671,13 +671,13 @@ class TestAmrDefaults(unittest.TestCase):
         validate_case_constraints({**bub, "adv_n": "T"}, "simulation")
         validate_case_constraints({**bub, "nb": 3, "polydisperse": "T", "poly_sigma": 0.3}, "simulation")
         validate_case_constraints({**bub, "nb": 3, "qbmm": "T"}, "simulation")
+        validate_case_constraints({**bub, "nb": 3, "qbmm": "T", "polytropic": "F"}, "simulation")
+        validate_case_constraints({**bub, "polytropic": "F"}, "simulation")
         for mods, msg in (
             ({"adap_dt": "T"}, "does not support adap_dt"),
-            ({"polytropic": "F"}, "requires polytropic = T"),
             ({"num_fluids": 2, "mpp_lim": "T"}, "requires num_fluids = 1"),
             ({"amr_prolong": 2}, "requires amr_prolong = 1"),
             ({"ib": "T", "num_ibs": 1}, "does not support ib"),
-            ({"nb": 3, "qbmm": "T", "polytropic": "F"}, "requires polytropic = T"),
         ):
             with self.assertRaises(CaseConstraintError, msg=str(mods)) as ctx:
                 validate_case_constraints({**bub, **mods}, "simulation")
