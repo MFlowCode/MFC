@@ -25,9 +25,9 @@
                         & ('force_re_mach', 'real(wp)', ['1:2'])]
 #:set PARTICLE_STATE_LIST = ', '.join(v[0] for v in PARTICLE_STATE) + ', n_el_particles_loc'
 !> A guest particle's stage results returned to the rank holding it (AMR), after its RNG state: the right-hand side and what
-! the dynamics write
-#:set LAG_PARTICLE_RHS = [('particle_dposdt', '(k, 1:3)'), ('particle_dveldt', '(k, 1:3)'), ('f_p', '(k, 1:3)'), &
-                        & ('fqs_fluct', '(k, 1:3)')]
+! the dynamics write (the fluid state at the particle is output)
+#:set LAG_PARTICLE_RHS = [('particle_dposdt', '(k, 1:3)', 3), ('particle_dveldt', '(k, 1:3)', 3), ('f_p', '(k, 1:3)', 3), &
+                        & ('fqs_fluct', '(k, 1:3)', 3), ('fluid_vel_at_particle', '(k, 1:3)', 3), ('density_at_particle', '(k)', 1)]
 
 !> @brief Euler-Lagrange solid particle solver with two-way coupling.
 !!
@@ -375,7 +375,10 @@ contains
                             & vel_sum, vel, alpha, alpha_rho, Re, my_mu, pres, rho, i_c, j_c, k_c, c, my_status, my_re_p, &
                             & my_mach_p]', copyin='[stage]')
         do k = 1, n_el_particles_loc + n_lag_guest
-            if (lag_own(k) /= lag_frame) cycle
+            if (lag_own(k) /= lag_frame) then
+                force_status(k) = 0  ! another frame's particle: checked there
+                cycle
+            end if
             f_p(k,:) = 0._wp
 
             s_cell = particle_s(k,1:3,2)
@@ -448,7 +451,7 @@ contains
         ! Abort on any non-finite particle force instead of letting it propagate
         max_status = 0
         $:GPU_PARALLEL_LOOP(private='[k]', reduction='[[max_status]]', reductionOp='[MAX]', copy='[max_status]')
-        do k = 1, n_el_particles_loc
+        do k = 1, n_el_particles_loc + n_lag_guest
             max_status = max(max_status, force_status(k))
         end do
         $:END_GPU_PARALLEL_LOOP()
@@ -1261,7 +1264,7 @@ contains
         integer, allocatable :: dest(:), tag(:,:), src(:), tin(:,:)
 
         if (num_procs == 1) return
-        $:GPU_UPDATE(host='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed]')
+        $:GPU_UPDATE(host='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, fluid_vel_at_particle, density_at_particle]')
         call s_lag_reserve_send(n_lag_guest)
         allocate (dest(max(n_lag_guest, 1)), tag(2, max(n_lag_guest, 1)))
 #ifdef MFC_MPI
@@ -1270,8 +1273,8 @@ contains
             dest(g) = lag_guest_src(g); tag(:,g) = [lag_guest_home(g), 0]
             offset = (g - 1)*p_var_size; pos = 0
             call MPI_Pack(particle_seed(k), 1, MPI_INTEGER8, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
-            #:for VAR, IDX in LAG_PARTICLE_RHS
-                call MPI_Pack(${VAR}$${IDX}$, 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            #:for VAR, IDX, CNT in LAG_PARTICLE_RHS
+                call MPI_Pack(${VAR}$${IDX}$, ${CNT}$, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
             #:endfor
             ! tracers: the committed velocity is the fluid's (a guest's own committed state is stale on a step's last stage)
             if (particle_params%vel_model == 1) call MPI_Pack(particle_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, &
@@ -1284,15 +1287,16 @@ contains
             k = tin(1, g)
             offset = (g - 1)*p_var_size; pos = 0
             call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_seed(k), 1, MPI_INTEGER8, MPI_COMM_WORLD, ierr)
-            #:for VAR, IDX in LAG_PARTICLE_RHS
-                call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, ${VAR}$${IDX}$, 3, mpi_p, MPI_COMM_WORLD, ierr)
+            #:for VAR, IDX, CNT in LAG_PARTICLE_RHS
+                call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, ${VAR}$${IDX}$, ${CNT}$, mpi_p, MPI_COMM_WORLD, ierr)
             #:endfor
             if (particle_params%vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_vel(k,1:3,1), 3, &
                 & mpi_p, MPI_COMM_WORLD, ierr)
         end do
 #endif
         n_lag_guest = 0
-        $:GPU_UPDATE(device='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed]')
+        $:GPU_UPDATE(device='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, &
+                     & fluid_vel_at_particle, density_at_particle]')
 
     end subroutine s_particles_EL_return_guests
 
