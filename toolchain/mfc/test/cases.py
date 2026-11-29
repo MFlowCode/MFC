@@ -6301,8 +6301,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.pop()
         stack.pop()
 
-        # acoustic source: sine pulse on the coarse grid with a static fine block downstream. The source acts on the
-        # coarse grid only (support/block overlap aborts at startup); the fine advance skips it.
+        # acoustic source: sine pulse on the coarse grid with a static fine block downstream (a block cutting the support aborts at
+        # startup).
         stack.push(
             "AMR -> 1D -> acoustic static block",
             {
@@ -6329,12 +6329,26 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # override_tol 1e-8 (both cases): intel -O3 drifts past the 1e-12 default
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, override_tol=1.0e-8))
         cases.append(define_case_d(stack, "dipole", {"amr_max_grid_size": 32, "acoustic(1)%dipole": "T"}, override_tol=1.0e-8))
-        # dynamic regrid chasing the emitted wave; tags are suppressed over the source support so it stays coarse
+        # dynamic regrid chasing the emitted wave; a support with a tagged cell is refined whole, or kept coarse where the domain
+        # margin would cut it
         stack.push("dynamic regrid", {"amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, override_tol=1.0e-8))
         stack.pop()
         stack.pop()
 
+        # acoustic source under a block: each level evaluates the support at its own spacing, so the block matches a uniform fine
+        # grid; the support (cells 23..40) lies wholly inside the block (16..47)
+        quiet = {f"patch_icpp({i})%{k}": 1.0 for i in (1, 2, 3) for k in ("pres", "alpha_rho(1)")}
+        ac_blk = {**quiet, "acoustic_source": "T", "acoustic(1)%support": 1, "acoustic(1)%loc(1)": 0.5, "acoustic(1)%pulse": 2}
+        ac_blk.update({"acoustic(1)%delay": 0.001, "acoustic(1)%gauss_sigma_time": 0.01})
+        stack.push("AMR -> 1D -> acoustic source under block", {**amr_1d_base, **ac_blk, "amr_regrid_int": 0, "t_step_stop": 40, "t_step_save": 40})
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        stack.pop()
+        chk_ac = {k: v for k, v in {**BASE_CFG, **amr_1d_base, **ac_blk}.items() if not k.startswith("amr")}
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-10, params={**chk_ac, "amr_block_beg(1)": 16, "amr_block_end(1)": 47})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 1D -> acoustic source under block", spec))
         # viscous: single-fluid Sod, Re=100, under regrid; viscous fluxes reflux through the same registers as advective ones
         stack.push(
             "AMR -> 1D -> viscous",
@@ -7097,6 +7111,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "amr_block_beg(2)": 8,
             "amr_block_end(2)": 23,
         }
+        # 2D planar line source (support 2) under a block that spans the rank seam
+        ac_2d = {**amr_2d_base, **{f"patch_icpp({i})%{k}": 1.0 for i in (1, 2, 3) for k in ("pres", "alpha_rho(1)")}}
+        ac_2d.update({k: v for k, v in ac_blk.items() if k.startswith("acoustic")})
+        ac_2d.update({"acoustic(1)%support": 2, "acoustic(1)%loc(2)": 0.5, "acoustic(1)%dir": 0.0, "acoustic(1)%length": 0.25})
+        ac_2d.update({"n": 63, "amr_regrid_int": 0, "amr_block_beg(1)": 20, "amr_block_end(1)": 43, "amr_block_beg(2)": 20, "amr_block_end(2)": 43})
+        stack.push("AMR -> 2D -> acoustic source under block", {**ac_2d, "t_step_stop": 20, "t_step_save": 20})
+        cases.append(define_case_d(stack, "2 MPI Ranks", {}, ppn=2))
+        stack.pop()
+
         # a two-fluid shear layer (u = +0.5 below y = 0.5, -0.5 above; uniform alpha and p) across the static block's x-faces, so
         # the face velocity varies along them: the reflux corrects the alt_soundspeed K*div(u) term and the 6-equation internal
         # energies' alpha_k*p*div(u) with the volume fractions' alpha*div(u)

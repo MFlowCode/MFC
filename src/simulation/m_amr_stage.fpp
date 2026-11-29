@@ -23,12 +23,13 @@ module m_amr_stage
     use m_amr
     use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_pose_begin, s_amr_ib_pose
     use m_ibm, only: s_correct_ib_subcycle_impulse
+    use m_acoustic_src, only: s_acoustic_src_add_frame, s_acoustic_src_publish
 
     implicit none
 
     private
     public :: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_relax_fine, s_amr_split_fine, &
-        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma
+        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma, s_amr_acoustic_rows
 
     !> cell-local end-of-step operators of s_amr_fine_cell_op
     integer, parameter :: fine_op_relax = 1, fine_op_split = 2
@@ -490,6 +491,25 @@ contains
         call s_amr_restrict_fold(q_cons)
 
     end subroutine s_amr_apply_ic_patches
+
+    !> Rebuild the acoustic source points of the owned blocks, each on its own grid (its own spacing sets the support width).
+    impure subroutine s_amr_acoustic_rows()
+
+        integer :: kk, nb, cur
+
+        call s_acoustic_src_add_frame(-1)
+        call s_amr_refresh_my_blocks()
+        nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
+        do kk = 1, amr_n_my
+            call s_amr_select_slot(amr_my_blk(kk))
+            call s_amr_swap_to_fine()
+            call s_acoustic_src_add_frame(amr_cur)
+            call s_amr_restore_coarse()
+        end do
+        amr_bat_n = nb; call s_amr_select_slot(cur)
+        call s_acoustic_src_publish()
+
+    end subroutine s_amr_acoustic_rows
 
     !> Compare the patches evaluated on level 0 with the loaded initial data. They differ when pre_process perturbed or smoothed the
     !! patches or started from old data; hard-coded and STL patches are not evaluated in the simulation.

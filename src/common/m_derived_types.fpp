@@ -580,14 +580,6 @@ module m_derived_types
         integer  :: bb_num_freq     !< Number of frequencies in the broadband wave
     end type acoustic_parameters
 
-    !> Acoustic source source_spatial pre-calculated values
-    type source_spatial_type
-        integer, pointer, dimension(:,:)  :: coord => null()  !< List of grid points indices with non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: val => null()  !< List of non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: angle => null()  !< List of angles with x-axis for mom source term vector
-        real(wp), pointer, dimension(:,:) :: xyz_to_r_ratios => null()  !< List of [xyz]/r for mom source term vector
-    end type source_spatial_type
-
     !> Ghost Point for Immersed Boundaries
     type ghost_point
         integer, dimension(3)        :: loc            !< Physical location of the ghost point
