@@ -1,7 +1,5 @@
 @page docker Containers
 
-# Containers
-
 ## Navigating Docker
 
 Install Docker on 
@@ -39,14 +37,14 @@ docker run -it --rm --entrypoint bash --platform linux/amd64 sbryngelson/mfc:lat
 
 **What's Next?** 
 
-Once a container has started, the primary working directory is `/opt/MFC`, and all necessary files are located there.
+Once a container has started, the primary working directory `/opt/MFC` contains all necessary files.
 You can check out the usual MFC documentation, such as the @ref examples "Example Cases", to get familiar with running cases.
 Then, review the @ref case "Case Files" to write a custom case file.
 
 ## Details on Running Containers
 
-Let's take a closer look at running MFC within a container.
-Kick off a CPU container:
+This section looks more closely at running MFC within a container.
+Start a CPU container:
 ```bash
 docker run -it --rm --entrypoint bash sbryngelson/mfc:latest-cpu
 ```
@@ -55,13 +53,15 @@ Or, start a GPU container.
 docker run -it --rm --gpus all --entrypoint bash sbryngelson/mfc:latest-gpu
 ```
 
-**Note:** `--gpus all` exposes the container to available GPUs, and _only NVIDIA GPUs are currently supported_.
+**Note:** `--gpus all` exposes the container to available GPUs.
+_Only NVIDIA GPUs are currently supported_.
 [Ensure your device's CUDA version is at least 12.3](https://stackoverflow.com/questions/9727688/how-to-get-the-cuda-version) to avoid backward compatibility issues.
 
 **Mounting Directory**
 
 Mount a directory to `mnt` inside the container to easily transfer files between your host computer and the separate container.
-For example, `cp -r <source> /mnt/destination>` moves something from your source computer to the container (reverse the order for the reverse to happen!).
+For example, `cp -r <source> /mnt/destination>` moves something from your source computer to the container.
+Reverse the order to move it in the opposite direction.
 ```bash
 docker run -it --rm --entrypoint bash -v "$PWD":/mnt sbryngelson/mfc:latest-cpu
 ```
@@ -69,7 +69,7 @@ docker run -it --rm --entrypoint bash -v "$PWD":/mnt sbryngelson/mfc:latest-cpu
 **Shared Memory**
 
 If you run a job with multiple MPI ranks, you could run into _MPI memory binding errors_.
-This can manifest as a failed test (launched via `./mfc.sh test`) and running cases with `./mfc.sh run -n X <path/to/case.py>` where `X > 1`.
+These errors can appear in a failed test (launched via `./mfc.sh test`) and when running cases with `./mfc.sh run -n X <path/to/case.py>` where `X > 1`.
 To avoid this issue, you can increase the shared memory size (to keep MPI working):
 ```bash
 docker run -it --rm --entrypoint bash --shm-size=<e.g., 4gb> sbryngelson/mfc:latest-cpu
@@ -170,9 +170,9 @@ mfc:vx.x.x-xxx-ubuntu-xx.xx-arm  # arm64 natively-supported version
 
 ### Architecture Support
 
-You can specify your architecture with `--platform <os>/<arch>`, typically either `linux/amd64` or `linux/arm64`.
-If you are unsure, Docker automatically selects the compatible image with your system architecture.
-If native support isn't available, QEMU emulation is enabled for the following architectures, albeit with degraded performance.
+You can specify your architecture with `--platform <os>/<arch>`, where the value is typically either `linux/amd64` or `linux/arm64`.
+If you are unsure, Docker automatically selects the image compatible with your system architecture.
+If native support isn't available, QEMU emulation is enabled for the following architectures, though with degraded performance.
 ```
 linux/amd64
 linux/amd64/v2
