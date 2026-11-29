@@ -144,6 +144,7 @@ module m_amr_state
     logical :: amr_fw_dev = .false.
     !> seam pairs both of whose blocks this rank owns: exchanged by one batched kernel at drain, no wire
     integer              :: amr_sw_nsame = 0
+    integer              :: amr_sw_lev = 0, amr_sw_gw = 0  !< the open seam round's level (0: all) and corner width
     integer, allocatable :: amr_sw_plx(:), amr_sw_ply(:), amr_sw_pd(:), amr_sw_pxhi(:), amr_sw_pfm(:,:)
     !> Fused exchange packs (amr_device_pack): one row per wave transfer (slab corner (1:3), extents (4:6), payload offset in the
     !! wire pool (7); the child pack also has source store slot (8) and the child's patch frame (9:11)) plus the exclusive element
@@ -375,30 +376,37 @@ contains
 
     end function f_amr_parent_block
 
-    !> Pack (dir=+1) / unpack (dir=-1) the fine cells of slot's q_cons over [dlo:dhi] in dim d (interior transverse, all sys_size)
+    !> Pack (dir=+1) / unpack (dir=-1) the fine cells of slot's q_cons over [dlo:dhi] in dim d (interior transverse, widened by gw)
     !! in a fixed order, so a packer and unpacker with matching extents align cell-for-cell. On GPU only this near-seam slab moves
     !! device<->host.
-    impure subroutine s_amr_fine_slice(slot, d, dlo, dhi, buf, dir)
+    impure subroutine s_amr_fine_slice(slot, d, dlo, dhi, buf, dir, gw)
 
         integer, intent(in)                 :: slot, d, dlo, dhi, dir
         real(wp), intent(inout), contiguous :: buf(:)
-        integer                             :: i, a, b, c, fm(3), na, nb, nc, loc
+        integer, intent(in), optional       :: gw  !< also the transverse ghost strips, gw wide (active dims)
+        integer                             :: i, a, b, c, fm(3), na, nb, nc, loc, ga, gb
 
         fm(1) = amr_slots(slot)%m; fm(2) = amr_slots(slot)%n; fm(3) = amr_slots(slot)%p
         loc = amr_loc_of(slot)
         nc = dhi - dlo + 1
+        ga = 0; gb = 0
         ! Pack on the device into the contiguous buf and move only buf: flang miscomputes a strided section of a block's field in a
         ! target-update map clause (corrupts 2D+ np>1 seam ghosts). buf runs a fastest, then b, c, i; na/nb = transverse sizes.
         #:for D, TA, TB, IDX in [(1, 2, 3, 'c, a, b'), (2, 1, 3, 'a, c, b'), (3, 1, 2, 'a, b, c')]
             if (d == ${D}$) then
-                na = fm(${TA}$) + 1; nb = fm(${TB}$) + 1  ! scalars: kernel bounds use na-1/nb-1, not host fm(..) (nvfortran/Cray)
+                if (present(gw)) then
+                    ga = merge(gw, 0, amr_dim(${TA}$)); gb = merge(gw, 0, amr_dim(${TB}$))
+                end if
+                ! scalars: kernel bounds use na/nb, not host fm(..) (nvfortran/Cray)
+                na = fm(${TA}$) + 1 + 2*ga; nb = fm(${TB}$) + 1 + 2*gb
                 if (dir == 1) then  ! host <- device: pack on the device, copyout moves the contiguous buffer to host
                     $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]')
                     do i = 1, sys_size
                         do c = dlo, dhi
-                            do b = 0, nb - 1
-                                do a = 0, na - 1
-                                    buf(1 + a + na*(b + nb*(c - dlo + nc*(i - 1)))) = real(amr_cons_st(${IDX}$, i, loc), wp)
+                            do b = -gb, nb - 1 - gb
+                                do a = -ga, na - 1 - ga
+                                    buf(1 + a + ga + na*(b + gb + nb*(c - dlo + nc*(i - 1)))) = real(amr_cons_st(${IDX}$, i, &
+                                        & loc), wp)
                                 end do
                             end do
                         end do
@@ -408,9 +416,10 @@ contains
                     $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
                     do i = 1, sys_size
                         do c = dlo, dhi
-                            do b = 0, nb - 1
-                                do a = 0, na - 1
-                                    amr_cons_st(${IDX}$, i, loc) = real(buf(1 + a + na*(b + nb*(c - dlo + nc*(i - 1)))), stp)
+                            do b = -gb, nb - 1 - gb
+                                do a = -ga, na - 1 - ga
+                                    amr_cons_st(${IDX}$, i, &
+                                                & loc) = real(buf(1 + a + ga + na*(b + gb + nb*(c - dlo + nc*(i - 1)))), stp)
                                 end do
                             end do
                         end do

@@ -17,7 +17,8 @@ deeper level adds one block, inset by a quarter of its parent's extent (at least
 The insets ignore immersed bodies, so with `ib` static nesting stops at `amr_max_level = 2`.
 
 On a fresh run the blocks start from `patch_icpp` evaluated at their own cell centers, as on a uniform grid at
-that resolution. If the patches alone do not reproduce the level-0 data (hard-coded or STL patches, a perturbed or
+that resolution; a smoothed patch (`smoothen`) keeps its level-0 interface width on every level, so the levels agree
+at a block face. If the patches alone do not reproduce the level-0 data (hard-coded or STL patches, a perturbed or
 smoothed initial condition, old data), the simulation prints a note and the blocks start from data interpolated from
 level 0. The step-0 files are pre_process's level-0 data: under a block the run starts from the average of the fine
 data instead, which differs from them where a patch varies within a coarse cell. For a smooth analytic profile
@@ -121,7 +122,7 @@ Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL
 | Synthetic turbulence forcing | Supported; evaluated on each block's own grid |
 | Phase change (`relax`) | Supported; each block is relaxed at the end of the step, then restricted |
 | Condensed-phase burn (`reactive_burn`) | Supported; with `rburn%%substeps > 0` each block takes the split burn at the end of the step, before the fold |
-| Surface tension | One refined level (`amr_max_level = 1`); the capillary flux is refluxed, so mass, momentum and energy are conserved across block faces also without `viscous` |
+| Surface tension | Any number of levels; the capillary flux is refluxed, so mass, momentum and energy are conserved across block faces also without `viscous`, and tiles share their seam corners, which the capillary gradient reads. Where a block face cuts the interface, the spurious currents on its coarse side exceed a uniform grid's and grow with resolution: in a static droplet (`sigma = 0.05`, radius 0.2, block face through its center), max\f$|u|\f$ in the three coarse cells beside the face, averaged over \f$t \le 1\f$, is 0.33 on a 48² base grid and 0.55 on 96², against 0.07 and 0.05 on the uniform base grid; keep block faces off the interface |
 | Euler-Euler bubbles (`bubbles_euler`) | Single fluid, polytropic, with `adv_n` or `polydisperse`; not with `adap_dt`, `qbmm`, immersed bodies or `amr_prolong = 2`; the bubble variables are prolonged, restricted and refluxed like the others |
 | QBMM | Not supported |
 | Riemann-extrapolation boundaries (`bc = -4`) | Supported, except with `null_weights` |

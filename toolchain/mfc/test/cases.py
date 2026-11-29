@@ -7,7 +7,19 @@ from mfc import common
 
 from ..state import ARG
 from .case import BASE_CFG, PARTICLE_COLLISION_TEST_COUNT, PARTICLE_TEST_COUNT, PARTICLE_WALL_TEST_COUNT, CaseGeneratorStack, Nt, TestCaseBuilder, define_case_d, define_case_f, define_convergence_case
-from .convergence import ConvergenceSpec, run_amp_sweep, run_amr_check, run_dt_sweep, run_h_sweep, run_isentropic_release, run_mg_hugoniot, run_mg_wave_speed, run_sod_l1, run_transpose_check
+from .convergence import (
+    ConvergenceSpec,
+    run_amp_sweep,
+    run_amr_check,
+    run_amr_conservation,
+    run_dt_sweep,
+    run_h_sweep,
+    run_isentropic_release,
+    run_mg_hugoniot,
+    run_mg_wave_speed,
+    run_sod_l1,
+    run_transpose_check,
+)
 
 # Fractions of a cell that move a body off the grid's faces, centre lines and mirror lines: a body placed on one makes
 # round-off pick a branch (stencil, upwind side, contact direction), so compilers differ by far more than round-off.
@@ -6483,7 +6495,24 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "2 MPI Ranks", {"m": 63, "n": 63}, ppn=2))
         cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.1, "amr_max_blocks": 16}))
         cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        # 2x2 tiles: the capillary flux at a seam reads the corner ghosts, which must match the diagonal tile
+        cases.append(define_case_d(stack, "tiles", {"amr_max_grid_size": 12}))
         stack.pop()
+        # two levels on 64 cells: the level-1 block and its inset level-2 block both cut the interface; both span cell 32 (the rank
+        # seam on two ranks)
+        st_two = {**st_drop, **st_blk, "m": 63, "n": 63, "amr_regrid_int": 0, "amr_max_level": 2, "amr_max_blocks": 16}
+        st_two.update({"amr_block_beg(1)": 30, "amr_block_end(1)": 53, "amr_block_beg(2)": 16, "amr_block_end(2)": 47})
+        stack.push("AMR -> 2D -> surface tension droplet -> two levels", st_two)
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "2 MPI Ranks", {}, ppn=2))
+        stack.pop()
+        # momentum and energy to round-off over 50 steps on two levels with 2x2 level-1 tiles, on one and two ranks
+        st_cons = {**BASE_CFG, **st_two, "amr_max_grid_size": 16, "t_step_stop": 50, "t_step_save": 5}
+        for ppn in (1, 2):
+            spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params=st_cons, num_ranks=ppn)
+            spec.cons_vars = [("x-momentum", 3), ("y-momentum", 4), ("energy", 5)]
+            cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> surface tension two levels np={ppn}", spec, ppn=ppn))
         # the block core's first step must match the fine grid's: a square drop with its edges on base-grid faces (so both
         # start from the same state) inside the core of the default block (central half)
         chk_st = {k: v for k, v in {**BASE_CFG, **st_drop}.items() if "smooth" not in k and k != "patch_icpp(2)%radius"}

@@ -480,7 +480,7 @@ contains
             do i = 1, sys_size
                 $:GPU_UPDATE(host='[amr_cons_br(i)%sf]')
             end do
-            call s_amr_ic_on_frame(amr_cons_br)
+            call s_amr_ic_on_frame(amr_cons_br, amr_block_level(amr_cur))
             do i = 1, sys_size
                 $:GPU_UPDATE(device='[amr_cons_br(i)%sf]')
             end do
@@ -512,7 +512,7 @@ contains
                     allocate (q_ic(i)%sf(0:m,0:n,0:p))
                     $:GPU_UPDATE(host='[q_cons(i)%sf]')
                 end do
-                call s_amr_ic_on_frame(q_ic)
+                call s_amr_ic_on_frame(q_ic, 0)
                 do i = 1, sys_size
                     if (maxval(abs(q_ic(i)%sf - real(q_cons(i)%sf(0:m,0:n,0:p), wp))) > tol*maxval(abs(q_ic(i)%sf))) bad = 1._wp
                     deallocate (q_ic(i)%sf)
@@ -527,13 +527,16 @@ contains
 
     end subroutine s_amr_check_ic_patches
 
-    !> Evaluate the initial condition patches on the installed grid frame into the interior of q_cons, on the host.
-    impure subroutine s_amr_ic_on_frame(q_cons)
+    !> Evaluate the initial condition patches on the installed grid frame of level lev into the interior of q_cons, on the host. The
+    !! spacings are scaled to level 0, so smoothed patches keep the level-0 interface width on every level.
+    impure subroutine s_amr_ic_on_frame(q_cons, lev)
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        integer, intent(in)                                    :: lev
         type(scalar_field), dimension(sys_size)                :: q_prim
         type(ic_grid)                                          :: g
         integer                                                :: i
+        real(wp)                                               :: rl
 
 #ifdef MFC_MIXED_PRECISION
         integer(kind=1), allocatable, dimension(:,:,:) :: patch_id_fp
@@ -542,12 +545,13 @@ contains
 #endif
 
         g%m = m; g%n = n; g%p = p
-        g%x_cc = x_cc; g%dx_min = minval(dx(0:m))
+        rl = real(amr_ref_ratio, wp)**lev
+        g%x_cc = x_cc; g%dx_min = rl*minval(dx(0:m))
         if (n > 0) then
-            g%y_cc = y_cc; g%dy_min = minval(dy(0:n))
+            g%y_cc = y_cc; g%dy_min = rl*minval(dy(0:n))
         end if
         if (p > 0) then
-            g%z_cc = z_cc; g%dz_min = minval(dz(0:p))
+            g%z_cc = z_cc; g%dz_min = rl*minval(dz(0:p))
         end if
         allocate (patch_id_fp(0:m,0:n,0:p)); patch_id_fp = 0
         do i = 1, sys_size

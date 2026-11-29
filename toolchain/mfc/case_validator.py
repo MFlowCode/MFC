@@ -2306,11 +2306,6 @@ class CaseValidator:
         )
         for k in ("qbmm",):
             self.prohibit(self.get(k, "F") == "T", f"amr is incompatible with {k} = T")
-        # surface tension is validated on one refined level only (static, regrid, subcycled, multi-rank)
-        self.prohibit(
-            self.get("surface_tension", "F") == "T" and (self.get("amr_max_level") or 1) > 1,
-            "amr with surface_tension supports one refined level (amr_max_level = 1)",
-        )
         # adap_dt integrates the bubble ODE on level 0 only; the other combinations are not checked on blocks
         if self.get("bubbles_euler", "F") == "T":
             self.prohibit(self.get("adap_dt", "F") == "T", "amr with bubbles_euler does not support adap_dt (it advances the bubbles on level 0 only)")
