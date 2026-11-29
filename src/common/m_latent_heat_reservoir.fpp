@@ -206,8 +206,11 @@ contains
         ! no bracket; that is not a liquid and vapour of one species, and the cell is left alone.
         if (abs(a) <= verysmall) return
 
+        ! The exponent is tested, not the result. A build with -ffpe-trap=overflow aborts inside exp itself, so testing
+        ! Tmax for finiteness after the call never runs. log(huge) is the largest argument exp can take; a tenth of it
+        ! is near 71, against a physical kp/a of 7 to 9 for water over the whole liquid range, so nothing real is cut.
+        if (.not. (kp/a < 0.1_wp*log(huge(1._wp)))) return
         Tmax = exp(kp/a)
-        if (.not. (Tmax < huge(1._wp))) return
 
         ! The lower endpoint only has to be positive, so that log() is defined, and small enough that FT is still c there.
         call s_bracket_set(br, verysmall, Tmax, ptgalpha_eps, tsat_xtol, tsat_max_iter)

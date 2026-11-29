@@ -1298,7 +1298,7 @@ contains
     !! would drift apart.
     subroutine s_grade_interface_reynolds(xi_K, Res_K)
 
-        $:GPU_ROUTINE(function_name='s_grade_interface_reynolds', parallelism='[seq]')
+        $:GPU_ROUTINE(function_name='s_grade_interface_reynolds', parallelism='[seq]', cray_inline=True)
 
         real(wp), dimension(3), intent(in)               :: xi_K   !< Reference map of this side, all three components
         real(wp), dimension(2, Re_size_max), intent(out) :: Res_K  !< Shear and volume Reynolds numbers, per viscous fluid
@@ -1322,7 +1322,7 @@ contains
     !! above: start from the static per-fluid table, override only the flagged fluids.
     subroutine s_grade_interface_Ca_inv(xi_K, Ca_inv_rs_K)
 
-        $:GPU_ROUTINE(function_name='s_grade_interface_Ca_inv', parallelism='[seq]')
+        $:GPU_ROUTINE(function_name='s_grade_interface_Ca_inv', parallelism='[seq]', cray_inline=True)
 
         real(wp), dimension(3), intent(in) :: xi_K
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD

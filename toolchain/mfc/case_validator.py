@@ -971,6 +971,14 @@ class CaseValidator:
             riemann_solver is not None and riemann_solver not in (1, 2),
             "rmt requires the HLL (1) or HLLC (2) Riemann solver; HLLD and LF carry no advective flux for the reference map, " "so xi would stay at its initial value while the material moved",
         )
+        # HLL has one kernel and advects xi in it for every model. HLLC emits three and carries the reference-map flux in
+        # only one of them, the 5-equation kernel without bubbles; the 6-equation and bubble kernels would leave xi at its
+        # initial value while the material moved, which is a wrong answer rather than a failure.
+        self.prohibit(
+            riemann_solver == 2 and (self.get("model_eqns") == 3 or self.get("bubbles_euler", "F") == "T"),
+            "rmt with the HLLC Riemann solver requires model_eqns = 2 without bubbles_euler: HLLC advects the reference "
+            "map in its 5-equation kernel only, so the 6-equation and Euler-Euler bubble kernels would never move xi",
+        )
 
         for name in self._characteristic_bcs():
             self.prohibit(True, f"Characteristic boundary condition {name} is not compatible with rmt (s_convert_primitive_to_flux_variables does not carry the reference map or its stress)")
