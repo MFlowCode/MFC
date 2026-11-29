@@ -23,8 +23,7 @@ module m_amr_nest
     implicit none
 
     private
-    public :: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, f_amr_tag_val_sf, f_amr_tag_cons_sf, &
-        & f_amr_tag_vort_sf, f_amr_tag_ind
+    public :: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
 
     !> Nested children were dropped for lack of block capacity (warn once per regrid)
     logical :: amr_child_dropped = .false.
@@ -765,6 +764,75 @@ contains
         @:DEALLOCATE(tg, rf)
 
     end subroutine s_amr_tag_child_from_fine
+
+    !> Level-0 tags over the window [lo, hi] (the tagged variable's jump, or vorticity): tag_grid(0:m, 0:n, 0:p) on the host. Kept
+    !! beside the tag functions: NVHPC 26.9 -mp at -march=sapphirerapids crashes (fort2 signal 11) compiling m_amr_regrid's later
+    !! kernels when these calls are inlined there.
+    impure subroutine s_amr_tag_base(q_cons_base, lo, hi, tag_grid)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_base
+        integer, intent(in)                                 :: lo(3), hi(3)
+        logical, allocatable, intent(inout)                 :: tag_grid(:,:,:)
+        integer                                             :: ci, cj, ck, h(3), c(3), im(3), ip(3)
+        integer                                             :: l1, l2, l3, u1, u2, u3, tv, i
+        real(wp)                                            :: g, eps
+        real(wp), allocatable                               :: r(:,:,:)  !< the tagged variable, one evaluation per cell
+        logical, allocatable                                :: tg(:,:,:)
+
+        l1 = lo(1); l2 = lo(2); l3 = lo(3); u1 = hi(1); u2 = hi(2); u3 = hi(3)
+        h = merge(1, 0, amr_dim)
+        tv = amr_tag_var; eps = amr_tag_eps
+        @:ALLOCATE(tg(0:m, 0:n, 0:p), r(l1 - h(1):u1 + h(1), l2 - h(2):u2 + h(2), l3 - h(3):u3 + h(3)))
+        if (tv == 4 .or. tv == 6) then
+            ! pressure and temperature: the mixture rule runs on the host
+            do i = 1, sys_size
+                $:GPU_UPDATE(host='[q_cons_base(i)%sf]')
+            end do
+            do ck = l3 - h(3), u3 + h(3)
+                do cj = l2 - h(2), u2 + h(2)
+                    do ci = l1 - h(1), u1 + h(1)
+                        r(ci, cj, ck) = f_amr_tag_val_sf(q_cons_base, ci, cj, ck)
+                    end do
+                end do
+            end do
+            $:GPU_UPDATE(device='[r]')
+        else if (tv /= 5) then
+            $:GPU_PARALLEL_LOOP(collapse=3, copyin='[h]')
+            do ck = l3 - h(3), u3 + h(3)
+                do cj = l2 - h(2), u2 + h(2)
+                    do ci = l1 - h(1), u1 + h(1)
+                        r(ci, cj, ck) = f_amr_tag_cons_sf(q_cons_base, ci, cj, ck)
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[g, c, im, ip]', copyin='[h, tv, eps, l1, l2, l3, u1, u2, u3]')
+        do ck = 0, p
+            do cj = 0, n
+                do ci = 0, m
+                    g = 0._wp
+                    if (ci >= l1 .and. ci <= u1 .and. cj >= l2 .and. cj <= u2 .and. ck >= l3 .and. ck <= u3) then
+                        if (tv == 5) then
+                            c = [ci, cj, ck]; im = c - h; ip = c + h
+                            g = f_amr_tag_vort_sf(q_cons_base, c, im, ip)
+                        else
+                            ! jump of the tagged variable, max over the active dimensions
+                            g = f_amr_tag_ind(r(ci + 1, cj, ck), r(ci, cj, ck), r(ci - 1, cj, ck))
+                            if (n > 0) g = max(g, f_amr_tag_ind(r(ci, cj + 1, ck), r(ci, cj, ck), r(ci, cj - 1, ck)))
+                            if (p > 0) g = max(g, f_amr_tag_ind(r(ci, cj, ck + 1), r(ci, cj, ck), r(ci, cj, ck - 1)))
+                        end if
+                    end if
+                    tg(ci, cj, ck) = g > eps
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        $:GPU_UPDATE(host='[tg]')
+        allocate (tag_grid(0:m,0:n,0:p)); tag_grid = tg
+        @:DEALLOCATE(tg, r)
+
+    end subroutine s_amr_tag_base
 
     !> The tagged variable at one cell (amr_tag_var): 1 total density (sum of the continuity variables), 2 volume fraction of fluid
     !! 1, 3 velocity magnitude, 4 pressure and 6 temperature (both from s_compute_pressure, as the solver's primitives), 7 mass
