@@ -85,11 +85,10 @@ module m_ibm
     ; public :: s_initialize_ibm_module, s_ibm_setup, s_ibm_correct_state, s_finalize_ibm_module, s_report_ibm_surface, &
         & s_write_ib_surface, s_ib_flux_wall_prepare, s_update_ib_temperatures, s_ibm_alloc_fine, s_ibm_setup_fine, &
         & s_ibm_swap_to_fine, s_ibm_restore_from_fine, s_ibm_load_fine_markers, s_ibm_reset_fine_park, s_ibm_note_fine_memory, &
-        & num_gps, f_ibm_fine_gps, s_ibm_tally_gps_by_body, s_ibm_check_bodies_on_one_rank, s_conserve_ib_mass, &
-        & s_add_swept_cells, s_fill_uncovered_cells, s_ibm_conduction_temperature, s_write_ib_conduction_temperature, &
-        & s_read_ib_conduction_temperature, s_ibm_advance_wall_columns, s_wall_column_tcond, s_ibm_pack_fine_tcond, &
-        & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, f_wall_column_dt, &
-        & s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight
+        & num_gps, f_ibm_fine_gps, s_conserve_ib_mass, s_add_swept_cells, s_fill_uncovered_cells, s_ibm_conduction_temperature, &
+        & s_write_ib_conduction_temperature, s_read_ib_conduction_temperature, s_ibm_advance_wall_columns, s_wall_column_tcond, &
+        & s_ibm_pack_fine_tcond, s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, &
+        & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight
 
     !> Ghost points at which the reacting-surface Newton solve did not reach its tolerance, so the point fell back to a chemically
     !! inert wall (keeping a prescribed Twall). Counted because that fallback is otherwise indistinguishable from a surface
@@ -5021,53 +5020,6 @@ contains
         n = ib_fine(islot)%num_gps
 
     end function f_ibm_fine_gps
-
-    !> Add to cnt(1:num_gbl_ibs) the ghost points each body has in the active list (the fine slot's when swapped in); counted on the
-    !! device, since ghost_points never crosses to the host.
-    impure subroutine s_ibm_tally_gps_by_body(cnt)
-
-        integer(kind=8), intent(inout) :: cnt(:)
-        integer                        :: dcnt(size(cnt))
-        integer                        :: a, gid, ng
-
-        if (num_gps == 0) return
-        dcnt = 0
-        ng = num_gps
-        $:GPU_PARALLEL_LOOP(private='[a, gid]', copy='[dcnt]', firstprivate='[ng]')
-        do a = 1, ng
-            gid = patch_ib(ghost_points(a)%ib_patch_id)%gbl_patch_id
-            $:GPU_ATOMIC(atomic='update')
-            dcnt(gid) = dcnt(gid) + 1
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-        cnt = cnt + int(dcnt, 8)
-
-    end subroutine s_ibm_tally_gps_by_body
-
-    !> Abort if any one body has ghost points on more than one rank: the fine image-point stencil is exact only when a body's whole
-    !! fine state lives on one rank. Counts are per global body, so bodies on different ranks are fine.
-    impure subroutine s_ibm_check_bodies_on_one_rank(cnt)
-
-        integer(kind=8), intent(in)  :: cnt(:)
-        integer(kind=8), allocatable :: flag(:), tot(:)
-        integer                      :: ierr, b
-
-        allocate (flag(size(cnt)), tot(size(cnt)))
-        flag = merge(1_8, 0_8, cnt > 0_8)
-        tot = flag
-#ifdef MFC_MPI
-        call MPI_ALLREDUCE(flag, tot, size(flag), MPI_INTEGER8, MPI_SUM, MPI_COMM_WORLD, ierr)
-#endif
-        do b = 1, size(tot)
-            if (tot(b) > 1_8) then
-                if (proc_rank == 0) write (0, '(A,I0,A,I0,A)') ' [amr] immersed body ', b, ' has ghost points on ', tot(b), ' ranks'
-                call s_mpi_abort('amr with ib: an immersed body straddles a rank boundary, where the fine-IB ' &
-                                 & // 'image-point stencil is not yet decomposition-exact; keep each body within a single ' &
-                                 & // 'rank subdomain (use fewer ranks or reposition it).')
-            end if
-        end do
-
-    end subroutine s_ibm_check_bodies_on_one_rank
 
     !> Load ib_markers_fine for the next fine RHS pass: member ibm's fine markers (interior 0:mext(:, ibm)) land at offset (ibm -
     !! 1)*w along dimension sd; the rest of the installed frame and its first ghost layer read 0, so padding and gaps zero nothing.

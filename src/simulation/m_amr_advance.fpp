@@ -18,10 +18,10 @@ module m_amr_advance
     use m_stage_hooks, only: s_stage_hooks_pre_ib, s_stage_hooks_post_ib, f_stage_hooks_pre_ib_on_block, f_stage_hooks_post_ib
     use m_amr_registers, only: f_amr_is_child, s_amr_parent_foot
     use m_ibm, only: s_ibm_setup_fine, s_ibm_swap_to_fine, s_ibm_restore_from_fine, s_ibm_correct_state, s_ibm_load_fine_markers, &
-        & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_tally_gps_by_body, &
-        & s_ibm_check_bodies_on_one_rank, s_ibm_pack_fine_tcond, s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, &
-        & s_read_tcond_box, s_prescribed_kinematics, s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, &
-        & f_ib_swept_weight, s_ib_shell_mass, s_conserve_ib_mass, ib_exchange, ib_dt_frac
+        & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
+        & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
+        & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
+        & s_conserve_ib_mass, ib_exchange, ib_dt_frac
     use m_amr_state
     use m_amr_distribution
     use m_amr_store
@@ -46,12 +46,10 @@ contains
     !! AMR), once after the coarse IB setup: swap grid and IB globals to each owned block, run the fine IB pipeline, restore.
     impure subroutine s_amr_setup_ib()
 
-        integer                      :: islot, save_cur
-        integer(kind=8), allocatable :: body_gps(:)
+        integer :: islot, save_cur
 
         if (.not. amr .or. .not. ib) return
         save_cur = amr_cur
-        allocate (body_gps(max(num_gbl_ibs, 1))); body_gps = 0_8
         call s_ibm_reset_fine_park()
         do islot = 1, amr_num_blocks
             call s_amr_select_slot(islot)
@@ -59,15 +57,10 @@ contains
             call s_amr_swap_to_fine()
             call s_ibm_swap_to_fine(islot, gps_on_device=.false.)
             call s_ibm_setup_fine()
-            call s_ibm_tally_gps_by_body(body_gps)
             call s_ibm_restore_from_fine(islot)
             call s_amr_restore_coarse()
         end do
         call s_amr_select_slot(save_cur)
-
-        ! The fine-IB image-point stencil is not decomposition-exact across a rank seam: abort if one body's fine ghost points
-        ! appear on more than one rank.
-        call s_ibm_check_bodies_on_one_rank(body_gps)
 
     end subroutine s_amr_setup_ib
 

@@ -6753,7 +6753,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         # multi-level static IB AMR: one fixed body with a level-2 cascade (margin widened by (amr_max_level-1)*amr_cpat_mar).
         # Quiescent (vel=0) so the field stays exactly uniform and the golden is portable across compilers/backends;
-        # a flow-past-body variant is not cross-config reproducible. np=1, static body only.
+        # a flow-past-body variant is not cross-config reproducible. Static body only (the name predates the 2-rank variant).
         stack.push(
             "AMR -> 2D -> multi-level IB (static cylinder, np=1)",
             {
@@ -6810,6 +6810,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             },
         )
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}))
+        # Two ranks, the body on the rank seam: a finer grid and smaller body, so each level's box fits half a subdomain
+        ml_seam = {"m": 127, "n": 127, "patch_ib(1)%x_centroid": 0.5003, "patch_ib(1)%radius": 0.025, "amr_max_grid_size": 32}
+        ml_seam.update({"amr_block_beg(1)": 52, "amr_block_beg(2)": 52, "amr_block_end(1)": 75, "amr_block_end(2)": 75})
+        cases.append(define_case_d(stack, "2 MPI Ranks", ml_seam, ppn=2))
         stack.pop()
 
         # prescribed-motion moving IB: a body translating at prescribed velocity (moving_ibm=1) through quiescent flow on a
@@ -6892,6 +6896,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         ml_regrid = {"patch_ib(1)%radius": 0.05, "amr_max_grid_size": 32, "amr_max_level": 2, "amr_max_blocks": 16}
         ml_regrid.update({"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2})
         cases.append(define_case_d(stack, "multi-level dynamic regrid", ml_regrid, restart_check=True))
+        # The same on two ranks (the body under its level-1 and level-2 blocks on the rank seam), lock-step and subcycled
+        ml_two = {**ml_regrid, **{k: v for k, v in two_rank.items() if k != "patch_ib(1)%mass"}, "patch_ib(1)%radius": 0.025}
+        cases.append(define_case_d(stack, "multi-level dynamic regrid -> 2 MPI Ranks", ml_two, ppn=2, restart_check=True))
+        cases.append(define_case_d(stack, "multi-level dynamic regrid -> subcycle -> 2 MPI Ranks", {**ml_two, "amr_subcycle": "T"}, ppn=2))
         # ib_uncover_fill and ib_mass_relax on the blocks: a faster wall crosses fine cells, so the fill and the swept-cell booking
         # run there
         fill = {"patch_ib(1)%vel(2)": 1.0, "ib_uncover_fill": "T"}
@@ -6934,7 +6942,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         # multi-level (amr_max_level=2) restart roundtrip: the only golden with a second refinement level and the multi-level
         # restart path (a level-2 block's fine extent is amr_ref_ratio**2 times its region; the per-block level rebuilds it).
-        # Static (a rebuilding L2 can flip a cell under FP reordering); np=1 (amr_max_level>1 requires num_procs=1).
+        # Static (a rebuilding L2 can flip a cell under FP reordering).
         stack.push(
             "AMR -> 1D -> multi-level restart",
             {
