@@ -27,16 +27,16 @@ module m_amr_seam
 
 contains
 
-    !> Exchange coarse conservative ghost layers at internal rank boundaries (beg then end per direction); the solver fills only
-    !! prim ghosts. Collective.
+    !> Exchange coarse conservative ghost layers (with non-polytropic QBMM's pb/mv) at internal rank boundaries (beg then end per
+    !! direction); the solver fills only prim ghosts. Collective.
     impure subroutine s_amr_exchange_coarse_cons_halo(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
 
         #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
             if (amr_dim(${D}$)) then
-                if (bc_${X}$%beg >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, -1, sys_size)
-                if (bc_${X}$%end >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, 1, sys_size)
+                if (bc_${X}$%beg >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, -1, amr_nst)
+                if (bc_${X}$%end >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, 1, amr_nst)
             end if
         #:endfor
 
@@ -79,7 +79,7 @@ contains
         $:GPU_PARALLEL_LOOP(collapse=3, copyin='[plx, ply, pd, pxhi, pfm]', private='[lx, ly, d, xhi, na, nb, ga, gb, cnt, a, b, &
                             & t, ix1, ix2, ix3, iy1, iy2, iy3]')
         do pr = 1, npair
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g = 0, gmax - 1
                     d = pd(pr)
                     call s_seam_transverse(d, pfm(:,pr), gw, na, nb, ga, gb)
@@ -324,7 +324,7 @@ contains
             if (d /= 1) tsz = tsz*(xm(1) + 1 + 2*gw)
             if (d /= 2 .and. n_glb > 0) tsz = tsz*(xm(2) + 1 + 2*gw)
             if (d /= 3 .and. p_glb > 0) tsz = tsz*(xm(3) + 1 + 2*gw)
-            cnt = sys_size*buff_size*tsz
+            cnt = amr_nst*buff_size*tsz
             if (rX == rY) then  ! same rank owns both: deferred to the batched kernel at drain
                 if (gw > 0) cycle
                 amr_sw_nsame = amr_sw_nsame + 1

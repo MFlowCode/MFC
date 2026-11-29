@@ -15,8 +15,8 @@ module m_amr_nest
     use m_derived_types
     use m_global_parameters
     use m_amr_cluster, only: s_amr_cluster
-    use m_eos, only: s_compute_mixture_coefficients, f_pressure
-    use m_thermochem, only: num_species, get_temperature
+    use m_variables_conversion, only: s_convert_species_to_mixture_variables_kernel, s_compute_pressure, f_elastic_energy
+    use m_thermochem, only: num_species
     use m_amr, only: amr_slots, amr_cons_st, amr_loc_of, amr_my_blk, amr_n_my, s_amr_refresh_my_blocks, amr_maxc_fit, &
         & amr_cpat_mar, s_amr_body_bbox, s_amr_expand_box_over_bodies, s_amr_tile_box, f_amr_boxes_overlap
 
@@ -687,8 +687,9 @@ contains
     end subroutine s_amr_tag_child_from_fine
 
     !> The tagged variable at one cell (amr_tag_var): 1 total density (sum of the continuity variables), 2 volume fraction of fluid
-    !! 1, 3 velocity magnitude, 4 pressure (five-equation mixture), 6 temperature (as s_compute_q_T_sf), 7 mass fraction of species
-    !! amr_tag_species. `_st` reads the flat store, `_sf` the level-0 field. The vorticity (5) has its own stencil, f_amr_tag_vort.
+    !! 1, 3 velocity magnitude, 4 pressure and 6 temperature (both from s_compute_pressure, as the solver's primitives), 7 mass
+    !! fraction of species amr_tag_species. `_st` reads the flat store, `_sf` the level-0 field. The vorticity (5) has its own
+    !! stencil, f_amr_tag_vort.
     #:for RSFX, RSRC in [('st', 'amr_cons_st'), ('sf', '')]
         #:set RARG = 'loc' if RSRC else 'q'
         #:set RHO = 'f_amr_tag_val_' + RSFX
@@ -702,13 +703,13 @@ contains
                 type(scalar_field), dimension(:), intent(in) :: q
             #:endif
             integer, intent(in) :: ci, cj, ck
-            real(wp)            :: r, u2, gam, pinf, qv, T
+            real(wp)            :: r, u2, gam, pinf, qv, T, gk, ee, pm, p, alf
             real(wp)            :: Ys(num_species)
             integer             :: f
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(3) :: ar, al
+                real(wp), dimension(3) :: ar, al, gs
             #:else
-                real(wp), dimension(num_fluids) :: ar, al
+                real(wp), dimension(num_fluids) :: ar, al, gs
             #:endif
 
             r = 0._wp
@@ -732,21 +733,37 @@ contains
                 r = sqrt(u2)/max(r, 1.e-30_wp)
                 return
             end if
-            if (amr_tag_var == 6) then
-                do f = 1, num_species
-                    Ys(f) = ${QPRE}$eqn_idx%species%beg + f - 1${QPOST}$/r
-                end do
-                call get_temperature((${QPRE}$eqn_idx%E${QPOST}$ - 0.5_wp*u2/r)/r, dflt_T_guess, Ys, .true., T)
-                r = T
-                return
-            end if
-            ar = 0._wp; al = 0._wp
+            ar = 0._wp; al = 0._wp; gs = 0._wp
             do f = 1, num_fluids
                 ar(f) = ${QPRE}$eqn_idx%cont%beg + f - 1${QPOST}$
                 al(f) = ${QPRE}$eqn_idx%adv%beg + f - 1${QPOST}$
+                gs(f) = fluid_pp(f)%G
             end do
-            call s_compute_mixture_coefficients(ar, al, r, gam, pinf, qv)
-            r = f_pressure(${QPRE}$eqn_idx%E${QPOST}$ - 0.5_wp*u2/max(r, 1.e-30_wp), gam, pinf, qv)
+            call s_convert_species_to_mixture_variables_kernel(r, gam, pinf, qv, al, ar, G_K=gk, G=gs)
+            ee = 0._wp
+            if (hypoelasticity) then
+                do f = eqn_idx%stress%beg, eqn_idx%stress%end
+                    ee = ee + f_elastic_energy(${QPRE}$f${QPOST}$/r, gk, ${IS_SHEAR('f')}$)
+                end do
+            end if
+            pm = 0._wp
+            if (mhd) then
+                do f = eqn_idx%B%beg, eqn_idx%B%end
+                    pm = pm + ${QPRE}$f${QPOST}$**2
+                end do
+                pm = 0.5_wp*(pm + merge(Bx0**2, 0._wp, n_glb == 0))
+            end if
+            Ys = 0._wp
+            if (chemistry) then
+                do f = 1, num_species
+                    Ys(f) = ${QPRE}$eqn_idx%species%beg + f - 1${QPOST}$
+                end do
+            end if
+            alf = 0._wp; if (bubbles_euler) alf = ${QPRE}$eqn_idx%alf${QPOST}$
+            T = dflt_T_guess
+            call s_compute_pressure(real(${QPRE}$eqn_idx%E${QPOST}$, stp), real(alf, stp), 0.5_wp*u2/max(r, 1.e-30_wp), pinf, &
+                                    & gam, r, qv, Ys, p, T, ee, pm)
+            r = merge(T, p, amr_tag_var == 6)
 
         end function f_amr_tag_val_${RSFX}$
 

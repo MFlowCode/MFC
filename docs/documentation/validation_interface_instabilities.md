@@ -6,9 +6,9 @@
 
 ## Purpose
 
-A heavy fluid above a light one under gravity is unstable; while the interface amplitude is small each Fourier mode grows
-exponentially at a rate fixed by the density and viscosity profiles \cite Chandrasekhar61. This checks the coupling of the
-two-fluid model, gravity (`bf_y`) and the viscous stresses against that rate.
+A heavy fluid above a light one under gravity is unstable. While the interface amplitude is small, each Fourier mode grows
+exponentially at a rate fixed by the density and viscosity profiles \cite Chandrasekhar61. This page checks the coupling of
+the two-fluid model, gravity (`bf_y`) and the viscous stresses by comparison with that rate.
 
 ## Setup
 
@@ -22,14 +22,15 @@ two-fluid model, gravity (`bf_y`) and the viscous stresses against that rate.
 | Reference | growth rate of the linearized incompressible Navier-Stokes equations about the same rho(y) and mu(y) = alpha mu_H + (1 - alpha) mu_L: the quadratic eigenproblem \f$n^2 M w + n C w + G w = 0\f$ for the vertical velocity, \f$M w = k^2\rho w - (\rho w')'\f$, \f$C w = (\mu(w'' + k^2 w))'' + k^2\mu(w'' + k^2 w) - 4k^2(\mu w')'\f$, \f$G w = -g k^2\rho' w\f$, \f$w = w' = 0\f$ at 0.3 m from the interface, second-order finite differences on 3200 points |
 | Measured | the interface height (alpha = 1/2 crossing in each column) and its cos(k x) amplitude a(t); n from a least-squares fit of \f$a = A e^{nt} + B e^{-mt}\f$ over the saves with k a <= 0.25 (the second term absorbs the start from rest); `check_rt.py` |
 
-The eigen solver gives n = 6.5067 1/s (3200 points; 6.5070 with 800). For a sharp interface it gives 6.534 against 6.535 from the
-exact two-fluid dispersion relation (a 4 x 4 determinant of the semi-infinite solutions), and without viscosity 12.03 for the
-diffuse and 12.37 for a ten times thinner profile, against \f$\sqrt{Agk}\f$ = 12.41 for a sharp one. The diffuse interface lowers
-the viscous rate by 0.4 %; viscosity halves it.
+The eigen solver gives n = 6.5067 1/s (3200 points; 6.5070 with 800). For a sharp interface, it gives 6.534, compared with 6.535
+from the exact two-fluid dispersion relation (a 4 x 4 determinant of the semi-infinite solutions). Without viscosity, it gives
+12.03 for the diffuse profile and 12.37 for a ten times thinner one, compared with \f$\sqrt{Agk}\f$ = 12.41 for a sharp one. The
+diffuse interface lowers the viscous rate by 0.4 %; viscosity halves it.
 
 ## Results
 
-Linear theory n = 6.5067 1/s. Fit over k a <= 0.25 (t <= 0.29 to 0.33 s, 30 to 34 saves); the two other columns move the cap:
+Linear theory gives n = 6.5067 1/s. The fit uses k a <= 0.25 (t <= 0.29 to 0.33 s, 30 to 34 saves). The two other columns
+move this cap:
 
 | N (cells per wavelength) | Platform | n [1/s] | error | error, k a <= 0.15 | error, k a <= 0.35 |
 | ---: | :--- | ---: | ---: | ---: | ---: |
@@ -42,21 +43,21 @@ The A100 runs used NVHPC 25.11 with `--case-optimization`. The 32-cell CPU and G
 
 ## Assessment
 
-- The growth rate is within 1.2 % of the viscous linear rate on every grid and approaches it with refinement (-1.12, -0.78,
-  -0.70 %). Viscosity halves the rate against \f$\sqrt{Agk}\f$, so the agreement checks the viscous stresses of both fluids,
-  not only the buoyancy.
+- The growth rate is within 1.2 % of the viscous linear rate on every grid and approaches it with refinement (-1.12, -0.78, -0.70
+  %). The agreement checks the viscous stresses of both fluids, not only the buoyancy, since viscosity halves the rate relative to
+  \f$\sqrt{Agk}\f$.
 - The remaining -0.7 % at 100 cells is twice the spread between fit windows (0.35 %). Part of it may come from the fit, which
-  assumes one growing and one decaying exponential for a start from rest; it was not separated from a solver error.
-  Compressibility (\f$n/(kc)\approx 6\times10^{-4}\f$) is too small to explain it.
-- At 32 cells the initial amplitude is 0.04 instead of 0.05 in k a: the tanh profile (2.5 mm) is thinner than a cell (6.25 mm)
-  and is sampled at the cell centres. The growth rate does not depend on the amplitude in the linear regime.
+  assumes one growing and one decaying exponential for a start from rest. This contribution was not separated from a solver error.
+  Compressibility (\f$n/(kc)\approx 6\times10^{-4}\f$) is too small to explain the remaining offset.
+- For 32 cells, the initial amplitude in k a is 0.04 instead of 0.05. The tanh profile (2.5 mm), which is sampled at the cell
+  centres, is thinner than a cell (6.25 mm). The growth rate does not depend on the amplitude in the linear regime.
 
 ## Known limitations
 
-- The Kelvin-Helmholtz example (`examples/2D_kelvin_helmholtz`) is not checked: its shear layers are sharp, so the linear growth
-  rate of the perturbation depends on the numerical thickness of the layer, and its perturbation (0.1 of the velocity jump) is not
-  small.
-- Only one wavelength, Atwood number and viscosity; the late-time (bubble and spike) regime is not compared with anything.
+- The Kelvin-Helmholtz example (`examples/2D_kelvin_helmholtz`) is not checked. Since its shear layers are sharp, the linear
+  growth rate of the perturbation depends on the numerical thickness of the layer. Its perturbation (0.1 of the velocity jump) is
+  also not small.
+- Only one wavelength, Atwood number and viscosity. The late-time (bubble and spike) regime is not compared with anything.
 - The 3D cases (`examples/3D_rayleigh_taylor`) are not run.
 
 ## Reproduce
@@ -66,7 +67,7 @@ The A100 runs used NVHPC 25.11 with `--case-optimization`. The 32-cell CPU and G
 python3 examples/2D_rayleigh_taylor/check_rt.py examples/2D_rayleigh_taylor --case-args "-N 100 --tend 0.6 --saves 60"
 ```
 
-`case.py` takes `-N` (cells per wavelength, default 200), `--tend` (default 2 s) and `--saves` (default 100); the defaults are the
-original deck. On NVIDIA GPUs build with `--case-optimization`: without it the 6-equation pressure relaxation allocates on the device
-heap, and the default 240k-cell deck aborts ([#2466](https://github.com/MFlowCode/MFC/issues/2466)). The example runs in the test
-suite at a reduced size, as every registered example does; no test was added.
+`case.py` takes `-N` (cells per wavelength, default 200), `--tend` (default 2 s) and `--saves` (default 100). The defaults are the
+original deck. Build with `--case-optimization` on NVIDIA GPUs. Without this flag, the 6-equation pressure relaxation allocates on
+the device heap and the default 240k-cell deck aborts ([#2466](https://github.com/MFlowCode/MFC/issues/2466)). As every registered
+example does, this example runs in the test suite at a reduced size. No test was added.

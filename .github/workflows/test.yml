@@ -26,6 +26,12 @@ jobs:
   lint-gate:
     name: Lint Gate
     runs-on: ubuntu-latest
+    # Job-level permissions replace the workflow default; issues/pull-requests: read let
+    # lint_docs.py --issues look up the state of issues the docs cite.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - name: Clone
         uses: actions/checkout@v5
@@ -54,6 +60,11 @@ jobs:
 
       - name: Lint Docs
         run: python3 toolchain/mfc/lint_docs.py
+
+      - name: Lint Docs (closed issues described as open)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 toolchain/mfc/lint_docs.py --issues
 
       - name: Lint Parameter Docs
         run: python3 toolchain/mfc/lint_param_docs.py

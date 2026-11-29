@@ -63,6 +63,8 @@ module m_amr_state
     !! dummies are intent(inout). Not GPU_DECLARE'd: a declare binds the present-table entry to the descriptor that move_alloc then
     !! swaps out (CCE find_in_present_table failed); allocate via move_alloc + GPU_ENTER_DATA instead (CCE lib-4425 otherwise).
     type(scalar_field), allocatable :: amr_cons_br(:)
+    !> One block's step-start state (amr_stor_st) as a bridge, for the moving-body placement (ib_uncover_fill, ib_mass_relax)
+    type(scalar_field), allocatable :: amr_stor_br(:)
     !> Batched advance: the bridge spans amr_br_batch blocks along the last active dimension, member i at offset (i-1)*amr_bat_w
     !! with its own ghost shell, so no block's stencil reaches another's interior. amr_bat_loc = members' flat-store columns
     !! (device-resident).
@@ -210,6 +212,14 @@ module m_amr_state
     !> Subcycling patch cache: the pooled level-1 patches (amr_cg, amr_cg_nuse patches) at the step start (time level 0) then the
     !! step end (1), each flat with g1 fastest, then g2, g3, variable.
     real(stp), allocatable :: amr_pc(:)
+
+    !> Level 0 as amr_nst fields: q_cons_ts(1) and the step-start state, each with views of pb_ts/mv_ts appended
+    type(scalar_field), allocatable :: amr_q0(:), amr_q0s(:)
+    !> Slab-sized pb/mv (viewed by amr_cons_br's columns past sys_size) and their RHS for the batched fine advance; one-cell dummies
+    !! without non-polytropic QBMM
+    real(stp), allocatable, target, dimension(:,:,:,:,:) :: amr_pb_br, amr_mv_br
+    real(wp), allocatable, dimension(:,:,:,:,:)          :: amr_rhs_pb, amr_rhs_mv
+    $:GPU_DECLARE(create='[amr_pb_br, amr_mv_br, amr_rhs_pb, amr_rhs_mv]')
 
 contains
 
@@ -400,7 +410,7 @@ contains
                 na = fm(${TA}$) + 1 + 2*ga; nb = fm(${TB}$) + 1 + 2*gb
                 if (dir == 1) then  ! host <- device: pack on the device, copyout moves the contiguous buffer to host
                     $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]')
-                    do i = 1, sys_size
+                    do i = 1, amr_nst
                         do c = dlo, dhi
                             do b = -gb, nb - 1 - gb
                                 do a = -ga, na - 1 - ga
@@ -413,7 +423,7 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                 else  ! device <- host: copyin moves the contiguous buffer to device, then unpack on the device
                     $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
-                    do i = 1, sys_size
+                    do i = 1, amr_nst
                         do c = dlo, dhi
                             do b = -gb, nb - 1 - gb
                                 do a = -ga, na - 1 - ga
@@ -534,22 +544,31 @@ contains
 
     end function f_amr_cons_ok
 
-    !> Average over one half (xi < 0 left, > 0 right; |xi| = 1/4) of the middle of five cell averages q: the conservative quartic,
-    !! or MC-limited linear where either half leaves the range of the three nearest averages. That range is widened only where the
-    !! three second differences share a sign (smooth data): by the smallest of them, c, at a local extremum of the averages, and
-    !! where they are monotone by c/4 times the ratio of the smallest to the largest, never across zero. A smooth extremum in the
-    !! next cell needs c/8 (without it the fill is second order there) and has a ratio near one; at the foot of a steep front c is
-    !! as large as q(0) and the ratio is small; at an under- or overshoot beside a front the differences change sign and the
-    !! quartic's slope is the front's, not the cell's. Both halves are tested so the two children share one reconstruction (their
-    !! mean stays q(0)).
-    pure real(wp) function f_amr_quartic_half(q, xi) result(v)
+    !> Average over one child (offset xi: +/-1/4 at ratio 2, +/-1/8 or +/-3/8 at ratio 4) of the middle of five cell averages q: the
+    !! conservative quartic, or MC-limited linear where any child leaves the range of the three nearest averages. That range is
+    !! widened only where the three second differences share a sign (smooth data): by the smallest of them, c, at a local extremum
+    !! of the averages, and where they are monotone by c/4 times the ratio of the smallest to the largest, never across zero. A
+    !! smooth extremum in the next cell needs c/8 for halves and 5c/32 for quarters (without it the fill is second order there) and
+    !! has a ratio near one; at the foot of a steep front c is as large as q(0) and the ratio is small; at an under- or overshoot
+    !! beside a front the differences change sign and the quartic's slope is the front's, not the cell's. All children are tested so
+    !! siblings share one reconstruction (their mean stays q(0)).
+    pure real(wp) function f_amr_quartic_child(q, xi) result(v)
         $:GPU_ROUTINE(parallelism='[seq]')
         real(wp), intent(in) :: q(-2:2), xi
-        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi
+        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi, o1, o3, e, vlo, vhi, dv
 
-        d = (3._wp*(q(-2) - q(2)) - 22._wp*(q(-1) - q(1)))/128._wp
         a = q(1) - q(0); b = q(0) - q(-1)
         dl = q(-2) - 2._wp*q(-1) + q(0); dc = a - b; dr = q(0) - 2._wp*q(1) + q(2)
+        if (nint(8._wp*abs(xi)) == 2) then
+            d = (3._wp*(q(-2) - q(2)) - 22._wp*(q(-1) - q(1)))/128._wp
+            vlo = q(0) - abs(d); vhi = q(0) + abs(d); dv = sign(1._wp, xi)*d
+        else
+            o1 = (90._wp*(q(1) - q(-1)) - 13._wp*(q(2) - q(-2)))/1024._wp
+            o3 = (262._wp*(q(1) - q(-1)) - 35._wp*(q(2) - q(-2)))/1024._wp
+            e = (7._wp*(dl + dr) - 78._wp*dc)/2048._wp
+            vlo = min(q(0) + e - abs(o1), q(0) - e - abs(o3)); vhi = max(q(0) + e + abs(o1), q(0) - e + abs(o3))
+            dv = merge(sign(1._wp, xi)*o1 + e, sign(1._wp, xi)*o3 - e, nint(8._wp*abs(xi)) == 1)
+        end if
         lo = min(q(-1), q(0), q(1)); hi = max(q(-1), q(0), q(1))
         c = 0._wp
         if (dl*dc > 0._wp .and. dc*dr > 0._wp) then
@@ -557,14 +576,69 @@ contains
             if (a*b > 0._wp) c = min(0.25_wp*c*c/max(abs(dl), abs(dc), abs(dr)), max(lo, 0._wp, -hi))
         end if
         lo = lo - c; hi = hi + c
-        if (min(q(0) - abs(d), q(0) + abs(d)) >= lo .and. q(0) + abs(d) <= hi) then
-            v = q(0) + sign(1._wp, xi)*d
+        if (vlo >= lo .and. vhi <= hi) then
+            v = q(0) + dv
         else
             v = q(0)
             if (a*b > 0._wp) v = q(0) + sign(min(0.5_wp*abs(a + b), 2._wp*min(abs(a), abs(b))), a)*xi
         end if
 
-    end function f_amr_quartic_half
+    end function f_amr_quartic_child
+
+    !> Point fs(i) at column c = i - sys_size of the pb/mv pair (pb(:,:,:,q,b) for c <= nnode*nb, then mv's), lower bounds lo.
+    impure subroutine s_amr_view_pbmv(fs, i, pb, mv, lo)
+
+        type(scalar_field), dimension(:), intent(inout)        :: fs
+        integer, intent(in)                                    :: i, lo(3)
+        real(stp), dimension(:,:,:,:,:), target, intent(inout) :: pb, mv
+        integer                                                :: c, q, b
+
+        c = mod(i - sys_size - 1, nnode*nb); q = mod(c, nnode) + 1; b = c/nnode + 1
+        if (i - sys_size <= nnode*nb) then
+            fs(i)%sf(lo(1):,lo(2):,lo(3):) => pb(:,:,:,q, b)
+        else
+            fs(i)%sf(lo(1):,lo(2):,lo(3):) => mv(:,:,:,q, b)
+        end if
+        $:GPU_ENTER_DATA(copyin='[fs(i)%sf]')
+        $:GPU_ENTER_DATA(attach='[fs(i)%sf]')
+
+    end subroutine s_amr_view_pbmv
+
+    !> Level 0 as amr_nst fields (amr_q0 from q, amr_q0s from the step-start qs): views of the conserved variables and of
+    !! pb_ts/mv_ts, so the AMR fills, folds, regrids and restarts carry pb/mv with the rest.
+    impure subroutine s_amr_bind_coarse(q, qs)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q, qs
+
+        call s_bind(amr_q0, q, 1)
+        call s_bind(amr_q0s, qs, 2)
+
+    contains
+
+        impure subroutine s_bind(fs, qv, t)
+
+            type(scalar_field), allocatable, intent(inout)      :: fs(:)
+            type(scalar_field), dimension(sys_size), intent(in) :: qv
+            integer, intent(in)                                 :: t
+            type(scalar_field), allocatable                     :: tmp(:)
+            integer                                             :: i
+
+            ! CCE OpenMP-offload: allocate a local, move_alloc (as amr_cg)
+
+            allocate (tmp(1:amr_nst)); call move_alloc(tmp, fs)
+            $:GPU_ENTER_DATA(create='[fs]')
+            do i = 1, sys_size
+                fs(i)%sf => qv(i)%sf
+                $:GPU_ENTER_DATA(copyin='[fs(i)%sf]')
+                $:GPU_ENTER_DATA(attach='[fs(i)%sf]')
+            end do
+            do i = sys_size + 1, amr_nst
+                call s_amr_view_pbmv(fs, i, pb_ts(t)%sf, mv_ts(t)%sf, idwbuff(:)%beg)
+            end do
+
+        end subroutine s_bind
+
+    end subroutine s_amr_bind_coarse
 
     !> Allocate the pooled q_prim/rhs advance scratch (idempotent). The lockstep driver associates it for every block, so it must
     !! exist on every rank, including one that never allocates a slot. rhs gets the igr widening.
@@ -687,7 +761,7 @@ contains
 
         integer(8) :: b
 
-        b = product(int(mbuf_hi - mbuf_lo + 1, 8))*int(sys_size, 8)*int(storage_size(0._stp)/8, 8)
+        b = product(int(mbuf_hi - mbuf_lo + 1, 8))*int(amr_nst, 8)*int(storage_size(0._stp)/8, 8)
 
     end function f_amr_col_bytes
 
