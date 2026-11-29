@@ -21,8 +21,8 @@ module m_amr_regrid
     use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
-    use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, f_amr_tag_val_sf, f_amr_tag_vort_sf, &
-        & f_amr_tag_ind
+    use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, f_amr_tag_val_sf, f_amr_tag_cons_sf, &
+        & f_amr_tag_vort_sf, f_amr_tag_ind
     use m_amr_distribution, only: s_amr_sort_by_key
     use m_amr, only: amr_slots, amr_cons_st, amr_stor_st, amr_loc_of, amr_slot_live, amr_my_blk, amr_n_my, &
         & s_amr_refresh_my_blocks, amr_maxc_fit, amr_seam_pairs_dirty, amr_mesh_epoch, amr_cpat_mar, s_amr_alloc_slot, &
@@ -292,7 +292,6 @@ contains
         integer, allocatable :: old_level(:)
         logical, allocatable :: old_owns(:)
         logical              :: same
-        integer              :: i
 
         allocate (box_level(amr_max_blocks), old_ilo(3, amr_max_blocks), old_ext(3, amr_max_blocks), old_level(amr_max_blocks), &
                   & old_owns(amr_max_blocks))
@@ -301,9 +300,6 @@ contains
 
         call s_phase_tic(PH_RG_HALO)
         call s_amr_exchange_coarse_cons_halo(q_cons_base)
-        do i = 1, amr_nst
-            $:GPU_UPDATE(host='[q_cons_base(i)%sf]')
-        end do
         call s_phase_toc(PH_RG_HALO)
 
         ! cloud pad: smearing (mapCells) + stencil (2) + drift (amr_buf)
@@ -357,40 +353,76 @@ contains
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_base
         logical, allocatable, intent(inout)                 :: tag_grid(:,:,:)
         integer, intent(out)                                :: sidx(3)
-        integer                                             :: tg_lo(3), tg_hi(3), ci, cj, ck, h(3)
-        real(wp)                                            :: g
+        integer                                             :: tg_lo(3), tg_hi(3), ci, cj, ck, h(3), c(3), im(3), ip(3)
+        integer                                             :: l1, l2, l3, u1, u2, u3, tv, i
+        real(wp)                                            :: g, eps
         real(wp), allocatable                               :: r(:,:,:)  !< the tagged variable, one evaluation per cell
+        logical, allocatable                                :: tg(:,:,:)
 
         sidx = amr_sidx
         tg_lo = merge(merge(1, 0, sidx == 0), 0, amr_dim)
         tg_hi = merge(merge(amr_ext - 1, amr_ext, sidx + amr_ext == [m_glb, n_glb, p_glb]), 0, amr_dim)
-        allocate (tag_grid(0:m,0:n,0:p)); tag_grid = .false.
         h = merge(1, 0, amr_dim)
-        allocate (r(tg_lo(1) - h(1):tg_hi(1) + h(1),tg_lo(2) - h(2):tg_hi(2) + h(2),tg_lo(3) - h(3):tg_hi(3) + h(3)))
-        do ck = lbound(r, 3), ubound(r, 3)
-            do cj = lbound(r, 2), ubound(r, 2)
-                do ci = lbound(r, 1), ubound(r, 1)
-                    if (amr_tag_var /= 5) r(ci, cj, ck) = f_amr_tag_val_sf(q_cons_base, ci, cj, ck)
+        l1 = tg_lo(1); l2 = tg_lo(2); l3 = tg_lo(3); u1 = tg_hi(1); u2 = tg_hi(2); u3 = tg_hi(3)
+        tv = amr_tag_var; eps = amr_tag_eps
+        @:ALLOCATE(tg(0:m, 0:n, 0:p), r(l1 - h(1):u1 + h(1), l2 - h(2):u2 + h(2), l3 - h(3):u3 + h(3)))
+        if (tv == 4 .or. tv == 6) then
+            ! pressure and temperature: the mixture rule runs on the host
+            do i = 1, sys_size
+                $:GPU_UPDATE(host='[q_cons_base(i)%sf]')
+            end do
+            do ck = l3 - h(3), u3 + h(3)
+                do cj = l2 - h(2), u2 + h(2)
+                    do ci = l1 - h(1), u1 + h(1)
+                        r(ci, cj, ck) = f_amr_tag_val_sf(q_cons_base, ci, cj, ck)
+                    end do
+                end do
+            end do
+            $:GPU_UPDATE(device='[r]')
+        else if (tv /= 5) then
+            $:GPU_PARALLEL_LOOP(collapse=3, copyin='[h]')
+            do ck = l3 - h(3), u3 + h(3)
+                do cj = l2 - h(2), u2 + h(2)
+                    do ci = l1 - h(1), u1 + h(1)
+                        r(ci, cj, ck) = f_amr_tag_cons_sf(q_cons_base, ci, cj, ck)
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[g, c, im, ip]', copyin='[h, tv, eps, l1, l2, l3, u1, u2, u3]')
+        do ck = 0, p
+            do cj = 0, n
+                do ci = 0, m
+                    g = 0._wp
+                    if (ci >= l1 .and. ci <= u1 .and. cj >= l2 .and. cj <= u2 .and. ck >= l3 .and. ck <= u3) then
+                        if (tv == 5) then
+                            c = [ci, cj, ck]; im = c - h; ip = c + h
+                            g = f_amr_tag_vort_sf(q_cons_base, c, im, ip)
+                        else
+                            ! jump of the tagged variable, max over the active dimensions
+                            g = f_amr_tag_ind(r(ci + 1, cj, ck), r(ci, cj, ck), r(ci - 1, cj, ck))
+                            if (n > 0) g = max(g, f_amr_tag_ind(r(ci, cj + 1, ck), r(ci, cj, ck), r(ci, cj - 1, ck)))
+                            if (p > 0) g = max(g, f_amr_tag_ind(r(ci, cj, ck + 1), r(ci, cj, ck), r(ci, cj, ck - 1)))
+                        end if
+                    end if
+                    tg(ci, cj, ck) = g > eps
                 end do
             end do
         end do
-        do ck = tg_lo(3), tg_hi(3)
-            do cj = tg_lo(2), tg_hi(2)
-                do ci = tg_lo(1), tg_hi(1)
-                    if (amr_tag_var == 5) then
-                        g = f_amr_tag_vort_sf(q_cons_base, [ci, cj, ck], [ci, cj, ck] - h, [ci, cj, ck] + h)
-                    else
-                        ! jump of the tagged variable, max over the active dimensions
-                        g = f_amr_tag_ind(r(ci + 1, cj, ck), r(ci, cj, ck), r(ci - 1, cj, ck))
-                        if (n_glb > 0) g = max(g, f_amr_tag_ind(r(ci, cj + 1, ck), r(ci, cj, ck), r(ci, cj - 1, ck)))
-                        if (p_glb > 0) g = max(g, f_amr_tag_ind(r(ci, cj, ck + 1), r(ci, cj, ck), r(ci, cj, ck - 1)))
-                    end if
-                    if (g > amr_tag_eps) tag_grid(ci, cj, ck) = .true.
-                    ! acoustic source support stays coarse
-                    if (acoustic_source .and. tag_grid(ci, cj, ck)) then
+        $:END_GPU_PARALLEL_LOOP()
+        $:GPU_UPDATE(host='[tg]')
+        allocate (tag_grid(0:m,0:n,0:p)); tag_grid = tg
+        @:DEALLOCATE(tg, r)
+        ! acoustic source supports and the bubble cloud (two-way coupling) stay coarse
+        if (.not. (acoustic_source .or. euler_lagrange)) return
+        do ck = l3, u3
+            do cj = l2, u2
+                do ci = l1, u1
+                    if (.not. tag_grid(ci, cj, ck)) cycle
+                    if (acoustic_source) then
                         if (f_in_acoustic_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
                     end if
-                    ! bubble cloud stays coarse (two-way coupling lives there)
                     if (euler_lagrange .and. tag_grid(ci, cj, ck)) then
                         if (f_in_lag_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
                     end if
