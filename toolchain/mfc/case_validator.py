@@ -476,6 +476,15 @@ AMR_VETTED_FLAGS = (
     "hll_u_interface",
     "mhd",
     "hypoelasticity",
+    # Added with the Tier 2 AMR pairings that exercise them. The stash is seeded on the AMR advance scratch and
+    # refreshed in each block's own frame (s_hyperelastic_seed_stash on amr_scr_prim, s_hyperelastic_refresh_stash
+    # under skip_bc in m_amr_stage), and the graded ramps read the reference map the same way on a fine block as on
+    # the coarse grid. Those tests are what discharge the claim these entries make: if they fail, these come back out.
+    "hyperelasticity",
+    "rmt",
+    "graded",
+    "fluid_pp(*)%graded_Ca_inv",
+    "fluid_pp(*)%graded_Re",
     "hypo_hll_interface_rhs",
     "riemann_hypo_ADC",
     "ib",
@@ -1121,6 +1130,17 @@ class CaseValidator:
         # it needs model_eqns = 3. That also makes it mutually exclusive with hyperelasticity, which requires
         # model_eqns = 2. The solver restriction matches cont_damage's: HLLD and LF carry no advective flux entry for
         # a single conserved scalar of this kind, so the reservoir would go untransported there rather than fail.
+        # Every relaxation model divides by the phasic specific heats: the pT and pTg solvers through mCP, and the
+        # reservoir directly, in the liquid temperature. A zero cv is a division by zero in all three.
+        for i in (1, 2):
+            cv_i = self.get(f"fluid_pp({i})%cv")
+            # Only "if set" -- requiring it outright would reject the cv-less phase-change cases the suite already
+            # accepts. Zero is the fault being closed here; an unset cv takes its negative sentinel and makes the
+            # saturation solve a silent no-op, which is wrong but is not a division by zero.
+            self.prohibit(
+                cv_i is not None and cv_i <= 0,
+                f"phase change requires fluid_pp({i})%cv > 0: the relaxation solvers divide by the phasic specific heats",
+            )
         self.prohibit(
             relax_model == 7 and model_eqns != 3,
             "relax_model = 7 (latent-heat reservoir) requires model_eqns = 3: it redistributes energy through the " "per-phase internal energies, which the 5-equation model does not carry",

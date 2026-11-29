@@ -2533,55 +2533,55 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
+    def reservoir_mods():
+        # relax_model = 7 needs the 6-equation model for the per-phase internal energies it moves energy through,
+        # which is also what makes it mutually exclusive with hyperelasticity and, through the HLLC that model_eqns = 3
+        # forces, with grading. Water and its vapor, the same pair alter_phasechange uses.
+        return {
+            "relax": "T",
+            "relax_model": 7,
+            "model_eqns": 3,
+            "num_fluids": 2,
+            # HLLC, not HLL: relax_model = 7 needs model_eqns = 3, and the 6-equation model requires HLLC
+            # everywhere, so the reservoir's own "HLL or HLLC" allowance can only ever resolve to HLLC.
+            "riemann_solver": 2,
+            "palpha_eps": 1e-02,
+            "ptgalpha_eps": 1e-02,
+            "fluid_pp(1)%gamma": 0.7409,
+            "fluid_pp(1)%eos": "stiffened_gas",
+            "fluid_pp(1)%pi_inf": 1.7409e09,
+            "fluid_pp(1)%cv": 1816,
+            "fluid_pp(1)%qv": -1167000,
+            "fluid_pp(1)%qvp": 0.0,
+            "fluid_pp(2)%gamma": 2.3266,
+            "fluid_pp(2)%eos": "ideal_gas",
+            "fluid_pp(2)%cv": 1040,
+            "fluid_pp(2)%qv": 2030000,
+            "fluid_pp(2)%qvp": -23400,
+            "patch_icpp(1)%pres": 4.3755e05,
+            "patch_icpp(1)%alpha(1)": 8.7149e-06,
+            "patch_icpp(1)%alpha_rho(1)": 9.6457e02 * 8.7149e-06,
+            "patch_icpp(1)%alpha(2)": 1 - 8.7149e-06,
+            "patch_icpp(1)%alpha_rho(2)": 2.3132 * (1 - 8.7149e-06),
+            "patch_icpp(2)%pres": 9.6602e04,
+            "patch_icpp(2)%alpha(1)": 3.6749e-05,
+            "patch_icpp(2)%alpha_rho(1)": 1.0957e03 * 3.6749e-05,
+            "patch_icpp(2)%alpha(2)": 1 - 3.6749e-05,
+            "patch_icpp(2)%alpha_rho(2)": 0.5803 * (1 - 3.6749e-05),
+            "patch_icpp(3)%pres": 9.6602e04,
+            "patch_icpp(3)%alpha(1)": 3.6749e-05,
+            "patch_icpp(3)%alpha_rho(1)": 1.0957e03 * 3.6749e-05,
+            "patch_icpp(3)%alpha(2)": 1 - 3.6749e-05,
+            "patch_icpp(3)%alpha_rho(2)": 0.5803 * (1 - 3.6749e-05),
+            "patch_icpp(1)%vel(1)": 606.15,
+            "patch_icpp(2)%vel(1)": 10.0,
+            "patch_icpp(3)%vel(1)": 10.0,
+        }
+
     def alter_latent_heat_reservoir(dimInfo):
         if len(dimInfo[0]) != 1:
             return
-        # relax_model = 7 needs the 6-equation model for the per-phase internal energies it moves energy through,
-        # which is also what makes it mutually exclusive with hyperelasticity. Water and its vapor, the same pair
-        # alter_phasechange uses.
-        stack.push(
-            "Latent Heat Reservoir",
-            {
-                "relax": "T",
-                "relax_model": 7,
-                "model_eqns": 3,
-                "num_fluids": 2,
-                # HLLC, not HLL: relax_model = 7 needs model_eqns = 3, and the 6-equation model requires HLLC
-                # everywhere, so the reservoir's own "HLL or HLLC" allowance can only ever resolve to HLLC.
-                "riemann_solver": 2,
-                "palpha_eps": 1e-02,
-                "ptgalpha_eps": 1e-02,
-                "fluid_pp(1)%gamma": 0.7409,
-                "fluid_pp(1)%eos": "stiffened_gas",
-                "fluid_pp(1)%pi_inf": 1.7409e09,
-                "fluid_pp(1)%cv": 1816,
-                "fluid_pp(1)%qv": -1167000,
-                "fluid_pp(1)%qvp": 0.0,
-                "fluid_pp(2)%gamma": 2.3266,
-                "fluid_pp(2)%eos": "ideal_gas",
-                "fluid_pp(2)%cv": 1040,
-                "fluid_pp(2)%qv": 2030000,
-                "fluid_pp(2)%qvp": -23400,
-                "patch_icpp(1)%pres": 4.3755e05,
-                "patch_icpp(1)%alpha(1)": 8.7149e-06,
-                "patch_icpp(1)%alpha_rho(1)": 9.6457e02 * 8.7149e-06,
-                "patch_icpp(1)%alpha(2)": 1 - 8.7149e-06,
-                "patch_icpp(1)%alpha_rho(2)": 2.3132 * (1 - 8.7149e-06),
-                "patch_icpp(2)%pres": 9.6602e04,
-                "patch_icpp(2)%alpha(1)": 3.6749e-05,
-                "patch_icpp(2)%alpha_rho(1)": 1.0957e03 * 3.6749e-05,
-                "patch_icpp(2)%alpha(2)": 1 - 3.6749e-05,
-                "patch_icpp(2)%alpha_rho(2)": 0.5803 * (1 - 3.6749e-05),
-                "patch_icpp(3)%pres": 9.6602e04,
-                "patch_icpp(3)%alpha(1)": 3.6749e-05,
-                "patch_icpp(3)%alpha_rho(1)": 1.0957e03 * 3.6749e-05,
-                "patch_icpp(3)%alpha(2)": 1 - 3.6749e-05,
-                "patch_icpp(3)%alpha_rho(2)": 0.5803 * (1 - 3.6749e-05),
-                "patch_icpp(1)%vel(1)": 606.15,
-                "patch_icpp(2)%vel(1)": 10.0,
-                "patch_icpp(3)%vel(1)": 10.0,
-            },
-        )
+        stack.push("Latent Heat Reservoir", reservoir_mods())
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
@@ -2606,6 +2606,218 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "fluid_pp(1)%cy_lambda": 1.0e-02,
                 "fluid_pp(1)%cy_a": 2.0,
                 "fluid_pp(1)%cy_n": 0.5,
+            },
+        )
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    # Tier 2: two capabilities at once. Each pair is one the constraint set actually permits -- the reservoir cannot be
+    # paired with grading at all, since it needs model_eqns = 3, which forces HLLC, while grading is HLL-only.
+    def hyper_mods(hyper_model=1, Ca_inv=1.0e05, fd_order=4):
+        return {
+            "hyperelasticity": "T",
+            "rmt": "T",
+            "model_eqns": 2,
+            "hyper_model": hyper_model,
+            "riemann_solver": 1,
+            **elastic_solid_mods(Ca_inv),
+            "fd_order": fd_order,
+            **({"fluid_pp(1)%Ca_inv_2": 2.5e04} if hyper_model == 2 else {}),
+        }
+
+    def graded_Ca_inv_mods(ndims):
+        # Cartesian linear ramp, the simplest shape, so a pair failure is the interaction and not the ramp.
+        return {
+            "graded": "T",
+            "fluid_pp(1)%graded_Ca_inv": "T",
+            "fluid_pp(1)%graded_Ca_inv_init": 5.0e04,
+            "fluid_pp(1)%graded_Ca_inv_end": 2.0e05,
+            "fluid_pp(1)%graded_type": 1,
+            "fluid_pp(1)%graded_profile": 1,
+            **{f"fluid_pp(1)%graded_{e}_loc_{a}": v for a in "xyz"[:ndims] for e, v in (("beg", 0.25), ("end", 0.75))},
+        }
+
+    def graded_Re_mods(ndims):
+        return {
+            "graded": "T",
+            "viscous": "T",
+            "fluid_pp(1)%Re(1)": 50,
+            "fluid_pp(1)%graded_Re": "T",
+            "fluid_pp(1)%graded_Re_init(1)": 25.0,
+            "fluid_pp(1)%graded_Re_end(1)": 100.0,
+            "fluid_pp(1)%graded_Re_init(2)": 25.0,
+            "fluid_pp(1)%graded_Re_end(2)": 100.0,
+            "fluid_pp(1)%graded_type": 1,
+            "fluid_pp(1)%graded_profile": 1,
+            **{f"fluid_pp(1)%graded_{e}_loc_{a}": v for a in "xyz"[:ndims] for e, v in (("beg", 0.25), ("end", 0.75))},
+        }
+
+    def amr_mods(ndims):
+        # One static refined block over the middle of the domain, regrid off, so the test is the physics on a fine
+        # block and not the regrid machinery.
+        blk = {"amr_block_beg(1)": 100, "amr_block_end(1)": 199} if ndims == 1 else {"amr_block_beg(1)": 7, "amr_block_end(1)": 13, "amr_block_beg(2)": 7, "amr_block_end(2)": 12}
+        return {"amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 64, **blk}
+
+    def alter_hyper_graded_Ca_inv(dimInfo):
+        ndims = len(dimInfo[0])
+        stack.push("Hyperelasticity + Graded Ca_inv", {**hyper_mods(), **graded_Ca_inv_mods(ndims)})
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_hyper_graded_Re(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        stack.push("Hyperelasticity + Graded Re", {**hyper_mods(), **graded_Re_mods(1)})
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_hyper_amr(dimInfo):
+        ndims = len(dimInfo[0])
+        if ndims == 3:
+            return
+        # The stash has to be seeded on the AMR scratch and refreshed in each block's own frame; this is the case that
+        # reaches s_hyperelastic_seed_stash on amr_scr_prim and s_hyperelastic_refresh_stash under skip_bc.
+        stack.push("Hyperelasticity + AMR", {**hyper_mods(), **amr_mods(ndims)})
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_hyper_phase_change(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        # relax_model 5 is the one phase-change model the 5-equation system takes, and model_eqns = 2 is what
+        # hyperelasticity needs, so this pair is reachable where the reservoir's is not. It is also the only case that
+        # exercises the excluded-energy handoff: s_infinite_relaxation_k is handed the elastic strain energy so the
+        # pressure it relaxes is the hydrodynamic one.
+        stack.push(
+            "Hyperelasticity + Phase Change",
+            {
+                "hyperelasticity": "T",
+                "rmt": "T",
+                "model_eqns": 2,
+                "hyper_model": 1,
+                "riemann_solver": 1,
+                "fd_order": 4,
+                "relax": "T",
+                "relax_model": 5,
+                "palpha_eps": 1e-02,
+                "ptgalpha_eps": 1e-02,
+                "num_fluids": 2,
+                "fluid_pp(1)%gamma": 0.7409,
+                "fluid_pp(1)%eos": "stiffened_gas",
+                "fluid_pp(1)%pi_inf": 1.7409e09,
+                "fluid_pp(1)%cv": 1816,
+                "fluid_pp(1)%qv": -1167000,
+                "fluid_pp(1)%qvp": 0.0,
+                "fluid_pp(1)%Ca_inv": 1.0e05,
+                "fluid_pp(2)%gamma": 2.3266,
+                "fluid_pp(2)%eos": "ideal_gas",
+                "fluid_pp(2)%cv": 1040,
+                "fluid_pp(2)%qv": 2030000,
+                "fluid_pp(2)%qvp": -23400,
+                "fluid_pp(2)%Ca_inv": 0.0,
+                "patch_icpp(1)%pres": 4.3755e05,
+                "patch_icpp(1)%alpha(1)": 8.7149e-06,
+                "patch_icpp(1)%alpha_rho(1)": 9.6457e02 * 8.7149e-06,
+                "patch_icpp(1)%alpha(2)": 1 - 8.7149e-06,
+                "patch_icpp(1)%alpha_rho(2)": 2.3132 * (1 - 8.7149e-06),
+                "patch_icpp(2)%pres": 9.6602e04,
+                "patch_icpp(2)%alpha(1)": 3.6749e-05,
+                "patch_icpp(2)%alpha_rho(1)": 1.0957e03 * 3.6749e-05,
+                "patch_icpp(2)%alpha(2)": 1 - 3.6749e-05,
+                "patch_icpp(2)%alpha_rho(2)": 0.5803 * (1 - 3.6749e-05),
+                "patch_icpp(3)%pres": 9.6602e04,
+                "patch_icpp(3)%alpha(1)": 3.6749e-05,
+                "patch_icpp(3)%alpha_rho(1)": 1.0957e03 * 3.6749e-05,
+                "patch_icpp(3)%alpha(2)": 1 - 3.6749e-05,
+                "patch_icpp(3)%alpha_rho(2)": 0.5803 * (1 - 3.6749e-05),
+            },
+        )
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_graded_both(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        # Both graded fields on one fluid at once: Ca_inv through the elastic model, Re through the viscous one, each
+        # read at the same reference map.
+        mods = elastic_solid_mods()
+        stack.push(
+            "Graded Ca_inv + Graded Re",
+            {"rmt": "T", "hypoelasticity": "T", "riemann_solver": 1, **mods, **graded_Ca_inv_mods(1), **graded_Re_mods(1)},
+        )
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_graded_amr(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        # The ramp evaluated on a fine block, where the reference map comes from the coarse level.
+        mods = elastic_solid_mods()
+        stack.push(
+            "Graded Ca_inv + AMR",
+            {"rmt": "T", "hypoelasticity": "T", "riemann_solver": 1, **mods, **graded_Ca_inv_mods(1), **amr_mods(1)},
+        )
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_graded_Re_amr(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        # Required by test_every_amr_vetted_flag_is_tested_or_recorded_as_untested: fluid_pp(*)%graded_Re is on the AMR
+        # allowlist, so some AMR test has to set it. The graded Reynolds number needs no elastic model, only viscous.
+        mods = elastic_solid_mods()
+        del mods["fluid_pp(1)%Ca_inv"]
+        stack.push("Graded Re + AMR", {"rmt": "T", "riemann_solver": 1, **mods, **graded_Re_mods(1), **amr_mods(1)})
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_reservoir_amr(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        # The reservoir cannot be paired with grading -- it needs model_eqns = 3, which forces HLLC, and grading is
+        # HLL-only -- so AMR is the pairing available to it.
+        # mpp_lim is required by AMR for num_fluids > 1: its clamp and renormalize is what keeps the volume fractions
+        # consistent across the coarse/fine boundary.
+        stack.push("Latent Heat Reservoir + AMR", {**reservoir_mods(), **amr_mods(1), "mpp_lim": "T"})
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_hyper_carreau_yasuda(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        stack.push(
+            "Hyperelasticity + Carreau-Yasuda",
+            {
+                **hyper_mods(),
+                "viscous": "T",
+                "fluid_pp(1)%Re(1)": 50,
+                "fluid_pp(1)%non_newtonian": "T",
+                "fluid_pp(1)%non_newtonian_model": 2,
+                "fluid_pp(1)%cy_mu0": 1.0e-01,
+                "fluid_pp(1)%cy_muinf": 1.0e-03,
+                "fluid_pp(1)%cy_lambda": 1.0e-02,
+                "fluid_pp(1)%cy_a": 2.0,
+                "fluid_pp(1)%cy_n": 0.5,
+            },
+        )
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    def alter_hyper_ib(dimInfo):
+        if len(dimInfo[0]) != 2:
+            return
+        # fd_order 2 for both: the IB stencil and the deformation-gradient stencil share it.
+        stack.push(
+            "Hyperelasticity + IB",
+            {
+                **hyper_mods(fd_order=2),
+                "ib": "T",
+                "num_ibs": 1,
+                "patch_ib(1)%geometry": 2,
+                "patch_ib(1)%x_centroid": 0.5,
+                "patch_ib(1)%y_centroid": 0.5,
+                "patch_ib(1)%radius": 0.1,
+                "patch_ib(1)%slip": "F",
             },
         )
         cases.append(define_case_d(stack, "", {}))
@@ -4301,6 +4513,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             alter_graded_Re(dimInfo)
             alter_latent_heat_reservoir(dimInfo)
             alter_carreau_yasuda(dimInfo)
+            alter_hyper_graded_Ca_inv(dimInfo)
+            alter_hyper_graded_Re(dimInfo)
+            alter_hyper_amr(dimInfo)
+            alter_hyper_phase_change(dimInfo)
+            alter_graded_both(dimInfo)
+            alter_graded_amr(dimInfo)
+            alter_graded_Re_amr(dimInfo)
+            alter_reservoir_amr(dimInfo)
+            alter_hyper_carreau_yasuda(dimInfo)
+            alter_hyper_ib(dimInfo)
             alter_phasechange(dimInfo)
             alter_viscosity(dimInfo)
             alter_elliptic_smoothing()

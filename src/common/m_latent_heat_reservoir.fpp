@@ -73,7 +73,13 @@ contains
                         rM = q_cons_vf(lp + eqn_idx%cont%beg - 1)%sf(j, k, l) + q_cons_vf(vp + eqn_idx%cont%beg - 1)%sf(j, k, l)
                         call s_correct_partial_densities(MCT, q_cons_vf, rM, j, k, l)
 
-                        pS = q_prim_vf(eqn_idx%E)%sf(j, k, l)
+                        ! Held above the liquid's stiffened-gas floor, the same form m_phase_change uses. el_Sat below
+                        ! divides by pS + isentrope_B(lp), which is zero at the floor, and a liquid under tension is
+                        ! exactly the state this model runs in. The saturation solve already returns TSat = 0 for a
+                        ! non-positive pressure, but that does not help: Inf times that zero is a NaN, not a zero. The
+                        ! floor is taken on the liquid alone because the vapor's isentrope_B never reaches a denominator
+                        ! here, and minval over both would force pS positive and remove the tension regime entirely.
+                        pS = max(q_prim_vf(eqn_idx%E)%sf(j, k, l), -(1._wp - 1.e-8_wp)*isentrope_B(lp) + 1.e-8_wp)
 
                         ! Both phasic densities are floored, and both floors are load-bearing. s_correct_partial_densities
                         ! above sets BOTH partial densities to zero when their sum comes out negative, so the liquid
