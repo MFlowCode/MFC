@@ -242,7 +242,8 @@ comparable (forces on coarse faces only).
   Several blocks cover larger features. On several ranks, regrid tiles the level-1 boxes smaller (not below 16 coarse
   cells) until there is at least one per rank (or per block-pool slot, if `amr_max_blocks` is smaller). A small refined
   region thus still spreads over the ranks. Regrid skips a size that would overflow the block pool or leave a tile
-  narrower than the ghost layer.
+  narrower than the ghost layer. A static (`amr_regrid_int = 0`) immersed-body block is never tiled: it may be wider
+  than `amr_max_grid_size`, but must fit in half a rank's subdomain.
 - **Restart.** When `amr_max_grid_size` is set, `parallel_io` restarts work on any rank count. Otherwise, restart on no
   more ranks than wrote the checkpoint. The serial format needs the rank count that wrote it. The file header records
   `amr_ref_ratio`, `amr_max_level` and the storage precision, which must match (the level count may only grow). A
