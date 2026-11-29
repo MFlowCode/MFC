@@ -574,12 +574,15 @@ contains
 
         g%m = m; g%n = n; g%p = p
         rl = real(amr_ref_ratio, wp)**lev
-        g%x_cc = x_cc; g%dx_min = rl*minval(dx(0:m))
+        ! the smoothing width at level 0, the analytic patches' dx, dy, dz at the block's own spacing (a cell-average expression in
+        ! dx would otherwise average a fine cell over a coarse width)
+        g%x_cc = x_cc; g%dx_cell = minval(dx(0:m)); g%dx_min = rl*g%dx_cell
+        g%dy_cell = 0._wp; g%dz_cell = 0._wp
         if (n > 0) then
-            g%y_cc = y_cc; g%dy_min = rl*minval(dy(0:n))
+            g%y_cc = y_cc; g%dy_cell = minval(dy(0:n)); g%dy_min = rl*g%dy_cell
         end if
         if (p > 0) then
-            g%z_cc = z_cc; g%dz_min = rl*minval(dz(0:p))
+            g%z_cc = z_cc; g%dz_cell = minval(dz(0:p)); g%dz_min = rl*g%dz_cell
         end if
         allocate (patch_id_fp(0:m,0:n,0:p)); patch_id_fp = 0
         do i = 1, sys_size
