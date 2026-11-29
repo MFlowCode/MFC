@@ -838,15 +838,13 @@ contains
         logical, intent(in)                          :: sub_fold
         integer, dimension(3)                        :: lo, e, r, o
         integer                                      :: i, off, f, ic, jc, kc, j, k, l, e1, e2, e3, s1, s2, s3, cl
-        real(wp)                                     :: sf
 
-        sf = merge(1._wp, 0._wp, sub_fold)
         do i = 1, lag_fp_n
             call s_lag_fp_geom(i, lo, e, off, r, o)
             e1 = e(1); e2 = e(2); e3 = e(3)
             s1 = lo(1) - amr_sidx(1); s2 = lo(2) - amr_sidx(2); s3 = lo(3) - amr_sidx(3)
-            $:GPU_PARALLEL_LOOP(collapse=4, private='[f, ic, jc, kc, j, k, l, cl]', &
-                                & copyin='[f1, f2, sf, off, e1, e2, e3, s1, s2, s3]')
+            $:GPU_PARALLEL_LOOP(collapse=4, private='[f, ic, jc, kc, j, k, l, cl]', copyin='[f1, f2, sub_fold, off, e1, e2, e3, &
+                                & s1, s2, s3]')
             do f = f1, f2
                 do kc = 0, e3 - 1
                     do jc = 0, e2 - 1
@@ -854,7 +852,9 @@ contains
                             j = ic + s1; k = jc + s2; l = kc + s3
                             cl = off + 1 + ic + e1*(jc + e2*kc)
                             if (j >= 0 .and. j <= m .and. k >= 0 .and. k <= n .and. l >= 0 .and. l <= p) then
-                                lag_fp_inj(cl, f) = real(q(f)%sf(j, k, l), wp) - sf*lag_fp_fold(cl, f)
+                                lag_fp_inj(cl, f) = real(q(f)%sf(j, k, l), wp)
+                                ! the fold is read only when it was set (the sources' columns are set later)
+                                if (sub_fold) lag_fp_inj(cl, f) = lag_fp_inj(cl, f) - lag_fp_fold(cl, f)
                             else
                                 lag_fp_inj(cl, f) = 0._wp
                             end if
