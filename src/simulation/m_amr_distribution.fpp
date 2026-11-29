@@ -251,6 +251,9 @@ contains
             ! cost term could otherwise split identical weights unevenly (e.g. 5/3 instead of 4/4)
             tol = spacing(tgt)*real(n, wp)
             if (cum >= tgt - tol .and. r < num_procs - 1) r = r + 1
+            ! with at least one item per rank, the tail takes one per rank once items left = ranks left (the weight-only cut can
+            ! leave the last rank empty and double up another)
+            if (n >= num_procs) r = max(r, num_procs - (n - k + 1))
             owner(ord(k)) = r
             cut(r) = keys(ord(k))  ! items visited in ascending Morton key => running upper bound for rank r
             cum = cum + wt(ord(k))
