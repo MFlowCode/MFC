@@ -544,6 +544,7 @@ contains
             ! AMR: move the bodies once the fine frames have added their faces to this stage's forces, then run the fine IB
             ! rebuild and correction the fine stage left waiting, at this stage's pose as the coarse ones are; the fine
             ! containment check reads the pose and rotation on the host
+            if (ib .and. moving_immersed_boundary_flag) call s_ib_check_poses_kept(.true.)
             if (amr .and. moving_immersed_boundary_flag) then
                 call s_advance_ib_pose(s, t_step)
                 call s_update_ib_rotation_matrices(num_ibs)
@@ -612,6 +613,9 @@ contains
                 ! check if any IBMS are moving, and if so, update the markers, ghost points, levelsets, and levelset norms
                 if (moving_immersed_boundary_flag) then
                     if (.not. amr) call s_advance_ib_pose(s, t_step)
+                end if
+                ! a placement at unchanged poses would redraw the same markers and ghost points
+                if (moving_immersed_boundary_flag .and. .not. ib_poses_kept) then
                     call s_update_mib(num_ibs)
                     ! the cells this placement covered or uncovered, before the ghost correction
                     if (ib_uncover_fill) call s_fill_uncovered_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
