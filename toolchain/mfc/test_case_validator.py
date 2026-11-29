@@ -702,6 +702,7 @@ class TestAmrDefaults(unittest.TestCase):
         validate_case_constraints({**self.AMR, "amr_tag_var": 2}, "simulation")
         validate_case_constraints({**self.AMR, "amr_tag_var": 3, "amr_tag_abs": "T"}, "simulation")
         validate_case_constraints({**self.AMR, "amr_tag_var": 4}, "simulation")
+        validate_case_constraints({**self.AMR, "amr_tag_var": 4, "model_eqns": 3, "num_fluids": 2, "mpp_lim": "T"}, "simulation")
         validate_case_constraints({**self.AMR, "amr_tag_var": 5, "n": 32, "bc_y%beg": -3, "bc_y%end": -3, "amr_block_beg(2)": 10, "amr_block_end(2)": 20}, "simulation")
         chem = {**self.AMR, "chemistry": "T", "cantera_file": "h2o2.yaml"}
         validate_case_constraints({**chem, "amr_tag_var": 6}, "simulation")
@@ -709,7 +710,7 @@ class TestAmrDefaults(unittest.TestCase):
         bads = (
             ({"amr_tag_var": 8}, "amr_tag_var must be"),
             ({"amr_tag_var": 3}, "requires amr_tag_abs = T"),
-            ({"amr_tag_var": 4, "model_eqns": 3}, "requires model_eqns = 2"),
+            ({"amr_tag_var": 4, "mhd": "T", "relativity": "T"}, "not available with relativity"),
             ({"amr_tag_var": 5}, "vanishes in 1D"),
             ({"amr_tag_var": 6}, "require chemistry"),
             ({"amr_tag_var": 7, "amr_tag_abs": "T"}, "require chemistry"),
