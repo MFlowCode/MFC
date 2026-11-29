@@ -1,10 +1,10 @@
-This file was created on 2026-11-28 19:49:54.744136.
+This file was created on 2026-11-28 22:24:03.352805.
 
 mfc.sh:
 
-    Invocation: test --no-build --generate -o 3327DFF4 762A93F1 B7B7AF18 23C346C4 A70E4F2B DC5272C7 C63A3E78 194DA373 966DFD40 E74360A7 5A3A90F2 846946A8 BCE1BBAE 7EA8261B 2FC423D3 -j 8 -- -c frontier_amd
+    Invocation: test --no-build --generate -o 4B08E9B7 BCE1BBAE 7EA8261B 9912E8E6 65C375B4 13C46E94 2FC423D3 3327DFF4 762A93F1 B7B7AF18 7608E665 B9F90916 F216AD74 E7098ABF 23C346C4 25D9EB3A -j 8 -- -c frontier_amd
     Lock:       mpi=Yes & gpu=Mp & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        20571413b578392d9ef1fc00516b31a3932e9800 on amr-b2-b (dirty)
+    Git:        7cb153d80f9d6d9cc290c70b77c7d67d3c76ae27 on HEAD (dirty)
 
 post_process:
 
@@ -26,7 +26,7 @@ post_process:
         OpenACC : OFF
         OpenMP  : ON
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b-m/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -60,7 +60,7 @@ syscheck:
         OpenACC : OFF
         OpenMP  : ON
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b-m/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -94,7 +94,7 @@ simulation:
         OpenACC : OFF
         OpenMP  : ON
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b-m/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -128,7 +128,7 @@ pre_process:
         OpenACC : OFF
         OpenMP  : ON
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2b-m/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -164,7 +164,7 @@ CPU:
     CPU(s) scaling MHz:                      56%
     CPU max MHz:                             3541.0149
     CPU min MHz:                             1500.0000
-    BogoMIPS:                                3992.69
+    BogoMIPS:                                3992.65
     Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 hw_pstate ssbd mba ibrs ibpb stibp vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local user_shstk clzero irperf xsaveerptr rdpru wbnoinvd amd_ppin arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif v_spec_ctrl umip pku ospke vaes vpclmulqdq rdpid overflow_recov succor smca fsrm ibpb_exit_to_user
     Virtualization:                          AMD-V
     L1d cache:                               2 MiB (64 instances)

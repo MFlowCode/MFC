@@ -2173,6 +2173,8 @@ class CaseValidator:
             bb_num_freq = self.get(f"acoustic({j})%bb_num_freq")
             bb_bandwidth = self.get(f"acoustic({j})%bb_bandwidth")
             bb_lowest_freq = self.get(f"acoustic({j})%bb_lowest_freq")
+            support_width = self.get(f"acoustic({j})%support_width")
+            self.prohibit(support_width is not None and support_width <= 0, f"acoustic({j})%support_width must be positive")
             npulse = self.get(f"acoustic({j})%npulse")
             dipole = self.get(f"acoustic({j})%dipole", "F") == "T"
             dir_val = self.get(f"acoustic({j})%dir")

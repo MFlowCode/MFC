@@ -1074,6 +1074,7 @@ geometry from it, not from `amr_block_beg`/`amr_block_end`.
 | `acoustic(i)%%bb_num_freq`            | integer | Number of frequencies in broadband wave |
 | `acoustic(i)%%bb_bandwidth`           | Real    | The bandwidth of each frequency in the broadband wave |
 | `acoustic(i)%%bb_lowest_freq`         | Real    | The lower frequency bound of the broadband wave |
+| `acoustic(i)%%support_width`          | Real    | Spatial kernel width in cells (base-grid cells with AMR; default 2.5); when set, the kernel is cell-averaged |
 
 Details of the transducer acoustic source model can be found in \cite Maeda17.
 

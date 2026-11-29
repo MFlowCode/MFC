@@ -1198,6 +1198,7 @@ def _load():
             "rotate_angle",
             "bb_bandwidth",
             "bb_lowest_freq",
+            "support_width",
         ]:
             _r(f"{px}{a}", REAL, {"acoustic"})
         for j in range(1, 4):

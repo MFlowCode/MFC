@@ -493,6 +493,7 @@ PATTERNS = [
     (r"acoustic\((\d+)\)%bb_num_freq", "Number of broadband frequencies for source {0}"),
     (r"acoustic\((\d+)\)%bb_bandwidth", "Broadband bandwidth for acoustic source {0}"),
     (r"acoustic\((\d+)\)%bb_lowest_freq", "Lowest broadband frequency for source {0}"),
+    (r"acoustic\((\d+)\)%support_width", "Spatial kernel width of source {0} in cells (base-grid cells with AMR; default 2.5); when set, the kernel is cell-averaged"),
     # probe patterns
     (r"probe\((\d+)\)%x", "X-coordinate of probe {0}"),
     (r"probe\((\d+)\)%y", "Y-coordinate of probe {0}"),

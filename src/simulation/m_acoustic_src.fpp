@@ -14,17 +14,16 @@ module m_acoustic_src
     use m_eos
     use m_helper_basic
     use m_constants
-    use m_mpi_common, only: s_mpi_allreduce_integer_min, s_mpi_allreduce_integer_max, s_mpi_allreduce_integer_sum
 
     implicit none
 
     private; public :: s_initialize_acoustic_src, s_precalculate_acoustic_spatial_sources, s_acoustic_src_calculations, &
-        & s_acoustic_src_add_frame, s_acoustic_src_publish, acoustic_supp_lo, acoustic_supp_hi
+        & s_acoustic_src_add_frame, s_acoustic_src_publish
 
-    !> Global (level-0 index space) bounding box of each source's spatial support, reduced over ranks. The AMR regrid keeps each
-    !! wholly inside or outside the blocks. Allocated/filled only when amr with acoustic_source.
-    integer, allocatable, dimension(:,:) :: acoustic_supp_lo, acoustic_supp_hi  !< (1:3, 1:num_source)
-    integer, allocatable, dimension(:)   :: pulse, support
+    !> Kernel width per source (sig = sup_w * cell size; the level-0 cell on every AMR level) and the level-0 cell size
+    real(wp), allocatable, dimension(:) :: sup_w
+    real(wp)                            :: dl0(3) = 0._wp
+    integer, allocatable, dimension(:)  :: pulse, support
     $:GPU_DECLARE(create='[pulse, support]')
 
     logical, allocatable, dimension(:) :: dipole
@@ -137,8 +136,10 @@ contains
         allocate (bb_phase(1:max(1, maxval(bb_num_freq)),1:num_source)); bb_phase = 0._wp
         allocate (src_ptr(1:num_source + 1,0:merge(amr_max_blocks, 0, amr))); src_ptr = 1
 
-        ! host-only helper for the AMR regrid's source-exclusion clipping (filled by the precompute)
-        if (amr) allocate (acoustic_supp_lo(1:3,1:num_source), acoustic_supp_hi(1:3,1:num_source))
+        allocate (sup_w(1:num_source))
+        do i = 1, num_source
+            sup_w(i) = merge(acoustic_spatial_support_width, acoustic(i)%support_width, f_is_default(acoustic(i)%support_width))
+        end do
 
     end subroutine s_initialize_acoustic_src
 
@@ -408,48 +409,18 @@ contains
 
     end subroutine s_source_temporal
 
-    !> Pre-compute the level-0 source points (row 0) before time-stepping. With amr: the global support boxes, and every source's
-    !! points wholly inside the blocks or wholly outside (static or restored blocks; with amr_max_level > 1, outside).
+    !> Pre-compute the level-0 source points (row 0) before time-stepping.
     impure subroutine s_precalculate_acoustic_spatial_sources
 
-        integer    :: i, j, kb, ai, sidx(3), lo_loc, hi_loc, ncov
-        integer(8) :: ncov_glb, npts_glb
+        integer :: ai
 
+        ! level 0's cell, which sets the kernel width on every AMR level
+
+        dl0(1) = dx(0)
+        if (n > 0) dl0(2) = dy(0)
+        if (p > 0) dl0(3) = dz(0)
         h_n = 0
         call s_acoustic_src_add_frame(0)
-        if (amr) then
-            sidx = 0
-            sidx(1) = start_idx(1)
-            if (n_glb > 0) sidx(2) = start_idx(2)
-            if (p_glb > 0) sidx(3) = start_idx(3)
-            do ai = 1, num_source
-                ncov = 0
-                do i = src_ptr(ai, 0), src_ptr(ai + 1, 0) - 1
-                    do kb = 1, amr_num_blocks
-                        if (all((h_ij(:,i) + sidx >= amr_region_lo_all(:,kb) .and. h_ij(:,i) + sidx <= amr_region_hi_all(:, &
-                            & kb)) .or. .not. amr_dim)) then
-                            ncov = ncov + 1; exit
-                        end if
-                    end do
-                end do
-                call s_mpi_allreduce_integer_sum(int(ncov, 8), ncov_glb)
-                call s_mpi_allreduce_integer_sum(int(src_ptr(ai + 1, 0) - src_ptr(ai, 0), 8), npts_glb)
-                if (ncov_glb > 0 .and. amr_max_level > 1) call s_mpi_abort('amr with acoustic_source and amr_max_level > 1: ' &
-                    & // 'the source support overlaps a fine block; move the source or the block apart')
-                if (ncov_glb > 0 .and. ncov_glb < npts_glb) call s_mpi_abort('amr with acoustic_source: the source support ' &
-                    & // 'straddles a block face; put it wholly inside or wholly outside the blocks')
-
-                do j = 1, 3
-                    lo_loc = huge(1); hi_loc = -huge(1)
-                    do i = src_ptr(ai, 0), src_ptr(ai + 1, 0) - 1
-                        lo_loc = min(lo_loc, h_ij(j, i) + sidx(j))
-                        hi_loc = max(hi_loc, h_ij(j, i) + sidx(j))
-                    end do
-                    call s_mpi_allreduce_integer_min(lo_loc, acoustic_supp_lo(j, ai))
-                    call s_mpi_allreduce_integer_max(hi_loc, acoustic_supp_hi(j, ai))
-                end do
-            end do
-        end if
         call s_acoustic_src_publish()
 
 #ifdef MFC_DEBUG
@@ -529,29 +500,51 @@ contains
 
     end subroutine s_acoustic_src_publish
 
-    !> Compute the spatial support of the acoustic source
+    !> Spatial weight of source ai in cell (j, k, l). With amr, or with acoustic(ai)%support_width, the kernel width is fixed by the
+    !! level-0 cell and the weight is the kernel's cell average (3-point Gauss-Legendre per dimension), so every level samples one
+    !! continuous kernel and a coarse cell's weight is the mean of its children's; otherwise the kernel is sampled at the cell
+    !! center with the local cell's width. The angle and [xyz]/r ratios are taken at the cell center.
     subroutine s_source_spatial(j, k, l, loc, ai, source, angle, xyz_to_r_ratios)
 
         integer, intent(in)                :: j, k, l, ai
         real(wp), dimension(3), intent(in) :: loc
         real(wp), intent(out)              :: source, angle, xyz_to_r_ratios(3)
-        real(wp)                           :: sig, r(3)
+        real(wp), parameter                :: gx(3) = [-sqrt(0.6_wp), 0._wp, sqrt(0.6_wp)], gw(3) = [5._wp, 8._wp, 5._wp]/18._wp
+        real(wp)                           :: sig, r(3), h(3), wq, sq, aq, xq(3), xd(3)
+        integer                            :: a, b, c, nb, nc
+        logical                            :: avg
 
-        ! Calculate sig spatial support width
-
-        if (n == 0) then
-            sig = dx(j)
-        else if (p == 0) then
-            sig = maxval((/dx(j), dy(k)/))
-        else
-            sig = maxval((/dx(j), dy(k), dz(l)/))
-        end if
-        sig = sig*acoustic_spatial_support_width
-
-        ! Calculate displacement from acoustic source location
-        r(1) = x_cc(j) - loc(1)
+        h = 0._wp; h(1) = dx(j)
+        if (n > 0) h(2) = dy(k)
+        if (p > 0) h(3) = dz(l)
+        avg = amr .or. .not. f_is_default(acoustic(ai)%support_width)
+        sig = sup_w(ai)*maxval(merge(dl0, h, amr))
+        r = 0._wp; r(1) = x_cc(j) - loc(1)
         if (n /= 0) r(2) = y_cc(k) - loc(2)
         if (p /= 0) r(3) = z_cc(l) - loc(3)
+        call s_source_point(ai, sig, r, source, angle, xyz_to_r_ratios)
+        if (.not. avg) return
+        nb = merge(3, 1, n > 0); nc = merge(3, 1, p > 0)
+        source = 0._wp
+        do c = 1, nc
+            do b = 1, nb
+                do a = 1, 3
+                    wq = gw(a)*merge(gw(b), 1._wp, n > 0)*merge(gw(c), 1._wp, p > 0)
+                    xq = r + 0.5_wp*h*[gx(a), merge(gx(b), 0._wp, n > 0), merge(gx(c), 0._wp, p > 0)]
+                    call s_source_point(ai, sig, xq, sq, aq, xd)
+                    source = source + wq*sq
+                end do
+            end do
+        end do
+
+    end subroutine s_source_spatial
+
+    !> Kernel of source ai of width sig at displacement r from the source location.
+    subroutine s_source_point(ai, sig, r, source, angle, xyz_to_r_ratios)
+
+        integer, intent(in)   :: ai
+        real(wp), intent(in)  :: sig, r(3)
+        real(wp), intent(out) :: source, angle, xyz_to_r_ratios(3)
 
         if (any(support(ai) == (/1, 2, 3, 4/))) then
             call s_source_spatial_planar(ai, sig, r, source)
@@ -561,7 +554,7 @@ contains
             call s_source_spatial_transducer_array(ai, sig, r, source, angle, xyz_to_r_ratios)
         end if
 
-    end subroutine s_source_spatial
+    end subroutine s_source_point
 
     !> Compute the spatial support for planar acoustic sources in 1D, 2D, and 3D
     subroutine s_source_spatial_planar(ai, sig, r, source)
