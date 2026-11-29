@@ -652,7 +652,7 @@ contains
     impure subroutine s_amr_lag_src_blocks(fac)
 
         real(wp), intent(in) :: fac
-        integer              :: i, j, b, c, cur, nb
+        integer              :: i, j, b, cur, nb
 
         nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
         do i = 1, lag_fp_n
@@ -662,7 +662,6 @@ contains
             call s_amr_select_slot(b)
             call s_amr_fine_enter()
             do j = 1, lag_fp_n
-                c = lag_fp_blk(j)
                 if (j == i .or. .not. f_lag_fp_meets(j, b)) cycle
                 call s_lag_fp_add_fine(amr_cons_br, part_q_idx%Sm%beg, part_q_idx%SE, eqn_idx%mom%beg - part_q_idx%Sm%beg, j, b, &
                                        & fac)
@@ -688,6 +687,7 @@ contains
 
         integer :: i, b, nq, cur, nb
 
+        n_lag_guest = 0  ! the last stage's guests were returned; a refresh drops those of a pass no stage used
         if (bubbles_lagrange) then
             nq = bub_q_idx%num
             $:GPU_UPDATE(host='[mtn_pos]')
