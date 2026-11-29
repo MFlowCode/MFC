@@ -610,7 +610,7 @@ contains
         integer, intent(in)                                 :: nbat
         type(scalar_field), dimension(sys_size), intent(in) :: q_rhs
         real(wp), intent(in)                                :: c1, c2, c3, c4, dt_in
-        integer                                             :: ibm, i, fi, fj, fk, fm, fn, fp, loc, ib, q, ip, im, o1, o2, o3
+        integer                                             :: ibm, i, fi, fj, fk, fm, fn, fp, loc
 
         fm = amr_bat_ext(1); fn = amr_bat_ext(2); fp = amr_bat_ext(3)
         $:GPU_PARALLEL_LOOP(collapse=5, private='[loc]', copyin='[nbat, fm, fn, fp]')
@@ -632,7 +632,19 @@ contains
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
-        if (amr_npb == 0) return
+        if (amr_npb > 0) call s_amr_fine_rk_update_pbmv(nbat, c1, c2, c3, c4, dt_in)
+
+    end subroutine s_amr_fine_rk_update_batch
+
+    !> The same update for the QBMM pb/mv columns. Its own procedure: NVHPC 25.5 -mp at -march=sapphirerapids crashes (fort2 signal
+    !! 11) on both kernels in one.
+    impure subroutine s_amr_fine_rk_update_pbmv(nbat, c1, c2, c3, c4, dt_in)
+
+        integer, intent(in)  :: nbat
+        real(wp), intent(in) :: c1, c2, c3, c4, dt_in
+        integer              :: ibm, fi, fj, fk, fm, fn, fp, loc, ib, q, ip, im, o1, o2, o3
+
+        fm = amr_bat_ext(1); fn = amr_bat_ext(2); fp = amr_bat_ext(3)
         ! store column of pb(q, ib): sys_size + (ib - 1)*nnode + q; mv's follow nnode*nb columns later
         $:GPU_PARALLEL_LOOP(collapse=4, private='[loc, o1, o2, o3, ip, im, ib, q]', copyin='[nbat, fm, fn, fp]')
         do ibm = 1, nbat
@@ -661,6 +673,6 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-    end subroutine s_amr_fine_rk_update_batch
+    end subroutine s_amr_fine_rk_update_pbmv
 
 end module m_amr_advance
