@@ -2413,7 +2413,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         mods = elastic_solid_mods()
         del mods["fluid_pp(1)%Ca_inv"]
         del mods["fd_order"]
-        stack.push("Reference Map", {"rmt": "T", "riemann_solver": 1, **mods})
+        stack.push("rmt", {"rmt": "T", "riemann_solver": 1, **mods})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
@@ -2597,7 +2597,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     def alter_latent_heat_reservoir(dimInfo):
         if len(dimInfo[0]) != 1:
             return
-        stack.push("Latent Heat Reservoir", reservoir_mods())
+        stack.push("latentheat", reservoir_mods())
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
@@ -2794,7 +2794,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # HLL-only -- so AMR is the pairing available to it.
         # mpp_lim is required by AMR for num_fluids > 1: its clamp and renormalize is what keeps the volume fractions
         # consistent across the coarse/fine boundary.
-        stack.push("Latent Heat Reservoir + AMR", {**reservoir_mods(), **amr_mods(1), "mpp_lim": "T"})
+        stack.push("latentheat + AMR", {**reservoir_mods(), **amr_mods(1), "mpp_lim": "T"})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
