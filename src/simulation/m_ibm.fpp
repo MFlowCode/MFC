@@ -5153,18 +5153,20 @@ contains
         $:END_GPU_PARALLEL_LOOP()
         do ibm = 1, nb
             e = ib_fine(slots(ibm))%mk
-            if (e == 0) cycle  ! never swapped in: no body markers
-            o = 0; o(sd) = (ibm - 1)*w
-            o1 = o(1); o2 = o(2); o3 = o(3); x1 = mext(1, ibm); x2 = mext(2, ibm); x3 = mext(3, ibm)
-            $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k]', copyin='[e, o1, o2, o3, x1, x2, x3]')
-            do k = 0, x3
-                do j = 0, x2
-                    do i = 0, x1
-                        ib_markers_fine%sf(o1 + i, o2 + j, o3 + k) = mk_park(i, j, k, e)
+            ! never swapped in: no body markers (an if, not a cycle: NVHPC OpenMP rejects a cycle around the kernel)
+            if (e > 0) then
+                o = 0; o(sd) = (ibm - 1)*w
+                o1 = o(1); o2 = o(2); o3 = o(3); x1 = mext(1, ibm); x2 = mext(2, ibm); x3 = mext(3, ibm)
+                $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k]', copyin='[e, o1, o2, o3, x1, x2, x3]')
+                do k = 0, x3
+                    do j = 0, x2
+                        do i = 0, x1
+                            ib_markers_fine%sf(o1 + i, o2 + j, o3 + k) = mk_park(i, j, k, e)
+                        end do
                     end do
                 end do
-            end do
-            $:END_GPU_PARALLEL_LOOP()
+                $:END_GPU_PARALLEL_LOOP()
+            end if
         end do
         fine_lay_nb = nb; fine_lay_sd = sd; fine_lay_w = w
         fine_lay_slots = slots
