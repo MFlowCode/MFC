@@ -760,6 +760,7 @@ class TestAmrDefaults(unittest.TestCase):
             ({"chemistry": "T", "cantera_file": "h2o2.yaml", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0, "patch_ib(1)%thermal_layer": 1.0e-3}, "thermal_layer"),
             ({**react, "patch_ib(1)%thermal_bc": 2}, "no thermal_bc = 2 or 3"),
             ({**react, "ib_flux_wall": "T"}, "ib_flux_wall is not supported with amr (#2230)"),
+            ({**react, "ib_mass_relax": 5}, "ib_mass_relax with amr does not support a reacting body"),
             ({"chemistry": "T", "cantera_file": "h2o2.yaml", "ib_surface_wrt": "T"}, "ib_surface_wrt"),
             ({"chemistry": "T", "cantera_file": "h2o2.yaml", "ib_heat_wrt": "T"}, "ib_heat_wrt (not yet validated)"),
             ({"patch_ib(1)%thermal_bc": 3, "patch_ib(1)%Twall": 600.0, "patch_ib(1)%rho_solid": 2000.0, "patch_ib(1)%cp_solid": 700.0}, "no thermal_bc = 2 or 3"),
@@ -769,6 +770,8 @@ class TestAmrDefaults(unittest.TestCase):
         # STL bodies are bounded by the model's box, so they may move or regrid too
         validate_case_constraints({**stl, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2}, "simulation")
         validate_case_constraints({**stl, "patch_ib(1)%moving_ibm": 1}, "simulation")
+        # the mass relaxation and the uncovered-cell fill act on the composite grid
+        validate_case_constraints({**ib, "patch_ib(1)%moving_ibm": 1, "ib_mass_relax": 5, "ib_uncover_fill": "T"}, "simulation")
         validate_case_constraints({**ib, "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1.5, "fluid_pp(1)%k_therm": 1.0e-3, "fluid_pp(1)%cv": 1.0}, "simulation")
         validate_case_constraints({**ib, "chemistry": "T", "cantera_file": "h2o2.yaml", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0}, "simulation")
         # analytic non-box bodies are bounded by their marker-drawing radius, so they may move or regrid
@@ -1075,10 +1078,9 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertAccepts({**body, "patch_ib(1)%moving_ibm": 1})
         self.assertRejects({**body, "patch_ib(1)%moving_ibm": 1, "amr": "T"}, "ib_heat_wrt with a moving immersed boundary is not supported with amr")
 
-    def test_uncover_fill_needs_hllc_cartesian_two_equation_no_amr(self):
+    def test_uncover_fill_needs_hllc_cartesian_two_equation(self):
         body = {**self.case(), "ib_uncover_fill": "T", "patch_ib(1)%moving_ibm": 1}
         self.assertAccepts(body)
-        self.assertRejects({**body, "amr": "T"}, "ib_uncover_fill is not supported with amr")
         self.assertRejects({**body, "cyl_coord": "T"}, "ib_uncover_fill requires Cartesian coordinates")
         self.assertRejects({**body, "riemann_solver": 1}, "ib_uncover_fill requires riemann_solver = 2")
 

@@ -37,7 +37,7 @@ module m_time_steppers
     use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, dflt_T_guess
     use m_amr_stage, only: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_split_fine, &
         & s_amr_igr_keep_sigma
-    use m_amr_advance, only: s_amr_fine_stage_ib
+    use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_mass
     use m_amr_registers, only: s_amr_set_rk_table
 
     implicit none
@@ -481,7 +481,6 @@ contains
         integer, intent(in)     :: nstage
         integer                 :: i, j, k, l, q, s  !< Generic loop iterator
         integer(kind=8)         :: step_t0, step_t1
-        real(wp)                :: a_w               !< weight of this stage's state in the step's result (swept-cell booking)
         integer(kind=8)         :: stage_t0, stage_t1, clock_rate, clock_max
         real(wp)                :: stage_time
         integer, parameter      :: n_warmup = 2      !< time steps excluded before the timing floor (warmup/JIT/first-touch)
@@ -548,7 +547,7 @@ contains
                 call s_advance_ib_pose(s, t_step)
                 call s_update_ib_rotation_matrices(num_ibs)
                 $:GPU_UPDATE(host='[patch_ib(1:num_ibs)]')
-                call s_amr_fine_stage_ib(pb_ts(1)%sf, mv_ts(1)%sf)
+                call s_amr_fine_stage_ib(s, rk_coef, pb_ts(1)%sf, mv_ts(1)%sf)
             end if
             if (bubbles_lagrange .and. .not. adap_dt) then
                 call s_update_lagrange_tdv_rk(q_prim_vf, bc_type, stage=s, coef=rk_coef(s,:))
@@ -614,15 +613,10 @@ contains
                     if (.not. amr) call s_advance_ib_pose(s, t_step)
                     call s_update_mib(num_ibs)
                     ! the cells this placement covered or uncovered, before the ghost correction
-                    if (ib_exchange .or. ib_uncover_fill) then
-                        a_w = 1._wp
-                        do q = s + 1, nstage
-                            a_w = a_w*rk_coef(q, 1)/rk_coef(q, 4)
-                        end do
-                        if (ib_uncover_fill) call s_fill_uncovered_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, &
-                            & nstage > 1))%vf, q_prim_vf)
-                        call s_add_swept_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, a_w, dt)
-                    end if
+                    if (ib_uncover_fill) call s_fill_uncovered_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
+                        & q_prim_vf, .true.)
+                    if (ib_exchange) call s_add_swept_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
+                        & f_ib_swept_weight(s, rk_coef), dt, .false.)
                 end if
 
                 ! update the ghost fluid properties point values based on IB state
@@ -668,9 +662,14 @@ contains
         call s_report_chem_stiffness(t_step)
 
         if (ib) then
-            ! Before the handoff: ib_heat and ib_shell are indexed by the patch_ib slots the stages used
+            ! Before the handoff: ib_heat and the shell are indexed by the patch_ib slots the stages used. AMR: the blocks' shells
+            ! join the sum, and their release is restricted into the covered cells.
+            if (amr .and. ib_mass_relax > 0) call s_amr_ib_mass(.false., q_cons_ts(1)%vf)
             if (ib_exchange) call s_update_ib_temperatures(dt, q_cons_ts(1)%vf)
-            if (ib_mass_relax > 0) call s_conserve_ib_mass(q_cons_ts(1)%vf)
+            if (ib_mass_relax > 0) then
+                call s_conserve_ib_mass(q_cons_ts(1)%vf, .false.)
+                if (amr) call s_amr_ib_mass(.true., q_cons_ts(1)%vf)
+            end if
             if (moving_immersed_boundary_flag) then
                 call s_wrap_periodic_ibs()  ! wraps the positions of IBs to the local proc
                 call s_handoff_ib_ownership()  ! recomputes which ranks own which IBs and communicate to neighbors

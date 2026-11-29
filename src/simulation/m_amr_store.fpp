@@ -25,8 +25,9 @@ module m_amr_store
 
     private
     public :: s_amr_alloc_slot, s_amr_bat_member_prim, s_amr_br_load, s_amr_br_load_batch, s_amr_br_load_faces, s_amr_br_store, &
-        & s_amr_br_store_faces, s_amr_copy_fine_fields, s_amr_free_slot, s_amr_alloc_pool, s_amr_free_pool, s_amr_set_mbuf, &
-        & s_amr_init_swap_buffers, s_amr_free_swap_buffers, s_amr_reconcile_slots, s_amr_sync_grid_state_to_device, s_amr_dev_mem
+        & s_amr_br_stor, s_amr_br_store_faces, s_amr_copy_fine_fields, s_amr_free_slot, s_amr_alloc_pool, s_amr_free_pool, &
+        & s_amr_set_mbuf, s_amr_init_swap_buffers, s_amr_free_swap_buffers, s_amr_reconcile_slots, &
+        & s_amr_sync_grid_state_to_device, s_amr_dev_mem
 
 contains
 
@@ -370,6 +371,14 @@ contains
                 @:ACC_SETUP_SFs(amr_cons_br(i))
             end do
         end if
+        if (ib .and. (ib_uncover_fill .or. ib_mass_relax /= 0) .and. .not. allocated(amr_stor_br)) then
+            allocate (tmp_br(1:sys_size)); call move_alloc(tmp_br, amr_stor_br)
+            $:GPU_ENTER_DATA(create='[amr_stor_br]')
+            do i = 1, sys_size
+                @:ALLOCATE(amr_stor_br(i)%sf(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3)))
+                @:ACC_SETUP_SFs(amr_stor_br(i))
+            end do
+        end if
 
     contains
 
@@ -415,6 +424,36 @@ contains
 
         end subroutine s_amr_br_${DIR}$
     #:endfor
+
+    !> Move block loc's step-start state between the flat store amr_stor_st and its bridge amr_stor_br (load: into the bridge)
+    impure subroutine s_amr_br_stor(loc, load)
+
+        integer, intent(in) :: loc
+        logical, intent(in) :: load
+        integer             :: i, j, k, l
+        integer             :: blo1, bhi1, blo2, bhi2, blo3, bhi3
+
+        blo1 = mbuf_lo(1); bhi1 = mbuf_hi(1)
+        blo2 = mbuf_lo(2); bhi2 = mbuf_hi(2)
+        blo3 = mbuf_lo(3); bhi3 = mbuf_hi(3)
+
+        $:GPU_PARALLEL_LOOP(collapse=4, copyin='[load]')
+        do i = 1, sys_size
+            do l = blo3, bhi3
+                do k = blo2, bhi2
+                    do j = blo1, bhi1
+                        if (load) then
+                            amr_stor_br(i)%sf(j, k, l) = amr_stor_st(j, k, l, i, loc)
+                        else
+                            amr_stor_st(j, k, l, i, loc) = amr_stor_br(i)%sf(j, k, l)
+                        end if
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_br_stor
 
     !> Face-bounded bridge move for the level>=2 reflux apply: moves only the six one-cell planes (outside cell olo(d)/ohi(d) of
     !! each active dim, over the caller's transverse window) that s_amr_reflux_apply_faces read-modify-writes, skipping zero-weight
@@ -557,6 +596,13 @@ contains
                 @:DEALLOCATE(amr_cons_br(i)%sf)
             end do
             @:DEALLOCATE(amr_cons_br)
+        end if
+        if (allocated(amr_stor_br)) then
+            do i = 1, sys_size
+                @:ACC_TEARDOWN_SFs(amr_stor_br(i))
+                @:DEALLOCATE(amr_stor_br(i)%sf)
+            end do
+            @:DEALLOCATE(amr_stor_br)
         end if
         if (allocated(amr_scr_prim)) then
             do i = 1, sys_size

@@ -22,7 +22,7 @@ module m_amr_stage
     use m_igr, only: jac
     use m_amr
     use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_pose_begin, s_amr_ib_pose
-    use m_ibm, only: s_correct_ib_subcycle_impulse
+    use m_ibm, only: s_correct_ib_subcycle_impulse, ib_dt_frac
 
     implicit none
 
@@ -120,6 +120,7 @@ contains
         call s_amr_keep_temperature(q_T_sf, .false.)
         amr_adv_level = 0
         dt = dt0
+        ib_dt_frac = 1._wp
         $:GPU_UPDATE(device='[dt]')
         call s_amr_ib_pose(1._wp)
         call s_correct_ib_subcycle_impulse()
@@ -155,6 +156,7 @@ contains
             amr_sub_first = k == 0
             amr_adv_level = lev
             dt = dtl
+            ib_dt_frac = fs*dth
             $:GPU_UPDATE(device='[dt]')
             do s = 1, ns
                 ! this substage's time: fraction th0 + dth*(k + c_s)/rr of the coarse step dtl*rr/dth
@@ -165,7 +167,7 @@ contains
                 call s_amr_fine_stage_advance_batched(s, coefs(s,:), bc_type, q_T_sf, pb_in, rhs_pb, mv_in, rhs_mv, t_step)
                 ! moving bodies: the rebuild and correction the stage left waiting, at the pose of the state it produced
                 call s_amr_ib_pose(th0 + fs*dth*(real(k, wp) + merge(1._wp, amr_rk_c(min(s + 1, ns)), s == ns)))
-                call s_amr_fine_stage_ib(pb_in, mv_in)
+                call s_amr_fine_stage_ib(s, coefs, pb_in, mv_in)
             end do
             if (lev >= amr_max_level) cycle
             call s_amr_fill_sub(lev, q_new, fs*real(k + 1, wp), th0, dth)

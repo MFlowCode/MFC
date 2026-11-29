@@ -6892,6 +6892,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         ml_regrid = {"patch_ib(1)%radius": 0.05, "amr_max_grid_size": 32, "amr_max_level": 2, "amr_max_blocks": 16}
         ml_regrid.update({"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2})
         cases.append(define_case_d(stack, "multi-level dynamic regrid", ml_regrid, restart_check=True))
+        # ib_uncover_fill and ib_mass_relax on the blocks: a faster wall crosses fine cells, so the fill and the swept-cell booking
+        # run there
+        fill = {"patch_ib(1)%vel(2)": 1.0, "ib_uncover_fill": "T"}
+        relax = {"patch_ib(1)%vel(2)": 1.0, "ib_mass_relax": 5}
+        two_rank_kin = {k: v for k, v in two_rank.items() if k != "patch_ib(1)%mass"}
+        cases.append(define_case_d(stack, "ib_uncover_fill", fill))
+        cases.append(define_case_d(stack, "ib_uncover_fill -> subcycle", {**fill, "amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "ib_uncover_fill -> 2 MPI Ranks", {**fill, **two_rank_kin}, ppn=2))
+        cases.append(define_case_d(stack, "ib_mass_relax", relax, restart_check=True))
+        cases.append(define_case_d(stack, "ib_mass_relax -> subcycle", {**relax, "amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "ib_mass_relax -> multi-level dynamic regrid", {**relax, **ml_regrid}))
+        cases.append(define_case_d(stack, "ib_mass_relax -> 2 MPI Ranks", {**relax, **two_rank_kin}, ppn=2))
         # A translating STL body under dynamic regrid: the blocks follow the model's box (centroid_offset from the coarse markers)
         stl_regrid = {"amr_max_grid_size": 32, "amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2}
         cases.append(define_case_d(stack, "stl -> dynamic regrid", {**stl, **stl_regrid}))

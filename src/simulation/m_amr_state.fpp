@@ -63,6 +63,8 @@ module m_amr_state
     !! dummies are intent(inout). Not GPU_DECLARE'd: a declare binds the present-table entry to the descriptor that move_alloc then
     !! swaps out (CCE find_in_present_table failed); allocate via move_alloc + GPU_ENTER_DATA instead (CCE lib-4425 otherwise).
     type(scalar_field), allocatable :: amr_cons_br(:)
+    !> One block's step-start state (amr_stor_st) as a bridge, for the moving-body placement (ib_uncover_fill, ib_mass_relax)
+    type(scalar_field), allocatable :: amr_stor_br(:)
     !> Batched advance: the bridge spans amr_br_batch blocks along the last active dimension, member i at offset (i-1)*amr_bat_w
     !! with its own ghost shell, so no block's stencil reaches another's interior. amr_bat_loc = members' flat-store columns
     !! (device-resident).
