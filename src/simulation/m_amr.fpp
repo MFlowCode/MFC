@@ -90,19 +90,19 @@ contains
             call s_mpi_abort('amr block must lie at least buff_size cells inside the domain boundaries')
         end if
 
-        ! The fine advance reuses solver scratch sized to the local grid, so an IB block (never tiled) must fit a rank's local
-        ! half-extent; non-IB blocks are tiled to <= amr_maxc_fit.
+        ! The fine advance reuses solver scratch sized to the local grid, so a static IB block (never tiled) must fit a rank's local
+        ! half-extent; other blocks are tiled to <= amr_maxc_fit.
         bad_loc = 0
-        if (ib) then
+        if (ib .and. amr_regrid_int == 0) then
             if (amr_ref_ratio*(amr_block_end(1) - amr_block_beg(1) + 1) - 1 > m) bad_loc = 1
             if (n_glb > 0 .and. amr_ref_ratio*(amr_block_end(2) - amr_block_beg(2) + 1) - 1 > n) bad_loc = 1
             if (p_glb > 0 .and. amr_ref_ratio*(amr_block_end(3) - amr_block_beg(3) + 1) - 1 > p) bad_loc = 1
         end if
         call s_mpi_allreduce_integer_max(bad_loc, bad_glb)
         if (bad_glb == 1) then
-            call s_mpi_abort('amr fine extent exceeds a rank local grid (solver scratch is local-sized): an immersed-body block ' &
-                             & // 'is owned whole and un-tiled, so it may cover at most about half of any rank subdomain per ' &
-                             & // 'dimension; shrink the body region or use fewer ranks')
+            call s_mpi_abort('amr fine extent exceeds a rank local grid (solver scratch is local-sized): a static ' &
+                             & // 'immersed-body block is owned whole and un-tiled, so it may cover at most about half of any ' &
+                             & // 'rank subdomain per dimension; shrink the body region or use fewer ranks')
         end if
 
         ! max coarse block cells per dim; 1 for collapsed dims
@@ -119,6 +119,8 @@ contains
                 amr_maxc_fit(d) = min(amr_maxc(d), fit_d)
             end if
         end do
+        ! a static immersed-body block is never tiled, so the cap holds it (the check above bounds it by every local grid)
+        if (ib .and. amr_regrid_int == 0) amr_maxc_fit = max(amr_maxc_fit, merge(amr_block_end - amr_block_beg + 1, 1, amr_dim))
 
         ! max fine extents and buffered bounds
         max_f = merge(amr_ref_ratio*amr_maxc_fit - 1, 0, amr_dim)
@@ -198,18 +200,20 @@ contains
 
     end subroutine s_amr_init_coarse_patch
 
-    !> Place the initial block(s) and set their geometry. With dynamic regrid and bodies the block gets the same body-containment
-    !! expansion regrid boxes get; non-IB blocks are tiled to <= amr_maxc_fit, IB keeps one block. Slot arrays are allocated lazily
-    !! by s_amr_reconcile_slots.
+    !> Place the initial block(s) and set their geometry. An IB block within amr_maxc_fit (always, when static) stays one block,
+    !! under dynamic regrid with the body-containment expansion regrid boxes get; other blocks are tiled to <= amr_maxc_fit (an IB
+    !! seed too: the start-up regrid carves the body blocks). Slot arrays are allocated lazily by s_amr_reconcile_slots.
     impure subroutine s_amr_init_first_blocks()
 
         type(t_box), allocatable :: tiled(:)
         integer                  :: blk_lo(3), blk_hi(3), nt, capt, kk
+        logical                  :: whole
 
         blk_lo = amr_block_beg; blk_hi = amr_block_end
-        if (ib .and. amr_regrid_int > 0) call s_amr_expand_box_over_bodies(blk_lo, blk_hi)
+        whole = ib .and. all(blk_hi - blk_lo + 1 <= amr_maxc_fit .or. .not. amr_dim)
+        if (whole .and. amr_regrid_int > 0) call s_amr_expand_box_over_bodies(blk_lo, blk_hi)
         allocate (tiled(amr_max_blocks)); nt = 0; capt = 0
-        if (ib) then
+        if (whole) then
             nt = 1; tiled(1)%lo = blk_lo; tiled(1)%hi = blk_hi
         else
             call s_amr_tile_box(blk_lo, blk_hi, tiled, nt, amr_max_blocks, capt)

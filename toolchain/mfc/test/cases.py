@@ -7185,7 +7185,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         )
         cases.append(define_case_d(stack, "", {}))
         cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
-        cases.append(define_case_d(stack, "dynamic regrid -> subcycle", {"amr_subcycle": "T", "amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "amr_max_blocks": 16}))
+        cloud_dyn = {"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "amr_max_blocks": 16}
+        cases.append(define_case_d(stack, "dynamic regrid -> subcycle", {"amr_subcycle": "T", **cloud_dyn}))
+        # force-driven, the static block wider than amr_max_grid_size: an IB block is never tiled, so the cap grows to hold it
+        cases.append(define_case_d(stack, "force-driven -> block over amr_max_grid_size", {"particle_cloud(1)%moving_ibm": 2, "amr_max_grid_size": 16}))
+        # force-driven, regridded on two ranks: the ghost-point lists park in per-slot segments as the bodies move
+        cases.append(define_case_d(stack, "force-driven -> dynamic regrid -> 2 MPI Ranks", {"particle_cloud(1)%moving_ibm": 2, **cloud_dyn}, ppn=2))
         stack.pop()
 
         # multi-level (amr_max_level=2) restart roundtrip: the only golden with a second refinement level and the multi-level
@@ -7760,6 +7765,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         disc.update({"num_patches": 2, "patch_icpp(1)%x_centroid": 0.5, "patch_icpp(1)%length_x": 1.0})
         disc.update({"patch_icpp(2)%geometry": 2, "patch_icpp(2)%x_centroid": 0.5, "patch_icpp(2)%y_centroid": 0.45, "patch_icpp(2)%radius": 0.15, "patch_icpp(2)%alter_patch(1)": "T"})
         stack.push("AMR -> 2D -> multi-level seam -> oblique disc", disc)
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+        # A disc across many 16-cell level-1 tiles: the children of neighbouring tiles differ in transverse extent, so they widen
+        # to one before joining, and the ring stays refined at every tile seam (a C/F face through it at the seams NaN'd at scale)
+        tiles = {"n": 127, "dt": 7.8125e-4, "patch_icpp(2)%y_centroid": 0.5, "patch_icpp(2)%radius": 0.1, "amr_max_grid_size": 16}
+        tiles.update({"amr_block_beg(1)": 38, "amr_block_end(1)": 88, "amr_block_beg(2)": 38, "amr_block_end(2)": 88})
+        tiles.update({"amr_buf": 4, "amr_tag_eps": 0.05, "amr_subcycle": "T", "t_step_stop": 4, "t_step_save": 4})
+        stack.push("AMR -> 2D -> multi-level seam -> disc across tile seams", {**disc, **tiles})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 

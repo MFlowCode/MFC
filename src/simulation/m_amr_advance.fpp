@@ -22,7 +22,7 @@ module m_amr_advance
         & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
         & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
         & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
-        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept
+        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers
     use m_amr_state
     use m_amr_distribution
     use m_amr_store
@@ -62,6 +62,8 @@ contains
             call s_amr_restore_coarse()
         end do
         call s_amr_select_slot(save_cur)
+        ! the fine setups left the last block's markers on the host; the swaps restored the coarse ones on the device only
+        $:GPU_UPDATE(host='[ib_markers%sf]')
 
     end subroutine s_amr_setup_ib
 
@@ -619,7 +621,7 @@ contains
         integer, intent(in)                                 :: nbat
         type(scalar_field), dimension(sys_size), intent(in) :: q_rhs
         real(wp), intent(in)                                :: c1, c2, c3, c4, dt_in
-        integer                                             :: ibm, i, fi, fj, fk, fm, fn, fp, loc, ib, q, ip, im, o1, o2, o3
+        integer                                             :: ibm, i, fi, fj, fk, fm, fn, fp, loc
 
         fm = amr_bat_ext(1); fn = amr_bat_ext(2); fp = amr_bat_ext(3)
         $:GPU_PARALLEL_LOOP(collapse=5, private='[loc]', copyin='[nbat, fm, fn, fp]')
@@ -641,7 +643,19 @@ contains
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
-        if (amr_npb == 0) return
+        if (amr_npb > 0) call s_amr_fine_rk_update_pbmv(nbat, c1, c2, c3, c4, dt_in)
+
+    end subroutine s_amr_fine_rk_update_batch
+
+    !> The same update for the QBMM pb/mv columns. Its own procedure: NVHPC 25.5 -mp at -march=sapphirerapids crashes (fort2 signal
+    !! 11) on both kernels in one.
+    impure subroutine s_amr_fine_rk_update_pbmv(nbat, c1, c2, c3, c4, dt_in)
+
+        integer, intent(in)  :: nbat
+        real(wp), intent(in) :: c1, c2, c3, c4, dt_in
+        integer              :: ibm, fi, fj, fk, fm, fn, fp, loc, ib, q, ip, im, o1, o2, o3
+
+        fm = amr_bat_ext(1); fn = amr_bat_ext(2); fp = amr_bat_ext(3)
         ! store column of pb(q, ib): sys_size + (ib - 1)*nnode + q; mv's follow nnode*nb columns later
         $:GPU_PARALLEL_LOOP(collapse=4, private='[loc, o1, o2, o3, ip, im, ib, q]', copyin='[nbat, fm, fn, fp]')
         do ibm = 1, nbat
@@ -670,6 +684,6 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-    end subroutine s_amr_fine_rk_update_batch
+    end subroutine s_amr_fine_rk_update_pbmv
 
 end module m_amr_advance

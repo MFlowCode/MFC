@@ -1257,7 +1257,7 @@ contains
                      & avg_state, model_eqns, mixture_err, grid_geometry, cyl_coord, mp_weno, weno_eps, teno_CT, low_Mach, ib]')
         $:GPU_UPDATE(device='[riemann_hypo_ADC, ADC_kappa, hll_u_interface, hypo_hll_interface_rhs, hypo_nc_mode]')
 
-        $:GPU_UPDATE(device='[Bx0]')
+        $:GPU_UPDATE(device='[Bx0, amr_tag_var, amr_tag_species, amr_tag_abs]')
 
         $:GPU_UPDATE(device='[chem_params]')
 

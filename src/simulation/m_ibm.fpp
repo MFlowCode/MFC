@@ -14,14 +14,14 @@ module m_ibm_fine
 
     implicit none
 
-    !> Per-block fine IB state: each AMR slot keeps a host-side copy of its markers, computed at fine resolution and copied into
-    !! m_ibm's declare-target ib_markers for the fine advance (that array is never reallocated or pointer-swapped, since that
-    !! corrupts the Cray present table; the swap syncs via GPU_UPDATE). Ghost-point lists park on-device in gp_park; num_gps is the
+    !> Per-block fine IB state: each AMR slot keeps its fine markers in m_ibm's device park mk_park (entry mk, 0 = none yet), copied
+    !! into the declare-target ib_markers for the fine advance by on-device kernels (that array is never reallocated or
+    !! pointer-swapped, since that corrupts the Cray present table). Ghost-point lists park on-device in gp_park; num_gps is the
     !! slot's ghost-point count across a swap, off its gp_park offset and cap the entries reserved there (0 = none).
     type ib_fine_state
-        type(integer_field) :: markers
-        integer             :: num_gps
-        integer(kind=8)     :: off, cap
+        integer         :: mk
+        integer         :: num_gps
+        integer(kind=8) :: off, cap
     end type ib_fine_state
     type(ib_fine_state), allocatable :: ib_fine(:)
     integer                          :: num_gps_save
@@ -147,7 +147,11 @@ module m_ibm
     real(wp), dimension(:,:), allocatable :: gp_tc_rec
     !> per-(i,j)-column and per-i-row ghost-point counts/offsets for the ordered gather
     integer, allocatable, dimension(:,:) :: gp_col
-    integer, allocatable, dimension(:)   :: gp_slab
+    !> Device park of the markers across a fine swap: one ib_markers-shaped entry per slot that has been swapped in (ib_fine%mk)
+    integer, allocatable, dimension(:,:,:,:) :: mk_park
+    $:GPU_DECLARE(create='[mk_park]')
+    integer                            :: mk_n = 0  !< mk_park entries in use
+    integer, allocatable, dimension(:) :: gp_slab
     $:GPU_DECLARE(create='[gp_col, gp_slab]')
 
     !> Surface record per ghost point from the latest s_ibm_correct_state, kept when ib_surface_wrt: (1) area weight, (2) wall
@@ -430,18 +434,14 @@ contains
         @:ALLOCATE(gp_slab(0:max(m, mkr_hi(1)) + 1))
         ! AMR-IB: device-resident park for the coarse/fine ghost-point swap (move_alloc + GPU_ENTER_DATA, the amr_cg idiom)
         if (allocated(ib_fine)) then
-            ! the coarse list plus every fine list a rank can hold. Fixed bodies: lists keep their length between resets, so
-            ! segments are exact; size by the surface estimate of all bodies' fine ghost points (block buffers overlap, so x8
-            ! not x4), capped at every slot full. Moving bodies: lists change length every stage, so each slot holding any
-            ! gets a full-length segment (a body's ghost points fall in one block per level; x2 margin)
+            ! the coarse list plus every fine list a rank can hold: the surface estimate of all bodies' fine ghost points (block
+            ! buffers overlap, so x8 not x4), capped at every slot full. Fixed bodies: lists keep their length between resets, so
+            ! segments are exact. Moving bodies: segments have 2x headroom and a list outgrowing its segment moves to a new one
+            ! (s_ibm_reserve_park; reset every regrid), so x4. Linear in the body count.
             park_coarse = max_num_gps
-            if (moving_immersed_boundary_flag) then
-                n_pool = park_coarse*(1_8 + min(int(ib_coarse_slot - 1, 8), max(2_8*int(num_gbl_ibs, 8)*int(amr_max_level, 8), &
-                                      & 8_8)))
-            else
-                n_pool = park_coarse + min(int(ib_coarse_slot - 1, 8)*fine_gps_cap, 8_8*total_gps*int(amr_ref_ratio, &
-                                           & 8)**(amr_max_level*(num_dims - 1)) + 4096_8)
-            end if
+            n_pool = 8_8*total_gps*int(amr_ref_ratio, 8)**(amr_max_level*(num_dims - 1)) + 4096_8
+            if (moving_immersed_boundary_flag) n_pool = 4_8*n_pool
+            n_pool = park_coarse + min(int(ib_coarse_slot - 1, 8)*fine_gps_cap, n_pool)
             park_top = park_coarse
             allocate (tmp_park(1:n_pool))
             call move_alloc(tmp_park, gp_park)
@@ -2815,17 +2815,21 @@ contains
         integer, intent(out) :: num_gps_out
         integer              :: i, j, k, ii, jj, kk, gp_layers_z  !< Iterator variables
         integer              :: num_gps_local                     !< local copies of the gp count to support GPU compute
+        integer              :: lo(3), hi(3), l1, u1, l2, u2, l3, u3
         logical              :: is_gp
 
         num_gps_local = 0
         gp_layers_z = gp_layers
         if (p == 0) gp_layers_z = 0
+        ! only the cells the bodies can mark
+        call s_get_ib_markers_bbox(lo, hi)
+        l1 = lo(1); u1 = hi(1); l2 = lo(2); u2 = hi(2); l3 = lo(3); u3 = hi(3)
 
-        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp]', copy='[num_gps_local]', firstprivate='[gp_layers_z]', &
-                            & copyin='[ib_markers%sf]', collapse=3)
-        do i = 0, m
-            do j = 0, n
-                do k = 0, p
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp]', copy='[num_gps_local]', firstprivate='[gp_layers_z, l1, u1, &
+                            & l2, u2, l3, u3]', copyin='[ib_markers%sf]', collapse=3)
+        do i = l1, u1
+            do j = l2, u2
+                do k = l3, u3
                     if (ib_markers%sf(i, j, k) /= 0) then
                         is_gp = .false.
                         marker_search: do ii = i - gp_layers, i + gp_layers
@@ -2861,19 +2865,27 @@ contains
         integer :: i, j, k, ii, jj, kk, gp_layers_z, slab_n, run, c
         integer :: patch_id, encoded_patch_id, neighborhood_patch_id, xp, yp, zp
         integer :: min_id  !< smallest neighborhood id seen (see s_check_gp_patch_ids)
+        integer :: lo(3), hi(3), l1, u1, l2, u2, l3, u3
         logical :: is_gp
 
         min_id = huge(1)
         gp_layers_z = gp_layers
         if (p == 0) gp_layers_z = 0
-        slab_n = m
+        ! only the cells the bodies can mark; the list stays in lexicographic order
+        call s_get_ib_markers_bbox(lo, hi)
+        l1 = lo(1); u1 = hi(1); l2 = lo(2); u2 = hi(2); l3 = lo(3); u3 = hi(3)
+        if (any(hi < lo)) then
+            call s_check_gp_patch_ids(min_id)
+            return
+        end if
+        slab_n = u1
 
-        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp, c]', copyin='[ib_markers%sf]', firstprivate='[gp_layers_z]', &
-                            & present='[gp_col]', collapse=2)
-        do i = 0, m
-            do j = 0, n
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp, c]', copyin='[ib_markers%sf]', firstprivate='[gp_layers_z, l1, &
+                            & u1, l2, u2, l3, u3]', present='[gp_col]', collapse=2)
+        do i = l1, u1
+            do j = l2, u2
                 c = 0
-                do k = 0, p
+                do k = l3, u3
                     if (ib_markers%sf(i, j, k) /= 0) then
                         is_gp = .false.
                         marker_search: do ii = i - gp_layers, i + gp_layers
@@ -2895,10 +2907,10 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         ! exclusive scan of each row's column counts, the row total into gp_slab; then of the row totals (and their sum), one thread
-        $:GPU_PARALLEL_LOOP(private='[i, j, run, c]', present='[gp_col, gp_slab]')
-        do i = 0, m
+        $:GPU_PARALLEL_LOOP(private='[i, j, run, c]', firstprivate='[l1, u1, l2, u2]', present='[gp_col, gp_slab]')
+        do i = l1, u1
             run = 0
-            do j = 0, n
+            do j = l2, u2
                 c = gp_col(i, j)
                 gp_col(i, j) = run
                 run = run + c
@@ -2906,10 +2918,10 @@ contains
             gp_slab(i) = run
         end do
         $:END_GPU_PARALLEL_LOOP()
-        $:GPU_PARALLEL_LOOP(private='[i, run, c]', firstprivate='[slab_n]', present='[gp_slab]')
+        $:GPU_PARALLEL_LOOP(private='[i, run, c]', firstprivate='[slab_n, l1]', present='[gp_slab]')
         do k = 1, 1
             run = 0
-            do i = 0, slab_n
+            do i = l1, slab_n
                 c = gp_slab(i)
                 gp_slab(i) = run
                 run = run + c
@@ -2919,18 +2931,18 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp, c, patch_id, encoded_patch_id, neighborhood_patch_id, xp, yp, &
-                            & zp]', copyin='[ib_markers%sf, glb_bounds]', firstprivate='[gp_layers_z]', reduction='[[min_id]]', &
-                            & reductionOp='[min]', present='[ghost_points, gp_slab, gp_col]', collapse=2)
-        do i = 0, m
-            do j = 0, n
+                            & zp]', copyin='[ib_markers%sf, glb_bounds]', firstprivate='[gp_layers_z, l1, u1, l2, u2, l3, u3]', &
+                            & reduction='[[min_id]]', reductionOp='[min]', present='[ghost_points, gp_slab, gp_col]', collapse=2)
+        do i = l1, u1
+            do j = l2, u2
                 c = gp_slab(i) + gp_col(i, j)
                 ! skip a column the count pass found empty: its end is the next column's (or row's) start
-                if (j < n) then
+                if (j < u2) then
                     if (gp_slab(i) + gp_col(i, j + 1) == c) cycle
                 else
                     if (gp_slab(i + 1) == c) cycle
                 end if
-                do k = 0, p
+                do k = l3, u3
                     if (ib_markers%sf(i, j, k) /= 0) then
                         is_gp = .false.
                         marker_search2: do ii = i - gp_layers, i + gp_layers
@@ -4999,11 +5011,12 @@ contains
         ! ghost-point capacity: the deepest fine block's buffered cell count, from the widened mkr bounds
         fine_gps_cap = int(mkr_hi(1) - mkr_lo(1) + 1, 8)*int(mkr_hi(2) - mkr_lo(2) + 1, 8)*int(max(mkr_hi(3) - mkr_lo(3) + 1, 1), 8)
 
-        ! Extra slot (nslots+1) parks the coarse markers during a fine swap (see ib_coarse_slot). markers%sf is host-only park
-        ! storage, allocated on a slot's first swap (s_ibm_fine_markers_ensure); fine ghost-point lists park on-device in gp_park.
+        ! Extra slot (nslots+1) parks the coarse markers during a fine swap (see ib_coarse_slot). A slot's mk_park entry is taken on
+        ! its first swap (s_ibm_fine_markers_ensure); fine ghost-point lists park on-device in gp_park.
         ib_coarse_slot = nslots + 1
         allocate (ib_fine(1:ib_coarse_slot))
         do islot = 1, ib_coarse_slot
+            ib_fine(islot)%mk = 0
             ib_fine(islot)%num_gps = 0
             ib_fine(islot)%off = 0_8
             ib_fine(islot)%cap = 0_8
@@ -5011,17 +5024,90 @@ contains
 
     end subroutine s_ibm_alloc_fine
 
-    !> Allocate slot islot's host marker copy (zeroed) on first use: a copy per possible slot would be amr_max_blocks + 1 full
+    !> Give slot islot a zeroed mk_park entry on first use: an entry per possible slot would be amr_max_blocks + 1 full
     !! deepest-level fields per rank, nearly all unused (#2219).
     impure subroutine s_ibm_fine_markers_ensure(islot)
 
-        integer, intent(in) :: islot
+        integer, intent(in)  :: islot
+        integer, allocatable :: tmp(:,:,:,:)
+        integer              :: i, j, k, l, nk, l1, u1, l2, u2, l3, u3
 
-        if (associated(ib_fine(islot)%markers%sf)) return
-        allocate (ib_fine(islot)%markers%sf(mkr_lo(1):mkr_hi(1),mkr_lo(2):mkr_hi(2),mkr_lo(3):mkr_hi(3)))
-        ib_fine(islot)%markers%sf = 0
+        if (ib_fine(islot)%mk > 0) return
+        l1 = mkr_lo(1); u1 = mkr_hi(1); l2 = mkr_lo(2); u2 = mkr_hi(2); l3 = mkr_lo(3); u3 = mkr_hi(3)
+        mk_n = mk_n + 1
+        nk = 0
+        if (allocated(mk_park)) nk = size(mk_park, 4)
+        if (mk_n > nk) then
+            ! grow (doubling) through a device copy of the entries in use
+            if (nk > 0) then
+                @:ALLOCATE(tmp(mkr_lo(1):mkr_hi(1), mkr_lo(2):mkr_hi(2), mkr_lo(3):mkr_hi(3), 1:nk))
+                $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l]', copyin='[nk, l1, u1, l2, u2, l3, u3]')
+                do l = 1, nk
+                    do k = l3, u3
+                        do j = l2, u2
+                            do i = l1, u1
+                                tmp(i, j, k, l) = mk_park(i, j, k, l)
+                            end do
+                        end do
+                    end do
+                end do
+                $:END_GPU_PARALLEL_LOOP()
+                @:DEALLOCATE(mk_park)
+            end if
+            @:ALLOCATE(mk_park(mkr_lo(1):mkr_hi(1), mkr_lo(2):mkr_hi(2), mkr_lo(3):mkr_hi(3), 1:max(2, 2*nk)))
+            if (nk > 0) then
+                $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l]', copyin='[nk, l1, u1, l2, u2, l3, u3]')
+                do l = 1, nk
+                    do k = l3, u3
+                        do j = l2, u2
+                            do i = l1, u1
+                                mk_park(i, j, k, l) = tmp(i, j, k, l)
+                            end do
+                        end do
+                    end do
+                end do
+                $:END_GPU_PARALLEL_LOOP()
+                @:DEALLOCATE(tmp)
+            end if
+        end if
+        ib_fine(islot)%mk = mk_n
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k]', copyin='[mk_n, l1, u1, l2, u2, l3, u3]')
+        do k = l3, u3
+            do j = l2, u2
+                do i = l1, u1
+                    mk_park(i, j, k, mk_n) = 0
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_ibm_fine_markers_ensure
+
+    !> On-device copy between ib_markers and mk_park entry e: to the park (park = T) or from it.
+    impure subroutine s_ibm_mk_copy(e, park)
+
+        integer, intent(in) :: e
+        logical, intent(in) :: park
+        integer             :: i, j, k, l1, u1, l2, u2, l3, u3, ke
+        logical             :: kp
+
+        ke = e; kp = park  ! by value: e may be an ib_fine component, which must not be mapped
+        l1 = mkr_lo(1); u1 = mkr_hi(1); l2 = mkr_lo(2); u2 = mkr_hi(2); l3 = mkr_lo(3); u3 = mkr_hi(3)
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k]', copyin='[ke, kp, l1, u1, l2, u2, l3, u3]')
+        do k = l3, u3
+            do j = l2, u2
+                do i = l1, u1
+                    if (kp) then
+                        mk_park(i, j, k, ke) = ib_markers%sf(i, j, k)
+                    else
+                        ib_markers%sf(i, j, k) = mk_park(i, j, k, ke)
+                    end if
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ibm_mk_copy
 
     !> Note the fine IB state's memory for the end-of-run AMR table.
     impure subroutine s_ibm_note_fine_memory()
@@ -5030,10 +5116,7 @@ contains
 
         if (.not. allocated(ib_fine)) return
         call s_mem_note(MEM_IB, storage_size(gp_park, kind=8)/8_8*size(gp_park, kind=8))
-        do islot = 1, ib_coarse_slot
-            if (.not. associated(ib_fine(islot)%markers%sf)) cycle
-            call s_mem_note(MEM_IBHOST, storage_size(ib_fine(islot)%markers%sf, kind=8)/8_8*size(ib_fine(islot)%markers%sf, kind=8))
-        end do
+        if (allocated(mk_park)) call s_mem_note(MEM_IBHOST, storage_size(mk_park, kind=8)/8_8*size(mk_park, kind=8))
 
     end subroutine s_ibm_note_fine_memory
 
@@ -5064,17 +5147,35 @@ contains
 
         integer, intent(in) :: nb, sd, w
         integer, intent(in) :: slots(nb), mext(3, nb)
-        integer             :: ibm, o(3), e2, e3
+        integer             :: ibm, o(3), e2, e3, e, i, j, k, o1, o2, o3, x1, x2, x3
 
         e2 = min(n, 1); e3 = min(p, 1)
-        ib_markers_fine%sf(-1:m + 1,-e2:n + e2,-e3:p + e3) = 0
-        do ibm = 1, nb
-            if (.not. associated(ib_fine(slots(ibm))%markers%sf)) cycle  ! never swapped in: no body markers
-            o = 0; o(sd) = (ibm - 1)*w
-            ib_markers_fine%sf(o(1):o(1) + mext(1, ibm),o(2):o(2) + mext(2, ibm),o(3):o(3) + mext(3, &
-                               & ibm)) = ib_fine(slots(ibm))%markers%sf(0:mext(1, ibm),0:mext(2, ibm),0:mext(3, ibm))
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k]', copyin='[e2, e3]')
+        do k = -e3, p + e3
+            do j = -e2, n + e2
+                do i = -1, m + 1
+                    ib_markers_fine%sf(i, j, k) = 0
+                end do
+            end do
         end do
-        $:GPU_UPDATE(device='[ib_markers_fine%sf(:, :, -e3:p + e3)]')
+        $:END_GPU_PARALLEL_LOOP()
+        do ibm = 1, nb
+            e = ib_fine(slots(ibm))%mk
+            ! never swapped in: no body markers (an if, not a cycle: NVHPC OpenMP rejects a cycle around the kernel)
+            if (e > 0) then
+                o = 0; o(sd) = (ibm - 1)*w
+                o1 = o(1); o2 = o(2); o3 = o(3); x1 = mext(1, ibm); x2 = mext(2, ibm); x3 = mext(3, ibm)
+                $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k]', copyin='[e, o1, o2, o3, x1, x2, x3]')
+                do k = 0, x3
+                    do j = 0, x2
+                        do i = 0, x1
+                            ib_markers_fine%sf(o1 + i, o2 + j, o3 + k) = mk_park(i, j, k, e)
+                        end do
+                    end do
+                end do
+                $:END_GPU_PARALLEL_LOOP()
+            end if
+        end do
         fine_lay_nb = nb; fine_lay_sd = sd; fine_lay_w = w
         fine_lay_slots = slots
 
@@ -5089,18 +5190,14 @@ contains
         integer             :: n_c, n_f, a
         integer(kind=8)     :: off
 
-        ! ib_markers is device-resident and never pointer-swapped (corrupts the Cray present table): park the coarse markers as a
-        ! host copy; on the correct/moving path copy this slot's fine markers in and push. On the setup path s_ibm_setup_fine
-        ! rebuilds them in place.
+        ! ib_markers is device-resident and never pointer-swapped (corrupts the Cray present table): park the coarse markers in
+        ! mk_park; on the correct/moving path copy this slot's fine markers in, all on the device. On the setup path
+        ! s_ibm_setup_fine rebuilds them in place.
 
         call s_ibm_fine_markers_ensure(ib_coarse_slot)
         call s_ibm_fine_markers_ensure(islot)
-        $:GPU_UPDATE(host='[ib_markers%sf]')
-        ib_fine(ib_coarse_slot)%markers%sf = ib_markers%sf
-        if (gps_on_device) then
-            ib_markers%sf = ib_fine(islot)%markers%sf
-            $:GPU_UPDATE(device='[ib_markers%sf]')
-        end if
+        call s_ibm_mk_copy(ib_fine(ib_coarse_slot)%mk, .true.)
+        if (gps_on_device) call s_ibm_mk_copy(ib_fine(islot)%mk, .false.)
 
         ! ghost_points and gp_park are device-resident and never reallocated after setup. Park the coarse list into gp_park's coarse
         ! segment, then (correct/moving path) pull this slot's fine list in, via on-device kernels; a whole-array GPU_UPDATE of
@@ -5137,14 +5234,12 @@ contains
         integer             :: n_c, n_f, a
         integer(kind=8)     :: off
 
-        ! Mirror s_ibm_swap_to_fine: save this slot's fine markers to its host store, copy the parked coarse markers back to the
-        ! device ib_markers, and restore the ghost-point lists between gp_park and ghost_points on-device.
+        ! Mirror s_ibm_swap_to_fine: park this slot's fine markers, copy the parked coarse markers back to ib_markers, and restore
+        ! the ghost-point lists between gp_park and ghost_points, all on the device.
 
         call s_ibm_fine_markers_ensure(islot)
-        $:GPU_UPDATE(host='[ib_markers%sf]')
-        ib_fine(islot)%markers%sf = ib_markers%sf
-        ib_markers%sf = ib_fine(ib_coarse_slot)%markers%sf
-        $:GPU_UPDATE(device='[ib_markers%sf]')
+        call s_ibm_mk_copy(ib_fine(islot)%mk, .true.)
+        call s_ibm_mk_copy(ib_fine(ib_coarse_slot)%mk, .false.)
 
         n_f = num_gps
         if (int(n_f, 8) > ib_fine(islot)%cap) call s_ibm_reserve_park(islot, n_f)
@@ -5168,25 +5263,28 @@ contains
     end subroutine s_ibm_restore_from_fine
 
     !> Give slot islot a gp_park segment for n_f ghost points at the pool top: exact for fixed bodies (the list keeps its length
-    !! until s_ibm_reset_fine_park), full-length for moving bodies (so a slot never needs a second one, and a vacated one is
-    !! reused).
+    !! until s_ibm_reset_fine_park); for moving bodies with 2x headroom, grown in place at the top or else taken over from a slot
+    !! the bodies have left (an outgrown segment is dropped until the reset).
     impure subroutine s_ibm_reserve_park(islot, n_f)
 
         integer, intent(in) :: islot, n_f
         integer             :: j
 
         if (moving_immersed_boundary_flag) then
-            ! take over the segment of a slot the body has left
-            do j = 1, ib_coarse_slot - 1
-                if (j == islot .or. ib_fine(j)%cap == 0_8 .or. ib_fine(j)%num_gps > 0) cycle
-                ib_fine(islot)%off = ib_fine(j)%off
-                ib_fine(islot)%cap = ib_fine(j)%cap
-                ib_fine(j)%cap = 0_8
-                return
-            end do
+            if (ib_fine(islot)%cap > 0_8 .and. ib_fine(islot)%off + ib_fine(islot)%cap == park_top) then
+                park_top = ib_fine(islot)%off
+            else
+                do j = 1, ib_coarse_slot - 1
+                    if (j == islot .or. ib_fine(j)%cap < int(n_f, 8) .or. ib_fine(j)%num_gps > 0) cycle
+                    ib_fine(islot)%off = ib_fine(j)%off
+                    ib_fine(islot)%cap = ib_fine(j)%cap
+                    ib_fine(j)%cap = 0_8
+                    return
+                end do
+            end if
         end if
         ib_fine(islot)%off = park_top
-        ib_fine(islot)%cap = merge(park_coarse, int(n_f, 8), moving_immersed_boundary_flag)
+        ib_fine(islot)%cap = merge(min(2_8*int(n_f, 8) + 64_8, park_coarse), int(n_f, 8), moving_immersed_boundary_flag)
         park_top = park_top + ib_fine(islot)%cap
         @:PROHIBIT(park_top > size(gp_park, kind=8), &
                    & "AMR fine IB: the fine blocks hold more ghost points than gp_park was sized for (see s_ibm_setup)")
@@ -5292,15 +5390,10 @@ contains
         if (allocated(gp_park)) then
             @:DEALLOCATE(gp_park)
         end if
-        if (allocated(ib_fine)) then
-            do i = 1, size(ib_fine)
-                ! markers%sf is host-only parking storage: plain deallocate
-                if (associated(ib_fine(i)%markers%sf)) then
-                    deallocate (ib_fine(i)%markers%sf)
-                end if
-            end do
-            deallocate (ib_fine)
+        if (allocated(mk_park)) then
+            @:DEALLOCATE(mk_park)
         end if
+        if (allocated(ib_fine)) deallocate (ib_fine)
         if (allocated(ib_heat)) then
             @:DEALLOCATE(ib_heat, ib_part)
         end if

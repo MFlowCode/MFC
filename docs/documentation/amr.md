@@ -64,7 +64,8 @@ AMR is implemented in `simulation` (`src/simulation/m_amr*.fpp`). post_process c
   with `hll_u_interface` and LF, with two or more fluids). The same correction covers the `alt_soundspeed`
   \f$K\,\nabla\cdot u\f$ term, the 6-equation internal energies' \f$\alpha_k p\,\nabla\cdot u\f$, the surface-tension
   colour function's \f$c\,\nabla\cdot u\f$, and HLL Method 1, whose per-fluid interface volume fractions the registers
-  also hold. Each covered coarse cell is then set to the average of its fine children.
+  also hold. The capillary momentum correction is spread over each block face (see the surface-tension row
+  below). Each covered coarse cell is then set to the average of its fine children.
 
 ## Conservation and accuracy {#amr-conservation}
 
@@ -101,13 +102,13 @@ level, sets `amr_snap = min(2, amr_buf - 2)` (regrid hysteresis).
 
 `rank_time_wrt = T` prints a per-phase time budget of the AMR step and the block-balance report. At the end of the run,
 it also prints the memory that each group of AMR arrays holds per rank (`[amr-mem]`: block store, advance scratch,
-coarse patches, flux registers, the fine IB ghost-point park, and the host-side per-slot IB marker copies). Since every
+coarse patches, flux registers, the fine IB ghost-point park, and the per-slot IB marker park). Since every
 block's store column is sized to the block size cap (`amr_max_grid_size`, or the rank-derived cap) plus ghost layers,
 the report also gives that column's size. For each level, the report gives the most blocks any rank held over the run,
 their store and how much of its column a block's interior fills (min, mean, max). This fraction is below 1 even at the
 cap because the column includes the ghost layers. Each level's row also splits its store into the ghost-layer part and
 gives its flux registers (one register slot per block). GPU builds add one line with the device and host totals, where
-every group but the IB marker copies is device-resident and keeps a host mirror.
+every group is device-resident and keeps a host mirror.
 
 ## Supported physics {#amr-physics}
 
@@ -130,7 +131,7 @@ Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL
 | Synthetic turbulence forcing | Supported; evaluated on each block's own grid |
 | Phase change (`relax`) | Supported; each block is relaxed at the end of the step, then restricted |
 | Condensed-phase burn (`reactive_burn`) | Supported; with `rburn%%substeps > 0` each block takes the split burn at the end of the step, before the fold |
-| Surface tension | Any number of levels; the capillary flux is refluxed, so mass, momentum and energy are conserved across block faces also without `viscous`, and tiles share their seam corners, which the capillary gradient reads. Where a block face cuts the interface, the coarse and fine discrete capillary stresses at the face differ by much more than the net capillary force, and the reflux (needed for conservation) hands that difference to the coarse cell, so the spurious currents beside the face exceed a uniform grid's (Laplace-jump drop, 50 x 50 base, interface three cells wide: 0.015 against 0.0043; without the capillary reflux 0.0030, but momentum then drifts by 2e-3); keep block faces off the interface |
+| Surface tension | Any number of levels; the capillary flux is refluxed, so mass, momentum and energy are conserved across block faces also without `viscous`, and tiles share their seam corners, which the capillary gradient reads. Where a block face cuts the interface, the fine and coarse capillary stresses differ cell by cell along the face by more than the net capillary force, while their sums over the face nearly agree; the reflux therefore hands the outside cells the face's summed capillary momentum correction (over each rank's part of the face) in proportion to their own capillary flux, which keeps the coarse stress profile (and so the coarse cells' balance with the pressure) and conserves momentum to round-off. Spurious currents in the three coarse cells beside the block (max\f$\vert u\vert\f$, time-averaged): Laplace-jump drop (`examples/2D_laplace_pressure_jump`, `smooth_coeff = 0.3`, interface three cells wide, \f$t \le 0.1\f$) 0.0025 on a 50^2 base and 0.0028 on 100^2, against 0.0043 and 0.0051 on the uniform base grid (cell-by-cell reflux: 0.015 and 0.032); static droplet with a block face through its center (\f$\sigma = 0.05\f$, radius 0.2, \f$t \le 1\f$) 0.15 on 48^2 and 0.059 on 96^2, against 0.072 and 0.048 (cell-by-cell: 0.33 and 0.55); over \f$t \le 0.25\f$, 0.092, 0.067 and 0.077 on 48^2, 96^2 and 192^2, against 0.088, 0.066 and 0.067. The remaining excess comes from block faces in the interface's diffuse tail, where the two sums differ (over \f$t \le 1\f$: 2.1 times the uniform grid's on 48^2, 1.2 times on 96^2) |
 | Euler-Euler bubbles (`bubbles_euler`) | Single fluid, polytropic or not, with `adv_n`, `polydisperse` or `qbmm`; not with `adap_dt`, immersed bodies or `amr_prolong = 2`; the bubble variables (the QBMM moments included) are prolonged, restricted and refluxed like the others |
 | QBMM | Supported (see Euler-Euler bubbles); with `polytropic = F` each block carries the node values `pb`/`mv` after its conserved variables: prolonged limited-linear, restricted as the mean of the children, never refluxed; fine blocks fill them from their own moments at the start, as pre_process does |
 | Riemann-extrapolation boundaries (`bc = -4`) | Supported, except with `null_weights` |
@@ -241,7 +242,8 @@ comparable (forces on coarse faces only).
   Several blocks cover larger features. On several ranks, regrid tiles the level-1 boxes smaller (not below 16 coarse
   cells) until there is at least one per rank (or per block-pool slot, if `amr_max_blocks` is smaller). A small refined
   region thus still spreads over the ranks. Regrid skips a size that would overflow the block pool or leave a tile
-  narrower than the ghost layer.
+  narrower than the ghost layer. A static (`amr_regrid_int = 0`) immersed-body block is never tiled: it may be wider
+  than `amr_max_grid_size`, but must fit in half a rank's subdomain.
 - **Restart.** When `amr_max_grid_size` is set, `parallel_io` restarts work on any rank count. Otherwise, restart on no
   more ranks than wrote the checkpoint. The serial format needs the rank count that wrote it. The file header records
   `amr_ref_ratio`, `amr_max_level` and the storage precision, which must match (the level count may only grow). A
