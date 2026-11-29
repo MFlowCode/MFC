@@ -805,6 +805,11 @@ contains
                 end do
             end do
             if (n <= int(amr_max_blocks, 8) .and. minw >= wmin .and. n >= nbest) then
+                ! the first count reaching one tile per rank may overshoot P by a few (those ranks hold two): keep the largest
+                ! count below P when its idle ranks cost less, P/nbest against ceil(n/P)*P/n
+                if (n >= tgt .and. nbest > 0_8) then
+                    if (real(tgt, wp)/real(nbest, wp) < real(((n + tgt - 1)/tgt)*tgt, wp)/real(n, wp)) return
+                end if
                 tc = cur; nbest = n
                 if (n >= tgt) return
             end if
