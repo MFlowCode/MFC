@@ -203,12 +203,12 @@ contains
     end subroutine s_amr_nest_mark_parents
 
     !> Join children across parent seams. Where parent pb sits on parent pa's high face in dim d, and a child of each ends at its
-    !! nesting window there with the same transverse extents, both are brought to the shared parent face (s_amr_nest_reach): the
-    !! boxes on it become a fine-fine seam pair and the strip between the children is refined. The parent patch of such a box
-    !! reaches amr_cpat_mar cells into the parent's ghosts, which the parents' own seam exchange fills. A closure that leaves a
-    !! neighbour with a partly shared face is undone (a tile joins only if the tiles beside it do), as is one the block pool has no
-    !! room for. One dim at a time, so a later dim sees the new extents and can close the corner where four parents meet. Replicated
-    !! inputs: rank-invariant. Not with IB.
+    !! nesting window there with the same transverse extents (s_amr_nest_match_seams widens them to match), both are brought to the
+    !! shared parent face (s_amr_nest_reach): the boxes on it become a fine-fine seam pair and the strip between the children is
+    !! refined. The parent patch of such a box reaches amr_cpat_mar cells into the parent's ghosts, which the parents' own seam
+    !! exchange fills. A closure that leaves a neighbour with a partly shared face is undone (a tile joins only if the tiles beside
+    !! it do), as is one the block pool has no room for. One dim at a time, so a later dim sees the new extents and can close the
+    !! corner where four parents meet. Replicated inputs: rank-invariant. Not with IB.
     impure subroutine s_amr_nest_close_seams(boxes, par, box_level, clo, nboxes, lev)
 
         type(t_box), intent(inout) :: boxes(:)
@@ -224,6 +224,7 @@ contains
             cap = max(amr_maxc_fit(d)/amr_ref_ratio**(lev - 1), 1) - amr_cpat_mar  ! widest box that may still be extended
             if (cap < 0) cycle  ! a strip itself would break the level cap
             tr = [1, 2, 3] /= d
+            call s_amr_nest_match_seams(boxes, par, clo, nboxes, d, lev)
             nc = 0; n0 = nboxes
             do a = clo, n0
                 if (boxes(a)%hi(d) /= boxes(par(a))%hi(d) - amr_cpat_mar) cycle
@@ -262,6 +263,48 @@ contains
         end do
 
     end subroutine s_amr_nest_close_seams
+
+    !> Before closing dim d: two children that end at their windows facing each other across a parent seam, overlapping but
+    !! differing transversally, both widen to their transverse union (inside both windows and the level's slot cap) so the pair can
+    !! close, unless that breaks compatibility with another box. Repeats so a chain of tiles ends with one extent. Refines more,
+    !! never less: tags in the strip between the windows would otherwise stay on the parent level, a C/F face through the tagged
+    !! feature.
+    pure subroutine s_amr_nest_match_seams(boxes, par, clo, nboxes, d, lev)
+
+        type(t_box), intent(inout) :: boxes(:)
+        integer, intent(in)        :: par(:), clo, nboxes, d, lev
+        type(t_box)                :: sa, sb
+        integer                    :: a, b, alo(3), ahi(3), blo(3), bhi(3)
+        logical                    :: changed, tr(3)
+
+        tr = [1, 2, 3] /= d .and. amr_dim
+        changed = .true.
+        do while (changed)
+            changed = .false.
+            do a = clo, nboxes
+                if (boxes(a)%hi(d) /= boxes(par(a))%hi(d) - amr_cpat_mar) cycle
+                do b = clo, nboxes
+                    if (boxes(par(b))%lo(d) /= boxes(par(a))%hi(d) + 1 .or. boxes(b)%lo(d) /= boxes(par(b))%lo(d) + amr_cpat_mar) &
+                        & cycle
+                    if (any(tr .and. (boxes(b)%lo > boxes(a)%hi .or. boxes(a)%lo > boxes(b)%hi))) cycle
+                    if (all(.not. tr .or. (boxes(b)%lo == boxes(a)%lo .and. boxes(b)%hi == boxes(a)%hi))) cycle
+                    call s_amr_nest_window(boxes(par(a)), alo, ahi); call s_amr_nest_window(boxes(par(b)), blo, bhi)
+                    sa = boxes(a); sb = boxes(b)
+                    boxes(a)%lo = merge(min(sa%lo, sb%lo), sa%lo, tr); boxes(a)%hi = merge(max(sa%hi, sb%hi), sa%hi, tr)
+                    boxes(b)%lo = merge(boxes(a)%lo, sb%lo, tr); boxes(b)%hi = merge(boxes(a)%hi, sb%hi, tr)
+                    if (any(tr .and. (boxes(a)%lo < max(alo, blo) .or. boxes(a)%hi > min(ahi, &
+                        & bhi) .or. boxes(a)%hi - boxes(a)%lo + 1 > amr_maxc_fit/amr_ref_ratio**(lev - 1))) &
+                        & .or. .not. (f_amr_nest_fits(boxes, clo, nboxes, a, d) .and. f_amr_nest_fits(boxes, clo, nboxes, b, &
+                        & d))) then
+                        boxes(a) = sa; boxes(b) = sb
+                    else
+                        changed = .true.
+                    end if
+                end do
+            end do
+        end do
+
+    end subroutine s_amr_nest_match_seams
 
     !> Bring box k from its nesting window to its parent's edge in dim d on `side` (+1 high, -1 low): extend it, or, if it is wider
     !! than `cap`, append the strip between as its own tile. j = the box now on the edge.

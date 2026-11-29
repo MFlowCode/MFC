@@ -7694,6 +7694,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("AMR -> 2D -> multi-level seam -> oblique disc", disc)
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
+        # A disc across many 16-cell level-1 tiles: the children of neighbouring tiles differ in transverse extent, so they widen
+        # to one before joining, and the ring stays refined at every tile seam (a C/F face through it at the seams NaN'd at scale)
+        tiles = {"n": 127, "dt": 7.8125e-4, "patch_icpp(2)%y_centroid": 0.5, "patch_icpp(2)%radius": 0.1, "amr_max_grid_size": 16}
+        tiles.update({"amr_block_beg(1)": 38, "amr_block_end(1)": 88, "amr_block_beg(2)": 38, "amr_block_end(2)": 88})
+        tiles.update({"amr_buf": 4, "amr_tag_eps": 0.05, "amr_subcycle": "T", "t_step_stop": 4, "t_step_save": 4})
+        stack.push("AMR -> 2D -> multi-level seam -> disc across tile seams", {**disc, **tiles})
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
 
         # Validation examples at small sizes (docs/documentation/validation_amr.md): Sod with two levels following the shock and the
         # contact to t = 0.2 on a 32-cell base (check_sod.py), and the 2D periodic square of dense gas, two levels subcycled, on
