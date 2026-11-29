@@ -509,7 +509,7 @@ contains
         integer, intent(in)                :: j, k, l, ai
         real(wp), dimension(3), intent(in) :: loc
         real(wp), intent(out)              :: source, angle, xyz_to_r_ratios(3)
-        !> Gauss-Legendre nodes +/-sqrt(3/5) as a literal: nvfortran (OpenACC) rejects sqrt in this initializer
+        !> Gauss-Legendre nodes +/-sqrt(3/5) as a literal: nvfortran rejects sqrt in this initializer
         real(wp), parameter :: gx(3) = [-0.774596669241483377_wp, 0._wp, 0.774596669241483377_wp], gw(3) = [5._wp, 8._wp, &
              & 5._wp]/18._wp
         real(wp) :: sig, r(3), h(3), wq, sq, aq, xq(3), xd(3)
