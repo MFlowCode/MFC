@@ -73,7 +73,7 @@ bench_tree() {                                  # <dir>
       export TMPDIR="$(tree_tmpdir "$dir")"; mkdir -p "$TMPDIR"
       # $ngpus / $gpu_ids from the allocation (a -G2 job sees 2 GPUs: "0 1").
       source .github/scripts/detect-gpus.sh
-      ./mfc.sh bench --mem 4 -o "$bench_yaml" \
+      MFC_BENCH_CLEAN=1 ./mfc.sh bench --mem 4 -o "$bench_yaml" \
           -- -c phoenix-bench $gpu_opts -g $gpu_ids -n "$ngpus" )
 }
 
