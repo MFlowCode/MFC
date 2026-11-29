@@ -1,6 +1,7 @@
 import dataclasses
 import math
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -22,6 +23,22 @@ class BenchCase:
     slug: str
     path: str
     args: typing.List[str]
+
+
+# A case's field output (written beside its case.py); nothing reads it once the summary is taken.
+CASE_OUTPUT_DIRS = ("D", "p_all", "silo_hdf5", "restart_data")
+
+
+def remove_case_outputs(case_path: str) -> None:
+    """Delete a benchmark case's field output when MFC_BENCH_CLEAN=1 (set by CI).
+
+    Each case writes tens of GB beside its case.py; on self-hosted runners these
+    otherwise stay in the checkout between runs.
+    """
+    if os.environ.get("MFC_BENCH_CLEAN") != "1":
+        return
+    for name in CASE_OUTPUT_DIRS:
+        shutil.rmtree(os.path.join(os.path.dirname(case_path), name), ignore_errors=True)
 
 
 def bench_failure_report(log_filepath: str) -> str:
@@ -91,6 +108,7 @@ def bench(targets=None):
 
             cons.print(f"{str(i + 1).zfill(len(CASES) // 10 + 1)}/{len(CASES)}: {case.slug} @ [bold]{os.path.relpath(case.path)}[/bold]")
             cons.indent()
+            remove_case_outputs(case.path)
             cons.print()
             cons.print(f"> Log:     [bold]{os.path.relpath(log_filepath)}[/bold]")
             cons.print(f"> Summary: [bold]{os.path.relpath(summary_filepath)}[/bold]")
@@ -184,6 +202,7 @@ def bench(targets=None):
                         failed_cases.append(case.slug)
 
             finally:
+                remove_case_outputs(case.path)
                 cons.unindent()
 
         # Always write results (even partial) so diff() can compare the intersection
