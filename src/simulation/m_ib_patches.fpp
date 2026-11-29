@@ -490,13 +490,19 @@ contains
         $:GPU_ROUTINE(parallelism='[seq]')
 
         integer, intent(in)       :: patch_id
-        real(wp), dimension(3, 3) :: rx, ry, rz    !< x, y and z rotation matrices
-        real(wp), dimension(3, 3) :: rxy, rxy_inv  !< x rotation then y rotation, and its inverse
+        real(wp), dimension(3, 3) :: rx, ry, rz  !< x, y and z rotation matrices
+        real(wp), dimension(3, 3) :: rxy, r      !< x then y rotation, and the full rotation
         real(wp)                  :: angle
+        integer                   :: i, j
 
-        ! Contiguous 3x3 locals set element by element: strided sections and constructors here cost a device heap allocation
+        ! Element stores and explicit products only: constructors, strided sections and matmul/transpose here cost a device
+        ! allocation (a heap call on AMD, a garbage-sized launch allocation under NVHPC OpenACC)
+        angle = patch_ib(patch_id)%angles(3)
+        rz(1, 1) = cos(angle); rz(1, 2) = -sin(angle); rz(1, 3) = 0._wp
+        rz(2, 1) = sin(angle); rz(2, 2) = cos(angle); rz(2, 3) = 0._wp
+        rz(3, 1) = 0._wp; rz(3, 2) = 0._wp; rz(3, 3) = 1._wp
+
         if (num_dims == 3) then
-            ! also compute the x and y axes in 3D
             angle = patch_ib(patch_id)%angles(1)
             rx(1, 1) = 1._wp; rx(1, 2) = 0._wp; rx(1, 3) = 0._wp
             rx(2, 1) = 0._wp; rx(2, 2) = cos(angle); rx(2, 3) = -sin(angle)
@@ -507,26 +513,28 @@ contains
             ry(2, 1) = 0._wp; ry(2, 2) = 1._wp; ry(2, 3) = 0._wp
             ry(3, 1) = -sin(angle); ry(3, 2) = 0._wp; ry(3, 3) = cos(angle)
 
-            ! apply the y rotation to the x rotation
-            rxy = matmul(rx, ry)
-            rxy_inv = matmul(transpose(ry), transpose(rx))
-        end if
-
-        ! z component first, since it applies in 2D and 3D
-        angle = patch_ib(patch_id)%angles(3)
-        rz(1, 1) = cos(angle); rz(1, 2) = -sin(angle); rz(1, 3) = 0._wp
-        rz(2, 1) = sin(angle); rz(2, 2) = cos(angle); rz(2, 3) = 0._wp
-        rz(3, 1) = 0._wp; rz(3, 2) = 0._wp; rz(3, 3) = 1._wp
-
-        if (num_dims == 3) then
-            ! apply the z rotation to the xy rotation in 3D
-            patch_ib(patch_id)%rotation_matrix(:,:) = matmul(rxy, rz)
-            patch_ib(patch_id)%rotation_matrix_inverse(:,:) = matmul(transpose(rz), rxy_inv)
+            ! r = (rx ry) rz
+            do j = 1, 3
+                do i = 1, 3
+                    rxy(i, j) = rx(i, 1)*ry(1, j) + rx(i, 2)*ry(2, j) + rx(i, 3)*ry(3, j)
+                end do
+            end do
+            do j = 1, 3
+                do i = 1, 3
+                    r(i, j) = rxy(i, 1)*rz(1, j) + rxy(i, 2)*rz(2, j) + rxy(i, 3)*rz(3, j)
+                end do
+            end do
         else
-            ! write out only the z rotation in 2D
-            patch_ib(patch_id)%rotation_matrix(:,:) = rz
-            patch_ib(patch_id)%rotation_matrix_inverse(:,:) = transpose(rz)
+            r = rz
         end if
+
+        ! r is orthogonal, so its inverse is its transpose
+        do j = 1, 3
+            do i = 1, 3
+                patch_ib(patch_id)%rotation_matrix(i, j) = r(i, j)
+                patch_ib(patch_id)%rotation_matrix_inverse(i, j) = r(j, i)
+            end do
+        end do
 
     end subroutine s_update_ib_rotation_matrix
 
