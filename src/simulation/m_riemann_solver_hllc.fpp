@@ -422,6 +422,22 @@ contains
                                                     & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end do
 
+                                    ! Reference map: rho*xi is advected with the flow, so it takes exactly the form the
+                                    ! partial densities above take, with rho*xi in place of alpha_i*rho_i. Present in all
+                                    ! three HLLC kernels: hyperelasticity recovers the deformation gradient from xi and
+                                    ! graded properties are evaluated at it, so a kernel that omitted this would leave the
+                                    ! reference map frozen while the material moved -- a wrong answer, not a failure.
+                                    if (rmt) then
+                                        $:GPU_LOOP(parallelism='[seq]')
+                                        do i = 1, num_dims
+                                            flux_rsx_vf(${SF('')}$, &
+                                                        & eqn_idx%xi%beg - 1 + i) = xi_M*rho_L*qL_prim_rsx_vf(${SF('')}$, &
+                                                        & eqn_idx%xi%beg - 1 + i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                        & + xi_P*rho_R*qR_prim_rsx_vf(${SF(' + 1')}$, &
+                                                        & eqn_idx%xi%beg - 1 + i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        end do
+                                    end if
+
                                     ! MOMENTUM FLUX. f = \rho u u - \sigma, q = \rho u, q_star = \xi * \rho*(s_star, v, w)
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_dims
@@ -774,6 +790,22 @@ contains
                                                     & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
                                                     & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end do
+
+                                    ! Reference map: rho*xi is advected with the flow, so it takes exactly the form the
+                                    ! partial densities above take, with rho*xi in place of alpha_i*rho_i. Present in all
+                                    ! three HLLC kernels: hyperelasticity recovers the deformation gradient from xi and
+                                    ! graded properties are evaluated at it, so a kernel that omitted this would leave the
+                                    ! reference map frozen while the material moved -- a wrong answer, not a failure.
+                                    if (rmt) then
+                                        $:GPU_LOOP(parallelism='[seq]')
+                                        do i = 1, num_dims
+                                            flux_rsx_vf(${SF('')}$, &
+                                                        & eqn_idx%xi%beg - 1 + i) = xi_M*rho_L*qL_prim_rsx_vf(${SF('')}$, &
+                                                        & eqn_idx%xi%beg - 1 + i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                        & + xi_P*rho_R*qR_prim_rsx_vf(${SF(' + 1')}$, &
+                                                        & eqn_idx%xi%beg - 1 + i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        end do
+                                    end if
 
                                     if (bubbles_euler .and. (num_fluids > 1)) then
                                         ! Kill mass transport @ gas density

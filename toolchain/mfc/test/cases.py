@@ -2422,7 +2422,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         for hyper_model in [1, 2]:
             name = "Neo-Hookean" if hyper_model == 1 else "Mooney-Rivlin"
             stack.push(
-                f"Hyperelasticity -> {name}",
+                f"hyper -> {name}",
                 {
                     "hyperelasticity": "T",
                     "rmt": "T",
@@ -2453,7 +2453,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # so a failure here is the grading. HLL only -- no other solver carries the graded overrides to the
         # interface state, which is why check_graded refuses them.
         stack.push(
-            "Graded Ca_inv",
+            "graded_Ca_inv",
             {
                 "graded": "T",
                 "rmt": "T",
@@ -2518,6 +2518,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             )
         stack.pop()
 
+    def alter_rmt_6eq_hllc(dimInfo):
+        if len(dimInfo[0]) != 1:
+            return
+        # The combination that exposed the gap: HLLC carries the reference-map flux in all three of its kernels now,
+        # not just the 5-equation one, so the 6-equation kernel advects xi rather than freezing it.
+        mods = elastic_solid_mods()
+        del mods["fluid_pp(1)%Ca_inv"]
+        del mods["fd_order"]
+        stack.push("rmt + 6eq + HLLC", {"rmt": "T", "model_eqns": 3, "riemann_solver": 2, **mods})
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
     def alter_graded_Re(dimInfo):
         ndims = len(dimInfo[0])
         if ndims == 3:
@@ -2526,7 +2538,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         del mods["fluid_pp(1)%Ca_inv"]
         # Grading the Reynolds number needs no elastic model at all, only viscous and the reference map.
         stack.push(
-            "Graded Re",
+            "graded_Re",
             {
                 "graded": "T",
                 "rmt": "T",
@@ -2609,7 +2621,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         del mods["fd_order"]
         # cy_muinf below cy_mu0, so the shear-thinning branch is the one that runs rather than the constant limit.
         stack.push(
-            "Carreau-Yasuda",
+            "carreau",
             {
                 "viscous": "T",
                 "riemann_solver": 1,
@@ -2676,14 +2688,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
     def alter_hyper_graded_Ca_inv(dimInfo):
         ndims = len(dimInfo[0])
-        stack.push("Hyperelasticity + Graded Ca_inv", {**hyper_mods(), **graded_Ca_inv_mods(ndims)})
+        stack.push("hyper + graded_Ca_inv", {**hyper_mods(), **graded_Ca_inv_mods(ndims)})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
     def alter_hyper_graded_Re(dimInfo):
         if len(dimInfo[0]) != 1:
             return
-        stack.push("Hyperelasticity + Graded Re", {**hyper_mods(), **graded_Re_mods(1)})
+        stack.push("hyper + graded_Re", {**hyper_mods(), **graded_Re_mods(1)})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
@@ -2693,7 +2705,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             return
         # The stash has to be seeded on the AMR scratch and refreshed in each block's own frame; this is the case that
         # reaches s_hyperelastic_seed_stash on amr_scr_prim and s_hyperelastic_refresh_stash under skip_bc.
-        stack.push("Hyperelasticity + AMR", {**hyper_mods(), **amr_mods(ndims)})
+        stack.push("hyper + AMR", {**hyper_mods(), **amr_mods(ndims)})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
@@ -2705,7 +2717,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # exercises the excluded-energy handoff: s_infinite_relaxation_k is handed the elastic strain energy so the
         # pressure it relaxes is the hydrodynamic one.
         stack.push(
-            "Hyperelasticity + Phase Change",
+            "hyper + phasechange",
             {
                 "hyperelasticity": "T",
                 "rmt": "T",
@@ -2758,7 +2770,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # read at the same reference map.
         mods = elastic_solid_mods()
         stack.push(
-            "Graded Ca_inv + Graded Re",
+            "graded_Ca_inv + graded_Re",
             {"rmt": "T", "hypoelasticity": "T", "riemann_solver": 1, **mods, **graded_Ca_inv_mods(1), **graded_Re_mods(1)},
         )
         cases.append(define_case_d(stack, "", {}))
@@ -2770,7 +2782,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # The ramp evaluated on a fine block, where the reference map comes from the coarse level.
         mods = elastic_solid_mods()
         stack.push(
-            "Graded Ca_inv + AMR",
+            "graded_Ca_inv + AMR",
             {"rmt": "T", "hypoelasticity": "T", "riemann_solver": 1, **mods, **graded_Ca_inv_mods(1), **amr_mods(1)},
         )
         cases.append(define_case_d(stack, "", {}))
@@ -2783,7 +2795,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # allowlist, so some AMR test has to set it. The graded Reynolds number needs no elastic model, only viscous.
         mods = elastic_solid_mods()
         del mods["fluid_pp(1)%Ca_inv"]
-        stack.push("Graded Re + AMR", {"rmt": "T", "riemann_solver": 1, **mods, **graded_Re_mods(1), **amr_mods(1)})
+        stack.push("graded_Re + AMR", {"rmt": "T", "riemann_solver": 1, **mods, **graded_Re_mods(1), **amr_mods(1)})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
@@ -2802,7 +2814,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         if len(dimInfo[0]) != 1:
             return
         stack.push(
-            "Hyperelasticity + Carreau-Yasuda",
+            "hyper + carreau",
             {
                 **hyper_mods(),
                 "viscous": "T",
@@ -2824,7 +2836,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             return
         # fd_order 2 for both: the IB stencil and the deformation-gradient stencil share it.
         stack.push(
-            "Hyperelasticity + IB",
+            "hyper + IB",
             {
                 **hyper_mods(fd_order=2),
                 "ib": "T",
@@ -4527,6 +4539,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             alter_hyperelasticity(dimInfo)
             alter_graded_Ca_inv(dimInfo)
             alter_graded_Re(dimInfo)
+            alter_rmt_6eq_hllc(dimInfo)
             alter_latent_heat_reservoir(dimInfo)
             alter_carreau_yasuda(dimInfo)
             alter_hyper_graded_Ca_inv(dimInfo)
