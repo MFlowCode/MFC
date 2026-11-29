@@ -5927,6 +5927,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         qbmm_amr = {**bub_amr, "qbmm": "T", "nb": 3, "dt": 1.0e-5, "patch_icpp(3)%alpha(1)": 0.02, "patch_icpp(3)%alpha_rho(1)": 0.98}
         qbmm_amr.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(2)%pres": 1.0, "patch_icpp(3)%pres": 0.8})
         qbmm_amr.update({f"patch_icpp({i})%v0": 0.05 for i in (1, 2, 3)})
+        # a tenth of BUBBLE_EE_MODS' liquid stiffness: at 3515 the pressure is E less a 3515 offset, which single precision
+        # resolves to ~1e-4, and the runs drifted 1.1e-2 from the double goldens in 40 steps (2.6e-3 at 351.5)
+        qbmm_amr["fluid_pp(1)%pi_inf"] = 351.5
         qbmm_gold = {**qbmm_amr, "t_step_stop": 40, "t_step_save": 40}
 
         # static block
@@ -5972,8 +5975,17 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, restart_check=True))
         # 1e-9: bubble round-off grows through the regrids; NVHPC against the amdflang golden differs by up to 2.5e-10
         cases.append(define_case_d(stack, "bubbles_euler", {"amr_max_grid_size": 32, **bub_gold}, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
-        # tagged on the bubbly mixture pressure
-        cases.append(define_case_d(stack, "bubbles_euler -> tag pressure", {"amr_max_grid_size": 32, **bub_gold, "amr_tag_var": 4}, override_tol=1e-9, override_tol_single=1e-2))
+        # tagged on the bubbly mixture pressure, threshold 0.3 between the patch steps (0.5, 0.8) and the bubbles' smaller jumps, so
+        # single precision tags the same cells; softer liquid as qbmm_amr
+        cases.append(
+            define_case_d(
+                stack,
+                "bubbles_euler -> tag pressure",
+                {"amr_max_grid_size": 32, **bub_gold, "amr_tag_var": 4, "amr_tag_eps": 0.3, "fluid_pp(1)%pi_inf": 351.5},
+                override_tol=1e-9,
+                override_tol_single=1e-2,
+            )
+        )
         # the density step is 2%: a lower threshold, so the blocks follow it
         qbmm_dyn = {"amr_max_grid_size": 32, **qbmm_gold, "amr_tag_eps": 0.005}
         cases.append(define_case_d(stack, "qbmm", qbmm_dyn, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
@@ -5982,8 +5994,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "qbmm -> non-polytropic", np_dyn, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
         cases.append(define_case_d(stack, "qbmm -> non-polytropic -> subcycle", {**np_dyn, "amr_subcycle": "T"}, override_tol=1e-9, override_tol_single=1e-2))
         cases.append(define_case_d(stack, "qbmm -> non-polytropic np=2", {**np_dyn, "amr_max_grid_size": 16}, ppn=2, override_tol=1e-9, override_tol_single=1e-2))
-        # non-polytropic without QBMM: the bubble pressure and vapour mass are conserved variables
-        cases.append(define_case_d(stack, "bubbles_euler -> non-polytropic", {"amr_max_grid_size": 32, **bub_gold, "polytropic": "F"}, override_tol=1e-9, override_tol_single=1e-2))
+        # non-polytropic without QBMM: the bubble pressure and vapour mass are conserved variables; softer liquid as qbmm_amr
+        cases.append(
+            define_case_d(stack, "bubbles_euler -> non-polytropic", {"amr_max_grid_size": 32, **bub_gold, "polytropic": "F", "fluid_pp(1)%pi_inf": 351.5}, override_tol=1e-9, override_tol_single=1e-2)
+        )
         # quartic prolongation (amr_prolong = 2) through regrids of a moving shock
         cases.append(define_case_d(stack, "quartic prolongation", {"amr_prolong": 2}))
         # SSP-RK1 and RK2: the reflux weights and stage times come from the scheme's coefficients (s_amr_set_rk_table)
