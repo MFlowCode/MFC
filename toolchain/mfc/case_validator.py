@@ -313,7 +313,7 @@ PHYSICS_DOCS = {
         "title": "Adaptive Mesh Refinement (AMR)",
         "category": "Adaptive Mesh Refinement",
         "explanation": (
-            "Block-structured AMR (Experimental) adds up to amr_max_blocks refined blocks at amr_ref_ratio:1 refinement "
+            "Block-structured AMR adds up to amr_max_blocks refined blocks at amr_ref_ratio:1 refinement "
             "(amr_ref_ratio = 2 or 4); amr_max_level > 1 nests blocks recursively and needs amr_max_blocks >= amr_max_level; "
             "static nesting with ib goes up to amr_max_level = 2. "
             "Requires WENO or MUSCL reconstruction (recon_type = 1 or 2) or IGR, SSP-RK (time_stepper = 1, 2 or 3; 2 or 3 with amr_subcycle) and "
@@ -2174,6 +2174,8 @@ class CaseValidator:
             bb_num_freq = self.get(f"acoustic({j})%bb_num_freq")
             bb_bandwidth = self.get(f"acoustic({j})%bb_bandwidth")
             bb_lowest_freq = self.get(f"acoustic({j})%bb_lowest_freq")
+            support_width = self.get(f"acoustic({j})%support_width")
+            self.prohibit(support_width is not None and support_width <= 0, f"acoustic({j})%support_width must be positive")
             npulse = self.get(f"acoustic({j})%npulse")
             dipole = self.get(f"acoustic({j})%dipole", "F") == "T"
             dir_val = self.get(f"acoustic({j})%dir")
@@ -2304,11 +2306,6 @@ class CaseValidator:
         self.prohibit(
             any(self.get(k, "F") == "T" for k in ("stretch_x", "stretch_y", "stretch_z")),
             "amr requires a uniform grid (no stretching)",
-        )
-        # surface tension is validated on one refined level only (static, regrid, subcycled, multi-rank)
-        self.prohibit(
-            self.get("surface_tension", "F") == "T" and (self.get("amr_max_level") or 1) > 1,
-            "amr with surface_tension supports one refined level (amr_max_level = 1)",
         )
         # adap_dt integrates the bubble ODE on level 0 only; the other combinations are not checked on blocks
         if self.get("bubbles_euler", "F") == "T":
@@ -3648,7 +3645,7 @@ class CaseValidator:
         if not self._is_numeric(num_patches) or num_patches <= 0:
             return
 
-        # Skip when any grid stretching is active — domain bounds don't map
+        # Skip when any grid stretching is active - domain bounds don't map
         # directly to physical coordinates in stretched grids
         if self.get("stretch_x", "F") == "T" or self.get("stretch_y", "F") == "T" or self.get("stretch_z", "F") == "T":
             return
@@ -3710,7 +3707,7 @@ class CaseValidator:
         entering gamma=1.4 (physical) instead of gamma=1/(1.4-1)=2.5.
 
         - gamma < 0.1 implies physical gamma > 11 (unusual)
-        - gamma > 1000 implies physical gamma ≈ 1.001 (unusual)
+        - gamma > 1000 implies physical gamma ~1.001 (unusual)
         """
         num_fluids = self.get("num_fluids")
         model_eqns = self.get("model_eqns")

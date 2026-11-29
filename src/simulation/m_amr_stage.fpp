@@ -23,12 +23,13 @@ module m_amr_stage
     use m_amr
     use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_pose_begin, s_amr_ib_pose
     use m_ibm, only: s_correct_ib_subcycle_impulse, ib_dt_frac
+    use m_acoustic_src, only: s_acoustic_src_add_frame, s_acoustic_src_publish
 
     implicit none
 
     private
     public :: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_relax_fine, s_amr_split_fine, &
-        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma
+        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma, s_amr_acoustic_rows
 
     !> cell-local end-of-step operators of s_amr_fine_cell_op
     integer, parameter :: fine_op_relax = 1, fine_op_split = 2
@@ -483,7 +484,7 @@ contains
             do i = 1, amr_nst
                 $:GPU_UPDATE(host='[amr_cons_br(i)%sf]')
             end do
-            call s_amr_ic_on_frame(amr_cons_br)
+            call s_amr_ic_on_frame(amr_cons_br, amr_block_level(amr_cur))
             ! non-polytropic QBMM: the node pressures and vapour masses from the block's own moments, as pre_process does
             if (amr_npb > 0) then
                 call s_initialize_mv(amr_cons_br, amr_mv_br(0:,0:,0:,:,:))
@@ -498,6 +499,25 @@ contains
         call s_amr_restrict_fold(q_cons)
 
     end subroutine s_amr_apply_ic_patches
+
+    !> Rebuild the acoustic source points of the owned blocks, each on its own grid (its own spacing sets the support width).
+    impure subroutine s_amr_acoustic_rows()
+
+        integer :: kk, nb, cur
+
+        call s_acoustic_src_add_frame(-1)
+        call s_amr_refresh_my_blocks()
+        nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
+        do kk = 1, amr_n_my
+            call s_amr_select_slot(amr_my_blk(kk))
+            call s_amr_swap_to_fine()
+            call s_acoustic_src_add_frame(amr_cur)
+            call s_amr_restore_coarse()
+        end do
+        amr_bat_n = nb; call s_amr_select_slot(cur)
+        call s_acoustic_src_publish()
+
+    end subroutine s_amr_acoustic_rows
 
     !> Compare the patches evaluated on level 0 with the loaded initial data. They differ when pre_process perturbed or smoothed the
     !! patches or started from old data; hard-coded and STL patches are not evaluated in the simulation.
@@ -520,7 +540,7 @@ contains
                     allocate (q_ic(i)%sf(0:m,0:n,0:p))
                     $:GPU_UPDATE(host='[q_cons(i)%sf]')
                 end do
-                call s_amr_ic_on_frame(q_ic)
+                call s_amr_ic_on_frame(q_ic, 0)
                 do i = 1, sys_size
                     if (maxval(abs(q_ic(i)%sf - real(q_cons(i)%sf(0:m,0:n,0:p), wp))) > tol*maxval(abs(q_ic(i)%sf))) bad = 1._wp
                     deallocate (q_ic(i)%sf)
@@ -535,13 +555,16 @@ contains
 
     end subroutine s_amr_check_ic_patches
 
-    !> Evaluate the initial condition patches on the installed grid frame into the interior of q_cons, on the host.
-    impure subroutine s_amr_ic_on_frame(q_cons)
+    !> Evaluate the initial condition patches on the installed grid frame of level lev into the interior of q_cons, on the host. The
+    !! spacings are scaled to level 0, so smoothed patches keep the level-0 interface width on every level.
+    impure subroutine s_amr_ic_on_frame(q_cons, lev)
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        integer, intent(in)                                    :: lev
         type(scalar_field), dimension(sys_size)                :: q_prim
         type(ic_grid)                                          :: g
         integer                                                :: i
+        real(wp)                                               :: rl
 
 #ifdef MFC_MIXED_PRECISION
         integer(kind=1), allocatable, dimension(:,:,:) :: patch_id_fp
@@ -550,12 +573,13 @@ contains
 #endif
 
         g%m = m; g%n = n; g%p = p
-        g%x_cc = x_cc; g%dx_min = minval(dx(0:m))
+        rl = real(amr_ref_ratio, wp)**lev
+        g%x_cc = x_cc; g%dx_min = rl*minval(dx(0:m))
         if (n > 0) then
-            g%y_cc = y_cc; g%dy_min = minval(dy(0:n))
+            g%y_cc = y_cc; g%dy_min = rl*minval(dy(0:n))
         end if
         if (p > 0) then
-            g%z_cc = z_cc; g%dz_min = minval(dz(0:p))
+            g%z_cc = z_cc; g%dz_min = rl*minval(dz(0:p))
         end if
         allocate (patch_id_fp(0:m,0:n,0:p)); patch_id_fp = 0
         do i = 1, sys_size

@@ -146,6 +146,7 @@ module m_amr_state
     logical :: amr_fw_dev = .false.
     !> seam pairs both of whose blocks this rank owns: exchanged by one batched kernel at drain, no wire
     integer              :: amr_sw_nsame = 0
+    integer              :: amr_sw_lev = 0, amr_sw_gw = 0  !< the open seam round's level (0: all) and corner width
     integer, allocatable :: amr_sw_plx(:), amr_sw_ply(:), amr_sw_pd(:), amr_sw_pxhi(:), amr_sw_pfm(:,:)
     !> Fused exchange packs (amr_device_pack): one row per wave transfer (slab corner (1:3), extents (4:6), payload offset in the
     !! wire pool (7); the child pack also has source store slot (8) and the child's patch frame (9:11)) plus the exclusive element
@@ -162,15 +163,14 @@ module m_amr_state
     integer :: amr_maxc_fit(3) = 1
 
     !> Swap contract (s_amr_swap_to_fine / s_amr_restore_coarse): the fine advance swaps these coarse globals to the block's values
-    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz), acoustic_source; WENO/hypoelastic/IGR
-    !! spacing coefficients are recomputed instead. Any new module-level state derived from m/n/p/idwint/idwbuff/coords that a
-    !! kernel reads on the fine grid must be swapped here or refreshed per fine call, including its device copy (a stale device copy
-    !! reads out of range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in s_compute_rhs). amr_swap_depth makes
-    !! the swap re-entrant and guards an unpaired restore.
+    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz); WENO/hypoelastic/IGR spacing
+    !! coefficients are recomputed instead. Any new module-level state derived from m/n/p/idwint/idwbuff/coords that a kernel reads
+    !! on the fine grid must be swapped here or refreshed per fine call, including its device copy (a stale device copy reads out of
+    !! range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in s_compute_rhs). amr_swap_depth makes the swap
+    !! re-entrant and guards an unpaired restore.
     !> Saved coarse-level global state for swap/restore
     integer               :: sw_m, sw_n, sw_p
     type(int_bounds_info) :: sw_idwint(3), sw_idwbuff(3)
-    logical               :: sw_acoustic_source
 
     !> IGR sigma-state bounce: the fine solve reuses jac/jac_old at fine indices, so the coarse contents (jac_old is the Jacobi warm
     !! start) are saved here across the fine advance.
@@ -385,30 +385,37 @@ contains
 
     end function f_amr_parent_block
 
-    !> Pack (dir=+1) / unpack (dir=-1) the fine cells of slot's q_cons over [dlo:dhi] in dim d (interior transverse, all sys_size)
+    !> Pack (dir=+1) / unpack (dir=-1) the fine cells of slot's q_cons over [dlo:dhi] in dim d (interior transverse, widened by gw)
     !! in a fixed order, so a packer and unpacker with matching extents align cell-for-cell. On GPU only this near-seam slab moves
     !! device<->host.
-    impure subroutine s_amr_fine_slice(slot, d, dlo, dhi, buf, dir)
+    impure subroutine s_amr_fine_slice(slot, d, dlo, dhi, buf, dir, gw)
 
         integer, intent(in)                 :: slot, d, dlo, dhi, dir
         real(wp), intent(inout), contiguous :: buf(:)
-        integer                             :: i, a, b, c, fm(3), na, nb, nc, loc
+        integer, intent(in), optional       :: gw  !< also the transverse ghost strips, gw wide (active dims)
+        integer                             :: i, a, b, c, fm(3), na, nb, nc, loc, ga, gb
 
         fm(1) = amr_slots(slot)%m; fm(2) = amr_slots(slot)%n; fm(3) = amr_slots(slot)%p
         loc = amr_loc_of(slot)
         nc = dhi - dlo + 1
+        ga = 0; gb = 0
         ! Pack on the device into the contiguous buf and move only buf: flang miscomputes a strided section of a block's field in a
         ! target-update map clause (corrupts 2D+ np>1 seam ghosts). buf runs a fastest, then b, c, i; na/nb = transverse sizes.
         #:for D, TA, TB, IDX in [(1, 2, 3, 'c, a, b'), (2, 1, 3, 'a, c, b'), (3, 1, 2, 'a, b, c')]
             if (d == ${D}$) then
-                na = fm(${TA}$) + 1; nb = fm(${TB}$) + 1  ! scalars: kernel bounds use na-1/nb-1, not host fm(..) (nvfortran/Cray)
+                if (present(gw)) then
+                    ga = merge(gw, 0, amr_dim(${TA}$)); gb = merge(gw, 0, amr_dim(${TB}$))
+                end if
+                ! scalars: kernel bounds use na/nb, not host fm(..) (nvfortran/Cray)
+                na = fm(${TA}$) + 1 + 2*ga; nb = fm(${TB}$) + 1 + 2*gb
                 if (dir == 1) then  ! host <- device: pack on the device, copyout moves the contiguous buffer to host
                     $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]')
                     do i = 1, amr_nst
                         do c = dlo, dhi
-                            do b = 0, nb - 1
-                                do a = 0, na - 1
-                                    buf(1 + a + na*(b + nb*(c - dlo + nc*(i - 1)))) = real(amr_cons_st(${IDX}$, i, loc), wp)
+                            do b = -gb, nb - 1 - gb
+                                do a = -ga, na - 1 - ga
+                                    buf(1 + a + ga + na*(b + gb + nb*(c - dlo + nc*(i - 1)))) = real(amr_cons_st(${IDX}$, i, &
+                                        & loc), wp)
                                 end do
                             end do
                         end do
@@ -418,9 +425,10 @@ contains
                     $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
                     do i = 1, amr_nst
                         do c = dlo, dhi
-                            do b = 0, nb - 1
-                                do a = 0, na - 1
-                                    amr_cons_st(${IDX}$, i, loc) = real(buf(1 + a + na*(b + nb*(c - dlo + nc*(i - 1)))), stp)
+                            do b = -gb, nb - 1 - gb
+                                do a = -ga, na - 1 - ga
+                                    amr_cons_st(${IDX}$, i, &
+                                                & loc) = real(buf(1 + a + ga + na*(b + gb + nb*(c - dlo + nc*(i - 1)))), stp)
                                 end do
                             end do
                         end do
@@ -432,21 +440,24 @@ contains
 
     end subroutine s_amr_fine_slice
 
-    !> Convert a physical-space bbox to a global coarse-index bbox padded by pad_cells (uniform spacing; the axisymmetric half axis
-    !! cell only shrinks dy(0), so the floor stays conservative).
+    !> Convert a physical-space bbox to a global coarse-index bbox padded by pad_cells (uniform spacing). The spacing is the global
+    !! one, so every rank gets the same box (a rank's own dx can differ in the last bit and flip the floor).
     pure subroutine s_amr_phys_to_cells(pmin, pmax, pad_cells, blo, bhi)
 
         real(wp), dimension(3), intent(in) :: pmin, pmax
         integer, intent(in)                :: pad_cells
         integer, intent(out)               :: blo(3), bhi(3)
+        integer                            :: d, ncell(3)
+        real(wp)                           :: h
 
         blo = 0; bhi = 0
-        #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
-            if (amr_dim(${D}$)) then
-                blo(${D}$) = int((pmin(${D}$) - glb_bounds(${D}$)%beg)/d${X}$(${'min(1, n)' if D == 2 else 0}$)) - pad_cells
-                bhi(${D}$) = int((pmax(${D}$) - glb_bounds(${D}$)%beg)/d${X}$(${'min(1, n)' if D == 2 else 0}$)) + pad_cells
-            end if
-        #:endfor
+        ncell = [m_glb, n_glb, p_glb] + 1
+        do d = 1, 3
+            if (.not. amr_dim(d)) cycle
+            h = (glb_bounds(d)%end - glb_bounds(d)%beg)/real(ncell(d), wp)
+            blo(d) = int((pmin(d) - glb_bounds(d)%beg)/h) - pad_cells
+            bhi(d) = int((pmax(d) - glb_bounds(d)%beg)/h) + pad_cells
+        end do
 
     end subroutine s_amr_phys_to_cells
 

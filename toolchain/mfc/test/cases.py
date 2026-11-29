@@ -7,7 +7,19 @@ from mfc import common
 
 from ..state import ARG
 from .case import BASE_CFG, PARTICLE_COLLISION_TEST_COUNT, PARTICLE_TEST_COUNT, PARTICLE_WALL_TEST_COUNT, CaseGeneratorStack, Nt, TestCaseBuilder, define_case_d, define_case_f, define_convergence_case
-from .convergence import ConvergenceSpec, run_amp_sweep, run_amr_check, run_dt_sweep, run_h_sweep, run_isentropic_release, run_mg_hugoniot, run_mg_wave_speed, run_sod_l1, run_transpose_check
+from .convergence import (
+    ConvergenceSpec,
+    run_amp_sweep,
+    run_amr_check,
+    run_amr_conservation,
+    run_dt_sweep,
+    run_h_sweep,
+    run_isentropic_release,
+    run_mg_hugoniot,
+    run_mg_wave_speed,
+    run_sod_l1,
+    run_transpose_check,
+)
 
 # Fractions of a cell that move a body off the grid's faces, centre lines and mirror lines: a body placed on one makes
 # round-off pick a branch (stencil, upwind side, contact direction), so compilers differ by far more than round-off.
@@ -5915,6 +5927,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         qbmm_amr = {**bub_amr, "qbmm": "T", "nb": 3, "dt": 1.0e-5, "patch_icpp(3)%alpha(1)": 0.02, "patch_icpp(3)%alpha_rho(1)": 0.98}
         qbmm_amr.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(2)%pres": 1.0, "patch_icpp(3)%pres": 0.8})
         qbmm_amr.update({f"patch_icpp({i})%v0": 0.05 for i in (1, 2, 3)})
+        # a tenth of BUBBLE_EE_MODS' liquid stiffness: at 3515 the pressure is E less a 3515 offset, which single precision
+        # resolves to ~1e-4, and the runs drifted 1.1e-2 from the double goldens in 40 steps (2.6e-3 at 351.5)
+        qbmm_amr["fluid_pp(1)%pi_inf"] = 351.5
         qbmm_gold = {**qbmm_amr, "t_step_stop": 40, "t_step_save": 40}
 
         # static block
@@ -5960,8 +5975,17 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, restart_check=True))
         # 1e-9: bubble round-off grows through the regrids; NVHPC against the amdflang golden differs by up to 2.5e-10
         cases.append(define_case_d(stack, "bubbles_euler", {"amr_max_grid_size": 32, **bub_gold}, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
-        # tagged on the bubbly mixture pressure
-        cases.append(define_case_d(stack, "bubbles_euler -> tag pressure", {"amr_max_grid_size": 32, **bub_gold, "amr_tag_var": 4}, override_tol=1e-9, override_tol_single=1e-2))
+        # tagged on the bubbly mixture pressure, threshold 0.3 between the patch steps (0.5, 0.8) and the bubbles' smaller jumps, so
+        # single precision tags the same cells; softer liquid as qbmm_amr
+        cases.append(
+            define_case_d(
+                stack,
+                "bubbles_euler -> tag pressure",
+                {"amr_max_grid_size": 32, **bub_gold, "amr_tag_var": 4, "amr_tag_eps": 0.3, "fluid_pp(1)%pi_inf": 351.5},
+                override_tol=1e-9,
+                override_tol_single=1e-2,
+            )
+        )
         # the density step is 2%: a lower threshold, so the blocks follow it
         qbmm_dyn = {"amr_max_grid_size": 32, **qbmm_gold, "amr_tag_eps": 0.005}
         cases.append(define_case_d(stack, "qbmm", qbmm_dyn, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
@@ -5970,8 +5994,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "qbmm -> non-polytropic", np_dyn, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
         cases.append(define_case_d(stack, "qbmm -> non-polytropic -> subcycle", {**np_dyn, "amr_subcycle": "T"}, override_tol=1e-9, override_tol_single=1e-2))
         cases.append(define_case_d(stack, "qbmm -> non-polytropic np=2", {**np_dyn, "amr_max_grid_size": 16}, ppn=2, override_tol=1e-9, override_tol_single=1e-2))
-        # non-polytropic without QBMM: the bubble pressure and vapour mass are conserved variables
-        cases.append(define_case_d(stack, "bubbles_euler -> non-polytropic", {"amr_max_grid_size": 32, **bub_gold, "polytropic": "F"}, override_tol=1e-9, override_tol_single=1e-2))
+        # non-polytropic without QBMM: the bubble pressure and vapour mass are conserved variables; softer liquid as qbmm_amr
+        cases.append(
+            define_case_d(stack, "bubbles_euler -> non-polytropic", {"amr_max_grid_size": 32, **bub_gold, "polytropic": "F", "fluid_pp(1)%pi_inf": 351.5}, override_tol=1e-9, override_tol_single=1e-2)
+        )
         # quartic prolongation (amr_prolong = 2) through regrids of a moving shock
         cases.append(define_case_d(stack, "quartic prolongation", {"amr_prolong": 2}))
         # SSP-RK1 and RK2: the reflux weights and stage times come from the scheme's coefficients (s_amr_set_rk_table)
@@ -6343,8 +6369,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.pop()
         stack.pop()
 
-        # acoustic source: sine pulse on the coarse grid with a static fine block downstream. The source acts on the
-        # coarse grid only (support/block overlap aborts at startup); the fine advance skips it.
+        # acoustic source: sine pulse on the coarse grid with a static fine block downstream
         stack.push(
             "AMR -> 1D -> acoustic static block",
             {
@@ -6371,12 +6396,29 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # override_tol 1e-8 (both cases): intel -O3 drifts past the 1e-12 default
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, override_tol=1.0e-8))
         cases.append(define_case_d(stack, "dipole", {"amr_max_grid_size": 32, "acoustic(1)%dipole": "T"}, override_tol=1.0e-8))
-        # dynamic regrid chasing the emitted wave; tags are suppressed over the source support so it stays coarse
+        # dynamic regrid chasing the emitted wave
         stack.push("dynamic regrid", {"amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, override_tol=1.0e-8))
         stack.pop()
         stack.pop()
 
+        # acoustic source under a block: every level deposits the cell average of one kernel whose width the base grid sets, so the
+        # block core matches a uniform fine grid that keeps that width (amr_check doubles support_width); the support (cells
+        # 23..40) lies inside the block (16..47), or across its face at x = 0.25
+        quiet = {f"patch_icpp({i})%{k}": 1.0 for i in (1, 2, 3) for k in ("pres", "alpha_rho(1)")}
+        ac_blk = {**quiet, "acoustic_source": "T", "acoustic(1)%support": 1, "acoustic(1)%loc(1)": 0.5, "acoustic(1)%pulse": 2}
+        ac_blk.update({"acoustic(1)%delay": 0.001, "acoustic(1)%gauss_sigma_time": 0.01})
+        stack.push("AMR -> 1D -> acoustic source under block", {**amr_1d_base, **ac_blk, "amr_regrid_int": 0, "t_step_stop": 40, "t_step_save": 40})
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "two levels", {"amr_max_level": 2, "amr_max_blocks": 8}))
+        cases.append(define_case_d(stack, "across face", {"acoustic(1)%loc(1)": 0.25}))
+        cases.append(define_case_d(stack, "across face -> regrid", {"acoustic(1)%loc(1)": 0.25, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
+        stack.pop()
+        chk_ac = {k: v for k, v in {**BASE_CFG, **amr_1d_base, **ac_blk}.items() if not k.startswith("amr")}
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-10, params={**chk_ac, "amr_block_beg(1)": 16, "amr_block_end(1)": 47})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 1D -> acoustic source under block", spec))
         # viscous: single-fluid Sod, Re=100, under regrid; viscous fluxes reflux through the same registers as advective ones
         stack.push(
             "AMR -> 1D -> viscous",
@@ -6537,7 +6579,24 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "2 MPI Ranks", {"m": 63, "n": 63}, ppn=2))
         cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.1, "amr_max_blocks": 16}))
         cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        # 2x2 tiles: the capillary flux at a seam reads the corner ghosts, which must match the diagonal tile
+        cases.append(define_case_d(stack, "tiles", {"amr_max_grid_size": 12}))
         stack.pop()
+        # two levels on 64 cells: the level-1 block and its inset level-2 block both cut the interface; both span cell 32 (the rank
+        # seam on two ranks)
+        st_two = {**st_drop, **st_blk, "m": 63, "n": 63, "amr_regrid_int": 0, "amr_max_level": 2, "amr_max_blocks": 16}
+        st_two.update({"amr_block_beg(1)": 30, "amr_block_end(1)": 53, "amr_block_beg(2)": 16, "amr_block_end(2)": 47})
+        stack.push("AMR -> 2D -> surface tension droplet -> two levels", st_two)
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "2 MPI Ranks", {}, ppn=2))
+        stack.pop()
+        # momentum and energy to round-off over 50 steps on two levels with 2x2 level-1 tiles, on one and two ranks
+        st_cons = {**BASE_CFG, **st_two, "amr_max_grid_size": 16, "t_step_stop": 50, "t_step_save": 5}
+        for ppn in (1, 2):
+            spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params=st_cons, num_ranks=ppn)
+            spec.cons_vars = [("x-momentum", 3), ("y-momentum", 4), ("energy", 5)]
+            cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> surface tension two levels np={ppn}", spec, ppn=ppn))
         # the block core's first step must match the fine grid's: a square drop with its edges on base-grid faces (so both
         # start from the same state) inside the core of the default block (central half)
         chk_st = {k: v for k, v in {**BASE_CFG, **st_drop}.items() if "smooth" not in k and k != "patch_icpp(2)%radius"}
@@ -7204,6 +7263,17 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "amr_block_beg(2)": 8,
             "amr_block_end(2)": 23,
         }
+        # 2D planar line source (support 2) across the low x face of a block that spans the rank seam
+        ac_2d = {**amr_2d_base, **{f"patch_icpp({i})%{k}": 1.0 for i in (1, 2, 3) for k in ("pres", "alpha_rho(1)")}}
+        ac_2d.update({k: v for k, v in ac_blk.items() if k.startswith("acoustic")})
+        ac_2d.update({"acoustic(1)%support": 2, "acoustic(1)%loc(1)": 0.3125, "acoustic(1)%loc(2)": 0.5, "acoustic(1)%dir": 0.0, "acoustic(1)%length": 0.25})
+        ac_2d.update({"n": 63, "amr_regrid_int": 0, "amr_block_beg(1)": 20, "amr_block_end(1)": 43, "amr_block_beg(2)": 20, "amr_block_end(2)": 43})
+        stack.push("AMR -> 2D -> acoustic source under block", {**ac_2d, "t_step_stop": 20, "t_step_save": 20})
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "2 MPI Ranks", {}, ppn=2))
+        cases.append(define_case_d(stack, "2 MPI Ranks -> regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}, ppn=2))
+        stack.pop()
+
         # a two-fluid shear layer (u = +0.5 below y = 0.5, -0.5 above; uniform alpha and p) across the static block's x-faces, so
         # the face velocity varies along them: the reflux corrects the alt_soundspeed K*div(u) term and the 6-equation internal
         # energies' alpha_k*p*div(u) with the volume fractions' alpha*div(u)

@@ -53,6 +53,9 @@ def variants(params, steps):
     fine = {k: v for k, v in both.items() if not k.startswith("amr")}
     rr = ratio(params)
     fine.update({DIMS[d]: rr * (params[DIMS[d]] + 1) - 1 for d in _active(params)})
+    # an acoustic kernel keeps its physical width: rr times as many fine cells as the block's level-0 cells
+    for i in range(1, int(params.get("num_source", 1) or 1) + 1 if params.get("acoustic_source") == "T" else 1):
+        fine[f"acoustic({i})%support_width"] = rr * params.get(f"acoustic({i})%support_width", 2.5)
     if params.get("amr_subcycle") == "T":
         fine.update({"dt": params["dt"] / rr, "t_step_stop": rr * steps, "t_step_save": rr * steps})
     return amr, fine

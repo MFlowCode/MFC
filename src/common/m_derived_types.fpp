@@ -575,18 +575,11 @@ module m_derived_types
         real(wp) :: rotate_angle    !< Angle of rotation of the entire circular 3D acoustic array
         real(wp) :: bb_bandwidth    !< Bandwidth of each frequency in broadband wave
         real(wp) :: bb_lowest_freq  !< The lower frequency bound of broadband wave
+        real(wp) :: support_width   !< Spatial kernel width in cells (level-0 cells with AMR); set: the kernel is cell-averaged
         integer  :: num_elements    !< Number of elements in the acoustic array
         integer  :: element_on      !< Element in the acoustic array to turn on
         integer  :: bb_num_freq     !< Number of frequencies in the broadband wave
     end type acoustic_parameters
-
-    !> Acoustic source source_spatial pre-calculated values
-    type source_spatial_type
-        integer, pointer, dimension(:,:)  :: coord => null()  !< List of grid points indices with non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: val => null()  !< List of non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: angle => null()  !< List of angles with x-axis for mom source term vector
-        real(wp), pointer, dimension(:,:) :: xyz_to_r_ratios => null()  !< List of [xyz]/r for mom source term vector
-    end type source_spatial_type
 
     !> Ghost Point for Immersed Boundaries
     type ghost_point

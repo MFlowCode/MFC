@@ -289,7 +289,7 @@ contains
                 'wavelength', 'frequency', 'gauss_sigma_dist', 'gauss_sigma_time', &
                 'npulse', 'dir', 'delay', 'foc_length', 'aperture', &
                 'element_spacing_angle', 'element_polygon_ratio', 'rotate_angle', &
-                'bb_bandwidth', 'bb_lowest_freq' ]
+                'bb_bandwidth', 'bb_lowest_freq', 'support_width' ]
                 call MPI_BCAST(acoustic(j)%${VAR}$, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
             #:endfor
 

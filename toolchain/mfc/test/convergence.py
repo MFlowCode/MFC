@@ -539,6 +539,27 @@ def run_amr_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return run.returncode == 0, run.stdout[-3000:] + run.stderr[-1000:]
 
 
+def run_amr_conservation(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Run spec.params on spec.num_ranks ranks: each total in spec.cons_vars may drift by at most spec.tol of its total |q| from the
+    first save after step 0 (step 0 is pre_process's level-0 data, before the fresh blocks are restricted onto it)."""
+    params = {**spec.params, "parallel_io": "F"}
+    cells = (int(params["m"]) + 1) * (int(params.get("n", 0)) + 1) * (int(params.get("p", 0)) + 1)
+    saves = list(range(int(params["t_step_save"]), int(params["t_step_stop"]) + 1, int(params["t_step_save"])))
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        case = os.path.join(tmpdir, "case.json")
+        common.file_write(case, json.dumps(params))
+        run = subprocess.run([MFC, "run", case, "-t", "pre_process", "simulation", "-n", str(spec.num_ranks)] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+        for name, idx in spec.cons_vars:
+            q = [_read_field(tmpdir, s, idx, spec.num_ranks, cells) for s in saves]
+            drift = max(abs(float(np.sum(a)) - float(np.sum(q[0]))) for a in q[1:]) / max(float(np.sum(np.abs(q[0]))), 1e-300)
+            passed = passed and drift <= spec.tol
+            lines.append(f"  {name:<12}: drift {drift:.2e} of the total |q| (need <= {spec.tol:.0e})  {'OK' if drift <= spec.tol else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_transpose_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """Run the 2D case spec.params["x"] and its x/y transpose spec.params["y"] (square grid, 1 rank): the final conserved fields
     must be transposes of each other, the momenta swapped, to a relative spec.tol."""

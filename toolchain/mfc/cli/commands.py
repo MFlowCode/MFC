@@ -1110,7 +1110,7 @@ VIZ_COMMAND = Command(
                 "a range start:end:stride (e.g. 0:5000:500), "
                 "a comma list (e.g. 0,100,200), "
                 "an ellipsis list (e.g. 0,100,...,1000), "
-                "'last' (default — renders the final step only), or 'all'. "
+                "'last' (default: renders the final step only), or 'all'. "
                 "Use --list-steps to see available timesteps."
             ),
             type=str,
@@ -1347,10 +1347,10 @@ VIZ_COMMAND = Command(
         Example("./mfc.sh viz case_dir/", "Launch terminal UI (default mode)"),
         Example("./mfc.sh viz case_dir/ --list-steps", "Discover available timesteps"),
         Example("./mfc.sh viz case_dir/ --list-vars --step 0", "Discover available variables at step 0"),
-        Example("./mfc.sh viz case_dir/ --var pres --interactive", "Browser UI — scrub timesteps and switch vars"),
+        Example("./mfc.sh viz case_dir/ --var pres --interactive", "Browser UI: scrub timesteps and switch vars"),
         Example("./mfc.sh viz case_dir/ --var pres --step 1000 --png", "Save pressure PNG at step 1000"),
         Example("./mfc.sh viz case_dir/ --var pres --step 0:10000:500 --mp4", "Encode pressure MP4 from range"),
-        Example("./mfc.sh viz case_dir/ --step 0,100,200,...,1000 --png", "Render all steps 0–1000 as images"),
+        Example("./mfc.sh viz case_dir/ --step 0,100,200,...,1000 --png", "Render all steps 0-1000 as images"),
         Example("./mfc.sh viz case_dir/ --var pres --step 500 --slice-axis x --png", "3D: x-plane slice of pressure"),
     ],
     key_options=[

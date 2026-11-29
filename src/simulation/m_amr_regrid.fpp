@@ -31,8 +31,7 @@ module m_amr_regrid
         & f_amr_rank_tile, f_amr_seam_dim, f_amr_boxes_overlap, s_set_amr_fine_geometry, s_interpolate_coarse_to_fine, &
         & s_amr_setup_ib, s_amr_l1_fill_exchange, s_amr_l1_fill_consume, s_amr_parent_fill_exchange, s_amr_parent_fill_consume, &
         & s_amr_fill_wave_done, amr_fw_dev, amr_nest_seam, s_amr_refresh_lists
-    use m_amr_stage, only: s_amr_fill_levels
-    use m_acoustic_src, only: acoustic_supp_lo, acoustic_supp_hi
+    use m_amr_stage, only: s_amr_fill_levels, s_amr_acoustic_rows
 
     implicit none
 
@@ -147,40 +146,6 @@ contains
 
     end subroutine s_amr_check_box_disjoint
 
-    !> True iff global level-0 cell (gi, gj, gk) lies inside any acoustic source support bbox.
-    pure logical function f_in_acoustic_support(gi, gj, gk) result(insup)
-
-        integer, intent(in) :: gi, gj, gk
-        integer             :: s
-
-        insup = .false.
-        do s = 1, num_source
-            if (gi >= acoustic_supp_lo(1, s) .and. gi <= acoustic_supp_hi(1, s) .and. (n_glb == 0 .or. (gj >= acoustic_supp_lo(2, &
-                & s) .and. gj <= acoustic_supp_hi(2, s))) .and. (p_glb == 0 .or. (gk >= acoustic_supp_lo(3, &
-                & s) .and. gk <= acoustic_supp_hi(3, s)))) then
-                insup = .true.; return
-            end if
-        end do
-
-    end function f_in_acoustic_support
-
-    !> Clip a box (global indices) clear of every acoustic source support; may empty it (hi < lo).
-    impure subroutine s_amr_clip_box_from_sources(lo, hi)
-
-        integer, intent(inout) :: lo(3), hi(3)
-        integer                :: s
-
-        do s = 1, num_source
-            call s_amr_clip_box_from_supp(lo, hi, acoustic_supp_lo(:,s), acoustic_supp_hi(:,s))
-        end do
-        do s = 1, num_source
-            if (hi(1) < lo(1) .or. hi(2) < lo(2) .or. hi(3) < lo(3)) return
-            if (f_amr_boxes_overlap(lo, hi, acoustic_supp_lo(:,s), acoustic_supp_hi(:, &
-                & s))) call s_mpi_abort('amr regrid: acoustic source exclusion clip failed (internal error)')
-        end do
-
-    end subroutine s_amr_clip_box_from_sources
-
     !> Collectively recompute the global bubble- or particle-cloud exclusion bbox, padded by pad_cells; lag_supp_on = false when no
     !! rank holds one.
     impure subroutine s_amr_compute_lag_supp(pad_cells)
@@ -238,12 +203,11 @@ contains
 
     end subroutine s_amr_clip_box_from_supp
 
-    !> Clip a box clear of the acoustic source and bubble-cloud supports.
+    !> Clip a box clear of the bubble-cloud support.
     impure subroutine s_amr_clip_box_clear(lo, hi)
 
         integer, intent(inout) :: lo(3), hi(3)
 
-        if (acoustic_source) call s_amr_clip_box_from_sources(lo, hi)
         if (euler_lagrange .and. lag_supp_on) call s_amr_clip_box_from_supp(lo, hi, lag_supp_lo, lag_supp_hi)
 
     end subroutine s_amr_clip_box_clear
@@ -325,6 +289,7 @@ contains
         if (same) return  ! identical box set and levels: keep the live slots
         call s_amr_regrid_stash_migrate(boxes, nboxes, box_level, old_np, old_ilo, old_ext, old_level, old_owns)
         call s_amr_regrid_rebuild_slots(q_cons_base, boxes, nboxes, old_np, old_ilo, old_ext, old_level)
+        if (acoustic_source) call s_amr_acoustic_rows()
 
     end subroutine s_amr_regrid
 
@@ -346,8 +311,8 @@ contains
 
     end subroutine s_amr_report_coverage
 
-    !> Regrid phase 1: density-gradient tag field, skipping the global boundary cells; tags over acoustic and bubble-cloud supports
-    !! are suppressed. sidx = this rank's global start offsets.
+    !> Regrid phase 1: density-gradient tag field, skipping the global boundary cells; tags over the bubble-cloud support are
+    !! suppressed. sidx = this rank's global start offsets.
     impure subroutine s_amr_regrid_tag_cells(q_cons_base, tag_grid, sidx)
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_base
@@ -414,18 +379,13 @@ contains
         $:GPU_UPDATE(host='[tg]')
         allocate (tag_grid(0:m,0:n,0:p)); tag_grid = tg
         @:DEALLOCATE(tg, r)
-        ! acoustic source supports and the bubble cloud (two-way coupling) stay coarse
-        if (.not. (acoustic_source .or. euler_lagrange)) return
+        ! the bubble cloud stays coarse (two-way coupling lives there)
+        if (.not. euler_lagrange) return
         do ck = l3, u3
             do cj = l2, u2
                 do ci = l1, u1
                     if (.not. tag_grid(ci, cj, ck)) cycle
-                    if (acoustic_source) then
-                        if (f_in_acoustic_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
-                    end if
-                    if (euler_lagrange .and. tag_grid(ci, cj, ck)) then
-                        if (f_in_lag_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
-                    end if
+                    if (f_in_lag_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
                 end do
             end do
         end do
@@ -737,8 +697,8 @@ contains
 
     end subroutine s_amr_carve_tile_around_bodies
 
-    !> Regrid phase 3: pad and clamp each box, clip it clear of the acoustic/bubble supports, then tile oversized boxes (IB: after
-    !! carving out the body blocks).
+    !> Regrid phase 3: pad and clamp each box, clip it clear of the bubble support, then tile oversized boxes (IB: after carving out
+    !! the body blocks).
     impure subroutine s_amr_regrid_shape_boxes(boxes, nboxes)
 
         type(t_box), allocatable, intent(inout) :: boxes(:)
@@ -751,7 +711,7 @@ contains
         do kk = 1, nboxes
             lo = merge(max(boxes(kk)%lo - pad, buff_size), 0, amr_dim)
             hi = merge(min(boxes(kk)%hi + pad, [m_glb, n_glb, p_glb] - buff_size), 0, amr_dim)
-            ! the supports are coarse-grid only; clipping only shrinks, so boxes stay disjoint
+            ! the cloud is coarse-grid only; clipping only shrinks, so boxes stay disjoint
             call s_amr_clip_box_clear(lo, hi)
             if (any(hi < lo)) cycle  ! confined to the domain margin
             k = k + 1; boxes(k)%lo = lo; boxes(k)%hi = hi
@@ -776,15 +736,15 @@ contains
         nboxes = ntl
         if (ib) call s_amr_check_boxes_agree(boxes, nboxes)
 
-        ! a body block cannot both contain the body and exclude a source/cloud: fail closed
-        if (ib .and. (acoustic_source .or. (euler_lagrange .and. lag_supp_on))) then
+        ! a body block cannot both contain the body and exclude the cloud: fail closed
+        if (ib .and. euler_lagrange .and. lag_supp_on) then
             do k = 1, nboxes
                 lo = boxes(k)%lo; hi = boxes(k)%hi
                 call s_amr_clip_box_clear(lo, hi)
                 if (any(lo /= boxes(k)%lo) .or. any(hi /= boxes(k)%hi)) then
                     call s_mpi_abort('amr regrid: a block must contain an immersed body AND stay ' &
-                                     & // 'clear of an acoustic source support / Lagrangian bubble cloud - the ' &
-                                     & // 'constraints conflict; move the body, source, or cloud apart')
+                                     & // 'clear of a Lagrangian bubble cloud - the constraints conflict; move the body or ' &
+                                     & // 'the cloud apart')
                 end if
             end do
         end if

@@ -24,7 +24,8 @@ module m_amr_registers
 
     private; public :: s_initialize_amr_registers, s_amr_capture_boundary_flux, s_amr_apply_reflux, s_finalize_amr_registers, &
         & f_amr_block_near, s_amr_reflux_face_flags, s_amr_reflux_faces, s_amr_reflux_apply_faces, s_amr_parent_foot, &
-        & s_amr_reg_prepare, freg, creg, f_amr_face_is_seam, f_amr_is_child, s_amr_set_rk_table, amr_rk_w, amr_rk_c
+        & s_amr_reg_prepare, freg, creg, s_amr_cap_spread_faces, f_amr_face_is_seam, f_amr_is_child, s_amr_set_rk_table, &
+        & amr_rk_w, amr_rk_c
 
     !> The SSP-RK scheme's per-stage effective flux weights (the step is q^n + dt*sum_s amr_rk_w(s)*L(q^(s-1))) and stage-entry
     !! times in units of the step; s_amr_set_rk_table derives the weights from the stage coefficients and copies the times from the
@@ -48,6 +49,9 @@ module m_amr_registers
     !! can correct that source too (two or more fluids): the face-normal interface velocity (adv_src_mode_vel_iface, one channel) or
     !! each fluid's interface alpha (adv_src_mode_alpha_iface, HLL Method 1, num_fluids channels; amr_reg_amode).
     integer :: amr_nreg = 0, amr_reg_u = 0
+    !> With surface tension, channels amr_reg_st:amr_reg_st+num_dims-1 hold the capillary momentum flux alone and the next one a
+    !! weight (s_amr_cap_spread_d*).
+    integer :: amr_reg_st = 0
     logical :: amr_reg_amode = .false.
     integer :: rc(3), rf(3)  !< coarse / fine transverse extents (creg is 0:rc-1, freg is 0:rf)
     !> Mesh-epoch and block-count keys of the last s_amr_reg_prepare build.
@@ -299,6 +303,9 @@ contains
                 amr_nreg = sys_size + num_fluids; amr_reg_u = sys_size + 1; amr_reg_amode = .true.
             end if
         end if
+        if (surface_tension) then
+            amr_reg_st = amr_nreg + 1; amr_nreg = amr_nreg + num_dims + 1
+        end if
         #:for D, A, B in [(1, 2, 3), (2, 1, 3), (3, 1, 2)]
             if (amr_dim(${D}$)) then
                 @:ALLOCATE(creg(${D}$)%lo(1:amr_nreg, 0:rc(${A}$) - 1, 0:rc(${B}$) - 1, 1:amr_reg_cap))
@@ -461,6 +468,8 @@ contains
             & merge(eqn_idx%adv%end, eqn_idx%adv%beg, amr_reg_amode), amr_reg_u - eqn_idx%adv%beg)
         if (viscous .or. surface_tension) call s_amr_capture_batch(set, nb, id, fine, .false., cf, .true., m1, m2, &
             & eqn_idx%mom%beg, eqn_idx%E, 0)
+        if (amr_reg_st > 0) call s_amr_capture_batch(set, nb, id, fine, .false., cf, acc, m1, m2, eqn_idx%mom%beg, &
+            & eqn_idx%mom%end, amr_reg_st - eqn_idx%mom%beg)
         if (chemistry .and. chem_params%diffusion) then
             call s_amr_capture_batch(set, nb, id, fine, .false., cf, .true., m1, m2, eqn_idx%species%beg, eqn_idx%species%end, 0)
             if (.not. (viscous .or. surface_tension)) call s_amr_capture_batch(set, nb, id, fine, .false., cf, .true., m1, m2, &
@@ -596,6 +605,148 @@ contains
 
     end subroutine s_amr_apply_reflux
 
+    !> s_amr_cap_spread_d* for one slot of the state reflux (s_amr_reflux_apply_faces framing: creg-local range glo:ghi, a zero face
+    !! weight gates the face off).
+    impure subroutine s_amr_cap_spread_faces(islot, glo, ghi, w_lo, w_hi)
+
+        integer, intent(in)  :: islot, glo(3), ghi(3)
+        real(wp), intent(in) :: w_lo(3), w_hi(3)
+
+        ! CCE 19: inlining the per-direction routines into one procedure fails (ftn-7991)
+
+        $:CRAY_DIR('NOINLINE s_amr_cap_spread_d1')
+        $:CRAY_DIR('NOINLINE s_amr_cap_spread_d2')
+        $:CRAY_DIR('NOINLINE s_amr_cap_spread_d3')
+
+        if (amr_reg_st == 0) return
+        #:for D, TA, TB in [(1, 2, 3), (2, 1, 3), (3, 1, 2)]
+            if (amr_dim(${D}$)) call s_amr_cap_spread_d${D}$(islot, islot, .false., [glo(${TA}$), ghi(${TA}$), glo(${TB}$), &
+                & ghi(${TB}$)], [w_lo(${D}$) /= 0._wp, w_hi(${D}$) /= 0._wp])
+        #:endfor
+
+    end subroutine s_amr_cap_spread_faces
+
+    !> Window (a1l:a1h, a2l:a2h) and gate g_on of slot k's face si (0 low, 1 high) normal to d: from aint with tbl, else the
+    !! caller's window and gate gsd.
+    subroutine s_amr_cap_win(k, d, si, tbl, gsd, w1l, w1h, w2l, w2h, a1l, a1h, a2l, a2h, g_on)
+
+        $:GPU_ROUTINE(function_name='s_amr_cap_win', parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in)  :: k, d, si, w1l, w1h, w2l, w2h
+        logical, intent(in)  :: tbl, gsd
+        integer, intent(out) :: a1l, a1h, a2l, a2h
+        logical, intent(out) :: g_on
+
+        if (tbl) then
+            g_on = aint(11, k, d) /= 0 .and. aint(9 + si, k, d) /= 0
+            a1l = aint(5, k, d); a1h = aint(6, k, d); a2l = aint(7, k, d); a2h = aint(8, k, d)
+        else
+            g_on = gsd; a1l = w1l; a1h = w1h; a2l = w2l; a2h = w2h
+        end if
+
+    end subroutine s_amr_cap_win
+
+    #:for D, TA, TB in [(1, 2, 3), (2, 1, 3), (3, 1, 2)]
+        !> Balanced capillary reflux. Where a face cuts the interface, the fine and coarse capillary stresses differ cell by cell by
+        !! more than the net capillary force, while their sums over the face nearly agree; handing each outside cell its own
+        !! difference breaks its pressure/stress balance (#2546). So the face's summed capillary momentum correction (fine average
+        !! minus coarse) goes to its outside cells in proportion to their capillary flux magnitude, folded into freg's momentum
+        !! channels: the coarse cells keep the coarse stress profile and the sum is unchanged (conservative). The sum is over this
+        !! rank's part of the face. Slots kb:ke; with tab the windows and face gates come from aint, else from win (t1lo, t1hi,
+        !! t2lo, t2hi) and gate.
+        impure subroutine s_amr_cap_spread_d${D}$(kb, ke, tab, win, gate)
+
+            integer, intent(in) :: kb, ke, win(4)
+            logical, intent(in) :: tab, gate(2)
+            integer             :: k, c1w, c2w, c1, c2, f10, f20, f1, f2, dd1, dd2, dd1_hi, dd2_hi, rr, nch, i, icap, iw
+            integer             :: gmax1, gmax2, w1l, w1h, w2l, w2h, a1l, a1h, a2l, a2h, side, pass
+            logical             :: dta, dtb, tbl, g_on, g0, g1
+            real(wp)            :: fb, cv, w
+
+            rr = amr_ref_ratio; icap = amr_reg_st; iw = amr_reg_st + num_dims; tbl = tab; g0 = gate(1); g1 = gate(2)
+            dta = amr_dim(${TA}$); dtb = amr_dim(${TB}$)
+            nch = rr**count([dta, dtb])
+            dd1_hi = merge(rr - 1, 0, dta); dd2_hi = merge(rr - 1, 0, dtb)
+            w1l = win(1); w1h = win(2); w2l = win(3); w2h = win(4)
+            gmax1 = w1h - w1l; gmax2 = w2h - w2l
+            if (tab) then
+                gmax1 = a_m(1, ${D}$); gmax2 = a_m(2, ${D}$)
+            end if
+            ! One kernel (CCE 19 fails on two in this procedure), run per pass and face. Pass 1, per cell: creg(icap:) <-
+            ! correction, creg(iw) <- weight. Pass 2, per face (first cell's thread): the sums, kept in the first fine cell's
+            ! capillary channels (read in pass 1, so free). Pass 3, per cell: shift the fine momentum fluxes so their average
+            ! carries the cell's share instead of its own correction.
+            do pass = 1, 3
+                do side = 0, 1
+                    $:GPU_PARALLEL_LOOP(collapse=3, private='[c1, c2, f10, f20, f1, f2, dd1, dd2, fb, cv, w, i, a1l, a1h, a2l, &
+                                        & a2h, g_on]', firstprivate='[tbl, g0, g1, w1l, w1h, w2l, w2h, pass, side]')
+                    do k = kb, ke
+                        do c2w = 0, gmax2
+                            do c1w = 0, gmax1
+                                call s_amr_cap_win(k, ${D}$, side, tbl, merge(g0, g1, side == 0), w1l, w1h, w2l, w2h, a1l, a1h, &
+                                                   & a2l, a2h, g_on)
+                                c1 = a1l + c1w; c2 = a2l + c2w
+                                if (.not. g_on .or. c1 > a1h .or. c2 > a2h) cycle
+                                if (pass == 2 .and. c1w + c2w > 0) cycle
+                                f10 = 0; if (dta) f10 = rr*c1
+                                f20 = 0; if (dtb) f20 = rr*c2
+                                f1 = 0; if (dta) f1 = rr*a1l
+                                f2 = 0; if (dtb) f2 = rr*a2l
+                                #:for S, SI in [('lo', 0), ('hi', 1)]
+                                    if (side == ${SI}$) then
+                                        if (pass == 1) then
+                                            w = 0._wp
+                                            do i = 0, num_dims - 1
+                                                fb = 0._wp
+                                                do dd2 = 0, dd2_hi
+                                                    do dd1 = 0, dd1_hi
+                                                        fb = fb + freg(${D}$)%${S}$(icap + i, f10 + dd1, f20 + dd2, k)
+                                                    end do
+                                                end do
+                                                fb = fb/real(nch, wp)
+                                                cv = creg(${D}$)%${S}$(icap + i, c1, c2, k)
+                                                w = w + abs(fb) + abs(cv)
+                                                creg(${D}$)%${S}$(icap + i, c1, c2, k) = fb - cv
+                                            end do
+                                            creg(${D}$)%${S}$(iw, c1, c2, k) = w
+                                        else if (pass == 2) then
+                                            do i = 0, num_dims
+                                                w = 0._wp
+                                                do c2 = a2l, a2h
+                                                    do c1 = a1l, a1h
+                                                        w = w + creg(${D}$)%${S}$(icap + i, c1, c2, k)
+                                                    end do
+                                                end do
+                                                freg(${D}$)%${S}$(icap + i, f1, f2, k) = w
+                                            end do
+                                        else
+                                            ! the face's weight sum is positive wherever a cell's weight is
+                                            w = creg(${D}$)%${S}$(iw, c1, c2, k)
+                                            if (w > 0._wp) w = w/freg(${D}$)%${S}$(iw, f1, f2, k)
+                                            do i = 0, num_dims - 1
+                                                cv = w*freg(${D}$)%${S}$(icap + i, f1, f2, k) - creg(${D}$)%${S}$(icap + i, c1, &
+                                                            & c2, k)
+                                                do dd2 = 0, dd2_hi
+                                                    do dd1 = 0, dd1_hi
+                                                        freg(${D}$)%${S}$(eqn_idx%mom%beg + i, f10 + dd1, f20 + dd2, &
+                                                             & k) = freg(${D}$)%${S}$(eqn_idx%mom%beg + i, f10 + dd1, f20 + dd2, &
+                                                             & k) + cv
+                                                    end do
+                                                end do
+                                            end do
+                                        end if
+                                    end if
+                                #:endfor
+                            end do
+                        end do
+                    end do
+                    $:END_GPU_PARALLEL_LOOP()
+                end do
+            end do
+
+        end subroutine s_amr_cap_spread_d${D}$
+    #:endfor
+
     ! Batched over level-1 blocks, one kernel per face direction (tables from s_amr_coarse_tables). Same-side corrections of
     ! distinct blocks are disjoint, so the batched kernel is race-free. Per direction d the transverse dims are (ta, tb).
     #:for D, TA, TB, IDX in [(1, 2, 3, 'aint(1, k, 1), i2, i3'), (2, 1, 3, 'i2, aint(1, k, 2), i3'), (3, 1, 2, &
@@ -617,6 +768,8 @@ contains
                 real(wp), dimension(num_fluids) :: arho, alf
             #:endif
 
+            $:CRAY_DIR('NOINLINE s_amr_cap_spread_d${D}$')
+
             call s_amr_coarse_tables()
             if (a_n(${D}$) == 0) return
             rr = amr_ref_ratio
@@ -624,6 +777,7 @@ contains
             nch = rr**count([dta, dtb])
             dd1_hi = merge(rr - 1, 0, dta); dd2_hi = merge(rr - 1, 0, dtb)
             gmax1 = a_m(1, ${D}$); gmax2 = a_m(2, ${D}$)
+            if (amr_reg_st > 0) call s_amr_cap_spread_d${D}$(1, amr_reg_n, .true., [0, 0, 0, 0], [.true., .true.])
             call s_amr_usrc_ranges(iu, ab, ae, ib, ie, ic, ext); altss = alt_soundspeed; amode = amr_reg_amode
             ! separate launches: one block's high outside cell can be another's low outside cell
             do side = 0, 1
