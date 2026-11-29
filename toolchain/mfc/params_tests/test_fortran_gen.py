@@ -138,7 +138,7 @@ def test_common_module_decls_do_not_expand_namelists():
     assert NAMELIST_VARS["avg_state"] == {"sim", "post"}
     assert NAMELIST_VARS["alt_soundspeed"] == {"sim", "post"}
     assert NAMELIST_VARS["mixture_err"] == {"sim", "post"}
-    assert NAMELIST_VARS["sigR"] == {"pre", "post"}
+    assert NAMELIST_VARS["sigR"] == {"pre", "sim", "post"}  # simulation fills QBMM moments on AMR blocks
     assert NAMELIST_VARS["viscous"] == {"pre", "sim"}
     assert NAMELIST_VARS["riemann_solver"] == {"sim"}
 

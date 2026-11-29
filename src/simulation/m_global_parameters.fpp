@@ -1025,10 +1025,18 @@ contains
 
             if (qbmm) then
                 @:ALLOCATE(qbmm_idx%moms(nb, nmom))
+                ! fullmom: read by the patch routines that fill AMR blocks
+                @:ALLOCATE(qbmm_idx%fullmom(nb, 0:nmom, 0:nmom))
                 do i = 1, nb
                     do j = 1, nmom
                         qbmm_idx%moms(i, j) = eqn_idx%bub%beg + (j - 1) + (i - 1)*nmom
                     end do
+                    qbmm_idx%fullmom(i, 0, 0) = qbmm_idx%moms(i, 1)
+                    qbmm_idx%fullmom(i, 1, 0) = qbmm_idx%moms(i, 2)
+                    qbmm_idx%fullmom(i, 0, 1) = qbmm_idx%moms(i, 3)
+                    qbmm_idx%fullmom(i, 2, 0) = qbmm_idx%moms(i, 4)
+                    qbmm_idx%fullmom(i, 1, 1) = qbmm_idx%moms(i, 5)
+                    qbmm_idx%fullmom(i, 0, 2) = qbmm_idx%moms(i, 6)
                     qbmm_idx%rs(i) = qbmm_idx%moms(i, 2)
                     qbmm_idx%vs(i) = qbmm_idx%moms(i, 3)
                 end do
@@ -1436,7 +1444,7 @@ contains
             @:DEALLOCATE(ptil)
             @:DEALLOCATE(qbmm_idx%rs, qbmm_idx%vs, qbmm_idx%ps, qbmm_idx%ms)
             if (qbmm) then
-                @:DEALLOCATE(qbmm_idx%moms)
+                @:DEALLOCATE(qbmm_idx%moms, qbmm_idx%fullmom)
             end if
         end if
 

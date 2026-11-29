@@ -5909,10 +5909,19 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # cells' liquid sound speed limits dt to 5e-5.
         bub_amr = {**BUBBLE_EE_MODS, "bubbles_euler": "T", "nb": 1, "bubble_model": 2, "dt": 2.5e-5, **{f"patch_icpp({i})%v0": 0.1 for i in (1, 2, 3)}}
         bub_gold = {**bub_amr, "t_step_stop": 40, "t_step_save": 40}
+        # polytropic QBMM (three R0 bins) on milder jumps than bub_amr's, which the uniform-grid QBMM does not survive either:
+        # a 0.8 pressure step and a 2% void fraction step at x = 0.8. Wall speed 0.05: at v0 = sigV (0.1) a velocity node sits at 0,
+        # where the moment inversion takes a negative power of it, and at v0 = 0 the nodes are symmetric and amr_check reads 4e-7.
+        qbmm_amr = {**bub_amr, "qbmm": "T", "nb": 3, "dt": 1.0e-5, "patch_icpp(3)%alpha(1)": 0.02, "patch_icpp(3)%alpha_rho(1)": 0.98}
+        qbmm_amr.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(2)%pres": 1.0, "patch_icpp(3)%pres": 0.8})
+        qbmm_amr.update({f"patch_icpp({i})%v0": 0.05 for i in (1, 2, 3)})
+        qbmm_gold = {**qbmm_amr, "t_step_stop": 40, "t_step_save": 40}
 
         # static block
         stack.push("AMR -> 1D -> static block", {**amr_1d_base, "amr_regrid_int": 0})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, restart_check=True))
+        # two members per rank, the block across the rank seam
+        cases.append(define_case_d(stack, "qbmm np=2", {"amr_max_grid_size": 16, **qbmm_gold}, ppn=2, override_tol=1e-9, override_tol_single=1e-2))
         stack.pop()
 
         # amr_ref_ratio=4, the only golden at ratio /= 2: block halved to 24..39 so the fine extent 4*16 - 1 = 63 fills
@@ -5949,6 +5958,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "bubbles_euler", {"amr_max_grid_size": 32, **bub_gold}, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
         # tagged on the bubbly mixture pressure
         cases.append(define_case_d(stack, "bubbles_euler -> tag pressure", {"amr_max_grid_size": 32, **bub_gold, "amr_tag_var": 4}, override_tol=1e-9, override_tol_single=1e-2))
+        # the density step is 2%: a lower threshold, so the blocks follow it
+        qbmm_dyn = {"amr_max_grid_size": 32, **qbmm_gold, "amr_tag_eps": 0.005}
+        cases.append(define_case_d(stack, "qbmm", qbmm_dyn, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
+        cases.append(define_case_d(stack, "qbmm -> subcycle", {**qbmm_dyn, "amr_subcycle": "T"}, override_tol=1e-9, override_tol_single=1e-2))
         # quartic prolongation (amr_prolong = 2) through regrids of a moving shock
         cases.append(define_case_d(stack, "quartic prolongation", {"amr_prolong": 2}))
         # SSP-RK1 and RK2: the reflux weights and stage times come from the scheme's coefficients (s_amr_set_rk_table)
@@ -6101,6 +6114,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             ("bubbles_euler", bub_amr),
             ("bubbles_euler -> adv_n", {**bub_amr, "adv_n": "T"}),
             ("bubbles_euler -> polydisperse", {**bub_amr, "nb": 3, "polydisperse": "T", "poly_sigma": 0.3}),
+            ("bubbles_euler -> qbmm", {**qbmm_amr, "dt": 2.0e-5, "patch_icpp(2)%pres": 0.9}),
         ):
             spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**amr_chk, **chk_mods})
             cases.append(define_convergence_case(f"Convergence -> amr_check -> 1D -> {label}", spec))
