@@ -18,8 +18,8 @@ module m_amr_transfer
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_integer_max
-    use m_amr_registers, only: s_amr_reflux_apply_faces, s_amr_parent_foot, freg, s_amr_reg_prepare, s_amr_reflux_faces, &
-        & f_amr_block_near
+    use m_amr_registers, only: s_amr_reflux_apply_faces, s_amr_cap_spread_faces, s_amr_parent_foot, freg, s_amr_reg_prepare, &
+        & s_amr_reflux_faces, f_amr_block_near
     use m_phase_timing
     use m_amr_state
     use m_amr_wave
@@ -1090,6 +1090,7 @@ contains
         #:endfor
         loc_pblk = amr_loc_of(pblk)
         call s_amr_br_load_faces(loc_pblk, olo, ohi, glo, ghi, woff, w_lo, w_hi)
+        call s_amr_cap_spread_faces(amr_reg_cur, glo, ghi, w_lo, w_hi)
         call s_amr_reflux_apply_faces(amr_cons_br, amr_reg_cur, amr_ref_ratio, dt_reflux, olo, ohi, glo, ghi, woff, w_lo, w_hi, &
                                       & mlo, mhi)
         loc_pblk = amr_loc_of(pblk)
