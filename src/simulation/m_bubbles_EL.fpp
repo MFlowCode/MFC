@@ -11,7 +11,7 @@
                         & (['mtn_pos', 'mtn_posPrev', 'mtn_vel', 'mtn_s'], '(k, 1:3, 1:2)', '6')]
 !> A guest bubble's stage results returned to the rank holding it (AMR): the right-hand side and what the dynamics write
 #:set LAG_BUBBLE_RHS = [(['intfc_draddt', 'intfc_dveldt', 'gas_dpdt', 'gas_dmvdt', 'bub_dphidt'], '(k)', '1'), &
-                      & (['mtn_dposdt', 'mtn_dveldt'], '(k, 1:3)', '3'), (['mtn_vel'], '(k, 1:3, 1)', '3')]
+                      & (['mtn_dposdt', 'mtn_dveldt'], '(k, 1:3)', '3')]
 
 !> @brief Tracks Lagrangian bubbles and couples their dynamics to the Eulerian flow via volume averaging
 module m_bubbles_EL
@@ -1254,6 +1254,9 @@ contains
                     call MPI_Pack(${VAR}$${IDX}$, ${COUNT}$, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
                 #:endfor
             #:endfor
+            ! advected bubbles: the committed velocity is the fluid's (a guest's own committed state is stale on a last stage)
+            if (lag_vel_model == 1) call MPI_Pack(mtn_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, pos, &
+                & MPI_COMM_WORLD, ierr)
         end do
 #endif
         call s_lag_entity_alltoall(n_lag_guest, dest, tag, nr, src, tin)
@@ -1266,6 +1269,8 @@ contains
                     call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, ${VAR}$${IDX}$, ${COUNT}$, mpi_p, MPI_COMM_WORLD, ierr)
                 #:endfor
             #:endfor
+            if (lag_vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, mtn_vel(k,1:3,1), 3, mpi_p, &
+                & MPI_COMM_WORLD, ierr)
         end do
 #endif
         n_lag_guest = 0

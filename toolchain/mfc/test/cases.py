@@ -299,13 +299,17 @@ def _lag_amr_checks(cases, mods: dict, kind: str):
         base["particle_params%added_mass_force"] = 0
     chk = {**base, n_key: count, "m": 63, "n": 63, "t_step_stop": 1, "t_step_save": 1}
     chk.update({f"amr_block_{e}({d})": v for d in (1, 2) for e, v in (("beg", 16), ("end", 47))})
-    spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-10, params=chk, files=files)
+    # amr_check scales each variable by its largest value: the cloud's one-step momentum is ~1e-7 (bubbles) or ~1e-4
+    # (particles), so the 1e-14 round-off the O(1) pressure fluxes leave reads 2e-8 or 1e-10
+    chk_tol = 1.0e-7 if kind == "bubbles" else 1.0e-9
+    spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=chk_tol, params=chk, files=files)
     cases.append(define_convergence_case(f"Convergence -> amr_check -> 2D -> Lagrange {kind}", spec))
     blk = {"amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 64, **LAG_CLOUD_BLOCK, n_key: LAG_CLOUD_COUNT}
     if kind == "bubbles":
         # a virtual depth well past both levels' kernels, resolved by charNz cells
         ex = {**base, **blk, "t_step_save": 10, "lag_params%charwidth": 0.2, "lag_params%charNz": 200}
-        files, runner, tol = {"input/lag_bubbles.dat": lag_cloud_bubbles(rdot=0.1, r0=2.0e-3)}, run_lag_beta_integral, 1.0e-3
+        # bubbles at rest at equilibrium, so both runs keep the same radii and only the quadrature differs
+        files, runner, tol = {"input/lag_bubbles.dat": lag_cloud_bubbles(r0=2.0e-3)}, run_lag_beta_integral, 1.0e-3
     else:
         # tiny heavy particles: a volume fraction of 4e-13, so the 1/alpha_f in the source is 1 to round-off
         ex = {**base, **blk, "t_step_save": 10, "particle_pp%rho0ref_particle": 4.5e7}

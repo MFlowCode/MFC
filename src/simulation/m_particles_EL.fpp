@@ -26,8 +26,8 @@
 #:set PARTICLE_STATE_LIST = ', '.join(v[0] for v in PARTICLE_STATE) + ', n_el_particles_loc'
 !> A guest particle's stage results returned to the rank holding it (AMR), after its RNG state: the right-hand side and what
 ! the dynamics write
-#:set LAG_PARTICLE_RHS = [('particle_dposdt', '(k, 1:3)'), ('particle_dveldt', '(k, 1:3)'), ('particle_vel', '(k, 1:3, 1)'), &
-                        & ('f_p', '(k, 1:3)'), ('fqs_fluct', '(k, 1:3)')]
+#:set LAG_PARTICLE_RHS = [('particle_dposdt', '(k, 1:3)'), ('particle_dveldt', '(k, 1:3)'), ('f_p', '(k, 1:3)'), &
+                        & ('fqs_fluct', '(k, 1:3)')]
 
 !> @brief Euler-Lagrange solid particle solver with two-way coupling.
 !!
@@ -1273,6 +1273,9 @@ contains
             #:for VAR, IDX in LAG_PARTICLE_RHS
                 call MPI_Pack(${VAR}$${IDX}$, 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
             #:endfor
+            ! tracers: the committed velocity is the fluid's (a guest's own committed state is stale on a step's last stage)
+            if (particle_params%vel_model == 1) call MPI_Pack(particle_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, &
+                & pos, MPI_COMM_WORLD, ierr)
         end do
 #endif
         call s_lag_entity_alltoall(n_lag_guest, dest, tag, nr, src, tin)
@@ -1284,6 +1287,8 @@ contains
             #:for VAR, IDX in LAG_PARTICLE_RHS
                 call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, ${VAR}$${IDX}$, 3, mpi_p, MPI_COMM_WORLD, ierr)
             #:endfor
+            if (particle_params%vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_vel(k,1:3,1), 3, &
+                & mpi_p, MPI_COMM_WORLD, ierr)
         end do
 #endif
         n_lag_guest = 0
