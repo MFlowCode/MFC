@@ -1,8 +1,8 @@
 # 2D Gas-Mass Budget of a Reacting Immersed Boundary
 
-A hot carbon cylinder (`surface_reaction = 1`, the surface solve of `2D_ibm_reacting_surface`) sits in quiescent air in a
-fully periodic box of side 6 D. No gas can enter or leave, so the box gains mass only through the cylinder's surface, and the
-mass it gains must equal the mass the surface gasifies. The inert species (N2) must not change at all.
+A hot carbon cylinder (`surface_reaction = 1`, the surface solve of `2D_ibm_reacting_surface`) sits in quiescent air in
+a fully periodic box of side 6 D. Since no gas can enter or leave, the box gains mass only through the cylinder's
+surface and the gain must equal the mass that the surface gasifies. The inert species (N2) must not change at all.
 
 `mass_budget.py` closes that budget from the run's output:
 
@@ -19,10 +19,11 @@ Left: the gas mass gained (solid) and the mass gasified (dashed), for the defaul
 `ib_flux_wall = T` (orange). Right: the defect and the N2 leak as fractions of the gasified mass (the axis is linear below
 1e-2 and logarithmic above).
 
-With the default wall, the faces between the fluid and the body carry the Riemann and diffusion fluxes of the ghost state,
-which the ghost fill does not tie to the surface balance. The gas gains 3 to 69 times the mass the surface gasifies, and N2,
-which no surface reaction touches, changes by multiples of it. With `ib_flux_wall = T` those faces carry the surface solve's
-own rates: the defect is 1.6e-2 at the first save and below 0.4% afterwards, and the N2 leak stays at 1e-10 of the gasified mass.
+For the default wall, the faces between the fluid and the body carry the Riemann and diffusion fluxes of the ghost
+state, which the ghost fill does not tie to the surface balance. The gas gains 3 to 69 times the mass the surface
+gasifies and N2, which no surface reaction touches, changes by multiples of that mass. For `ib_flux_wall = T`, where
+those faces carry the surface solve's own rates, the defect is 1.6e-2 at the first save and below 0.4% afterwards. The
+N2 leak stays at 1e-10 of the gasified mass.
 
 | t [us] | gained, default [kg/m] | gasified, default [kg/m] | defect, default | N2 leak, default | defect, flux wall | N2 leak, flux wall |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -33,12 +34,12 @@ own rates: the defect is 1.6e-2 at the first save and below 0.4% afterwards, and
 | 300 | 9.7e-9 | 2.9e-9 | 2.3 | 2.2 | -1.8e-3 | -1e-11 |
 
 The default-wall column is the behavior of the solver without the option, which was also run on an unmodified build of
-master and gives the same table to all printed digits. Run on an AMD MI250X; an NVIDIA A100 gives the same table to the digits
-shown, and 1 and 2 ranks (the rank seam through the cylinder) agree too.
+master and gives the same table to all printed digits. The runs used an AMD MI250X. An NVIDIA A100 gives the same table
+to the digits shown, as do runs on 1 and 2 ranks (the rank seam through the cylinder).
 
 ## Run
 
-Each run writes into the example directory, so save the table after each one:
+Because each run writes into the example directory, save the table after each one:
 
     ./mfc.sh run examples/2D_ibm_wall_mass_budget/case.py -t pre_process simulation -n 1 --gpu mp
     python3 examples/2D_ibm_wall_mass_budget/mass_budget.py examples/2D_ibm_wall_mass_budget --csv off.csv
@@ -54,7 +55,7 @@ it usable as a check.
 
 ## Limits
 
-The cylinder is fixed and the box is closed and quiescent: this is a conservation check on one geometry, not a validation of
-the burn rate against measurements. The momentum treatment of a wall in tangential flow is not exercised here (the gas is
-nearly at rest). The example is skipped in the test suite; the suite's `Flux Wall` test runs the option on the
-`2D_ibm_reacting_surface` example.
+The cylinder is fixed in a closed and quiescent box. The case is a conservation check on one geometry, not a validation
+of the burn rate by comparison to measurements. The momentum treatment of a wall in tangential flow is not exercised
+here (the gas is nearly at rest). The example is skipped in the test suite, whose `Flux Wall` test runs the option on
+the `2D_ibm_reacting_surface` example.

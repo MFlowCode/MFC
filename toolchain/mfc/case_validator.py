@@ -313,7 +313,7 @@ PHYSICS_DOCS = {
         "title": "Adaptive Mesh Refinement (AMR)",
         "category": "Adaptive Mesh Refinement",
         "explanation": (
-            "Block-structured AMR (Experimental) adds up to amr_max_blocks refined blocks at amr_ref_ratio:1 refinement "
+            "Block-structured AMR adds up to amr_max_blocks refined blocks at amr_ref_ratio:1 refinement "
             "(amr_ref_ratio = 2 or 4); amr_max_level > 1 nests blocks recursively and needs amr_max_blocks >= amr_max_level; "
             "static nesting with ib goes up to amr_max_level = 2. "
             "Requires WENO or MUSCL reconstruction (recon_type = 1 or 2) or IGR, SSP-RK (time_stepper = 1, 2 or 3; 2 or 3 with amr_subcycle) and "
@@ -3648,7 +3648,7 @@ class CaseValidator:
         if not self._is_numeric(num_patches) or num_patches <= 0:
             return
 
-        # Skip when any grid stretching is active — domain bounds don't map
+        # Skip when any grid stretching is active - domain bounds don't map
         # directly to physical coordinates in stretched grids
         if self.get("stretch_x", "F") == "T" or self.get("stretch_y", "F") == "T" or self.get("stretch_z", "F") == "T":
             return
@@ -3710,7 +3710,7 @@ class CaseValidator:
         entering gamma=1.4 (physical) instead of gamma=1/(1.4-1)=2.5.
 
         - gamma < 0.1 implies physical gamma > 11 (unusual)
-        - gamma > 1000 implies physical gamma ≈ 1.001 (unusual)
+        - gamma > 1000 implies physical gamma ~1.001 (unusual)
         """
         num_fluids = self.get("num_fluids")
         model_eqns = self.get("model_eqns")

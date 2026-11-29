@@ -11,6 +11,7 @@ Also generates case design playbook from curated working examples.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -28,6 +29,8 @@ _toolchain_dir = str(HERE.parent)
 if _toolchain_dir not in sys.path:
     sys.path.insert(0, _toolchain_dir)
 
+from mfc.case_validator import PHYSICS_DOCS  # noqa: E402
+from mfc.doxygen_md import escape_document, page_ids  # noqa: E402
 from mfc.params import CONSTRAINTS, DEPENDENCIES, get_value_label  # noqa: E402
 from mfc.params.ast_analyzer import (  # noqa: E402
     Rule,
@@ -50,7 +53,7 @@ class PlaybookEntry:
     tags: List[str]
 
 
-LEVEL_EMOJI = {"Beginner": "🟢", "Intermediate": "🟡", "Advanced": "🔴"}
+LEVELS = ("Beginner", "Intermediate", "Advanced")
 
 
 # Curated list of hero examples
@@ -144,11 +147,10 @@ def render_playbook_card(entry: PlaybookEntry, summary: Dict[str, Any]) -> str:
     """Render a single playbook entry as Markdown"""
     lines = []
 
-    tags_str = " · ".join(entry.tags)
-    level_emoji = LEVEL_EMOJI.get(entry.level, "")
+    tags_str = ", ".join(entry.tags)
 
     lines.append("<details>")
-    lines.append(f"<summary><b>{entry.title}</b> {level_emoji} <i>{entry.level}</i> · <code>{entry.case_dir}</code></summary>\n")
+    lines.append(f"<summary><b>{entry.title}</b> <i>({entry.level})</i>, <code>{entry.case_dir}</code></summary>\n")
     lines.append(f"**{entry.description}**\n")
     lines.append(f"**Tags:** {tags_str}\n")
 
@@ -226,7 +228,7 @@ def render_playbook_card(entry: PlaybookEntry, summary: Dict[str, Any]) -> str:
         lines.append("- [MHD](#compat-physics-models)")
 
     if summary["ib"]:
-        lines.append("- [Immersed Boundaries](#compat-geometry)")
+        lines.append("- [Immersed Boundaries](#compat-grid-and-geometry)")
 
     if summary["viscous"]:
         lines.append("- [Viscosity](#compat-physics-models)")
@@ -242,18 +244,18 @@ def generate_playbook() -> str:
     # Validate examples - will exit(1) if any are missing
     validate_playbook_examples()
 
-    lines.append("## 🧩 Case Design Playbook {#case-design-playbook}\n")
+    lines.append("## Case Design Playbook\n")
     lines.append(
         "> **Learn by example:** The cases below are curated from MFC's `examples/` directory and are validated, working configurations. Use them as blueprints for building your own simulations.\n"
     )
 
     # Group by level
-    for level in LEVEL_EMOJI:
+    for level in LEVELS:
         level_entries = [e for e in PLAYBOOK_EXAMPLES if e.level == level]
         if not level_entries:
             continue
 
-        lines.append(f"\n### {LEVEL_EMOJI[level]} {level} Examples\n")
+        lines.append(f"\n### {level} Examples\n")
 
         for entry in level_entries:
             try:
@@ -278,6 +280,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     Render user-friendly compatibility tables and summaries.
     """
     # Group by parameter
+    rules = list(rules)
     by_param: Dict[str, List[Rule]] = defaultdict(list)
     for r in rules:
         if not r.params:
@@ -288,7 +291,6 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     lines: List[str] = []
 
     lines.append("@page case_constraints Case Creator Guide\n")
-    lines.append("# Case Creator Guide\n")
     lines.append("> **Quick reference** for building MFC cases: working examples, compatibility rules, and configuration requirements.\n")
     lines.append("> Auto-generated from `case_validator.py` and `examples/`.\n")
 
@@ -301,15 +303,15 @@ def render_markdown(rules: Iterable[Rule]) -> str:
         "Physics Models": ["mhd", "surface_tension", "hypoelasticity", "relax", "viscous", "acoustic_source"],
         "Bubble Models": ["bubbles_euler", "bubbles_lagrange", "qbmm", "polydisperse", "adv_n"],
         "Numerics": ["riemann_solver", "weno_order", "muscl_order"],
-        "Geometry": ["ib", "cyl_coord"],
+        "Grid and Geometry": ["ib", "cyl_coord", "amr"],
     }
 
     # 1. Quick Start: Common Configurations
-    lines.append("## 🚀 Common Configuration Patterns {#common-configuration-patterns}\n")
+    lines.append("## Common Configuration Patterns {#common-configuration-patterns}\n")
     lines.append("Start with these proven combinations:\n")
     lines.append("")
     lines.append("<details open>")
-    lines.append("<summary><b>💧 Multiphase Flow (Bubbles)</b></summary>\n")
+    lines.append("<summary><b>Multiphase Flow (Bubbles)</b></summary>\n")
     lines.append("```python")
     lines.append("'model_eqns': 2,              # 5-equation model")
     lines.append("'num_fluids': 2,              # Two-phase")
@@ -320,7 +322,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     lines.append("</details>\n")
 
     lines.append("<details>")
-    lines.append("<summary><b>⚡ Magnetohydrodynamics (MHD)</b></summary>\n")
+    lines.append("<summary><b>Magnetohydrodynamics (MHD)</b></summary>\n")
     lines.append("```python")
     lines.append("'model_eqns': 2,              # 5-equation model")
     lines.append("'num_fluids': 1,              # Single component")
@@ -329,8 +331,23 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     lines.append("```")
     lines.append("</details>\n")
 
+    # From examples/2D_amr_blast_multilevel
     lines.append("<details>")
-    lines.append("<summary><b>🌡️ Phase Change</b></summary>\n")
+    lines.append("<summary><b>Adaptive Mesh Refinement (AMR)</b></summary>\n")
+    lines.append("```python")
+    lines.append("'amr': 'T',                   # Block-structured AMR")
+    lines.append("'amr_block_beg(1)': lo,        # Initial refined block, level-0 cell indices")
+    lines.append("'amr_block_end(1)': hi,        # (and (2), (3) in 2D/3D)")
+    lines.append("'amr_regrid_int': 8,           # Regrid every 8 steps (0 keeps the initial block)")
+    lines.append("'amr_tag_eps': 0.05,           # Density-gradient tagging threshold")
+    lines.append("'amr_buf': 8,                  # Padding around tagged cells")
+    lines.append("'amr_max_level': 2,            # Refined levels above the base grid")
+    lines.append("```")
+    lines.append('See @ref case "Case Files" (Adaptive Mesh Refinement) for every `amr_*` parameter and @ref amr for the algorithm.')
+    lines.append("</details>\n")
+
+    lines.append("<details>")
+    lines.append("<summary><b>Phase Change</b></summary>\n")
     lines.append("```python")
     lines.append("'model_eqns': 3,              # 6-equation model")
     lines.append("'num_fluids': 2,              # Two-phase")
@@ -340,7 +357,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     lines.append("</details>\n")
 
     lines.append("<details>")
-    lines.append("<summary><b>💎 Elastic Materials</b></summary>\n")
+    lines.append("<summary><b>Elastic Materials</b></summary>\n")
     lines.append("```python")
     lines.append("'model_eqns': 2,              # 5-equation model")
     lines.append("'hypoelasticity': 'T',        # Elastic solids")
@@ -349,9 +366,10 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     lines.append("</details>\n")
 
     # 2. Feature Compatibility Matrix (simplified, no IGR column)
-    lines.append("## 📊 Feature Compatibility {#feature-compatibility}\n")
+    lines.append("## Feature Compatibility {#feature-compatibility}\n")
     lines.append("What works together:\n")
 
+    all_features = {f for fs in major_features.values() for f in fs}
     for category, features in major_features.items():
         cat_id = "compat-" + category.lower().replace(" ", "-")
         lines.append(f"\n### {category} {{#{cat_id}}}\n")
@@ -373,8 +391,17 @@ def render_markdown(rules: Iterable[Rule]) -> str:
                     continue
 
                 if kind == "incompatibility":
+                    # Only a rule between exactly these two features: "amr with bubbles_euler does not support ib"
+                    # restricts a combination of three, and does not make amr and ib incompatible.
+                    named = {f for f in all_features if f in rule.params}
+                    # ...one of them must be the subject and the other what is excluded, not a precondition:
+                    # "ib_heat_wrt with a moving immersed boundary is not supported with amr" does not exclude ib.
+                    verb = re.search(r"not supported|not support|incompatible|not compatible", msg)
+                    subject, excluded = msg.split(" ", 1)[0], msg[verb.start() :] if verb else ""
                     for other_feat in features:
-                        if other_feat != feat and other_feat in rule.params:
+                        pair = {feat, other_feat}
+                        excludes = subject in pair and any(re.search(rf"\b{f}\b", excluded) for f in pair - {subject})
+                        if other_feat != feat and named == pair and (excludes or "only one of" in msg.lower()):
                             incomp.append(feature_title(other_feat))
                 elif kind == "requirement":
                     for other_feat in features:
@@ -402,21 +429,21 @@ def render_markdown(rules: Iterable[Rule]) -> str:
                         reqs.append("Specific model")
                         break
 
-            req_str = reqs[0] if reqs else "—"
+            req_str = reqs[0] if reqs else "-"
 
             # Get short note
             incomp_with = [i for i in info["incomp"] if i not in ["IGR"]][:2]
             if incomp_with:
-                note = f"⚠️ Not with: {', '.join(incomp_with)}"
+                note = f"Not with: {', '.join(incomp_with)}"
             else:
-                note = "✓ General use"
+                note = "General use"
 
             lines.append(f"| {title} | {req_str} | {note} |")
 
         lines.append("")
 
     # 3. Model Equations (data-driven from schema)
-    lines.append("## 🔢 Model Equations {#model-equations}\n")
+    lines.append("## Model Equations {#model-equations}\n")
     lines.append("Choose your governing equations:\n")
     lines.append("")
 
@@ -478,14 +505,14 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     # 4. Riemann Solvers (data-driven from schema)
     # Curated editorial notes keyed by riemann_solver value
     _solver_notes = {
-        1: {"best_for": "MHD, elastic materials", "requirements": "—"},
+        1: {"best_for": "MHD, elastic materials", "requirements": "-"},
         2: {"best_for": "Bubbles, phase change, multiphase", "requirements": "`avg_state=2` for bubbles"},
-        3: {"best_for": "High accuracy (expensive)", "requirements": "—"},
+        3: {"best_for": "High accuracy (expensive)", "requirements": "-"},
         4: {"best_for": "MHD (advanced)", "requirements": "MHD only, no relativity"},
         5: {"best_for": "Robust fallback", "requirements": "Not with cylindrical+viscous"},
     }
 
-    lines.append("## ⚙️ Riemann Solvers {#riemann-solvers}\n")
+    lines.append("## Riemann Solvers {#riemann-solvers}\n")
     lines.append("| Solver | `riemann_solver` | Best For | Requirements |")
     lines.append("|--------|-----------------|----------|-------------|")
 
@@ -493,15 +520,15 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     for val in solver_constraint["choices"]:
         label = get_value_label("riemann_solver", val)
         notes = _solver_notes.get(val, {})
-        best = notes.get("best_for", "—")
-        reqs = notes.get("requirements", "—")
+        best = notes.get("best_for", "-")
+        reqs = notes.get("requirements", "-")
         lines.append(f"| **{label}** | `{val}` | {best} | {reqs} |")
 
     lines.append("")
 
     # 5. Bubble Models (data-driven from schema dependencies + curated notes)
     if "bubbles_euler" in by_param or "bubbles_lagrange" in by_param:
-        lines.append("## 💧 Bubble Models {#bubble-models}\n")
+        lines.append("## Bubble Models {#bubble-models}\n")
         lines.append("")
 
         # Euler-Euler: inject schema dependency info (data-driven)
@@ -541,12 +568,25 @@ def render_markdown(rules: Iterable[Rule]) -> str:
         lines.append("**Note:** Tracks individual bubbles")
         lines.append("</details>\n")
 
-    # 6. Condensed Parameter Reference (auto-collected from schema)
-    lines.append("## 📖 Quick Parameter Reference {#quick-parameter-reference}\n")
+    # 6. AMR: requirements and exclusions, straight from the validator's amr rules
+    amr_rules = [r for r in rules if "amr" in (r.trigger, *r.params) and r.severity == "error" and r.message.startswith("amr ") and "IGR" not in r.message]
+    if amr_rules:
+        lines.append("## Adaptive Mesh Refinement {#amr-constraints}\n")
+        lines.append('Parameters: @ref case "Case Files" (Adaptive Mesh Refinement); algorithm and validation: @ref amr.\n')
+        for kind, header in (("requirement", "Requirements"), ("incompatibility", "Not supported")):
+            msgs = sorted({r.message for r in amr_rules if classify_message(r.message) == kind})
+            if msgs:
+                lines.append(f"**{header}:**\n")
+                lines.extend(f"- {m}" for m in msgs)
+                lines.append("")
+
+    # 7. Condensed Parameter Reference (auto-collected from schema)
+    lines.append("## Quick Parameter Reference {#quick-parameter-reference}\n")
     lines.append("Key parameters and their constraints:\n")
 
     # Auto-collect all params that have CONSTRAINTS or DEPENDENCIES entries
-    quick_ref_params = sorted(set(CONSTRAINTS.keys()) | set(DEPENDENCIES.keys()))
+    # Natural order: fluid_pp(2) before fluid_pp(10)
+    quick_ref_params = sorted(set(CONSTRAINTS.keys()) | set(DEPENDENCIES.keys()), key=lambda s: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", s)])
 
     for param in quick_ref_params:
         title = feature_title(param)
@@ -622,7 +662,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
             continue
 
         lines.append("\n<details>")
-        lines.append(f"<summary><b>{title}</b> (`{param}`)</summary>\n")
+        lines.append(f"<summary><b>{title}</b> (`{param}`)</summary>\n" if title != param else f"<summary><b>`{param}`</b></summary>\n")
 
         if schema_parts:
             lines.append("**Schema constraints:**")
@@ -657,7 +697,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
         if warnings:
             lines.append("**Warnings** (non-fatal):")
             for w in warnings[:3]:
-                lines.append(f"- ⚠️ {w}")
+                lines.append(f"- Warning: {w}")
             lines.append("")
 
         lines.append("</details>\n")
@@ -665,8 +705,8 @@ def render_markdown(rules: Iterable[Rule]) -> str:
     # 7. Physics Warnings section (non-fatal checks from self.warn() calls)
     all_warnings = [r for r in rules if r.severity == "warning"]
     if all_warnings:
-        lines.append("## ⚠️ Physics Warnings {#physics-warnings}\n")
-        lines.append("These checks are **non-fatal** — they print a yellow warning but do not abort the run. They catch common mistakes in initial conditions and EOS parameters.\n")
+        lines.append("## Physics Warnings {#physics-warnings}\n")
+        lines.append("These checks are **non-fatal**: they print a yellow warning but do not abort the run. They catch common mistakes in initial conditions and EOS parameters.\n")
 
         # Group by method
         warnings_by_method: Dict[str, List[Rule]] = defaultdict(list)
@@ -683,7 +723,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
         lines.append("| Check | Stage | Description |")
         lines.append("|-------|-------|-------------|")
         for method, method_rules in sorted(warnings_by_method.items()):
-            title = method_titles.get(method, method.replace("check_", "").replace("_", " ").title())
+            title = method_titles.get(method) or PHYSICS_DOCS.get(method, {}).get("title") or method.replace("check_", "").replace("_", " ").title()
             stages_str = ", ".join(sorted(method_rules[0].stages)) if method_rules[0].stages else "all"
             # Deduplicate messages (loop-expanded may repeat patterns)
             seen_msgs = set()
@@ -701,7 +741,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
 
     # Add a footer with link to full validator
     lines.append("\n---\n")
-    lines.append("💡 **Tip:** If you encounter a validation error, check the relevant section above or ")
+    lines.append("**Tip:** If you encounter a validation error, check the relevant section above or ")
     lines.append("review [`case_validator.py`](https://github.com/MFlowCode/MFC/blob/master/toolchain/mfc/case_validator.py) for complete validation logic.\n")
 
     return "\n".join(lines)
@@ -713,7 +753,7 @@ def render_markdown(rules: Iterable[Rule]) -> str:
 def main(as_string: bool = False) -> str:
     """Generate case constraints documentation. Returns markdown string."""
     analysis = analyze_case_validator(CASE_VALIDATOR_PATH)
-    md = render_markdown(analysis["rules"])
+    md = escape_document(render_markdown(analysis["rules"]), page_ids(Path(__file__).resolve().parents[2] / "docs" / "documentation"))
     if not as_string:
         print(md)
     return md
