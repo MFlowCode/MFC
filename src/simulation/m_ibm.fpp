@@ -2819,17 +2819,21 @@ contains
         integer, intent(out) :: num_gps_out
         integer              :: i, j, k, ii, jj, kk, gp_layers_z  !< Iterator variables
         integer              :: num_gps_local                     !< local copies of the gp count to support GPU compute
+        integer              :: lo(3), hi(3), l1, u1, l2, u2, l3, u3
         logical              :: is_gp
 
         num_gps_local = 0
         gp_layers_z = gp_layers
         if (p == 0) gp_layers_z = 0
+        ! only the cells the bodies can mark
+        call s_get_ib_markers_bbox(lo, hi)
+        l1 = lo(1); u1 = hi(1); l2 = lo(2); u2 = hi(2); l3 = lo(3); u3 = hi(3)
 
-        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp]', copy='[num_gps_local]', firstprivate='[gp_layers_z]', &
-                            & copyin='[ib_markers%sf]', collapse=3)
-        do i = 0, m
-            do j = 0, n
-                do k = 0, p
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp]', copy='[num_gps_local]', firstprivate='[gp_layers_z, l1, u1, &
+                            & l2, u2, l3, u3]', copyin='[ib_markers%sf]', collapse=3)
+        do i = l1, u1
+            do j = l2, u2
+                do k = l3, u3
                     if (ib_markers%sf(i, j, k) /= 0) then
                         is_gp = .false.
                         marker_search: do ii = i - gp_layers, i + gp_layers
@@ -2865,19 +2869,27 @@ contains
         integer :: i, j, k, ii, jj, kk, gp_layers_z, slab_n, run, c
         integer :: patch_id, encoded_patch_id, neighborhood_patch_id, xp, yp, zp
         integer :: min_id  !< smallest neighborhood id seen (see s_check_gp_patch_ids)
+        integer :: lo(3), hi(3), l1, u1, l2, u2, l3, u3
         logical :: is_gp
 
         min_id = huge(1)
         gp_layers_z = gp_layers
         if (p == 0) gp_layers_z = 0
-        slab_n = m
+        ! only the cells the bodies can mark; the list stays in lexicographic order
+        call s_get_ib_markers_bbox(lo, hi)
+        l1 = lo(1); u1 = hi(1); l2 = lo(2); u2 = hi(2); l3 = lo(3); u3 = hi(3)
+        if (any(hi < lo)) then
+            call s_check_gp_patch_ids(min_id)
+            return
+        end if
+        slab_n = u1
 
-        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp, c]', copyin='[ib_markers%sf]', firstprivate='[gp_layers_z]', &
-                            & present='[gp_col]', collapse=2)
-        do i = 0, m
-            do j = 0, n
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp, c]', copyin='[ib_markers%sf]', firstprivate='[gp_layers_z, l1, &
+                            & u1, l2, u2, l3, u3]', present='[gp_col]', collapse=2)
+        do i = l1, u1
+            do j = l2, u2
                 c = 0
-                do k = 0, p
+                do k = l3, u3
                     if (ib_markers%sf(i, j, k) /= 0) then
                         is_gp = .false.
                         marker_search: do ii = i - gp_layers, i + gp_layers
@@ -2899,10 +2911,10 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         ! exclusive scan of each row's column counts, the row total into gp_slab; then of the row totals (and their sum), one thread
-        $:GPU_PARALLEL_LOOP(private='[i, j, run, c]', present='[gp_col, gp_slab]')
-        do i = 0, m
+        $:GPU_PARALLEL_LOOP(private='[i, j, run, c]', firstprivate='[l1, u1, l2, u2]', present='[gp_col, gp_slab]')
+        do i = l1, u1
             run = 0
-            do j = 0, n
+            do j = l2, u2
                 c = gp_col(i, j)
                 gp_col(i, j) = run
                 run = run + c
@@ -2910,10 +2922,10 @@ contains
             gp_slab(i) = run
         end do
         $:END_GPU_PARALLEL_LOOP()
-        $:GPU_PARALLEL_LOOP(private='[i, run, c]', firstprivate='[slab_n]', present='[gp_slab]')
+        $:GPU_PARALLEL_LOOP(private='[i, run, c]', firstprivate='[slab_n, l1]', present='[gp_slab]')
         do k = 1, 1
             run = 0
-            do i = 0, slab_n
+            do i = l1, slab_n
                 c = gp_slab(i)
                 gp_slab(i) = run
                 run = run + c
@@ -2923,18 +2935,18 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         $:GPU_PARALLEL_LOOP(private='[i, j, k, ii, jj, kk, is_gp, c, patch_id, encoded_patch_id, neighborhood_patch_id, xp, yp, &
-                            & zp]', copyin='[ib_markers%sf, glb_bounds]', firstprivate='[gp_layers_z]', reduction='[[min_id]]', &
-                            & reductionOp='[min]', present='[ghost_points, gp_slab, gp_col]', collapse=2)
-        do i = 0, m
-            do j = 0, n
+                            & zp]', copyin='[ib_markers%sf, glb_bounds]', firstprivate='[gp_layers_z, l1, u1, l2, u2, l3, u3]', &
+                            & reduction='[[min_id]]', reductionOp='[min]', present='[ghost_points, gp_slab, gp_col]', collapse=2)
+        do i = l1, u1
+            do j = l2, u2
                 c = gp_slab(i) + gp_col(i, j)
                 ! skip a column the count pass found empty: its end is the next column's (or row's) start
-                if (j < n) then
+                if (j < u2) then
                     if (gp_slab(i) + gp_col(i, j + 1) == c) cycle
                 else
                     if (gp_slab(i + 1) == c) cycle
                 end if
-                do k = 0, p
+                do k = l3, u3
                     if (ib_markers%sf(i, j, k) /= 0) then
                         is_gp = .false.
                         marker_search2: do ii = i - gp_layers, i + gp_layers
