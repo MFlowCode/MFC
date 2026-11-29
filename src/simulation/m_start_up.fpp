@@ -58,6 +58,7 @@ module m_start_up
     use m_amr, only: amr_maxc_fit, s_initialize_amr_module, s_populate_amr_fine, s_finalize_amr_module, s_amr_setup_ib, &
         & s_amr_ib_tcond_restart
     use m_amr_regrid, only: s_amr_regrid
+    use m_amr_state, only: amr_q0, s_amr_bind_coarse
     use m_amr_stage, only: s_amr_relax_fine, s_amr_apply_ic_patches
     use m_amr_restart, only: s_write_amr_restart, s_read_amr_restart
     use m_amr_registers, only: s_initialize_amr_registers, s_finalize_amr_registers
@@ -712,7 +713,7 @@ contains
 
         if (relax) then
             call s_infinite_relaxation_k(q_cons_ts(1)%vf)
-            if (amr) call s_amr_relax_fine(q_cons_ts(1)%vf)
+            if (amr) call s_amr_relax_fine(amr_q0)
         end if
 
         ! Time-stepping loop controls
@@ -721,7 +722,7 @@ contains
         if (amr .and. amr_regrid_int > 0) then
             if (mod(t_step, amr_regrid_int) == 0) then
                 call s_phase_tic(PH_REGRID)
-                call s_amr_regrid(q_cons_ts(1)%vf)
+                call s_amr_regrid(amr_q0)
                 call s_amr_check_fixed_dt()
                 call s_phase_toc(PH_REGRID)
             end if
@@ -1013,10 +1014,11 @@ contains
             end do
         end if
         call s_initialize_amr_module()
+        if (amr) call s_amr_bind_coarse(q_cons_ts(1)%vf, q_cons_ts(size(q_cons_ts))%vf)
         call s_initialize_amr_registers(amr_maxc_fit)
         ! restarts restore the saved fine state; otherwise prolong from coarse
         call s_read_amr_restart(amr_restored)
-        if (.not. amr_restored) call s_populate_amr_fine(q_cons_ts(1)%vf)
+        if (amr .and. .not. amr_restored) call s_populate_amr_fine(amr_q0)
         amr_fresh_start = amr .and. .not. amr_restored
 
         if (model_eqns == model_eqns_6eq) call s_initialize_internal_energy_equations(q_cons_ts(1)%vf)
@@ -1240,11 +1242,11 @@ contains
         integer :: i
 
         if (.not. amr_fresh_start) return
-        call s_amr_apply_ic_patches(q_cons_ts(1)%vf)
+        call s_amr_apply_ic_patches(amr_q0)
         if (amr_regrid_int > 0) then
             do i = 1, amr_max_level
-                call s_amr_regrid(q_cons_ts(1)%vf)
-                call s_amr_apply_ic_patches(q_cons_ts(1)%vf)
+                call s_amr_regrid(amr_q0)
+                call s_amr_apply_ic_patches(amr_q0)
             end do
         end if
 

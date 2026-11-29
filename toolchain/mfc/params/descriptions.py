@@ -131,7 +131,7 @@ DESCRIPTIONS = {
     "amr_buf": "Coarse-cell padding around tagged cells when regridding",
     "amr_snap": "Regrid hysteresis in coarse cells per face: a new box this close to a live same-level block takes its box (0 = off)",
     "amr_subcycle": "Time subcycling: each refined level takes amr_ref_ratio steps per step of its parent (dt is the level-0 step); default F advances every level at dt",
-    "amr_prolong": "Fine ghost and regrid-seed prolongation: 1 (default) minmod-limited linear, 2 conservative quartic with an MC-limited linear fallback near discontinuities (amr_ref_ratio = 2)",
+    "amr_prolong": "Fine ghost and regrid-seed prolongation: 1 (default) minmod-limited linear, 2 conservative quartic with an MC-limited linear fallback near discontinuities",
     "amr_device_pack": "Pack/unpack the per-stage coarse-patch gather (F1/F2) as ONE fused device kernel per family per stage over the plan's flat transfer list, not one launch per transfer",
     "amr_max_blocks": "Number of fixed refined-block slots preallocated for multi-block AMR (each sized max-block; N slots ~ N x device memory)",
     "amr_max_grid_size": "Absolute cap on a refined block's coarse-cell extent per dim; 0 (default): half the rank subdomain, tiled at regrid (down to 16) to one block per rank",

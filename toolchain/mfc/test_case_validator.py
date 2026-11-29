@@ -657,26 +657,27 @@ class TestAmrDefaults(unittest.TestCase):
         validate_case_constraints({**dyn, "amr_max_level": 2, "amr_snap": 0}, "simulation")
 
     def test_unsupported_physics_is_prohibited_under_amr(self):
-        for k in ("qbmm", "stretch_x", "cyl_coord", "relax"):
+        for k in ("stretch_x", "cyl_coord", "relax"):
             with self.assertRaises(CaseConstraintError, msg=k):
                 validate_case_constraints({**self.AMR, k: "T"}, "simulation")
 
     def test_bubbles_euler_under_amr(self):
-        """Single-fluid polytropic Euler bubbles (with adv_n or polydisperse) are allowed; adap_dt, QBMM, non-polytropic, more than
-        one fluid, the quartic prolongation and immersed bodies are not."""
+        """Single-fluid Euler bubbles (polytropic or not, with adv_n, polydisperse or QBMM) are allowed; adap_dt, more than one
+        fluid, the quartic prolongation and immersed bodies are not."""
         bub = {**self.AMR, "bubbles_euler": "T", "nb": 1, "bubble_model": 2, "polytropic": "T", "thermal": 3}
         bub.update({"bub_pp%R0ref": 1.0, "bub_pp%p0ref": 1.0, "bub_pp%rho0ref": 1.0, "bub_pp%ss": 0.07, "bub_pp%pv": 0.02, "bub_pp%mu_l": 0.01})
         bub.update({"bub_pp%gam_g": 1.4, "fluid_pp(1)%eos": 1, "fluid_pp(1)%pi_inf": 3515.0, "patch_icpp(1)%r0": 1.0, "patch_icpp(1)%v0": 0.0})
         validate_case_constraints(bub, "simulation")
         validate_case_constraints({**bub, "adv_n": "T"}, "simulation")
         validate_case_constraints({**bub, "nb": 3, "polydisperse": "T", "poly_sigma": 0.3}, "simulation")
+        validate_case_constraints({**bub, "nb": 3, "qbmm": "T"}, "simulation")
+        validate_case_constraints({**bub, "nb": 3, "qbmm": "T", "polytropic": "F"}, "simulation")
+        validate_case_constraints({**bub, "polytropic": "F"}, "simulation")
         for mods, msg in (
             ({"adap_dt": "T"}, "does not support adap_dt"),
-            ({"polytropic": "F"}, "requires polytropic = T"),
             ({"num_fluids": 2, "mpp_lim": "T"}, "requires num_fluids = 1"),
             ({"amr_prolong": 2}, "requires amr_prolong = 1"),
             ({"ib": "T", "num_ibs": 1}, "does not support ib"),
-            ({"nb": 3, "qbmm": "T"}, "incompatible with qbmm"),
         ):
             with self.assertRaises(CaseConstraintError, msg=str(mods)) as ctx:
                 validate_case_constraints({**bub, **mods}, "simulation")
@@ -702,6 +703,7 @@ class TestAmrDefaults(unittest.TestCase):
         validate_case_constraints({**self.AMR, "amr_tag_var": 2}, "simulation")
         validate_case_constraints({**self.AMR, "amr_tag_var": 3, "amr_tag_abs": "T"}, "simulation")
         validate_case_constraints({**self.AMR, "amr_tag_var": 4}, "simulation")
+        validate_case_constraints({**self.AMR, "amr_tag_var": 4, "model_eqns": 3, "num_fluids": 2, "mpp_lim": "T"}, "simulation")
         validate_case_constraints({**self.AMR, "amr_tag_var": 5, "n": 32, "bc_y%beg": -3, "bc_y%end": -3, "amr_block_beg(2)": 10, "amr_block_end(2)": 20}, "simulation")
         chem = {**self.AMR, "chemistry": "T", "cantera_file": "h2o2.yaml"}
         validate_case_constraints({**chem, "amr_tag_var": 6}, "simulation")
@@ -709,7 +711,7 @@ class TestAmrDefaults(unittest.TestCase):
         bads = (
             ({"amr_tag_var": 8}, "amr_tag_var must be"),
             ({"amr_tag_var": 3}, "requires amr_tag_abs = T"),
-            ({"amr_tag_var": 4, "model_eqns": 3}, "requires model_eqns = 2"),
+            ({"amr_tag_var": 4, "mhd": "T", "relativity": "T"}, "not available with relativity"),
             ({"amr_tag_var": 5}, "vanishes in 1D"),
             ({"amr_tag_var": 6}, "require chemistry"),
             ({"amr_tag_var": 7, "amr_tag_abs": "T"}, "require chemistry"),
@@ -732,9 +734,7 @@ class TestAmrDefaults(unittest.TestCase):
         sub = {**self.AMR, "amr_subcycle": "T", "amr_max_blocks": 8, "amr_block_beg(1)": 30, "amr_block_end(1)": 33}
         validate_case_constraints({**sub, "amr_ref_ratio": 4, "amr_max_level": 2}, "simulation")
         validate_case_constraints({**sub, "amr_max_level": 3}, "simulation")
-        with self.assertRaises(CaseConstraintError) as ctx:
-            validate_case_constraints({**sub, "amr_ref_ratio": 4, "amr_prolong": 2}, "simulation")
-        self.assertIn("amr_prolong = 2 requires amr_ref_ratio = 2", str(ctx.exception))
+        validate_case_constraints({**sub, "amr_ref_ratio": 4, "amr_prolong": 2}, "simulation")
 
     def test_every_logical_switch_is_vetted_or_rejected(self):
         """A LOG parameter AMR_VETTED_FLAGS does not cover must make check_amr reject the case."""

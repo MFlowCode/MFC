@@ -281,11 +281,11 @@ contains
     !! between steps; no-op if nothing is tagged or the box set is unchanged.
     impure subroutine s_amr_regrid(q_cons_base)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_base
-        logical, allocatable                                   :: tag_grid(:,:,:)
-        type(t_box), allocatable                               :: boxes(:)
-        integer                                                :: sidx(3), nboxes
-        integer                                                :: old_np
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_base
+        logical, allocatable                                  :: tag_grid(:,:,:)
+        type(t_box), allocatable                              :: boxes(:)
+        integer                                               :: sidx(3), nboxes
+        integer                                               :: old_np
         ! heap: O(global boxes) arrays overflow the default stack
         integer, allocatable :: box_level(:)
         integer, allocatable :: old_ilo(:,:), old_ext(:,:)
@@ -301,7 +301,7 @@ contains
 
         call s_phase_tic(PH_RG_HALO)
         call s_amr_exchange_coarse_cons_halo(q_cons_base)
-        do i = 1, sys_size
+        do i = 1, amr_nst
             $:GPU_UPDATE(host='[q_cons_base(i)%sf]')
         end do
         call s_phase_toc(PH_RG_HALO)
@@ -787,7 +787,7 @@ contains
 
         n1 = h1 - l1 + 1; n2 = h2 - l2 + 1; n3 = h3 - l3 + 1
         $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]')
-        do ii = 1, sys_size
+        do ii = 1, amr_nst
             do gk = l3, h3
                 do gj = l2, h2
                     do gi = l1, h1
@@ -831,7 +831,7 @@ contains
         integer             :: ii, gk, gj, gi
 
         $:GPU_PARALLEL_LOOP(collapse=4)
-        do ii = 1, sys_size
+        do ii = 1, amr_nst
             do gk = 0, e3
                 do gj = 0, e2
                     do gi = 0, e1
@@ -868,7 +868,7 @@ contains
             #:else
                 $:GPU_PARALLEL_LOOP(collapse=4, private='[ofi, ofj, ofk]', copyin='[buf]')
             #:endif
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do fk = 0, vp
                     do fj = 0, vn
                         do fi = 0, vm
@@ -981,7 +981,7 @@ contains
                 do rr = 0, num_procs - 1
                     if (whi(1, rr) < wlo(1, rr)) cycle
                     call s_amr_mig_window(wlo(:,rr), whi(:,rr), old_ilo(:,kk), old_level(kk), flo, fhi)
-                    cnt = sys_size*product(fhi - flo + 1)
+                    cnt = amr_nst*product(fhi - flo + 1)
                     if (rr == proc_rank) then
                         call s_amr_wave_add(amr_wrecv, old_owner(kk), kk, wlo(:,rr), whi(:,rr), cnt)
                     else if (old_owns(kk)) then
@@ -1089,7 +1089,7 @@ contains
             sh = merge(rl*(boxes(ks)%lo - old_ilo(:,kk)), 0, amr_dim)  ! old local fine index = new local fine index + sh
             if (amr_mig_win(1, kk) > 0) then
                 ! owned elsewhere: window in the migration receive pool
-                lo = amr_mig_win(1, kk); hi = lo + sys_size*product(amr_mig_win(5:7,kk) - amr_mig_win(2:4,kk) + 1) - 1
+                lo = amr_mig_win(1, kk); hi = lo + amr_nst*product(amr_mig_win(5:7,kk) - amr_mig_win(2:4,kk) + 1) - 1
                 w1 = amr_mig_win(2, kk); w2 = amr_mig_win(3, kk); w3 = amr_mig_win(4, kk)
                 w4 = amr_mig_win(5, kk); w5 = amr_mig_win(6, kk); w6 = amr_mig_win(7, kk)
                 call s_amr_overlap_copy_wire(loc_ks, m_ks, n_ks, p_ks, sh, w1, w2, w3, w4, w5, w6, amr_mig_rq(lo:hi))
@@ -1109,11 +1109,11 @@ contains
     !! are freed after their last reader so device memory does not peak.
     impure subroutine s_amr_regrid_rebuild_slots(q_cons_base, boxes, nboxes, old_np, old_ilo, old_ext, old_level)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_base
-        type(t_box), intent(in)                                :: boxes(:)
-        integer, intent(in)                                    :: nboxes, old_np, old_ilo(:,:), old_ext(:,:), old_level(:)
-        integer                                                :: k, kk, i, hh, ks, kks, lev, nh, nlev
-        integer, allocatable                                   :: last_use(:), held(:), vpos(:)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_base
+        type(t_box), intent(in)                               :: boxes(:)
+        integer, intent(in)                                   :: nboxes, old_np, old_ilo(:,:), old_ext(:,:), old_level(:)
+        integer                                               :: k, kk, i, hh, ks, kks, lev, nh, nlev
+        integer, allocatable                                  :: last_use(:), held(:), vpos(:)
 
         call s_phase_tic(PH_RG_BUILD)
         do k = 1, nboxes

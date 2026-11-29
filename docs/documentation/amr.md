@@ -70,7 +70,9 @@ Conservation across coarse/fine faces holds to round-off for single- and multi-f
 a uniform state stays uniform with regrid on. Interiors keep the WENO order; the coarse/fine ghost fill is second
 order (linear) or fifth order (quartic). For a smooth wave crossing a static block, the measured global L2 rate is 2.5 with
 the linear fill (its second-order ghost values leave a second-order error in the few cells at each interface) and 5 with
-the quartic fill, as for WENO5 on a uniform grid; the `Convergence -> 1D -> AMR` tests track it. Where a composition jump
+the quartic fill, as for WENO5 on a uniform grid; the `Convergence -> 1D -> AMR` tests track it. With the blocks following
+the wave (regrid every 10 steps) the rate is about 2 (linear) and 4 (quartic) at both ratios; the quartic fill at ratio 4
+reproduces the parent average over its four children exactly, and its error at 128 cells is 1/35 of the linear fill's. Where a composition jump
 (two gases of different molar mass at one pressure) crosses a block edge, the edge cells over the jump gain a velocity
 across the edge that the uniform grid does not have, from the ghost fill of the coarse jump: in the H2/air diffusion check of
 `Convergence -> amr_check -> 2D -> immersed body -> chemistry diffusion`, 8e-5 kg/(m^2 s) of y-momentum after one step on the
@@ -122,8 +124,8 @@ Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL
 | Phase change (`relax`) | Supported; each block is relaxed at the end of the step, then restricted |
 | Condensed-phase burn (`reactive_burn`) | Supported; with `rburn%%substeps > 0` each block takes the split burn at the end of the step, before the fold |
 | Surface tension | One refined level (`amr_max_level = 1`); the capillary flux is refluxed, so mass, momentum and energy are conserved across block faces also without `viscous` |
-| Euler-Euler bubbles (`bubbles_euler`) | Single fluid, polytropic, with `adv_n` or `polydisperse`; not with `adap_dt`, `qbmm`, immersed bodies or `amr_prolong = 2`; the bubble variables are prolonged, restricted and refluxed like the others |
-| QBMM | Not supported |
+| Euler-Euler bubbles (`bubbles_euler`) | Single fluid, polytropic or not, with `adv_n`, `polydisperse` or `qbmm`; not with `adap_dt`, immersed bodies or `amr_prolong = 2`; the bubble variables (the QBMM moments included) are prolonged, restricted and refluxed like the others |
+| QBMM | Supported (see Euler-Euler bubbles); with `polytropic = F` each block carries the node values `pb`/`mv` after its conserved variables: prolonged limited-linear, restricted as the mean of the children, never refluxed; fine blocks fill them from their own moments at the start, as pre_process does |
 | Riemann-extrapolation boundaries (`bc = -4`) | Supported, except with `null_weights` |
 | Characteristic boundaries (`bc = -5` to `-12`, GRCBC included) | Supported; the coarse grid applies them at the domain boundary (blocks stay `buff_size` cells inside it) |
 | Cylindrical coordinates, stretched grids | Not supported |
@@ -139,7 +141,7 @@ Full descriptions: @ref case.
 | `amr_regrid_int` | 0 | Steps between regrids; 0 keeps the initial block |
 | `amr_tag_eps` | 0.1 | Tagging threshold on the normalized density jump (> 0 with regrid) |
 | `amr_tag_abs` | F | Tag on the absolute jump; `amr_tag_eps` then has the units of the tagged variable |
-| `amr_tag_var` | 1 | Tagged variable: 1 total density, 2 volume fraction of fluid 1, 3 velocity magnitude (needs `amr_tag_abs`), 4 pressure (five-equation model), 5 vorticity (magnitude times the cell size against `amr_tag_eps`; 2D/3D), 6 temperature (chemistry), 7 mass fraction of species `amr_tag_species` (chemistry, needs `amr_tag_abs`) |
+| `amr_tag_var` | 1 | Tagged variable: 1 total density, 2 volume fraction of fluid 1, 3 velocity magnitude (needs `amr_tag_abs`), 4 pressure (not with relativity), 5 vorticity (magnitude times the cell size against `amr_tag_eps`; 2D/3D), 6 temperature (chemistry), 7 mass fraction of species `amr_tag_species` (chemistry, needs `amr_tag_abs`) |
 | `amr_tag_species` | 1 | Species index tagged by `amr_tag_var = 7` |
 | `amr_buf` | 3 | Padding around tagged cells, coarse cells (>= 1 with regrid) |
 | `amr_cluster_eff` | 0.7 | Minimum tag efficiency of a clustered box |
@@ -147,9 +149,9 @@ Full descriptions: @ref case.
 | `amr_max_grid_size` | 0 | Maximum box width, coarse cells; 0 derives it from the decomposition (and, on several ranks, tiles regrid boxes smaller, not below 16, until there is one per rank) |
 | `amr_max_blocks` | 1024 | Maximum number of blocks |
 | `amr_max_level` | 1 | Number of refined levels |
-| `amr_ref_ratio` | 2 | Refinement ratio, 2 or 4 (4: no quartic) |
+| `amr_ref_ratio` | 2 | Refinement ratio, 2 or 4 |
 | `amr_subcycle` | F | Subcycle refined levels in time (`amr_ref_ratio` substeps per parent step, any depth) |
-| `amr_prolong` | 1 | 1: limited linear, 2: quartic (ratio 2) |
+| `amr_prolong` | 1 | 1: limited linear, 2: quartic |
 | `amr_place_owner` | F | Owner-aware block placement |
 | `amr_snap` | 0 | Regrid hysteresis, coarse cells (<= `amr_buf - 2`; one refined level only under regrid) |
 | `amr_device_pack` | F | Fused device pack/unpack of the coarse-patch exchange |

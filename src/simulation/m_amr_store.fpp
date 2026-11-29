@@ -79,7 +79,7 @@ contains
         b2 = amr_slots(k)%idwbuff(2)%beg; e2 = amr_slots(k)%idwbuff(2)%end
         b3 = amr_slots(k)%idwbuff(3)%beg; e3 = amr_slots(k)%idwbuff(3)%end
         $:GPU_PARALLEL_LOOP(collapse=4)
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do fk = b3, e3
                 do fj = b2, e2
                     do fi = b1, e1
@@ -185,7 +185,7 @@ contains
 
         #:for ST in ['amr_cons_st', 'amr_stor_st']
             $:GPU_PARALLEL_LOOP(collapse=4)
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do l = blo3, bhi3
                     do k = blo2, bhi2
                         do j = blo1, bhi1
@@ -263,7 +263,7 @@ contains
     impure subroutine s_amr_st_reserve(nloc)
 
         integer, intent(in) :: nloc
-        integer             :: oldcap, newcap, i, brlo(3), brhi(3)
+        integer             :: oldcap, newcap, i, brlo(3), brhi(3), nq, nr
         integer             :: c5, i4, k3, j2, i1
         integer             :: blo1, bhi1, blo2, bhi2, blo3, bhi3
         !> device bytes kept free through a growth; without a free-memory query, the largest old store staged on the device
@@ -295,10 +295,10 @@ contains
             if (.not. dev_stage) then
                 ! near-limit fallback: slow (full PCIe both ways) but its device peak is max(old, new)
                 $:GPU_UPDATE(host='[' + ST + ']')
-                allocate (hstage(mbuf_lo(1):mbuf_hi(1),mbuf_lo(2):mbuf_hi(2),mbuf_lo(3):mbuf_hi(3),1:sys_size,1:oldcap))
+                allocate (hstage(mbuf_lo(1):mbuf_hi(1),mbuf_lo(2):mbuf_hi(2),mbuf_lo(3):mbuf_hi(3),1:amr_nst,1:oldcap))
                 hstage = ${ST}$(:,:,:,:,1:oldcap)
                 @:DEALLOCATE(${ST}$)
-                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:sys_size, 1:newcap))
+                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:amr_nst, 1:newcap))
                 ${ST}$(:,:,:,:,1:oldcap) = hstage
                 ${ST}$(:,:,:,:,oldcap + 1:newcap) = 0._stp
                 deallocate (hstage)
@@ -306,10 +306,10 @@ contains
             else
                 if (oldcap > 0) then
                     ! stage the live columns on the device (tmp is device-mapped by @:ALLOCATE); no PCIe traffic
-                    @:ALLOCATE(tmp(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:sys_size, 1:oldcap))
+                    @:ALLOCATE(tmp(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:amr_nst, 1:oldcap))
                     $:GPU_PARALLEL_LOOP(collapse=4)
                     do c5 = 1, oldcap
-                        do i4 = 1, sys_size
+                        do i4 = 1, amr_nst
                             do k3 = blo3, bhi3
                                 do j2 = blo2, bhi2
                                     do i1 = blo1, bhi1
@@ -322,13 +322,13 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                     @:DEALLOCATE(${ST}$)
                 end if
-                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:sys_size, 1:newcap))
+                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:amr_nst, 1:newcap))
                 ! restore the preserved columns and zero the rest on the device; two kernels so the oldcap == 0 path never
                 ! references the unallocated tmp
                 if (oldcap > 0) then
                     $:GPU_PARALLEL_LOOP(collapse=4)
                     do c5 = 1, oldcap
-                        do i4 = 1, sys_size
+                        do i4 = 1, amr_nst
                             do k3 = blo3, bhi3
                                 do j2 = blo2, bhi2
                                     do i1 = blo1, bhi1
@@ -343,7 +343,7 @@ contains
                 end if
                 $:GPU_PARALLEL_LOOP(collapse=4)
                 do c5 = oldcap + 1, newcap
-                    do i4 = 1, sys_size
+                    do i4 = 1, amr_nst
                         do k3 = blo3, bhi3
                             do j2 = blo2, bhi2
                                 do i1 = blo1, bhi1
@@ -364,11 +364,25 @@ contains
             brlo = [mbuf_lo(1), mbuf_lo(2), mbuf_lo(3)]; brhi = [mbuf_hi(1), mbuf_hi(2), mbuf_hi(3)]
             brhi(num_dims) = brlo(num_dims) + amr_br_batch*(brhi(num_dims) - brlo(num_dims) + 1) - 1
             ! CCE descriptor defect, as amr_cg: allocate a local, move_alloc, then map
-            allocate (tmp_br(1:sys_size)); call move_alloc(tmp_br, amr_cons_br)
+            allocate (tmp_br(1:amr_nst)); call move_alloc(tmp_br, amr_cons_br)
             $:GPU_ENTER_DATA(create='[amr_cons_br]')
             do i = 1, sys_size
                 @:ALLOCATE(amr_cons_br(i)%sf(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3)))
                 @:ACC_SETUP_SFs(amr_cons_br(i))
+            end do
+            ! the solver's pb/mv for the slab, which the bridge's further columns view (one-cell dummies without them)
+            nq = 1; nr = 1
+            if (amr_npb > 0) then
+                nq = nnode; nr = nb
+            else
+                brhi = brlo
+            end if
+            @:ALLOCATE(amr_pb_br(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            @:ALLOCATE(amr_mv_br(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            @:ALLOCATE(amr_rhs_pb(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            @:ALLOCATE(amr_rhs_mv(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            do i = sys_size + 1, amr_nst
+                call s_amr_view_pbmv(amr_cons_br, i, amr_pb_br, amr_mv_br, brlo)
             end do
         end if
         if (ib .and. (ib_uncover_fill .or. ib_mass_relax /= 0) .and. .not. allocated(amr_stor_br)) then
@@ -411,7 +425,7 @@ contains
             blo3 = mbuf_lo(3); bhi3 = mbuf_hi(3)
 
             $:GPU_PARALLEL_LOOP(collapse=4)
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do l = blo3, bhi3
                     do k = blo2, bhi2
                         do j = blo1, bhi1
@@ -514,7 +528,7 @@ contains
         b3l = amr_slots(amr_cur)%idwbuff(3)%beg; b3h = amr_slots(amr_cur)%idwbuff(3)%end
         $:GPU_PARALLEL_LOOP(collapse=5, private='[loc, jj, kk, ll, mb]', copyin='[nb, nb, b1l, b1h, b2l, b2h, b3l, b3h, bs]')
         do ibm = 1, nb
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do l = b3l, b3h
                     do k = b2l, b2h
                         do j = b1l, b1h
@@ -596,6 +610,7 @@ contains
                 @:DEALLOCATE(amr_cons_br(i)%sf)
             end do
             @:DEALLOCATE(amr_cons_br)
+            @:DEALLOCATE(amr_pb_br, amr_mv_br, amr_rhs_pb, amr_rhs_mv)
         end if
         if (allocated(amr_stor_br)) then
             do i = 1, sys_size

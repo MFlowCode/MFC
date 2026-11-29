@@ -67,6 +67,8 @@ _CONVERGENCE_1D_AMR_SCHEMES = [
     ("AMR -> subcycle quartic", _AMR_ARGS + ["--amr-prolong", "2", "--amr-subcycle"], 5, 0.3, [32, 64, 128]),
     ("AMR -> regrid linear", _AMR_ARGS + ["--amr-regrid", "10"], 2.0, 0.3, [64, 128, 256]),
     ("AMR -> regrid quartic", _AMR_ARGS + ["--amr-prolong", "2", "--amr-regrid", "10"], 4.0, 0.5, [64, 128, 256]),
+    ("AMR -> regrid linear ratio 4", _AMR_ARGS + ["--amr-regrid", "10", "--amr-ratio", "4"], 2.0, 0.3, [64, 128, 256]),
+    ("AMR -> regrid quartic ratio 4", _AMR_ARGS + ["--amr-prolong", "2", "--amr-regrid", "10", "--amr-ratio", "4"], 4.0, 0.5, [64, 128, 256]),
 ]
 
 _CONVERGENCE_2D_SCHEMES = [
@@ -4489,6 +4491,19 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             )
         )
 
+        # amr_tag_var = 4: the same regrid onto the pressure jump (s_compute_pressure's reacting branch); np=2 splits it
+        for ppn, label in ((1, "Tag Pressure"), (2, "Tag Pressure -> 2 MPI Ranks")):
+            cases.append(
+                define_case_f(
+                    f"1D -> Chemistry -> Reactive Shocktube AMR -> {label}",
+                    "examples/1D_reactive_shocktube/case.py",
+                    [],
+                    ppn=ppn,
+                    mods={**amr_chem_mods, "amr_block_beg(1)": 4, "amr_block_end(1)": 11, "amr_regrid_int": 2, "amr_buf": 2, "amr_tag_var": 4, "amr_max_grid_size": 64 if ppn == 1 else 16},
+                    override_tol=10 ** (-8),
+                )
+            )
+
         # ./mfc.sh amr_check on the same block: 48 cells put the diaphragm on a coarse face (cell 24), inside the block. One
         # step, so the core (7 cells from the block edges) is the two cells at the diaphragm. -j 4 is for the chemistry build.
         chk = ConvergenceSpec(runner=run_amr_check, case_path="examples/1D_reactive_shocktube/case.py", expected_order=0.0, tol=1.0e-8)
@@ -5894,10 +5909,23 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # cells' liquid sound speed limits dt to 5e-5.
         bub_amr = {**BUBBLE_EE_MODS, "bubbles_euler": "T", "nb": 1, "bubble_model": 2, "dt": 2.5e-5, **{f"patch_icpp({i})%v0": 0.1 for i in (1, 2, 3)}}
         bub_gold = {**bub_amr, "t_step_stop": 40, "t_step_save": 40}
+        # polytropic QBMM (three R0 bins) on milder jumps than bub_amr's, which the uniform-grid QBMM does not survive either:
+        # a 0.8 pressure step and a 2% void fraction step at x = 0.8. Wall speed 0.05: at v0 = sigV (0.1) a velocity node sits at 0,
+        # where the moment inversion takes a negative power of it, and at v0 = 0 the nodes are symmetric and amr_check reads 4e-7.
+        qbmm_amr = {**bub_amr, "qbmm": "T", "nb": 3, "dt": 1.0e-5, "patch_icpp(3)%alpha(1)": 0.02, "patch_icpp(3)%alpha_rho(1)": 0.98}
+        qbmm_amr.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(2)%pres": 1.0, "patch_icpp(3)%pres": 0.8})
+        qbmm_amr.update({f"patch_icpp({i})%v0": 0.05 for i in (1, 2, 3)})
+        qbmm_gold = {**qbmm_amr, "t_step_stop": 40, "t_step_save": 40}
 
         # static block
         stack.push("AMR -> 1D -> static block", {**amr_1d_base, "amr_regrid_int": 0})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, restart_check=True))
+        # two members per rank, the block across the rank seam
+        cases.append(define_case_d(stack, "qbmm np=2", {"amr_max_grid_size": 16, **qbmm_gold}, ppn=2, override_tol=1e-9, override_tol_single=1e-2))
+        # non-polytropic: the blocks carry the node pb/mv in their store columns
+        qbmm_np = {**qbmm_gold, "polytropic": "F"}
+        cases.append(define_case_d(stack, "qbmm -> non-polytropic", {"amr_max_grid_size": 16, **qbmm_np}, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
+        cases.append(define_case_d(stack, "qbmm -> non-polytropic np=2", {"amr_max_grid_size": 16, **qbmm_np}, ppn=2, override_tol=1e-9, override_tol_single=1e-2))
         stack.pop()
 
         # amr_ref_ratio=4, the only golden at ratio /= 2: block halved to 24..39 so the fine extent 4*16 - 1 = 63 fills
@@ -5913,6 +5941,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             },
         )
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 16}))
+        # the quarter-cell quartic (ghost fill and block seed); np=2 must match np=1
+        cases.append(define_case_d(stack, "quartic prolongation", {"amr_max_grid_size": 16, "amr_prolong": 2}))
+        cases.append(define_case_d(stack, "quartic prolongation np=2", {"amr_max_grid_size": 16, "amr_prolong": 2}, ppn=2))
         stack.pop()
 
         # dynamic regrid
@@ -5929,6 +5960,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, restart_check=True))
         # 1e-9: bubble round-off grows through the regrids; NVHPC against the amdflang golden differs by up to 2.5e-10
         cases.append(define_case_d(stack, "bubbles_euler", {"amr_max_grid_size": 32, **bub_gold}, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
+        # tagged on the bubbly mixture pressure
+        cases.append(define_case_d(stack, "bubbles_euler -> tag pressure", {"amr_max_grid_size": 32, **bub_gold, "amr_tag_var": 4}, override_tol=1e-9, override_tol_single=1e-2))
+        # the density step is 2%: a lower threshold, so the blocks follow it
+        qbmm_dyn = {"amr_max_grid_size": 32, **qbmm_gold, "amr_tag_eps": 0.005}
+        cases.append(define_case_d(stack, "qbmm", qbmm_dyn, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
+        cases.append(define_case_d(stack, "qbmm -> subcycle", {**qbmm_dyn, "amr_subcycle": "T"}, override_tol=1e-9, override_tol_single=1e-2))
+        np_dyn = {**qbmm_dyn, "polytropic": "F"}
+        cases.append(define_case_d(stack, "qbmm -> non-polytropic", np_dyn, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
+        cases.append(define_case_d(stack, "qbmm -> non-polytropic -> subcycle", {**np_dyn, "amr_subcycle": "T"}, override_tol=1e-9, override_tol_single=1e-2))
+        cases.append(define_case_d(stack, "qbmm -> non-polytropic np=2", {**np_dyn, "amr_max_grid_size": 16}, ppn=2, override_tol=1e-9, override_tol_single=1e-2))
+        # non-polytropic without QBMM: the bubble pressure and vapour mass are conserved variables
+        cases.append(define_case_d(stack, "bubbles_euler -> non-polytropic", {"amr_max_grid_size": 32, **bub_gold, "polytropic": "F"}, override_tol=1e-9, override_tol_single=1e-2))
         # quartic prolongation (amr_prolong = 2) through regrids of a moving shock
         cases.append(define_case_d(stack, "quartic prolongation", {"amr_prolong": 2}))
         # SSP-RK1 and RK2: the reflux weights and stage times come from the scheme's coefficients (s_amr_set_rk_table)
@@ -6023,6 +6066,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("AMR -> 1D -> MHD -> HLLD", {**mhd_1d_base, "amr_regrid_int": 0})
         cases.append(define_case_d(stack, "", {}))
         cases.append(define_case_d(stack, "dynamic regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.05, "amr_buf": 3, "amr_snap": 0}))
+        # tagged on the pressure, which excludes the magnetic pressure (with Bx0)
+        cases.append(define_case_d(stack, "dynamic regrid -> tag pressure", {"amr_regrid_int": 5, "amr_tag_eps": 0.05, "amr_buf": 3, "amr_snap": 0, "amr_tag_var": 4}))
         stack.pop()
         stack.push(
             "AMR -> 1D -> RMHD",
@@ -6079,9 +6124,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             ("bubbles_euler", bub_amr),
             ("bubbles_euler -> adv_n", {**bub_amr, "adv_n": "T"}),
             ("bubbles_euler -> polydisperse", {**bub_amr, "nb": 3, "polydisperse": "T", "poly_sigma": 0.3}),
+            ("bubbles_euler -> qbmm", {**qbmm_amr, "dt": 2.0e-5, "patch_icpp(2)%pres": 0.9}),
+            ("bubbles_euler -> qbmm -> non-polytropic", {**qbmm_amr, "dt": 2.0e-5, "patch_icpp(2)%pres": 0.9, "polytropic": "F"}),
+            ("bubbles_euler -> non-polytropic", {**bub_amr, "polytropic": "F"}),
         ):
             spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**amr_chk, **chk_mods})
             cases.append(define_convergence_case(f"Convergence -> amr_check -> 1D -> {label}", spec))
+        # ratio 4 with the quarter-cell quartic ghost fill: the block is a quarter of the base so its fine extent fits
+        r4_chk = {**amr_chk, "amr_ref_ratio": 4, "amr_prolong": 2, "amr_block_beg(1)": 24, "amr_block_end(1)": 39, "amr_max_grid_size": 16}
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params=r4_chk)
+        cases.append(define_convergence_case("Convergence -> amr_check -> 1D -> ratio 4 quartic", spec))
         # 2D bubbles: a 0.25-wide square at half the pressure inside the block, which splits into four members (seams through the core)
         bub_2d = {k: v for k, v in {**BASE_CFG, **bub_amr}.items() if not k.startswith("patch_icpp(3)")}
         bub_2d.update({"m": 63, "n": 63, "num_patches": 2, "amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 32, "patch_icpp(2)%alter_patch(1)": "T"})
@@ -6283,6 +6335,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}))
         cases.append(define_case_d(stack, "hypo_hll_interface_rhs", {"hypo_hll_interface_rhs": "T"}))
         cases.append(define_case_d(stack, "riemann_hypo_ADC", {"riemann_solver": 2, "riemann_hypo_ADC": "T"}))
+        # regrid tagged on the pressure, which excludes the elastic energy
+        cases.append(define_case_d(stack, "dynamic regrid -> tag pressure", {"amr_regrid_int": 2, "amr_tag_eps": 0.05, "amr_buf": 2, "amr_tag_var": 4}))
         # continuum damage on hypoelasticity: cell-local source
         stack.push("cont_damage", {"cont_damage": "T", "tau_star": 0.0, "cont_damage_s": 2.0, "alpha_bar": 1e-4})
         cases.append(define_case_d(stack, "", {}))
@@ -7467,6 +7521,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "dynamic np=2", {**dyn, "amr_max_grid_size": 64}, ppn=2))
         uni = {f"patch_icpp({i})%{k}": v for i in (1, 2, 3) for k, v in (("pres", 1.0), ("alpha_rho(1)", 1.0), ("vel(1)", 0.3))}
         cases.append(define_case_d(stack, "free stream", {"amr_regrid_int": 0, **uni}))
+        cases.append(define_case_d(stack, "dynamic quartic", {**dyn, "amr_prolong": 2}))
+        cases.append(define_case_d(stack, "free stream quartic", {"amr_regrid_int": 0, "amr_prolong": 2, **uni}))
         # subcycled: four substeps per parent step on each level
         cases.append(define_case_d(stack, "static subcycle", {"amr_regrid_int": 0, "amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "dynamic subcycle", {**dyn, "amr_subcycle": "T"}))
@@ -7496,6 +7552,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         weak.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(2)%pres": 1.2, "patch_icpp(3)%pres": 1.0, "amr_tag_eps": 0.05, "amr_tag_var": 4})
         stack.push("AMR -> 1D -> tag pressure", {**amr_1d_base, "amr_regrid_int": 2, "amr_buf": 2, **weak})
         cases.append(define_case_d(stack, "", {}))
+        # the 6-equation model on the matched two-fluid gas
+        cases.append(define_case_d(stack, "6eq", {**matched, "model_eqns": 3, **{f"patch_icpp({i})%pres": weak[f"patch_icpp({i})%pres"] for i in (1, 2, 3)}}))
         stack.pop()
         # Gresho vortex (hcid 202, uniform density) over the whole domain: tagged on the vorticity. The core and the outer ring reach
         # past the initial block; level 2 (the sensor on the fine blocks) keeps the core only, where |curl u|*dx is largest.
@@ -7504,6 +7562,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         vortex.update({"amr_tag_var": 5, "amr_tag_eps": 0.05, "amr_max_level": 2, "amr_max_blocks": 32})
         stack.push("AMR -> 2D -> tag vorticity", {**amr_2d_base, **tag_regrid, **vortex})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 16}))
+        stack.pop()
+        # the quarter-cell quartic's y pass: the same vortex under one static ratio-4 level
+        gresho = {k: v for k, v in vortex.items() if k.startswith("patch")}
+        r4_2d = {"amr_regrid_int": 0, "amr_ref_ratio": 4, "amr_block_beg(1)": 24, "amr_block_end(1)": 39, "amr_block_beg(2)": 12, "amr_block_end(2)": 19}
+        stack.push("AMR -> 2D -> static block ref_ratio 4", {**amr_2d_base, **gresho, **r4_2d})
+        cases.append(define_case_d(stack, "quartic prolongation", {"amr_max_grid_size": 8, "amr_prolong": 2}))
         stack.pop()
 
         # 3D paths the list above leaves out: the rank seam under regrid, the subcycled registers, and a two-level hierarchy
