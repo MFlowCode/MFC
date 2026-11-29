@@ -50,7 +50,7 @@ contains
         $:GPU_ROUTINE(parallelism='[seq]')
         type(ib_patch_parameters), intent(in) :: pa, pb
         real(wp), intent(out)                 :: point(3)
-        real(wp)                              :: base(3), rel(3), rb, span
+        real(wp)                              :: base(3), rel(3), rb, span, d
 
         if (pa%gbl_patch_id < pb%gbl_patch_id) then
             base(1) = pa%x_centroid; base(2) = pa%y_centroid; base(3) = 0._wp
@@ -71,7 +71,8 @@ contains
                 rel(${D}$) = rel(${D}$) - span*anint(rel(${D}$)/span)
             end if
         #:endfor
-        point = base + rel/norm2(rel)*(rb - 0.5_wp*(pa%radius + pb%radius - norm2(rel)))
+        d = norm2(rel)  ! once, as a scalar: norm2 inside the array expression needs a device heap temporary
+        point = base + rel/d*(rb - 0.5_wp*(pa%radius + pb%radius - d))
 
     end subroutine s_pair_owner_point
 
