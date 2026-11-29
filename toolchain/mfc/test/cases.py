@@ -6,7 +6,22 @@ import typing
 from mfc import common
 
 from ..state import ARG
-from .case import BASE_CFG, PARTICLE_COLLISION_TEST_COUNT, PARTICLE_TEST_COUNT, PARTICLE_WALL_TEST_COUNT, CaseGeneratorStack, Nt, TestCaseBuilder, define_case_d, define_case_f, define_convergence_case
+from .case import (
+    BASE_CFG,
+    LAG_CLOUD_BLOCK,
+    LAG_CLOUD_COUNT,
+    PARTICLE_COLLISION_TEST_COUNT,
+    PARTICLE_TEST_COUNT,
+    PARTICLE_WALL_TEST_COUNT,
+    CaseGeneratorStack,
+    Nt,
+    TestCaseBuilder,
+    define_case_d,
+    define_case_f,
+    define_convergence_case,
+    lag_cloud_bubbles,
+    lag_cloud_particles,
+)
 from .convergence import (
     ConvergenceSpec,
     run_amp_sweep,
@@ -15,6 +30,8 @@ from .convergence import (
     run_dt_sweep,
     run_h_sweep,
     run_isentropic_release,
+    run_lag_beta_integral,
+    run_lag_momentum,
     run_mg_hugoniot,
     run_mg_wave_speed,
     run_sod_l1,
@@ -259,6 +276,45 @@ def add_convergence_cases(cases):
                 ppn=1,
             )
         )
+
+
+def _lag_amr_checks(cases, mods: dict, kind: str):
+    """A Lagrangian cloud (kind: bubbles or particles, mods: its 2D test stack) under a static block in a quiescent liquid.
+    amr_check: the cloud inside the core of a 64^2 grid's block must match the uniform fine grid. Across the faces of the test
+    grid's block: the bubbles' integral of beta dV must match the uniform grid's within quadrature error, and the particles'
+    momentum exchange must conserve the total (gas and particles) to round-off."""
+    base = {k: v for k, v in {**BASE_CFG, **mods}.items() if not k.startswith(("amr", "patch_icpp(2)", "patch_icpp(3)", "acoustic"))}
+    base.update({"num_patches": 1, "acoustic_source": "F", "patch_icpp(1)%geometry": 3, "patch_icpp(1)%vel(1)": 0.0, "patch_icpp(1)%vel(2)": 0.0})
+    base.update({f"patch_icpp(1)%{k}": v for k, v in (("x_centroid", 0.5), ("y_centroid", 0.5), ("length_x", 1.0), ("length_y", 1.0))})
+    core = [(x, y) for x in (0.4705, 0.5305) for y in (0.4705, 0.5305)]
+    if kind == "bubbles":
+        # dt and the bubbles large enough that their source rises well above the round-off of the momentum
+        rows = "".join(lag_cloud_bubbles([x], y, rdot=0.5, r0=1.0e-2) for x, y in core)
+        base["dt"] = 2.0e-5
+        files, count, n_key = {"input/lag_bubbles.dat": rows}, len(core), "lag_params%nBubs_glb"
+        base["lag_params%input_path"] = "input/lag_bubbles.dat"  # named, so amr_check passes it to both runs
+    else:
+        rows = "".join(lag_cloud_particles([x], y) for x, y in core)
+        files, count, n_key = {"input/particles.dat": rows}, len(core), "particle_params%nparticles_glb"
+        base["particle_params%added_mass_force"] = 0
+    chk = {**base, n_key: count, "m": 63, "n": 63, "t_step_stop": 1, "t_step_save": 1}
+    chk.update({f"amr_block_{e}({d})": v for d in (1, 2) for e, v in (("beg", 16), ("end", 47))})
+    spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-10, params=chk, files=files)
+    cases.append(define_convergence_case(f"Convergence -> amr_check -> 2D -> Lagrange {kind}", spec))
+    blk = {"amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 64, **LAG_CLOUD_BLOCK, n_key: LAG_CLOUD_COUNT}
+    if kind == "bubbles":
+        # a virtual depth well past both levels' kernels, resolved by charNz cells
+        ex = {**base, **blk, "t_step_save": 10, "lag_params%charwidth": 0.2, "lag_params%charNz": 200}
+        files, runner, tol = {"input/lag_bubbles.dat": lag_cloud_bubbles(rdot=0.1, r0=2.0e-3)}, run_lag_beta_integral, 1.0e-3
+    else:
+        # tiny heavy particles: a volume fraction of 4e-13, so the 1/alpha_f in the source is 1 to round-off
+        ex = {**base, **blk, "t_step_save": 10, "particle_pp%rho0ref_particle": 4.5e7}
+        ex.update({f"bc_{d}%{e}": -1 for d in "xy" for e in ("beg", "end")})
+        files, runner, tol = {"input/particles.dat": lag_cloud_particles(rp=1.0e-6)}, run_lag_momentum, 1.0e-10
+    for ppn in (1, 2):
+        spec = ConvergenceSpec(runner=runner, case_path="", expected_order=0.0, tol=tol, params=ex, files=files, num_ranks=ppn)
+        name = "beta integral" if kind == "bubbles" else "momentum exchange"
+        cases.append(define_convergence_case(f"Convergence -> AMR -> Lagrange {kind} under block -> {name}" + (" -> 2 MPI Ranks" if ppn == 2 else ""), spec))
 
 
 def make_3d_box_patches(
@@ -3030,26 +3086,24 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         if ndims == 1:
             return
 
-        stack.push(
-            "Lagrange Particles",
-            {
-                "particles_lagrange": "T",
-                "fd_order": 2,
-                "particle_pp%rho0ref_particle": 10.0,
-                "particle_params%input_path": "input/particles.dat",
-                "particle_params%nparticles_glb": PARTICLE_TEST_COUNT,  # particles in the generated input file
-                "particle_params%coupling": "two_way",
-                "particle_params%vel_model": 2,
-                "particle_params%qs_force": 3,
-                "particle_params%pressure_gradient_force": "T",
-                "particle_params%added_mass_force": 1,
-                "particle_params%mu_ref(1)": 1.0e-3,
-                "particle_params%interpolation_order": 2,
-                "particle_params%valmaxvoid": 0.9,
-                "particle_params%write_particles": "T",
-                "particle_params%charwidth": 0.02 if ndims == 2 else None,
-            },
-        )
+        lag_part = {
+            "particles_lagrange": "T",
+            "fd_order": 2,
+            "particle_pp%rho0ref_particle": 10.0,
+            "particle_params%input_path": "input/particles.dat",
+            "particle_params%nparticles_glb": PARTICLE_TEST_COUNT,  # particles in the generated input file
+            "particle_params%coupling": "two_way",
+            "particle_params%vel_model": 2,
+            "particle_params%qs_force": 3,
+            "particle_params%pressure_gradient_force": "T",
+            "particle_params%added_mass_force": 1,
+            "particle_params%mu_ref(1)": 1.0e-3,
+            "particle_params%interpolation_order": 2,
+            "particle_params%valmaxvoid": 0.9,
+            "particle_params%write_particles": "T",
+            "particle_params%charwidth": 0.02 if ndims == 2 else None,
+        }
+        stack.push("Lagrange Particles", lag_part)
 
         one_way = {"particle_params%coupling": "one_way", "particle_params%pressure_gradient_force": "F", "particle_params%added_mass_force": 0}
         fluct = {"particle_params%qs_fluct_force": "T"}
@@ -3078,6 +3132,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             cases.append(define_case_d(stack, ["Two-way Coupling", "AMR"], blk))
             cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "2 MPI Ranks"], blk, ppn=2))
             cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "subcycle"], {**blk, "amr_subcycle": "T"}))
+            # a cloud across both faces of a block (no added mass: its fluid acceleration is level 0's only); one particle crosses a
+            # face mid-run. The regrid retags the pressure jumps, moving the block off the cloud.
+            cloud = {**blk, **LAG_CLOUD_BLOCK, "particle_params%nparticles_glb": LAG_CLOUD_COUNT, "particle_params%added_mass_force": 0}
+            regrid = {"amr_regrid_int": 5, "amr_tag_eps": 1.0e-3, "amr_buf": 2}
+            for cpl, extra in (("Two-way Coupling", {}), ("One-way Coupling", one_way)):
+                cases.append(define_case_d(stack, [cpl, "AMR", "cloud under block"], {**cloud, **extra}))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "cloud under block", "2 MPI Ranks"], cloud, ppn=2))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "cloud under block", "dynamic regrid"], {**cloud, **regrid}))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "cloud under block", "Restart"], cloud, restart_check=True))
+            _lag_amr_checks(cases, {k: v for d in stack.mods for k, v in d.items()}, "particles")
             for qs_force in [1, 2]:
                 cases.append(define_case_d(stack, ["Two-way Coupling", f"qs_force={qs_force}"], {"particle_params%qs_force": qs_force}))
             # Restart roundtrip (serial I/O) with the saved seed and fluctuation state; added mass is off because its fluid
@@ -3116,87 +3180,85 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         if len(dimInfo[0]) > 1:
             for adap_dt in ["F", "T"]:
                 for couplingMethod in [1, 2]:
-                    stack.push(
-                        "Lagrange Bubbles",
-                        {
-                            "bubbles_lagrange": "T",
-                            "dt": 1e-06,
-                            "lag_params%pressure_corrector": "T",
-                            "bubble_model": 2,
-                            "num_fluids": 2,
-                            "lag_params%heatTransfer_model": "T",
-                            "lag_params%massTransfer_model": "T",
-                            "fluid_pp(1)%gamma": 0.16,
-                            "fluid_pp(1)%eos": "stiffened_gas",
-                            "fluid_pp(1)%pi_inf": 3515.0,
-                            "fluid_pp(2)%gamma": 2.5,
-                            "fluid_pp(2)%eos": "ideal_gas",
-                            "patch_icpp(1)%alpha_rho(1)": 0.96,
-                            "patch_icpp(1)%alpha(1)": 4e-02,
-                            "patch_icpp(1)%alpha_rho(2)": 0.0,
-                            "patch_icpp(1)%alpha(2)": 0.0,
-                            "patch_icpp(2)%alpha_rho(1)": 0.96,
-                            "patch_icpp(2)%alpha(1)": 4e-02,
-                            "patch_icpp(2)%alpha_rho(2)": 0.0,
-                            "patch_icpp(2)%alpha(2)": 0.0,
-                            "patch_icpp(3)%alpha_rho(1)": 0.96,
-                            "patch_icpp(3)%alpha(1)": 4e-02,
-                            "patch_icpp(3)%alpha_rho(2)": 0.0,
-                            "patch_icpp(3)%alpha(2)": 0.0,
-                            "patch_icpp(1)%pres": 1.0,
-                            "patch_icpp(2)%pres": 1.0,
-                            "patch_icpp(3)%pres": 1.0,
-                            "acoustic_source": "T",
-                            "acoustic(1)%loc(2)": 0.5,
-                            "acoustic(1)%wavelength": 0.25,
-                            "acoustic(1)%mag": 2e04,
-                            "t_step_start": 0,
-                            "t_step_stop": 50,
-                            "t_step_save": 50,
-                            "lag_txt_wrt": "T",
-                            "lag_header": "T",
-                            "lag_db_wrt": "T",
-                            "lag_id_wrt": "T",
-                            "lag_pos_wrt": "T",
-                            "lag_pos_prev_wrt": "T",
-                            "lag_vel_wrt": "T",
-                            "lag_rad_wrt": "T",
-                            "lag_rvel_wrt": "T",
-                            "lag_r0_wrt": "T",
-                            "lag_rmax_wrt": "T",
-                            "lag_rmin_wrt": "T",
-                            "lag_dphidt_wrt": "T",
-                            "lag_pres_wrt": "T",
-                            "lag_mv_wrt": "T",
-                            "lag_mg_wrt": "T",
-                            "lag_betaT_wrt": "T",
-                            "lag_betaC_wrt": "T",
-                            "lag_params%write_bubbles": "T",
-                            "lag_params%write_bubbles_stats": "T",
-                            "lag_params%write_void_evol": "T",
-                            "lag_params%valmaxvoid": 0.99,
-                            "lag_params%nBubs_glb": 1,
-                            "polytropic": "F",
-                            "bub_pp%R0ref": 1.0,
-                            "bub_pp%p0ref": 1.0,
-                            "bub_pp%rho0ref": 1.0,
-                            "bub_pp%T0ref": 1.0,
-                            "bub_pp%ss": 7.131653759435349e-07,
-                            "bub_pp%pv": 0.02292716400352907,
-                            "bub_pp%vd": 2.4752475247524753e-06,
-                            "bub_pp%mu_l": 9.920792079207921e-08,
-                            "bub_pp%gam_v": 1.33,
-                            "bub_pp%gam_g": 1.4,
-                            "bub_pp%M_v": 18.02,
-                            "bub_pp%M_g": 28.97,
-                            "bub_pp%k_v": 5.618695895665441e-06,
-                            "bub_pp%k_g": 7.392868685947116e-06,
-                            "bub_pp%R_v": 1347.810235139403,
-                            "bub_pp%R_g": 838.3686723235085,
-                            "bub_pp%cp_g": 2921.2822272326243,
-                            "bub_pp%cp_v": 6134.692677188511,
-                        },
-                    )
+                    lag_bub = {
+                        "bubbles_lagrange": "T",
+                        "dt": 1e-06,
+                        "lag_params%pressure_corrector": "T",
+                        "bubble_model": 2,
+                        "num_fluids": 2,
+                        "lag_params%heatTransfer_model": "T",
+                        "lag_params%massTransfer_model": "T",
+                        "fluid_pp(1)%gamma": 0.16,
+                        "fluid_pp(1)%eos": "stiffened_gas",
+                        "fluid_pp(1)%pi_inf": 3515.0,
+                        "fluid_pp(2)%gamma": 2.5,
+                        "fluid_pp(2)%eos": "ideal_gas",
+                        "patch_icpp(1)%alpha_rho(1)": 0.96,
+                        "patch_icpp(1)%alpha(1)": 4e-02,
+                        "patch_icpp(1)%alpha_rho(2)": 0.0,
+                        "patch_icpp(1)%alpha(2)": 0.0,
+                        "patch_icpp(2)%alpha_rho(1)": 0.96,
+                        "patch_icpp(2)%alpha(1)": 4e-02,
+                        "patch_icpp(2)%alpha_rho(2)": 0.0,
+                        "patch_icpp(2)%alpha(2)": 0.0,
+                        "patch_icpp(3)%alpha_rho(1)": 0.96,
+                        "patch_icpp(3)%alpha(1)": 4e-02,
+                        "patch_icpp(3)%alpha_rho(2)": 0.0,
+                        "patch_icpp(3)%alpha(2)": 0.0,
+                        "patch_icpp(1)%pres": 1.0,
+                        "patch_icpp(2)%pres": 1.0,
+                        "patch_icpp(3)%pres": 1.0,
+                        "acoustic_source": "T",
+                        "acoustic(1)%loc(2)": 0.5,
+                        "acoustic(1)%wavelength": 0.25,
+                        "acoustic(1)%mag": 2e04,
+                        "t_step_start": 0,
+                        "t_step_stop": 50,
+                        "t_step_save": 50,
+                        "lag_txt_wrt": "T",
+                        "lag_header": "T",
+                        "lag_db_wrt": "T",
+                        "lag_id_wrt": "T",
+                        "lag_pos_wrt": "T",
+                        "lag_pos_prev_wrt": "T",
+                        "lag_vel_wrt": "T",
+                        "lag_rad_wrt": "T",
+                        "lag_rvel_wrt": "T",
+                        "lag_r0_wrt": "T",
+                        "lag_rmax_wrt": "T",
+                        "lag_rmin_wrt": "T",
+                        "lag_dphidt_wrt": "T",
+                        "lag_pres_wrt": "T",
+                        "lag_mv_wrt": "T",
+                        "lag_mg_wrt": "T",
+                        "lag_betaT_wrt": "T",
+                        "lag_betaC_wrt": "T",
+                        "lag_params%write_bubbles": "T",
+                        "lag_params%write_bubbles_stats": "T",
+                        "lag_params%write_void_evol": "T",
+                        "lag_params%valmaxvoid": 0.99,
+                        "lag_params%nBubs_glb": 1,
+                        "polytropic": "F",
+                        "bub_pp%R0ref": 1.0,
+                        "bub_pp%p0ref": 1.0,
+                        "bub_pp%rho0ref": 1.0,
+                        "bub_pp%T0ref": 1.0,
+                        "bub_pp%ss": 7.131653759435349e-07,
+                        "bub_pp%pv": 0.02292716400352907,
+                        "bub_pp%vd": 2.4752475247524753e-06,
+                        "bub_pp%mu_l": 9.920792079207921e-08,
+                        "bub_pp%gam_v": 1.33,
+                        "bub_pp%gam_g": 1.4,
+                        "bub_pp%M_v": 18.02,
+                        "bub_pp%M_g": 28.97,
+                        "bub_pp%k_v": 5.618695895665441e-06,
+                        "bub_pp%k_g": 7.392868685947116e-06,
+                        "bub_pp%R_v": 1347.810235139403,
+                        "bub_pp%R_g": 838.3686723235085,
+                        "bub_pp%cp_g": 2921.2822272326243,
+                        "bub_pp%cp_v": 6134.692677188511,
+                    }
+                    stack.push("Lagrange Bubbles", lag_bub)
 
                     if len(dimInfo[0]) == 2:
                         stack.push("", {"acoustic(1)%support": 2, "lag_params%charwidth": 2, "lag_params%charNz": 25})
@@ -3224,6 +3286,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                             cases.append(define_case_d(stack, "dynamic regrid", regrid))
                             # the one bubble lives on one rank; the other writes header-only Lagrangian files
                             cases.append(define_case_d(stack, "dynamic regrid -> 2 MPI Ranks", regrid, ppn=2))
+                            # a cloud across both faces of a block: level-0 kernels reach into it and its own reach past it;
+                            # 2 ranks split it at x = 0.5
+                            cloud = {"lag_params%nBubs_glb": LAG_CLOUD_COUNT, **LAG_CLOUD_BLOCK}
+                            cases.append(define_case_d(stack, "cloud under block", cloud))
+                            cases.append(define_case_d(stack, "cloud under block -> 2 MPI Ranks", cloud, ppn=2))
+                            cases.append(define_case_d(stack, "cloud under block -> dynamic regrid", {**cloud, **regrid}))
+                            # bubble restarts read the parallel restart files
+                            cases.append(define_case_d(stack, "cloud under block -> Restart", {**cloud, "parallel_io": "T"}, restart_check=True))
+                            _lag_amr_checks(cases, {k: v for d in stack.mods for k, v in d.items()}, "bubbles")
                         # the cloud advances with level 0's stages; the subcycled fine substeps never touch it
                         cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
                         stack.pop()

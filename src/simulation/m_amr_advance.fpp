@@ -17,6 +17,7 @@ module m_amr_advance
     use m_phase_timing
     use m_stage_hooks, only: s_stage_hooks_pre_ib, s_stage_hooks_post_ib, f_stage_hooks_pre_ib_on_block, f_stage_hooks_post_ib
     use m_amr_registers, only: f_amr_is_child, s_amr_parent_foot
+    use m_euler_lagrange, only: lag_amr_on, lag_fp_of
     use m_ibm, only: s_ibm_setup_fine, s_ibm_swap_to_fine, s_ibm_restore_from_fine, s_ibm_correct_state, s_ibm_load_fine_markers, &
         & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
         & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
@@ -338,10 +339,11 @@ contains
 
         g = my(i)
         amr_bat_n = 1; amr_bat_blk(1) = g
+        if (f_lag_fp(g)) return  ! a block carrying Lagrangian kernels advances alone (its frame locates them)
         do j = i + 1, amr_n_my
             if (amr_bat_n == amr_bat_lim) exit
             h = my(j)
-            if (done(j) .or. amr_block_level(h) /= amr_block_level(g)) cycle
+            if (done(j) .or. amr_block_level(h) /= amr_block_level(g) .or. f_lag_fp(h)) cycle
             ! padded membership: no larger than the leader in any dim, wasting <= amr_bat_pad of the member's cells
             if (amr_slots(h)%m > amr_slots(g)%m .or. amr_slots(h)%n > amr_slots(g)%n .or. amr_slots(h)%p > amr_slots(g)%p) cycle
             if (real((amr_slots(g)%m + 1)*(amr_slots(g)%n + 1)*(amr_slots(g)%p + 1) - (amr_slots(h)%m + 1)*(amr_slots(h)%n + 1) &
@@ -351,6 +353,15 @@ contains
         end do
 
     end subroutine s_amr_form_batch
+
+    logical function f_lag_fp(blk)
+
+        integer, intent(in) :: blk
+
+        f_lag_fp = .false.
+        if (lag_amr_on) f_lag_fp = lag_fp_of(blk) > 0
+
+    end function f_lag_fp
 
     !> For the IB face forces on this batch (s_accumulate_ib_face_fluxes): each member's origin relative to the leader's, and the
     !! boxes its level+1 children cover, in slab indices.

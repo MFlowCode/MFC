@@ -141,6 +141,66 @@ contains
 
     end subroutine s_reserve_lag_send_slots
 
+    !> Size the packed send buffer for n entity slots, before they are packed.
+    impure subroutine s_lag_reserve_send(n)
+
+        integer, intent(in) :: n
+        integer(kind=8)     :: n_bytes
+
+        n_bytes = int(n, 8)*p_var_size
+        if (n_bytes > huge(p_buff_size)) call s_mpi_abort('Lagrangian MPI buffer exceeds the 32-bit MPI count limit')
+        if (n_bytes <= p_buff_size) return
+        p_buff_size = int(n_bytes)
+        deallocate (p_send_buff, p_recv_buff)
+        allocate (p_send_buff(0:p_buff_size), p_recv_buff(0:p_buff_size))
+
+    end subroutine s_lag_reserve_send
+
+    !> Exchange packed entity slots with any ranks (collective): the n_send slots of p_send_buff go to ranks dest (ascending,
+    !! grouped), each with two integer tags; the n_recv slots sent here land in p_recv_buff in source-rank order, with their sources
+    !! src and tags tag_in.
+    impure subroutine s_lag_entity_alltoall(n_send, dest, tag_out, n_recv, src, tag_in)
+
+        integer, intent(in)                               :: n_send
+        integer, dimension(:), intent(in)                 :: dest
+        integer, dimension(:,:), intent(in)               :: tag_out
+        integer, intent(out)                              :: n_recv
+        integer, allocatable, dimension(:), intent(out)   :: src
+        integer, allocatable, dimension(:,:), intent(out) :: tag_in
+
+#ifdef MFC_MPI
+        integer, dimension(0:num_procs - 1) :: scnt, rcnt, sdsp, rdsp
+        integer                             :: q, r, ierr
+
+        scnt = 0
+        do q = 1, n_send
+            scnt(dest(q)) = scnt(dest(q)) + 1
+        end do
+        call MPI_Alltoall(scnt, 1, MPI_INTEGER, rcnt, 1, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+        n_recv = sum(rcnt)
+        sdsp(0) = 0; rdsp(0) = 0
+        do r = 1, num_procs - 1
+            sdsp(r) = sdsp(r - 1) + scnt(r - 1); rdsp(r) = rdsp(r - 1) + rcnt(r - 1)
+        end do
+        if (int(n_recv, &
+            & 8)*p_var_size > huge(p_buff_size)) call s_mpi_abort('Lagrangian MPI buffer exceeds the 32-bit MPI count limit')
+        if (n_recv*p_var_size >= size(p_recv_buff)) then
+            deallocate (p_recv_buff); allocate (p_recv_buff(0:n_recv*p_var_size))
+        end if
+        allocate (src(n_recv), tag_in(2, max(n_recv, 1)))
+        do r = 0, num_procs - 1
+            src(rdsp(r) + 1:rdsp(r) + rcnt(r)) = r
+        end do
+        call MPI_Alltoallv(p_send_buff, scnt*p_var_size, sdsp*p_var_size, MPI_PACKED, p_recv_buff, rcnt*p_var_size, &
+                           & rdsp*p_var_size, MPI_PACKED, MPI_COMM_WORLD, ierr)
+        call MPI_Alltoallv(tag_out, 2*scnt, 2*sdsp, MPI_INTEGER, tag_in, 2*rcnt, 2*rdsp, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+#else
+        n_recv = 0
+        allocate (src(0), tag_in(2, 1))
+#endif
+
+    end subroutine s_lag_entity_alltoall
+
     !> Since only the processor with rank 0 reads and verifies the consistency of user inputs, these are initially not available to
     !! the other processors. Then, the purpose of this subroutine is to distribute the user inputs to the remaining processors in
     !! the communicator.

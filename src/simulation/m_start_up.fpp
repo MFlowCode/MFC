@@ -59,7 +59,7 @@ module m_start_up
         & s_amr_ib_tcond_restart
     use m_amr_regrid, only: s_amr_regrid
     use m_amr_state, only: amr_q0, s_amr_bind_coarse
-    use m_amr_stage, only: s_amr_relax_fine, s_amr_apply_ic_patches, s_amr_acoustic_rows
+    use m_amr_stage, only: s_amr_relax_fine, s_amr_apply_ic_patches, s_amr_acoustic_rows, s_amr_lag_init, s_amr_lag_refresh
     use m_amr_restart, only: s_write_amr_restart, s_read_amr_restart
     use m_amr_registers, only: s_initialize_amr_registers, s_finalize_amr_registers
     use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, recon_type_weno, &
@@ -724,6 +724,7 @@ contains
                 call s_phase_tic(PH_REGRID)
                 call s_amr_regrid(amr_q0)
                 call s_amr_check_fixed_dt()
+                call s_amr_lag_refresh(bc_type)
                 call s_phase_toc(PH_REGRID)
             end if
         end if
@@ -1074,6 +1075,7 @@ contains
             if (bubbles_lagrange) call s_initialize_bubbles_EL_module(q_cons_ts(1)%vf, bc_type, lag_rows, lag_ids, n_lag_loc)
             if (particles_lagrange) call s_initialize_particles_EL_module(bc_type, lag_rows, lag_ids, n_lag_loc)
             call s_initialize_lag_output(save_count, qtime)
+            call s_amr_lag_init()
         end if
 
         if (hypoelasticity) call s_initialize_hypoelastic_module()
@@ -1236,20 +1238,22 @@ contains
 
     end subroutine s_initialize_gpu_vars
 
-    !> Fresh AMR run, before the first save: put the initial condition patches on the blocks and, under dynamic regrid, regrid once
-    !! per level, so each level is tagged on the one above it.
+    !> Before the first save. Fresh AMR run: put the initial condition patches on the blocks and, under dynamic regrid, regrid once
+    !! per level, so each level is tagged on the one above it. Then project the Lagrangian entities over the blocks.
     impure subroutine s_amr_start_fresh_blocks
 
         integer :: i
 
-        if (.not. amr_fresh_start) return
-        call s_amr_apply_ic_patches(amr_q0)
-        if (amr_regrid_int > 0) then
-            do i = 1, amr_max_level
-                call s_amr_regrid(amr_q0)
-                call s_amr_apply_ic_patches(amr_q0)
-            end do
+        if (amr_fresh_start) then
+            call s_amr_apply_ic_patches(amr_q0)
+            if (amr_regrid_int > 0) then
+                do i = 1, amr_max_level
+                    call s_amr_regrid(amr_q0)
+                    call s_amr_apply_ic_patches(amr_q0)
+                end do
+            end if
         end if
+        call s_amr_lag_refresh(bc_type)
 
     end subroutine s_amr_start_fresh_blocks
 

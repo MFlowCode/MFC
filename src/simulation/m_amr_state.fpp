@@ -19,6 +19,7 @@ module m_amr_state
     use m_amr_registers, only: s_amr_parent_foot
     use m_bubbles_EL, only: s_lag_cloud_bbox_local
     use m_particles_EL, only: s_lag_particle_bbox_local
+    use m_euler_lagrange, only: lag_amr_on
 
     implicit none
 
@@ -482,7 +483,7 @@ contains
         real(wp), dimension(3) :: pmin_loc, pmax_loc
         integer                :: blo(3), bhi(3)
 
-        if (.not. euler_lagrange) return
+        if (.not. euler_lagrange .or. lag_amr_on) return
         call s_amr_lag_bbox_local(pmin_loc, pmax_loc)
         if (pmin_loc(1) > pmax_loc(1)) return  ! none on this rank
         call s_amr_phys_to_cells(pmin_loc, pmax_loc, mapCells + 2, blo, bhi)

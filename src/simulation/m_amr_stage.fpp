@@ -24,12 +24,18 @@ module m_amr_stage
     use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_pose_begin, s_amr_ib_pose
     use m_ibm, only: s_correct_ib_subcycle_impulse, ib_dt_frac
     use m_acoustic_src, only: s_acoustic_src_add_frame, s_acoustic_src_publish
+    use m_euler_lagrange
+    use m_bubbles_EL, only: mtn_pos, s_smear_voidfraction, s_bubbles_EL_frame_smear, s_bubbles_EL_ship_guests, &
+        & s_bubbles_EL_return_guests
+    use m_particles_EL, only: particle_pos, s_particles_EL_frame_smear, s_particles_EL_resmear, s_particles_EL_ship_guests, &
+        & s_particles_EL_return_guests
+    use m_constants, only: coupling_one_way, coupling_four_way, mapCells, mapCells_loc
 
     implicit none
 
     private
     public :: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_relax_fine, s_amr_split_fine, &
-        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma, s_amr_acoustic_rows
+        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma, s_amr_acoustic_rows, s_amr_lag_init, s_amr_lag_refresh
 
     !> cell-local end-of-step operators of s_amr_fine_cell_op
     integer, parameter :: fine_op_relax = 1, fine_op_split = 2
@@ -85,12 +91,24 @@ contains
         amr_cons_ghosts_valid = .false.
         call s_amr_fill_levels(q_cons, 1, amr_num_levels)
         call s_amr_keep_temperature(q_T_sf, .true.)
+        if (f_amr_lag_src()) call s_lag_fp_zero(part_q_idx%Sm%beg, part_q_idx%SE)
         call s_amr_fine_stage_advance_batched(s, coefs, bc_type, q_T_sf, pb_in, rhs_pb, mv_in, rhs_mv, t_step)
         call s_amr_keep_temperature(q_T_sf, .false.)
         call s_phase_tic(PH_REFLUX)
         call s_amr_reflux_faces_wave()
         call s_amr_apply_reflux(rhs_vf, q_cons)
         call s_phase_toc(PH_REFLUX)
+        ! the particle sources the blocks deposited past their interiors, onto level 0
+        if (f_amr_lag_src()) then
+            call s_lag_fp_reduce(lag_fp_fold, part_q_idx%Sm%beg, part_q_idx%SE)
+            call s_lag_fp_add(rhs_vf, part_q_idx%Sm%beg, part_q_idx%SE, eqn_idx%mom%beg - part_q_idx%Sm%beg)
+            call s_amr_lag_src_blocks(coefs(3)*dt/coefs(4))
+        end if
+        ! the guests' right-hand sides back to the ranks holding them
+        if (lag_amr_on .and. lag_fp_n > 0) then
+            if (bubbles_lagrange) call s_bubbles_EL_return_guests()
+            if (particles_lagrange) call s_particles_EL_return_guests()
+        end if
         call s_amr_select_slot(1)  ! the next stage's coarse RHS captures creg into slot 1
 
     end subroutine s_amr_stage_fine
@@ -592,5 +610,112 @@ contains
         end do
 
     end subroutine s_amr_ic_on_frame
+
+    !> Lagrangian entities under blocks (lag_amr_on): level-1 blocks only, lock-step, fixed dt, no added mass or contacts. Otherwise
+    !! the cloud is kept clear of every block.
+    impure subroutine s_amr_lag_init()
+
+        if (.not. (amr .and. euler_lagrange)) return
+        lag_amr_on = .not. (amr_subcycle .or. adap_dt .or. cyl_coord) .and. amr_max_level == 1
+        if (particles_lagrange) lag_amr_on = lag_amr_on .and. particle_params%added_mass_force == 0 &
+            & .and. particle_params%coupling /= coupling_four_way
+        if (.not. lag_amr_on) return
+        allocate (lag_fp_of(amr_max_blocks), lag_fp_blk(amr_max_blocks), lag_fp_off(amr_max_blocks), lag_fp_lo(3, &
+                  & amr_max_blocks), lag_fp_hi(3, amr_max_blocks))
+        lag_fp_of = 0
+        lag_smear_hook => s_amr_lag_pass
+
+    end subroutine s_amr_lag_init
+
+    !> The blocks changed (start, regrid): project the entities again over them.
+    impure subroutine s_amr_lag_refresh(bc_type)
+
+        type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
+
+        if (.not. lag_amr_on) return
+        lag_coef_frame = -1
+        if (bubbles_lagrange) call s_smear_voidfraction(bc_type)
+        if (particles_lagrange) call s_particles_EL_resmear(bc_type)
+
+    end subroutine s_amr_lag_refresh
+
+    !> Particles' two-way sources fold across the block faces.
+    logical function f_amr_lag_src()
+
+        f_amr_lag_src = lag_amr_on .and. particles_lagrange .and. particle_params%coupling /= coupling_one_way
+        if (f_amr_lag_src) f_amr_lag_src = lag_fp_n > 0
+
+    end function f_amr_lag_src
+
+    !> The particle sources one block deposited past its interior onto another's cells (already advanced this stage): add them to
+    !! that block's stage state, scaled by its RK weight fac (the update is linear in the RHS).
+    impure subroutine s_amr_lag_src_blocks(fac)
+
+        real(wp), intent(in) :: fac
+        integer              :: i, j, b, c, cur, nb
+
+        nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
+        do i = 1, lag_fp_n
+            b = lag_fp_blk(i)
+            if (amr_block_owner(b) /= proc_rank) cycle
+            if (.not. any([(j /= i .and. f_lag_fp_meets(j, b), j=1, lag_fp_n)])) cycle
+            call s_amr_select_slot(b)
+            call s_amr_fine_enter()
+            do j = 1, lag_fp_n
+                c = lag_fp_blk(j)
+                if (j == i .or. .not. f_lag_fp_meets(j, b)) cycle
+                call s_lag_fp_add_fine(amr_cons_br, part_q_idx%Sm%beg, part_q_idx%SE, eqn_idx%mom%beg - part_q_idx%Sm%beg, j, b, &
+                                       & fac)
+            end do
+            call s_amr_fine_leave()
+        end do
+        amr_bat_n = nb; call s_amr_select_slot(cur)
+
+    end subroutine s_amr_lag_src_blocks
+
+    !> Whether footprint j's box meets block b's region.
+    logical function f_lag_fp_meets(j, b)
+
+        integer, intent(in) :: j, b
+
+        f_lag_fp_meets = all(lag_fp_lo(:,j) <= amr_region_hi_all(:,b) .and. lag_fp_hi(:,j) >= amr_region_lo_all(:,b))
+
+    end function f_lag_fp_meets
+
+    !> Top of each level-0 projection (lag_smear_hook): own the entities by block, then each owned footprint block smears its own
+    !! entities on its grid and folds them into its footprint, summed over the ranks.
+    impure subroutine s_amr_lag_pass()
+
+        integer :: i, b, nq, cur, nb
+
+        if (bubbles_lagrange) then
+            nq = bub_q_idx%num
+            $:GPU_UPDATE(host='[mtn_pos]')
+            call s_lag_set_owners(n_el_bubs_loc, mtn_pos, mapCells, nq)
+        else
+            nq = part_q_idx%alpha_p_up_squared%end
+            $:GPU_UPDATE(host='[particle_pos]')
+            call s_lag_set_owners(n_el_particles_loc, particle_pos, mapCells_loc, part_q_idx%num)
+        end if
+        if (lag_fp_n == 0) return
+        if (bubbles_lagrange) call s_bubbles_EL_ship_guests()
+        if (particles_lagrange) call s_particles_EL_ship_guests()
+        call s_lag_fp_zero(1, nq)
+        nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
+        do i = 1, lag_fp_n
+            b = lag_fp_blk(i)
+            if (amr_block_owner(b) /= proc_rank) cycle
+            call s_amr_select_slot(b)
+            call s_amr_swap_to_fine()
+            call s_lag_mark_frame(b)
+            if (bubbles_lagrange) call s_bubbles_EL_frame_smear(.true.)
+            if (particles_lagrange) call s_particles_EL_frame_smear(.true.)
+            call s_lag_mark_frame(0)
+            call s_amr_restore_coarse()
+        end do
+        amr_bat_n = nb; call s_amr_select_slot(cur)
+        call s_lag_fp_reduce(lag_fp_fold, 1, nq)
+
+    end subroutine s_amr_lag_pass
 
 end module m_amr_stage

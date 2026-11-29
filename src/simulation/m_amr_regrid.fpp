@@ -18,7 +18,7 @@ module m_amr_regrid
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max
     use m_amr_wave
-    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local
+    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
     use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, f_amr_tag_val_sf, f_amr_tag_vort_sf, &
@@ -270,8 +270,8 @@ contains
         end do
         call s_phase_toc(PH_RG_HALO)
 
-        ! cloud pad: smearing (mapCells) + stencil (2) + drift (amr_buf)
-        if (euler_lagrange) call s_amr_compute_lag_supp(mapCells + 2 + amr_buf)
+        ! cloud pad: smearing (mapCells) + stencil (2) + drift (amr_buf); a cloud under blocks (lag_amr_on) needs no exclusion
+        if (euler_lagrange .and. .not. lag_amr_on) call s_amr_compute_lag_supp(mapCells + 2 + amr_buf)
 
         call s_phase_tic(PH_RG_TAG)
         call s_amr_regrid_tag_cells(q_cons_base, tag_grid, sidx)
