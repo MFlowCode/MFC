@@ -379,7 +379,7 @@ contains
         $:GPU_UPDATE(host='[tg]')
         allocate (tag_grid(0:m,0:n,0:p)); tag_grid = tg
         @:DEALLOCATE(tg, r)
-        ! the bubble cloud stays coarse (two-way coupling lives there)
+        ! a cloud kept off the blocks (not lag_amr_on) stays coarse: lag_supp_on is set only then
         if (.not. euler_lagrange) return
         do ck = l3, u3
             do cj = l2, u2
