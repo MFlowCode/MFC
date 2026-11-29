@@ -523,22 +523,31 @@ contains
 
     end function f_amr_cons_ok
 
-    !> Average over one half (xi < 0 left, > 0 right; |xi| = 1/4) of the middle of five cell averages q: the conservative quartic,
-    !! or MC-limited linear where either half leaves the range of the three nearest averages. That range is widened only where the
-    !! three second differences share a sign (smooth data): by the smallest of them, c, at a local extremum of the averages, and
-    !! where they are monotone by c/4 times the ratio of the smallest to the largest, never across zero. A smooth extremum in the
-    !! next cell needs c/8 (without it the fill is second order there) and has a ratio near one; at the foot of a steep front c is
-    !! as large as q(0) and the ratio is small; at an under- or overshoot beside a front the differences change sign and the
-    !! quartic's slope is the front's, not the cell's. Both halves are tested so the two children share one reconstruction (their
-    !! mean stays q(0)).
-    pure real(wp) function f_amr_quartic_half(q, xi) result(v)
+    !> Average over one child (offset xi: +/-1/4 at ratio 2, +/-1/8 or +/-3/8 at ratio 4) of the middle of five cell averages q: the
+    !! conservative quartic, or MC-limited linear where any child leaves the range of the three nearest averages. That range is
+    !! widened only where the three second differences share a sign (smooth data): by the smallest of them, c, at a local extremum
+    !! of the averages, and where they are monotone by c/4 times the ratio of the smallest to the largest, never across zero. A
+    !! smooth extremum in the next cell needs c/8 for halves and 5c/32 for quarters (without it the fill is second order there) and
+    !! has a ratio near one; at the foot of a steep front c is as large as q(0) and the ratio is small; at an under- or overshoot
+    !! beside a front the differences change sign and the quartic's slope is the front's, not the cell's. All children are tested so
+    !! siblings share one reconstruction (their mean stays q(0)).
+    pure real(wp) function f_amr_quartic_child(q, xi) result(v)
         $:GPU_ROUTINE(parallelism='[seq]')
         real(wp), intent(in) :: q(-2:2), xi
-        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi
+        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi, o1, o3, e, vlo, vhi, dv
 
-        d = (3._wp*(q(-2) - q(2)) - 22._wp*(q(-1) - q(1)))/128._wp
         a = q(1) - q(0); b = q(0) - q(-1)
         dl = q(-2) - 2._wp*q(-1) + q(0); dc = a - b; dr = q(0) - 2._wp*q(1) + q(2)
+        if (nint(8._wp*abs(xi)) == 2) then
+            d = (3._wp*(q(-2) - q(2)) - 22._wp*(q(-1) - q(1)))/128._wp
+            vlo = q(0) - abs(d); vhi = q(0) + abs(d); dv = sign(1._wp, xi)*d
+        else
+            o1 = (90._wp*(q(1) - q(-1)) - 13._wp*(q(2) - q(-2)))/1024._wp
+            o3 = (262._wp*(q(1) - q(-1)) - 35._wp*(q(2) - q(-2)))/1024._wp
+            e = (7._wp*(dl + dr) - 78._wp*dc)/2048._wp
+            vlo = min(q(0) + e - abs(o1), q(0) - e - abs(o3)); vhi = max(q(0) + e + abs(o1), q(0) - e + abs(o3))
+            dv = merge(sign(1._wp, xi)*o1 + e, sign(1._wp, xi)*o3 - e, nint(8._wp*abs(xi)) == 1)
+        end if
         lo = min(q(-1), q(0), q(1)); hi = max(q(-1), q(0), q(1))
         c = 0._wp
         if (dl*dc > 0._wp .and. dc*dr > 0._wp) then
@@ -546,14 +555,14 @@ contains
             if (a*b > 0._wp) c = min(0.25_wp*c*c/max(abs(dl), abs(dc), abs(dr)), max(lo, 0._wp, -hi))
         end if
         lo = lo - c; hi = hi + c
-        if (min(q(0) - abs(d), q(0) + abs(d)) >= lo .and. q(0) + abs(d) <= hi) then
-            v = q(0) + sign(1._wp, xi)*d
+        if (vlo >= lo .and. vhi <= hi) then
+            v = q(0) + dv
         else
             v = q(0)
             if (a*b > 0._wp) v = q(0) + sign(min(0.5_wp*abs(a + b), 2._wp*min(abs(a), abs(b))), a)*xi
         end if
 
-    end function f_amr_quartic_half
+    end function f_amr_quartic_child
 
     !> Allocate the pooled q_prim/rhs advance scratch (idempotent). The lockstep driver associates it for every block, so it must
     !! exist on every rank, including one that never allocates a slot. rhs gets the igr widening.

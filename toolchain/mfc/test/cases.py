@@ -67,6 +67,8 @@ _CONVERGENCE_1D_AMR_SCHEMES = [
     ("AMR -> subcycle quartic", _AMR_ARGS + ["--amr-prolong", "2", "--amr-subcycle"], 5, 0.3, [32, 64, 128]),
     ("AMR -> regrid linear", _AMR_ARGS + ["--amr-regrid", "10"], 2.0, 0.3, [64, 128, 256]),
     ("AMR -> regrid quartic", _AMR_ARGS + ["--amr-prolong", "2", "--amr-regrid", "10"], 4.0, 0.5, [64, 128, 256]),
+    ("AMR -> regrid linear ratio 4", _AMR_ARGS + ["--amr-regrid", "10", "--amr-ratio", "4"], 2.0, 0.3, [64, 128, 256]),
+    ("AMR -> regrid quartic ratio 4", _AMR_ARGS + ["--amr-prolong", "2", "--amr-regrid", "10", "--amr-ratio", "4"], 4.0, 0.5, [64, 128, 256]),
 ]
 
 _CONVERGENCE_2D_SCHEMES = [
@@ -5913,6 +5915,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             },
         )
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 16}))
+        # the quarter-cell quartic (ghost fill and block seed); np=2 must match np=1
+        cases.append(define_case_d(stack, "quartic prolongation", {"amr_max_grid_size": 16, "amr_prolong": 2}))
+        cases.append(define_case_d(stack, "quartic prolongation np=2", {"amr_max_grid_size": 16, "amr_prolong": 2}, ppn=2))
         stack.pop()
 
         # dynamic regrid
@@ -6082,6 +6087,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         ):
             spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**amr_chk, **chk_mods})
             cases.append(define_convergence_case(f"Convergence -> amr_check -> 1D -> {label}", spec))
+        # ratio 4 with the quarter-cell quartic ghost fill: the block is a quarter of the base so its fine extent fits
+        r4_chk = {**amr_chk, "amr_ref_ratio": 4, "amr_prolong": 2, "amr_block_beg(1)": 24, "amr_block_end(1)": 39, "amr_max_grid_size": 16}
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params=r4_chk)
+        cases.append(define_convergence_case("Convergence -> amr_check -> 1D -> ratio 4 quartic", spec))
         # 2D bubbles: a 0.25-wide square at half the pressure inside the block, which splits into four members (seams through the core)
         bub_2d = {k: v for k, v in {**BASE_CFG, **bub_amr}.items() if not k.startswith("patch_icpp(3)")}
         bub_2d.update({"m": 63, "n": 63, "num_patches": 2, "amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 32, "patch_icpp(2)%alter_patch(1)": "T"})
@@ -7385,6 +7394,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "dynamic np=2", {**dyn, "amr_max_grid_size": 64}, ppn=2))
         uni = {f"patch_icpp({i})%{k}": v for i in (1, 2, 3) for k, v in (("pres", 1.0), ("alpha_rho(1)", 1.0), ("vel(1)", 0.3))}
         cases.append(define_case_d(stack, "free stream", {"amr_regrid_int": 0, **uni}))
+        cases.append(define_case_d(stack, "dynamic quartic", {**dyn, "amr_prolong": 2}))
+        cases.append(define_case_d(stack, "free stream quartic", {"amr_regrid_int": 0, "amr_prolong": 2, **uni}))
         # subcycled: four substeps per parent step on each level
         cases.append(define_case_d(stack, "static subcycle", {"amr_regrid_int": 0, "amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "dynamic subcycle", {**dyn, "amr_subcycle": "T"}))
@@ -7422,6 +7433,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         vortex.update({"amr_tag_var": 5, "amr_tag_eps": 0.05, "amr_max_level": 2, "amr_max_blocks": 32})
         stack.push("AMR -> 2D -> tag vorticity", {**amr_2d_base, **tag_regrid, **vortex})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 16}))
+        stack.pop()
+        # the quarter-cell quartic's y pass: the same vortex under one static ratio-4 level
+        gresho = {k: v for k, v in vortex.items() if k.startswith("patch")}
+        r4_2d = {"amr_regrid_int": 0, "amr_ref_ratio": 4, "amr_block_beg(1)": 24, "amr_block_end(1)": 39, "amr_block_beg(2)": 12, "amr_block_end(2)": 19}
+        stack.push("AMR -> 2D -> static block ref_ratio 4", {**amr_2d_base, **gresho, **r4_2d})
+        cases.append(define_case_d(stack, "quartic prolongation", {"amr_max_grid_size": 8, "amr_prolong": 2}))
         stack.pop()
 
         # 3D paths the list above leaves out: the rank seam under regrid, the subcycled registers, and a two-level hierarchy

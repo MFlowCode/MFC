@@ -454,13 +454,13 @@ contains
                         do kz = -wz, wz
                             do ky = -wy, wy
                                 q5 = real(qc%sf(ci - 2:ci + 2,cj + ky, ck + kz), wp)
-                                pl(ky) = f_amr_quartic_half(q5, xix)
+                                pl(ky) = f_amr_quartic_child(q5, xix)
                             end do
                             ln(kz) = pl(0)
-                            if (d2) ln(kz) = f_amr_quartic_half(pl, xiy)
+                            if (d2) ln(kz) = f_amr_quartic_child(pl, xiy)
                         end do
                         u0 = ln(0)
-                        if (d3) u0 = f_amr_quartic_half(ln, xiz)
+                        if (d3) u0 = f_amr_quartic_child(ln, xiz)
                         amr_cons_st(fi, fj, fk, ivar, loc) = u0
                     else
                         u0 = real(qc%sf(ci, cj, ck), wp)

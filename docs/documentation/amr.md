@@ -70,7 +70,9 @@ Conservation across coarse/fine faces holds to round-off for single- and multi-f
 a uniform state stays uniform with regrid on. Interiors keep the WENO order; the coarse/fine ghost fill is second
 order (linear) or fifth order (quartic). For a smooth wave crossing a static block, the measured global L2 rate is 2.5 with
 the linear fill (its second-order ghost values leave a second-order error in the few cells at each interface) and 5 with
-the quartic fill, as for WENO5 on a uniform grid; the `Convergence -> 1D -> AMR` tests track it. Where a composition jump
+the quartic fill, as for WENO5 on a uniform grid; the `Convergence -> 1D -> AMR` tests track it. With the blocks following
+the wave (regrid every 10 steps) the rate is about 2 (linear) and 4 (quartic) at both ratios; the quartic fill at ratio 4
+reproduces the parent average over its four children exactly, and its error at 128 cells is 1/35 of the linear fill's. Where a composition jump
 (two gases of different molar mass at one pressure) crosses a block edge, the edge cells over the jump gain a velocity
 across the edge that the uniform grid does not have, from the ghost fill of the coarse jump: in the H2/air diffusion check of
 `Convergence -> amr_check -> 2D -> immersed body -> chemistry diffusion`, 8e-5 kg/(m^2 s) of y-momentum after one step on the
@@ -147,9 +149,9 @@ Full descriptions: @ref case.
 | `amr_max_grid_size` | 0 | Maximum box width, coarse cells; 0 derives it from the decomposition (and, on several ranks, tiles regrid boxes smaller, not below 16, until there is one per rank) |
 | `amr_max_blocks` | 1024 | Maximum number of blocks |
 | `amr_max_level` | 1 | Number of refined levels |
-| `amr_ref_ratio` | 2 | Refinement ratio, 2 or 4 (4: no quartic) |
+| `amr_ref_ratio` | 2 | Refinement ratio, 2 or 4 |
 | `amr_subcycle` | F | Subcycle refined levels in time (`amr_ref_ratio` substeps per parent step, any depth) |
-| `amr_prolong` | 1 | 1: limited linear, 2: quartic (ratio 2) |
+| `amr_prolong` | 1 | 1: limited linear, 2: quartic |
 | `amr_place_owner` | F | Owner-aware block placement |
 | `amr_snap` | 0 | Regrid hysteresis, coarse cells (<= `amr_buf - 2`; one refined level only under regrid) |
 | `amr_device_pack` | F | Fused device pack/unpack of the coarse-patch exchange |
