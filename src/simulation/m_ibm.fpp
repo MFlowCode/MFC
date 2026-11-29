@@ -88,7 +88,7 @@ module m_ibm
         & num_gps, f_ibm_fine_gps, s_conserve_ib_mass, s_add_swept_cells, s_fill_uncovered_cells, s_ibm_conduction_temperature, &
         & s_write_ib_conduction_temperature, s_read_ib_conduction_temperature, s_ibm_advance_wall_columns, s_wall_column_tcond, &
         & s_ibm_pack_fine_tcond, s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, &
-        & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight
+        & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight, s_ib_check_poses_kept
 
     !> Ghost points at which the reacting-surface Newton solve did not reach its tolerance, so the point fell back to a chemically
     !! inert wall (keeping a prescribed Twall). Counted because that fallback is otherwise indistinguishable from a surface
@@ -201,8 +201,10 @@ module m_ibm
     $:GPU_DECLARE(create='[ib_markers_prev]')
     !> amr_subcycle: a fine substep's dt over the coarse step's while the fine levels advance, else 1
     real(wp), public :: ib_dt_frac = 1._wp
-    integer          :: ib_slot_cap = 0  !< slots of ib_heat and ib_part: a bound on the bodies one rank holds
-    integer          :: num_gps          !< Number of ghost points
+    !> No body changes pose at the coming placements (a resting prescribed cloud), so they keep the markers and ghost points
+    logical, public :: ib_poses_kept = .false.
+    integer         :: ib_slot_cap = 0  !< slots of ib_heat and ib_part: a bound on the bodies one rank holds
+    integer         :: num_gps          !< Number of ghost points
     $:GPU_DECLARE(create='[num_gps]')
     logical :: moving_immersed_boundary_flag
     !> Cells per direction in the image-point interpolation stencil: 2 (inverse distance, bilinear) or 3 (TSC)
@@ -2483,6 +2485,40 @@ contains
         end do
 
     end function f_ib_swept_weight
+
+    !> Set ib_poses_kept: every prescribed body without kinematics is at its step-start pose to round-off, and, before a stage
+    !! advances the poses (stage = T), at rest, since the stage moves it by its current velocity. After a subcycled coarse step
+    !! (stage = F) the fine stages blend the step-start and end poses, so the end pose alone decides. Force-driven bodies and
+    !! kinematics always move. Collective.
+    impure subroutine s_ib_check_poses_kept(stage)
+
+        logical, intent(in) :: stage
+        integer             :: i, n_mov
+        integer(kind=8)     :: n_loc, n_glb
+        real(wp), parameter :: eps = 1.e-12_wp
+
+        n_mov = 0
+        $:GPU_PARALLEL_LOOP(private='[i]', reduction='[[n_mov]]', reductionOp='[+]', copyin='[stage]')
+        do i = 1, num_ibs
+            if (patch_ib(i)%moving_ibm /= 0) then
+                if (patch_ib(i)%moving_ibm /= 1 .or. patch_ib(i)%kin_model /= 0 .or. abs(patch_ib(i)%x_centroid &
+                    & - patch_ib(i)%step_x_centroid) > eps*max(abs(patch_ib(i)%x_centroid), &
+                    & 1._wp) .or. abs(patch_ib(i)%y_centroid - patch_ib(i)%step_y_centroid) > eps*max(abs(patch_ib(i)%y_centroid) &
+                    & , &
+                    & 1._wp) .or. abs(patch_ib(i)%z_centroid - patch_ib(i)%step_z_centroid) > eps*max(abs(patch_ib(i)%z_centroid) &
+                    & , 1._wp) .or. any(abs(patch_ib(i)%angles - patch_ib(i)%step_angles) > eps)) then
+                    n_mov = n_mov + 1
+                else if (stage .and. (any(patch_ib(i)%vel /= 0._wp) .or. any(patch_ib(i)%angular_vel /= 0._wp))) then
+                    n_mov = n_mov + 1
+                end if
+            end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        n_loc = int(n_mov, 8)
+        call s_mpi_allreduce_integer_sum(n_loc, n_glb)
+        ib_poses_kept = n_glb == 0
+
+    end subroutine s_ib_check_poses_kept
 
     !> ib_markers_prev = ib_markers over the whole halo
     impure subroutine s_advance_markers_prev()

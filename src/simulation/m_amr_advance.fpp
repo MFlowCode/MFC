@@ -21,7 +21,7 @@ module m_amr_advance
         & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
         & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
         & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
-        & s_conserve_ib_mass, ib_exchange, ib_dt_frac
+        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept
     use m_amr_state
     use m_amr_distribution
     use m_amr_store
@@ -161,7 +161,7 @@ contains
         logical              :: inside, moving_here
 
         if (.not. ib) return
-        if (.not. amr_rank_owns_block) return
+        if (.not. amr_rank_owns_block .or. ib_poses_kept) return
         moving_here = .false.
         ! A moving body must stay inside its block (an edge overlap would silently clip the forcing). Under dynamic regrid the
         ! expansion left margin max(amr_buf,4) and body + image-point stencil reach (2 coarse cells) must stay contained between
@@ -552,6 +552,7 @@ contains
         if (.not. (ib .and. moving_immersed_boundary_flag)) return
         ib_end = patch_ib(1:num_ibs)
         ib_t_step = t_step; ib_dt0 = dt
+        call s_ib_check_poses_kept(.false.)
 
     end subroutine s_amr_ib_pose_begin
 
