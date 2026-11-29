@@ -231,23 +231,8 @@ contains
 
                                 if (viscous) then
                                     if (graded) then
-                                        $:GPU_LOOP(parallelism='[seq]')
-                                        do i = 1, 2
-                                            $:GPU_LOOP(parallelism='[seq]')
-                                            do j_re = 1, Re_size_max
-                                                Res_graded_L(i, j_re) = Res_gs(i, j_re)
-                                                Res_graded_R(i, j_re) = Res_gs(i, j_re)
-                                            end do
-                                            $:GPU_LOOP(parallelism='[seq]')
-                                            do j_re = 1, Re_size(i)
-                                                if (Re_graded_flag(Re_idx(i, j_re))) then
-                                                    call s_grade_Re(xi_field_L(1), xi_field_L(2), xi_field_L(3), Re_idx(i, j_re), &
-                                                                    & i, Res_graded_L(i, j_re))
-                                                    call s_grade_Re(xi_field_R(1), xi_field_R(2), xi_field_R(3), Re_idx(i, j_re), &
-                                                                    & i, Res_graded_R(i, j_re))
-                                                end if
-                                            end do
-                                        end do
+                                        call s_grade_interface_reynolds(xi_field_L, Res_graded_L)
+                                        call s_grade_interface_reynolds(xi_field_R, Res_graded_R)
                                         call s_compute_interface_reynolds(alpha_L, Re_L, Res_graded_L)
                                         call s_compute_interface_reynolds(alpha_R, Re_R, Res_graded_R)
                                     else
@@ -354,19 +339,8 @@ contains
                                 end if
 
                                 if (graded .and. (hypoelasticity .or. hyperelasticity)) then
-                                    ! Default every entry to the static (non-graded) mixture table, then override
-                                    ! only the fluids flagged graded_Ca_inv.
-                                    $:GPU_LOOP(parallelism='[seq]')
-                                    do i = 1, num_fluids
-                                        Ca_inv_rs_graded_L(i) = Ca_invs_rs(i)
-                                        Ca_inv_rs_graded_R(i) = Ca_invs_rs(i)
-                                        if (Ca_inv_graded_flag(i)) then
-                                            call s_grade_Ca_inv(xi_field_L(1), xi_field_L(2), xi_field_L(3), i, &
-                                                                & Ca_inv_rs_graded_L(i))
-                                            call s_grade_Ca_inv(xi_field_R(1), xi_field_R(2), xi_field_R(3), i, &
-                                                                & Ca_inv_rs_graded_R(i))
-                                        end if
-                                    end do
+                                    call s_grade_interface_Ca_inv(xi_field_L, Ca_inv_rs_graded_L)
+                                    call s_grade_interface_Ca_inv(xi_field_R, Ca_inv_rs_graded_R)
                                 end if
 
                                 if (hypoelasticity) then

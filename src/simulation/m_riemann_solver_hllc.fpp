@@ -86,16 +86,26 @@ contains
             real(wp)                             :: qv_L, qv_R
             real(wp)                             :: c_L, c_R
             real(wp), dimension(2)               :: Re_L, Re_R
-            real(wp)                             :: rho_avg
-            real(wp)                             :: H_avg
-            real(wp)                             :: gamma_avg
-            real(wp)                             :: qv_avg
-            real(wp)                             :: c_avg
-            real(wp)                             :: s_L, s_R, s_M, s_P, s_S
-            real(wp)                             :: xi_L, xi_R        !< Left and right wave speeds functions
-            real(wp)                             :: xi_L_m1, xi_R_m1  !< xi_L/R - 1, computed without cancellation
-            real(wp)                             :: xi_M, xi_P
-            real(wp)                             :: xi_MP, xi_PP
+            !> Reference map at each side of the face, and the graded material properties evaluated there. Only the fluids flagged
+            !! graded_* are overridden; the rest keep their static values. See s_grade_interface_reynolds and
+            !! s_grade_interface_Ca_inv in m_riemann_state, shared with HLL so the two solvers cannot drift apart.
+            real(wp), dimension(3)              :: xi_field_L, xi_field_R
+            real(wp), dimension(2, Re_size_max) :: Res_graded_L, Res_graded_R
+            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+                real(wp), dimension(3) :: Ca_inv_rs_graded_L, Ca_inv_rs_graded_R
+            #:else
+                real(wp), dimension(num_fluids) :: Ca_inv_rs_graded_L, Ca_inv_rs_graded_R
+            #:endif
+            real(wp) :: rho_avg
+            real(wp) :: H_avg
+            real(wp) :: gamma_avg
+            real(wp) :: qv_avg
+            real(wp) :: c_avg
+            real(wp) :: s_L, s_R, s_M, s_P, s_S
+            real(wp) :: xi_L, xi_R        !< Left and right wave speeds functions
+            real(wp) :: xi_L_m1, xi_R_m1  !< xi_L/R - 1, computed without cancellation
+            real(wp) :: xi_M, xi_P
+            real(wp) :: xi_MP, xi_PP
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
                 real(wp), dimension(3) :: R0_L, R0_R
                 real(wp), dimension(3) :: V0_L, V0_R
@@ -198,15 +208,15 @@ contains
                     if (model_eqns == model_eqns_6eq) then
                         ! 6-equation model (model_eqns=3): separate phasic internal energies
                         $:GPU_PARALLEL_LOOP(collapse=3, privateArrays='[vel_L, vel_R, Re_L, Re_R, alpha_L, alpha_R, alpha_rho_L, &
-                                            & alpha_rho_R, Ys_L, Ys_R, Xs_L, Xs_R, Gamma_iL, Gamma_iR, Cp_iL, Cp_iR, R_species]', &
-                                            & private='[i, j, k, l, pcorr, rho_L, rho_R, pres_L, pres_R, E_L, E_R, H_L, H_R, &
-                                            & c_sum_Yi_Phi, T_L, T_R, Y_L, Y_R, MW_L, MW_R, R_gas_L, R_gas_R, Cp_L, Cp_R, Cv_L, &
-                                            & Cv_R, Gamm_L, Gamm_R, gamma_L, gamma_R, pi_inf_L, pi_inf_R, qv_L, qv_R, qv_avg, &
-                                            & c_L, c_R, rho_avg, H_avg, c_avg, gamma_avg, ptilde_L, ptilde_R, vel_L_rms, &
-                                            & vel_R_rms, vel_avg_rms, Ms_L, Ms_R, pres_SL, pres_SR, alpha_L_sum, alpha_R_sum, &
-                                            & rho_Star, E_Star, p_Star, p_K_Star, vel_K_star, s_L, s_R, s_M, s_P, s_S, xi_M, &
-                                            & xi_P, xi_L, xi_R, xi_L_m1, xi_R_m1, xi_MP, xi_PP, alpha_K_star, alpha_rho_K_star, &
-                                            & p_isen_L, p_isen_R, e_K_star]')
+                                            & alpha_rho_R, Ys_L, Ys_R, Xs_L, Xs_R, Gamma_iL, Gamma_iR, Cp_iL, Cp_iR, R_species, &
+                                            & xi_field_L, xi_field_R, Res_graded_L, Res_graded_R]', private='[i, j, k, l, pcorr, &
+                                            & rho_L, rho_R, pres_L, pres_R, E_L, E_R, H_L, H_R, c_sum_Yi_Phi, T_L, T_R, Y_L, Y_R, &
+                                            & MW_L, MW_R, R_gas_L, R_gas_R, Cp_L, Cp_R, Cv_L, Cv_R, Gamm_L, Gamm_R, gamma_L, &
+                                            & gamma_R, pi_inf_L, pi_inf_R, qv_L, qv_R, qv_avg, c_L, c_R, rho_avg, H_avg, c_avg, &
+                                            & gamma_avg, ptilde_L, ptilde_R, vel_L_rms, vel_R_rms, vel_avg_rms, Ms_L, Ms_R, &
+                                            & pres_SL, pres_SR, alpha_L_sum, alpha_R_sum, rho_Star, E_Star, p_Star, p_K_Star, &
+                                            & vel_K_star, s_L, s_R, s_M, s_P, s_S, xi_M, xi_P, xi_L, xi_R, xi_L_m1, xi_R_m1, &
+                                            & xi_MP, xi_PP, alpha_K_star, alpha_rho_K_star, p_isen_L, p_isen_R, e_K_star]')
                         do l = ${Z_BND}$%beg, ${Z_BND}$%end
                             do k = ${Y_BND}$%beg, ${Y_BND}$%end
                                 do j = ${X_BND}$%beg, ${X_BND}$%end
@@ -279,8 +289,23 @@ contains
                                     call s_compute_mixture_coefficients(alpha_rho_R, alpha_R, rho_R, gamma_R, pi_inf_R, qv_R)
 
                                     if (viscous) then
-                                        call s_compute_interface_reynolds(alpha_L, Re_L)
-                                        call s_compute_interface_reynolds(alpha_R, Re_R)
+                                        if (graded) then
+                                            ! Zeroed first: only num_dims entries are set, and the graded routines read all
+                                            ! three. The read stays inline because the stencil index is a Fypp macro.
+                                            xi_field_L = 0._wp; xi_field_R = 0._wp
+                                            $:GPU_LOOP(parallelism='[seq]')
+                                            do i = 1, num_dims
+                                                xi_field_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%xi%beg - 1 + i)
+                                                xi_field_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%xi%beg - 1 + i)
+                                            end do
+                                            call s_grade_interface_reynolds(xi_field_L, Res_graded_L)
+                                            call s_grade_interface_reynolds(xi_field_R, Res_graded_R)
+                                            call s_compute_interface_reynolds(alpha_L, Re_L, Res_graded_L)
+                                            call s_compute_interface_reynolds(alpha_R, Re_R, Res_graded_R)
+                                        else
+                                            call s_compute_interface_reynolds(alpha_L, Re_L)
+                                            call s_compute_interface_reynolds(alpha_R, Re_R)
+                                        end if
                                     end if
 
                                     call s_compute_energy(pres_L, alpha_rho_L, alpha_L, vel_L_rms, E_L)
@@ -898,12 +923,12 @@ contains
                             #:set _hllc_a1 = ['vel_L', 'vel_R', 'Re_L', 'Re_R', 'alpha_L', 'alpha_R', 'alpha_rho_L', 'alpha_rho_R', &
                                 & 'alpha_lim_L', 'alpha_lim_R']
                             #:set _hllc_a2 = ['Ys_L', 'Ys_R', 'Xs_L', 'Xs_R', 'Gamma_iL', 'Gamma_iR', 'Cp_iL', 'Cp_iR', 'R_species', &
-                                & 'h_iL', 'h_iR']
+                                & 'h_iL', 'h_iR', 'xi_field_L', 'xi_field_R', 'Res_graded_L', 'Res_graded_R']
                             #:set _hllc_e1 = ['c_elas_L', 'c_elas_R', 'ptilde_L', 'ptilde_R', 'Ca_inv_L', 'Ca_inv_R', 'Ca_inv_2_L', 'Ca_inv_2_R', &
                                 & 'trB_L', 'trB_R', 'J_L', 'J_R', 'trBinv_L', 'trBinv_R', 'B_nn_L', 'B_nn_R', 'Binv_nn_L', &
                                 & 'Binv_nn_R', 'damage_L', 'damage_R', 'solid_partial_density_L', 'solid_partial_density_R']
                             #:set _hllc_ea = ['tau_e_L', 'tau_e_R', 'U_L', 'U_R', 'F_L', 'F_R', 'F_star_L', 'F_star_R', 'F_HLLC', &
-                                & 'F_HLL']
+                                & 'F_HLL', 'Ca_inv_rs_graded_L', 'Ca_inv_rs_graded_R']
                             #:set _hllc_e2 = ['u_n_HLLC', 'u_t_HLLC', 'u_t2_HLLC', 'pres_tot_L', 'pres_tot_R', 'u_n_L', 'u_n_R', &
                                 & 'u_t_L', 'u_t_R', 'u_t2_L', 'u_t2_R', 'tau_nn_L', 'tau_nn_R']
                             #:set _hllc_e3 = ['tau_nt_L', 'tau_nt_R', 'tau_tt_L', 'tau_tt_R', 'tau_nt2_L', 'tau_nt2_R', 'tau_t2t2_L', &
@@ -1029,9 +1054,27 @@ contains
                                         call s_compute_mixture_coefficients(alpha_rho_R, alpha_lim_R, rho_R, gamma_R, pi_inf_R, &
                                                                             & qv_R)
 
+                                        if (rmt) then
+                                            ! Zeroed first: only num_dims entries are set, and the graded routines read all
+                                            ! three. The read stays inline because the stencil index is a Fypp macro.
+                                            xi_field_L = 0._wp; xi_field_R = 0._wp
+                                            $:GPU_LOOP(parallelism='[seq]')
+                                            do i = 1, num_dims
+                                                xi_field_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%xi%beg - 1 + i)
+                                                xi_field_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%xi%beg - 1 + i)
+                                            end do
+                                        end if
+
                                         if (viscous) then
-                                            call s_compute_interface_reynolds(alpha_L, Re_L)
-                                            call s_compute_interface_reynolds(alpha_R, Re_R)
+                                            if (graded) then
+                                                call s_grade_interface_reynolds(xi_field_L, Res_graded_L)
+                                                call s_grade_interface_reynolds(xi_field_R, Res_graded_R)
+                                                call s_compute_interface_reynolds(alpha_L, Re_L, Res_graded_L)
+                                                call s_compute_interface_reynolds(alpha_R, Re_R, Res_graded_R)
+                                            else
+                                                call s_compute_interface_reynolds(alpha_L, Re_L)
+                                                call s_compute_interface_reynolds(alpha_R, Re_R)
+                                            end if
                                         end if
 
                                         if (chemistry) then
@@ -1096,8 +1139,16 @@ contains
                                                     damage_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%damage)
                                                 end if
 
-                                                call s_compute_hypoelastic_interface_energy(num_fluids, alpha_L, alpha_R, &
-                                                    & damage_L, damage_R, tau_e_L, tau_e_R, Ca_inv_L, Ca_inv_R, E_L, E_R)
+                                                if (graded) then
+                                                    call s_grade_interface_Ca_inv(xi_field_L, Ca_inv_rs_graded_L)
+                                                    call s_grade_interface_Ca_inv(xi_field_R, Ca_inv_rs_graded_R)
+                                                    call s_compute_hypoelastic_interface_energy(num_fluids, alpha_L, alpha_R, &
+                                                        & damage_L, damage_R, tau_e_L, tau_e_R, Ca_inv_L, Ca_inv_R, E_L, E_R, &
+                                                        & Ca_inv_rs_graded_L, Ca_inv_rs_graded_R)
+                                                else
+                                                    call s_compute_hypoelastic_interface_energy(num_fluids, alpha_L, alpha_R, &
+                                                        & damage_L, damage_R, tau_e_L, tau_e_R, Ca_inv_L, Ca_inv_R, E_L, E_R)
+                                                end if
                                                 ! The acoustic EOS sound speed is based on thermal/kinetic enthalpy. The
                                                 ! hypoelastic stress energy remains in E_L/E_R for the conservative state,
                                                 ! but must not inflate the base acoustic sound speed used below, so H_L/H_R
@@ -1110,10 +1161,23 @@ contains
                                                 ! the cell-centered stash the wave speed below needs.
                                                 Ca_inv_L = 0._wp; Ca_inv_R = 0._wp
                                                 Ca_inv_2_L = 0._wp; Ca_inv_2_R = 0._wp
+                                                ! Graded: mix the per-face overrides instead of the static table. Ca_inv_2
+                                                ! has no graded form -- grading the second Mooney-Rivlin constant
+                                                ! independently is not supported -- so it mixes statically either way.
+                                                if (graded) then
+                                                    call s_grade_interface_Ca_inv(xi_field_L, Ca_inv_rs_graded_L)
+                                                    call s_grade_interface_Ca_inv(xi_field_R, Ca_inv_rs_graded_R)
+                                                else
+                                                    $:GPU_LOOP(parallelism='[seq]')
+                                                    do i = 1, num_fluids
+                                                        Ca_inv_rs_graded_L(i) = Ca_invs_rs(i)
+                                                        Ca_inv_rs_graded_R(i) = Ca_invs_rs(i)
+                                                    end do
+                                                end if
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do i = 1, num_fluids
-                                                    Ca_inv_L = Ca_inv_L + alpha_L(i)*Ca_invs_rs(i)
-                                                    Ca_inv_R = Ca_inv_R + alpha_R(i)*Ca_invs_rs(i)
+                                                    Ca_inv_L = Ca_inv_L + alpha_L(i)*Ca_inv_rs_graded_L(i)
+                                                    Ca_inv_R = Ca_inv_R + alpha_R(i)*Ca_inv_rs_graded_R(i)
                                                     Ca_inv_2_L = Ca_inv_2_L + alpha_L(i)*Ca_inv_2s_rs(i)
                                                     Ca_inv_2_R = Ca_inv_2_R + alpha_R(i)*Ca_inv_2s_rs(i)
                                                 end do

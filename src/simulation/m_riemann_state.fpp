@@ -13,6 +13,7 @@ module m_riemann_state
     use m_global_parameters
     use m_constants, only: verysmall, sgm_eps, BC_REFLECTIVE, BC_AXIS
     use m_hb_function
+    use m_graded, only: s_grade_Re, Re_graded_flag, s_grade_Ca_inv, Ca_inv_graded_flag
 
     implicit none
 
@@ -1288,6 +1289,56 @@ contains
         end do
 
     end subroutine s_calculate_bulk_stress_tensor
+
+    !> One interface side's graded Reynolds numbers, evaluated at that side's reference map.
+    !!
+    !! Every entry starts at the static per-fluid value in Res_gs and only the fluids flagged graded_Re are overridden, so a
+    !! case that grades one fluid of several leaves the rest exactly as they were. Shared by every Riemann solver that
+    !! supports grading: the values are a property of the state, not of the solver, and duplicating the fill is how the two
+    !! would drift apart.
+    subroutine s_grade_interface_reynolds(xi_K, Res_K)
+
+        $:GPU_ROUTINE(function_name='s_grade_interface_reynolds', parallelism='[seq]')
+
+        real(wp), dimension(3), intent(in)               :: xi_K   !< Reference map of this side, all three components
+        real(wp), dimension(2, Re_size_max), intent(out) :: Res_K  !< Shear and volume Reynolds numbers, per viscous fluid
+        integer                                          :: i, q
+
+        $:GPU_LOOP(parallelism='[seq]')
+        do i = 1, 2
+            $:GPU_LOOP(parallelism='[seq]')
+            do q = 1, Re_size_max
+                Res_K(i, q) = Res_gs(i, q)
+            end do
+            $:GPU_LOOP(parallelism='[seq]')
+            do q = 1, Re_size(i)
+                if (Re_graded_flag(Re_idx(i, q))) call s_grade_Re(xi_K(1), xi_K(2), xi_K(3), Re_idx(i, q), i, Res_K(i, q))
+            end do
+        end do
+
+    end subroutine s_grade_interface_reynolds
+
+    !> One interface side's graded shear moduli, evaluated at that side's reference map. Same contract as the Reynolds version
+    !! above: start from the static per-fluid table, override only the flagged fluids.
+    subroutine s_grade_interface_Ca_inv(xi_K, Ca_inv_rs_K)
+
+        $:GPU_ROUTINE(function_name='s_grade_interface_Ca_inv', parallelism='[seq]')
+
+        real(wp), dimension(3), intent(in) :: xi_K
+        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            real(wp), dimension(3), intent(out) :: Ca_inv_rs_K
+        #:else
+            real(wp), dimension(num_fluids), intent(out) :: Ca_inv_rs_K
+        #:endif
+        integer :: i
+
+        $:GPU_LOOP(parallelism='[seq]')
+        do i = 1, num_fluids
+            Ca_inv_rs_K(i) = Ca_invs_rs(i)
+            if (Ca_inv_graded_flag(i)) call s_grade_Ca_inv(xi_K(1), xi_K(2), xi_K(3), i, Ca_inv_rs_K(i))
+        end do
+
+    end subroutine s_grade_interface_Ca_inv
 
     !> Compute the shear and volume Reynolds numbers of one Riemann state by inverse-weighting the fluid Reynolds numbers with the
     !! volume fractions.

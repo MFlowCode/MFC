@@ -2466,6 +2466,22 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             },
         )
         if ndims == 1:
+            # HLLC carries the graded overrides too, through the same shared per-face builders HLL uses. One case is
+            # enough: the ramp itself is covered by the three profiles below, and what this adds is the second solver's
+            # plumbing to the interface state.
+            cases.append(
+                define_case_d(
+                    stack,
+                    "HLLC -> Cartesian -> linear",
+                    {
+                        "riemann_solver": 2,
+                        "fluid_pp(1)%graded_type": 1,
+                        "fluid_pp(1)%graded_profile": 1,
+                        "fluid_pp(1)%graded_beg_loc_x": 0.25,
+                        "fluid_pp(1)%graded_end_loc_x": 0.75,
+                    },
+                )
+            )
             # Cartesian projection, one case per ramp shape.
             for profile, pname in [(1, "linear"), (2, "sinusoidal"), (3, "power law")]:
                 cases.append(
