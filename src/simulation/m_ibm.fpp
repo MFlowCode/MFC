@@ -1164,7 +1164,7 @@ contains
         integer                :: i, c, f, dir, sgn
         integer, dimension(3)  :: nb
         real(wp)               :: kap, sg, sn, area, h, sm
-        real(wp), dimension(3) :: cb, top, nrm
+        real(wp), dimension(3) :: cb, top, nrm, xc
         logical                :: off_halo
         type(ghost_point)      :: gp
 
@@ -1199,7 +1199,7 @@ contains
         @:ALLOCATE(wc_T(wc_n, max(n_wc, 1)), wc_w(6, max(n_wc, 1)), wc_g(6, max(n_wc, 1)), wc_ext(6, max(n_wc, 1)))
         @:ALLOCATE(wc_q(max(n_wc, 1)), wc_cut(max(n_wc, 1)), wc_on(max(n_wc, 1)))
         off_halo = .false.
-        $:GPU_PARALLEL_LOOP(private='[i, c, f, dir, sgn, nb, kap, sg, sn, area, h, sm, cb, top, nrm, gp]', copy='[off_halo]', &
+        $:GPU_PARALLEL_LOOP(private='[i, c, f, dir, sgn, nb, kap, sg, sn, area, h, sm, cb, top, nrm, xc, gp]', copy='[off_halo]', &
                             & present='[ghost_points]')
         do c = 1, max(n_wc, 1)
             wc_on(c) = -1
@@ -1215,7 +1215,8 @@ contains
             gp = ghost_points(i)
             kap = 1._wp/patch_ib(gp%ib_patch_id)%radius
             cb = f_wc_body_centre(gp)
-            sg = f_wc_dist(gp, cb, f_cell_centre(gp%loc))
+            xc = f_cell_centre(gp%loc)  ! into a private first: NVHPC inlines the call into a host temporary it marks present
+            sg = f_wc_dist(gp, cb, xc)
             if (1._wp + kap*sg <= 0._wp) cycle
             do dir = 1, num_dims
                 do sgn = -1, 1, 2
@@ -1223,7 +1224,8 @@ contains
                     nb(dir) = nb(dir) + sgn
                     if (ib_markers%sf(nb(1), nb(2), nb(3)) /= 0) cycle
                     call s_wc_face_metric(gp%loc, dir, nb, area, h)
-                    sn = f_wc_dist(gp, cb, f_cell_centre(nb))
+                    xc = f_cell_centre(nb)
+                    sn = f_wc_dist(gp, cb, xc)
                     f = 2*dir - 1 + (sgn + 1)/2
                     wc_w(f, c) = area*(f_wc_ell(kap, sn) - f_wc_ell(kap, sg))/h
                     wc_g(f, c) = area/h
