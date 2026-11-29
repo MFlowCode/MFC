@@ -26,9 +26,6 @@
 #:set PARTICLE_STATE_LIST = ', '.join(v[0] for v in PARTICLE_STATE) + ', n_el_particles_loc'
 !> A guest particle's stage results returned to the rank holding it (AMR), after its RNG state: the right-hand side and what
 ! the dynamics write (the fluid state at the particle is output)
-#:set LAG_PARTICLE_RHS = [('particle_dposdt', '(k, 1:3)', 3), ('particle_dveldt', '(k, 1:3)', 3), ('f_p', '(k, 1:3)', 3), &
-                        & ('fqs_fluct', '(k, 1:3)', 3), ('fluid_vel_at_particle', '(k, 1:3)', 3), ('density_at_particle', '(k)', 1)]
-
 !> @brief Euler-Lagrange solid particle solver with two-way coupling.
 !!
 !! Tracks non-deformable solid particles in compressible flow using Gaussian volume-averaging (Maeda & Colonius, J. Computational
@@ -1273,9 +1270,12 @@ contains
             dest(g) = lag_guest_src(g); tag(:,g) = [lag_guest_home(g), 0]
             offset = (g - 1)*p_var_size; pos = 0
             call MPI_Pack(particle_seed(k), 1, MPI_INTEGER8, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
-            #:for VAR, IDX, CNT in LAG_PARTICLE_RHS
-                call MPI_Pack(${VAR}$${IDX}$, ${CNT}$, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
-            #:endfor
+            call MPI_Pack(particle_dposdt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(particle_dveldt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(f_p(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(fqs_fluct(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(fluid_vel_at_particle(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(density_at_particle(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
             ! tracers: the committed velocity is the fluid's (a guest's own committed state is stale on a step's last stage)
             if (particle_params%vel_model == 1) call MPI_Pack(particle_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, &
                 & pos, MPI_COMM_WORLD, ierr)
@@ -1287,9 +1287,12 @@ contains
             k = tin(1, g)
             offset = (g - 1)*p_var_size; pos = 0
             call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_seed(k), 1, MPI_INTEGER8, MPI_COMM_WORLD, ierr)
-            #:for VAR, IDX, CNT in LAG_PARTICLE_RHS
-                call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, ${VAR}$${IDX}$, ${CNT}$, mpi_p, MPI_COMM_WORLD, ierr)
-            #:endfor
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_dposdt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_dveldt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, f_p(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, fqs_fluct(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, fluid_vel_at_particle(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, density_at_particle(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
             if (particle_params%vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_vel(k,1:3,1), 3, &
                 & mpi_p, MPI_COMM_WORLD, ierr)
         end do

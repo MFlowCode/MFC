@@ -10,9 +10,6 @@
                         & (['gas_p', 'gas_mv', 'intfc_rad', 'intfc_vel'], '(k, 1:2)', '2'), &
                         & (['mtn_pos', 'mtn_posPrev', 'mtn_vel', 'mtn_s'], '(k, 1:3, 1:2)', '6')]
 !> A guest bubble's stage results returned to the rank holding it (AMR): the right-hand side and what the dynamics write
-#:set LAG_BUBBLE_RHS = [(['intfc_draddt', 'intfc_dveldt', 'gas_dpdt', 'gas_dmvdt', 'bub_dphidt'], '(k)', '1'), &
-                      & (['mtn_dposdt', 'mtn_dveldt'], '(k, 1:3)', '3')]
-
 !> @brief Tracks Lagrangian bubbles and couples their dynamics to the Eulerian flow via volume averaging
 module m_bubbles_EL
 
@@ -1249,11 +1246,13 @@ contains
             k = n_el_bubs_loc + g
             dest(g) = lag_guest_src(g); tag(:,g) = [lag_guest_home(g), 0]
             offset = (g - 1)*p_var_size; pos = 0
-            #:for VARS, IDX, COUNT in LAG_BUBBLE_RHS
-                #:for VAR in VARS
-                    call MPI_Pack(${VAR}$${IDX}$, ${COUNT}$, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
-                #:endfor
-            #:endfor
+            call MPI_Pack(intfc_draddt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(intfc_dveldt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(gas_dpdt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(gas_dmvdt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(bub_dphidt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(mtn_dposdt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(mtn_dveldt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
             ! advected bubbles: the committed velocity is the fluid's (a guest's own committed state is stale on a last stage)
             if (lag_vel_model == 1) call MPI_Pack(mtn_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, pos, &
                 & MPI_COMM_WORLD, ierr)
@@ -1264,11 +1263,13 @@ contains
         do g = 1, nr
             k = tin(1, g)
             offset = (g - 1)*p_var_size; pos = 0
-            #:for VARS, IDX, COUNT in LAG_BUBBLE_RHS
-                #:for VAR in VARS
-                    call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, ${VAR}$${IDX}$, ${COUNT}$, mpi_p, MPI_COMM_WORLD, ierr)
-                #:endfor
-            #:endfor
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, intfc_draddt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, intfc_dveldt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, gas_dpdt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, gas_dmvdt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, bub_dphidt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, mtn_dposdt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, mtn_dveldt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
             if (lag_vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, mtn_vel(k,1:3,1), 3, mpi_p, &
                 & MPI_COMM_WORLD, ierr)
         end do
