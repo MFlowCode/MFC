@@ -7113,6 +7113,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}))
         cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "dynamic regrid -> subcycle", {"amr_subcycle": "T", "amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "amr_max_blocks": 16}))
+        # force-driven, the static block wider than amr_max_grid_size: an IB block is never tiled, so the cap grows to hold it
+        cases.append(define_case_d(stack, "force-driven -> block over amr_max_grid_size", {"particle_cloud(1)%moving_ibm": 2, "amr_max_grid_size": 16}))
         stack.pop()
 
         # multi-level (amr_max_level=2) restart roundtrip: the only golden with a second refinement level and the multi-level
