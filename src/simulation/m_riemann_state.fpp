@@ -857,20 +857,22 @@ contains
         integer :: idx_rp(3)  !< Indices \f$(j,k,l)\f$ of 'right' point for averaging.
         real(wp) :: gamma_dot, D_xx, D_yy, D_zz, D_xy, D_xz, D_yz
         real(wp), dimension(2) :: Re_nn
-        real(wp), dimension(num_fluids) :: alpha_avg
         real(wp) :: alpha_sum
         integer :: fl
 
+        !> Constant bound: amdflang heap-allocates a runtime-sized kernel private on every thread
+        real(wp), dimension(num_fluids_max) :: alpha_avg
+
         $:GPU_PARALLEL_LOOP(collapse=3, private='[idx_rp, avg_v_int, avg_dvdx_int, avg_dvdy_int, avg_dvdz_int, Re_s, Re_b, &
                             & vel_src_int, r_eff, divergence_cyl, stress_vector_shear, stress_normal_bulk, div_v_term_const, &
-                            & gamma_dot, D_xx, D_yy, D_zz, D_xy, D_xz, D_yz, Re_nn, alpha_avg, alpha_sum, fl]')
+                            & gamma_dot, D_xx, D_yy, D_zz, D_xy, D_xz, D_yz, Re_nn, alpha_avg, alpha_sum, fl, i_vel]')
         ! Bounds from isx/isy/isz (device-updated in s_populate_riemann_states_variables_buffers): the caller's bounds are
         ! not current on the device
         do l = isz%beg, isz%end
             do k = isy%beg, isy%end
                 do j = isx%beg, isx%end
                     ! Determine indices for the 'right' state for averaging across the interface
-                    idx_rp = [j, k, l]
+                    idx_rp(1) = j; idx_rp(2) = k; idx_rp(3) = l
                     idx_rp(norm_dir) = idx_rp(norm_dir) + 1
 
                     ! Average velocities and their derivatives at the interface For cylindrical: x-dir ~ axial (z_cyl), y-dir ~
@@ -940,7 +942,10 @@ contains
                             Re_s = Re_avg_rsx_vf(j, k, l, 1)
                             Re_b = Re_avg_rsx_vf(j, k, l, 2)
                         end if
-                        vel_src_int(1:num_dims) = vel_src_rsx_vf(j, k, l,1:num_dims)
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do i_vel = 1, num_dims
+                            vel_src_int(i_vel) = vel_src_rsx_vf(j, k, l, i_vel)
+                        end do
                         r_eff = y_cc(k)
                     case (2)  ! y-face (radial face in r_cyl direction)
                         if (any_non_newtonian) then
@@ -950,7 +955,10 @@ contains
                             Re_s = Re_avg_rsx_vf(j, k, l, 1)
                             Re_b = Re_avg_rsx_vf(j, k, l, 2)
                         end if
-                        vel_src_int(1:num_dims) = vel_src_rsx_vf(j, k, l,1:num_dims)
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do i_vel = 1, num_dims
+                            vel_src_int(i_vel) = vel_src_rsx_vf(j, k, l, i_vel)
+                        end do
                         r_eff = y_cb(k)
                     case (3)  ! z-face (azimuthal face in theta_cyl direction)
                         if (any_non_newtonian) then
@@ -960,7 +968,10 @@ contains
                             Re_s = Re_avg_rsx_vf(j, k, l, 1)
                             Re_b = Re_avg_rsx_vf(j, k, l, 2)
                         end if
-                        vel_src_int(1:num_dims) = vel_src_rsx_vf(j, k, l,1:num_dims)
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do i_vel = 1, num_dims
+                            vel_src_int(i_vel) = vel_src_rsx_vf(j, k, l, i_vel)
+                        end do
                         r_eff = y_cc(k)
                     end select
                     ! The axis face (r = 0) flux is unused (the axis cell takes the cell-centred stress); a unit radius keeps its
@@ -1070,20 +1081,22 @@ contains
             real(wp), dimension(num_dims, num_dims) :: current_tau_bulk  !< Current bulk stress tensor.
             real(wp), dimension(num_dims)           :: vel_src_at_interface  !< Interface velocities (u,v,w) for viscous work.
         #:endif
-        integer, dimension(3)           :: idx_right_phys  !< Physical (j,k,l) indices for right state.
-        real(wp)                        :: Re_shear        !< Interface shear Reynolds number.
-        real(wp)                        :: Re_bulk         !< Interface bulk Reynolds number.
-        integer                         :: j_loop          !< Physical x-index loop iterator.
-        integer                         :: k_loop          !< Physical y-index loop iterator.
-        integer                         :: l_loop          !< Physical z-index loop iterator.
-        integer                         :: i_dim           !< Generic dimension/component iterator.
-        integer                         :: vel_comp_idx    !< Velocity component iterator (1=u, 2=v, 3=w).
-        real(wp)                        :: divergence_v    !< Velocity divergence at interface.
-        real(wp)                        :: gamma_dot, D_xx, D_yy, D_zz, D_xy, D_xz, D_yz
-        real(wp), dimension(2)          :: Re_nn
-        real(wp), dimension(num_fluids) :: alpha_avg
-        real(wp)                        :: alpha_sum
-        integer                         :: fl
+        integer, dimension(3)  :: idx_right_phys  !< Physical (j,k,l) indices for right state.
+        real(wp)               :: Re_shear        !< Interface shear Reynolds number.
+        real(wp)               :: Re_bulk         !< Interface bulk Reynolds number.
+        integer                :: j_loop          !< Physical x-index loop iterator.
+        integer                :: k_loop          !< Physical y-index loop iterator.
+        integer                :: l_loop          !< Physical z-index loop iterator.
+        integer                :: i_dim           !< Generic dimension/component iterator.
+        integer                :: vel_comp_idx    !< Velocity component iterator (1=u, 2=v, 3=w).
+        real(wp)               :: divergence_v    !< Velocity divergence at interface.
+        real(wp)               :: gamma_dot, D_xx, D_yy, D_zz, D_xy, D_xz, D_yz
+        real(wp), dimension(2) :: Re_nn
+        real(wp)               :: alpha_sum
+        integer                :: fl
+
+        !> Constant bound: amdflang heap-allocates a runtime-sized kernel private on every thread
+        real(wp), dimension(num_fluids_max) :: alpha_avg
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[idx_right_phys, vel_grad_avg, current_tau_shear, current_tau_bulk, &
                             & vel_src_at_interface, Re_shear, Re_bulk, divergence_v, i_dim, vel_comp_idx, gamma_dot, D_xx, D_yy, &

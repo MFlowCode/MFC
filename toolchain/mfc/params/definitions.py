@@ -12,9 +12,9 @@ from .namelist_parser import get_fortran_constants
 from .registry import REGISTRY, IndexedFamily
 from .schema import ParamDef, ParamType
 
-# Index limits — sourced from Fortran compile-time constants (m_constants.fpp).
+# Index limits - sourced from Fortran compile-time constants (m_constants.fpp).
 # Falls back to the inline default when src/ is unavailable (e.g. Homebrew).
-# Default must match src/common/m_constants.fpp — enforced by test_definitions.py.
+# Default must match src/common/m_constants.fpp - enforced by test_definitions.py.
 _FC = get_fortran_constants()
 
 
@@ -120,7 +120,7 @@ HINTS = {
     },
 }
 
-# Tag → display name for docs. Dict order = priority when a param has multiple tags.
+# Tag -> display name for docs. Dict order = priority when a param has multiple tags.
 TAG_DISPLAY_NAMES = {
     "bubbles": "Bubble model",
     "mhd": "MHD",
@@ -146,7 +146,7 @@ TAG_DISPLAY_NAMES = {
     "particles": "Lagrangian particle model",
 }
 
-# Prefix → hint for untagged simple params
+# Prefix -> hint for untagged simple params
 PREFIX_HINTS = {
     "mixlayer_": "Mixing layer parameter",
     "nv_uvm_": "GPU memory management",
@@ -164,15 +164,15 @@ def _lookup_hint(name):
         return ""
     # Compound name: extract family and attribute
     prefix, attr_full = name.split("%", 1)
-    # Normalize family: "bc_x" → "bc", "patch_bc(1)" → "patch"
+    # Normalize family: "bc_x" -> "bc", "patch_bc(1)" -> "patch"
     family = re.sub(r"[_(].*", "", prefix)
     if family not in HINTS:
-        # Fallback: keep underscores — "patch_bc" → "patch_bc", "simplex_params" → "simplex_params"
+        # Fallback: keep underscores - "patch_bc" -> "patch_bc", "simplex_params" -> "simplex_params"
         m = re.match(r"^[a-zA-Z_]+", prefix)
         family = m.group(0) if m else ""
     if family not in HINTS:
         return ""
-    # Strip index from attr: "vel_in(1)" → "vel_in"
+    # Strip index from attr: "vel_in(1)" -> "vel_in"
     m = re.match(r"^[a-zA-Z_0-9]+", attr_full)
     if not m:
         return ""
@@ -290,7 +290,7 @@ def get_value_label(param_name: str, value: int) -> str:
     """Look up the human-readable label for a parameter's integer code.
 
     Returns the label string, or ``str(value)`` when no label is defined.
-    This is the single source of truth for value ↔ label mappings.
+    This is the single source of truth for value <-> label mappings.
     """
     constraint = CONSTRAINTS.get(param_name)
     if constraint is None:
@@ -1027,7 +1027,7 @@ def _load():
     # this toolchain checks and fails only when a Fortran compiler actually builds the namelist
     # read (as the graded_* fields did before this comment was added).
     # mul0/ss/pv/gamma_v/M_v/mu_v/k_v/cp_v/D_v were removed from the Fortran type
-    # by upstream #1085/#1093 — they must NOT be registered (namelist read would crash).
+    # by upstream #1085/#1093 - they must NOT be registered (namelist read would crash).
     for f in range(1, NF + 1):
         px = f"fluid_pp({f})%"
         CONSTRAINTS[f"fluid_pp({f})%eos"] = {"choices": _EOS_CHOICES, "value_labels": _EOS_VALUE_LABELS, "names": _EOS_NAMES, "fortran_prefix": "eos"}
@@ -1041,46 +1041,46 @@ def _load():
                 _r(f"{px}{fam.prefix}_{suffix}", REAL, math=sym)
         _r(f"{px}Ca_inv", REAL, {"hypoelasticity"}, math=r"\f$Ca^{-1}_k\f$")
         _r(f"{px}Ca_inv_2", REAL, {"hyperelasticity"}, math=r"\f$C_{2,k}\f$")
-        _r(f"{px}graded_Ca_inv", LOG, {"graded"}, math=r"\mathrm{graded}_{Ca^{-1},k}")
+        _r(f"{px}graded_Ca_inv", LOG, {"graded"}, math=r"\f$\mathrm{graded}_{Ca^{-1},k}\f$")
         _r(f"{px}graded_Ca_inv_init", REAL, {"graded"}, math=r"\f$Ca^{-1}_{k,\mathrm{init}}\f$")
         _r(f"{px}graded_Ca_inv_end", REAL, {"graded"}, math=r"\f$Ca^{-1}_{k,\mathrm{end}}\f$")
-        _r(f"{px}graded_type", INT, {"graded"}, math=r"\mathrm{graded\_type}_k")
-        _r(f"{px}graded_profile", INT, {"graded"}, math=r"\mathrm{graded\_profile}_k")
-        _r(f"{px}graded_beg_loc_x", REAL, {"graded"}, math=r"x_{k,\mathrm{beg}}")
-        _r(f"{px}graded_beg_loc_y", REAL, {"graded"}, math=r"y_{k,\mathrm{beg}}")
-        _r(f"{px}graded_beg_loc_z", REAL, {"graded"}, math=r"z_{k,\mathrm{beg}}")
-        _r(f"{px}graded_end_loc_x", REAL, {"graded"}, math=r"x_{k,\mathrm{end}}")
-        _r(f"{px}graded_end_loc_y", REAL, {"graded"}, math=r"y_{k,\mathrm{end}}")
-        _r(f"{px}graded_end_loc_z", REAL, {"graded"}, math=r"z_{k,\mathrm{end}}")
-        _r(f"{px}graded_center_loc_x", REAL, {"graded"}, math=r"x_{k,\mathrm{center}}")
-        _r(f"{px}graded_center_loc_y", REAL, {"graded"}, math=r"y_{k,\mathrm{center}}")
-        _r(f"{px}graded_center_loc_z", REAL, {"graded"}, math=r"z_{k,\mathrm{center}}")
-        _r(f"{px}graded_r_beg", REAL, {"graded"}, math=r"r_{k,\mathrm{beg}}")
-        _r(f"{px}graded_r_end", REAL, {"graded"}, math=r"r_{k,\mathrm{end}}")
-        _r(f"{px}graded_pf_coeff", REAL, {"graded"}, math=r"k_{k,\mathrm{pf}}")
-        _r(f"{px}graded_exp", REAL, {"graded"}, math=r"n_k")
-        _r(f"{px}graded_scaling", REAL, {"graded"}, math=r"a_k")
+        _r(f"{px}graded_type", INT, {"graded"}, math=r"\f$\mathrm{graded\_type}_k\f$")
+        _r(f"{px}graded_profile", INT, {"graded"}, math=r"\f$\mathrm{graded\_profile}_k\f$")
+        _r(f"{px}graded_beg_loc_x", REAL, {"graded"}, math=r"\f$x_{k,\mathrm{beg}}\f$")
+        _r(f"{px}graded_beg_loc_y", REAL, {"graded"}, math=r"\f$y_{k,\mathrm{beg}}\f$")
+        _r(f"{px}graded_beg_loc_z", REAL, {"graded"}, math=r"\f$z_{k,\mathrm{beg}}\f$")
+        _r(f"{px}graded_end_loc_x", REAL, {"graded"}, math=r"\f$x_{k,\mathrm{end}}\f$")
+        _r(f"{px}graded_end_loc_y", REAL, {"graded"}, math=r"\f$y_{k,\mathrm{end}}\f$")
+        _r(f"{px}graded_end_loc_z", REAL, {"graded"}, math=r"\f$z_{k,\mathrm{end}}\f$")
+        _r(f"{px}graded_center_loc_x", REAL, {"graded"}, math=r"\f$x_{k,\mathrm{center}}\f$")
+        _r(f"{px}graded_center_loc_y", REAL, {"graded"}, math=r"\f$y_{k,\mathrm{center}}\f$")
+        _r(f"{px}graded_center_loc_z", REAL, {"graded"}, math=r"\f$z_{k,\mathrm{center}}\f$")
+        _r(f"{px}graded_r_beg", REAL, {"graded"}, math=r"\f$r_{k,\mathrm{beg}}\f$")
+        _r(f"{px}graded_r_end", REAL, {"graded"}, math=r"\f$r_{k,\mathrm{end}}\f$")
+        _r(f"{px}graded_pf_coeff", REAL, {"graded"}, math=r"\f$k_{k,\mathrm{pf}}\f$")
+        _r(f"{px}graded_exp", REAL, {"graded"}, math=r"\f$n_k\f$")
+        _r(f"{px}graded_scaling", REAL, {"graded"}, math=r"\f$a_k\f$")
         _r(f"{px}Re(1)", REAL, {"viscosity"}, math=r"\f$\mathrm{Re}_k\f$ (shear)")
         _r(f"{px}Re(2)", REAL, {"viscosity"}, math=r"\f$\mathrm{Re}_k\f$ (bulk)")
-        _r(f"{px}graded_Re", LOG, {"graded", "viscosity"}, math=r"\mathrm{graded}_{\mathrm{Re},k}")
+        _r(f"{px}graded_Re", LOG, {"graded", "viscosity"}, math=r"\f$\mathrm{graded}_{\mathrm{Re},k}\f$")
         _r(f"{px}graded_Re_init(1)", REAL, {"graded", "viscosity"}, math=r"\f$\mathrm{Re}_{k,\mathrm{init}}\f$ (shear)")
         _r(f"{px}graded_Re_init(2)", REAL, {"graded", "viscosity"}, math=r"\f$\mathrm{Re}_{k,\mathrm{init}}\f$ (bulk)")
         _r(f"{px}graded_Re_end(1)", REAL, {"graded", "viscosity"}, math=r"\f$\mathrm{Re}_{k,\mathrm{end}}\f$ (shear)")
         _r(f"{px}graded_Re_end(2)", REAL, {"graded", "viscosity"}, math=r"\f$\mathrm{Re}_{k,\mathrm{end}}\f$ (bulk)")
         _r(f"{px}k_therm", REAL, {"heat_conduction"}, math=r"\f$k_k\f$")
-        _r(f"{px}non_newtonian", LOG, {"viscosity"}, math=r"\mathrm{non\text{-}Newtonian}_k")
-        _r(f"{px}non_newtonian_model", INT, {"viscosity"}, math=r"\mathrm{model}_k")
-        _r(f"{px}K", REAL, {"viscosity"}, math=r"K_k")
-        _r(f"{px}nn", REAL, {"viscosity"}, math=r"n_k")
-        _r(f"{px}tau0", REAL, {"viscosity"}, math=r"\tau_{0,k}")
-        _r(f"{px}hb_m", REAL, {"viscosity"}, math=r"m_k")
-        _r(f"{px}mu_min", REAL, {"viscosity"}, math=r"\mu_{\min,k}")
-        _r(f"{px}mu_max", REAL, {"viscosity"}, math=r"\mu_{\max,k}")
-        _r(f"{px}cy_mu0", REAL, {"viscosity"}, math=r"\mu_{0,k}")
-        _r(f"{px}cy_muinf", REAL, {"viscosity"}, math=r"\mu_{\infty,k}")
-        _r(f"{px}cy_lambda", REAL, {"viscosity"}, math=r"\lambda_k")
-        _r(f"{px}cy_a", REAL, {"viscosity"}, math=r"a_k")
-        _r(f"{px}cy_n", REAL, {"viscosity"}, math=r"n_{\mathrm{CY},k}")
+        _r(f"{px}non_newtonian", LOG, {"viscosity"}, math=r"\f$\mathrm{non\text{-}Newtonian}_k\f$")
+        _r(f"{px}non_newtonian_model", INT, {"viscosity"}, math=r"\f$\mathrm{model}_k\f$")
+        _r(f"{px}K", REAL, {"viscosity"}, math=r"\f$K_k\f$")
+        _r(f"{px}nn", REAL, {"viscosity"}, math=r"\f$n_k\f$")
+        _r(f"{px}tau0", REAL, {"viscosity"}, math=r"\f$\tau_{0,k}\f$")
+        _r(f"{px}hb_m", REAL, {"viscosity"}, math=r"\f$m_k\f$")
+        _r(f"{px}mu_min", REAL, {"viscosity"}, math=r"\f$\mu_{\min,k}\f$")
+        _r(f"{px}mu_max", REAL, {"viscosity"}, math=r"\f$\mu_{\max,k}\f$")
+        _r(f"{px}cy_mu0", REAL, {"viscosity"}, math=r"\f$\mu_{0,k}\f$")
+        _r(f"{px}cy_muinf", REAL, {"viscosity"}, math=r"\f$\mu_{\infty,k}\f$")
+        _r(f"{px}cy_lambda", REAL, {"viscosity"}, math=r"\f$\lambda_k\f$")
+        _r(f"{px}cy_a", REAL, {"viscosity"}, math=r"\f$a_k\f$")
+        _r(f"{px}cy_n", REAL, {"viscosity"}, math=r"\f$n_{\mathrm{CY},k}\f$")
 
     # bub_pp (bubble properties)
     for a, sym in [
@@ -1121,7 +1121,7 @@ def _load():
             _r(f"particle_params%{a}({f})", REAL, {"particles"})
     _r("particle_params%input_path", STR, {"particles"})
 
-    # patch_ib (immersed boundaries) — registered as indexed family for O(1) lookup.
+    # patch_ib (immersed boundaries) - registered as indexed family for O(1) lookup.
     # max_index=NIB enforces the namelist limit (num_ib_patches_max_namelist); particle beds can
     # grow patch_ib beyond this at runtime, but those entries are never in the namelist.
     _ib_tags = {"ib"}
@@ -1170,7 +1170,7 @@ def _load():
         )
     )
 
-    # ib_airfoil — NACA 4-digit airfoil parameters, referenced by patch_ib(i)%airfoil_id
+    # ib_airfoil - NACA 4-digit airfoil parameters, referenced by patch_ib(i)%airfoil_id
     _af_tags = {"ib"}
     _af_attrs: Dict[str, tuple] = {}
     for a in ["c", "p", "t", "m"]:
@@ -1184,7 +1184,7 @@ def _load():
         )
     )
 
-    # stl_models — STL/OBJ model parameters, referenced by patch_ib(i)%model_id
+    # stl_models - STL/OBJ model parameters, referenced by patch_ib(i)%model_id
     _sm_attrs: Dict[str, tuple] = {}
     _sm_attrs["model_filepath"] = (STR, set())
     _sm_attrs["model_threshold"] = (REAL, set())
@@ -1200,7 +1200,7 @@ def _load():
         )
     )
 
-    # particle_cloud — compact bed specification that expands into individual patch_ib spheres/circles at startup
+    # particle_cloud - compact bed specification that expands into individual patch_ib spheres/circles at startup
     _pb_tags = {"ib"}
     _pb_attrs: Dict[str, tuple] = {}
     for _d in ["x", "y", "z"]:
@@ -1309,7 +1309,7 @@ def _load():
     # pressure_corrector, smooth_type, heatTransfer_model, massTransfer_model,
     # write_bubbles, write_bubbles_stats, write_void_evol, pressure_force,
     # gravity_force, nBubs_glb, epsilonb, charwidth, valmaxvoid. T0/Thost/c0/rho0/x0
-    # were removed from the Fortran type by upstream #1085/#1093 — they must NOT be
+    # were removed from the Fortran type by upstream #1085/#1093 - they must NOT be
     # registered (namelist read would crash).
     for a in ["heatTransfer_model", "massTransfer_model", "pressure_corrector", "write_bubbles", "write_bubbles_stats", "pressure_force", "gravity_force", "write_void_evol", "kahan_summation"]:
         _r(f"lag_params%{a}", LOG, {"bubbles"})
@@ -1370,7 +1370,7 @@ _init_registry()
 # namelist it appears in. Used by fortran_gen.py to generate per-target .fpp files.
 #
 # When adding a new parameter:
-#   1. Add to definitions.py (type, constraints, etc.) — you are here
+#   1. Add to definitions.py (type, constraints, etc.) - you are here
 #   2. Add the namelist root variable to NAMELIST_VARS with its target set
 #   3. Rebuild: the .fpp files are regenerated at build time (cmake/ParamsCodegen.cmake)
 

@@ -247,7 +247,7 @@ const MFCCI = (() => {
     // A lasting change in level, per lane and case: at each benchmarked commit, the median of the (up to) six
     // commits before against the six from it on, at least four on each side. It counts when it is at least
     // 3% and five times the scatter on either side, and it is placed at the commit where that contrast peaks.
-    // Runs across a change to the case or to the toolchain (`env`) are never compared; a run over 3x its neighbours
+    // Runs across a change to the case, to how bench.py ran it (`cmd`) or to the toolchain (`env`) are never compared; a run over 3x its neighbours
     // and a run whose commit is only estimated are left out. One case moving alone has to move 10%;
     // otherwise two cases on the lane must.
     // The suspects are the commits after the lane's last benchmark at the old level, up to its first at the
@@ -270,7 +270,7 @@ const MFCCI = (() => {
                 runs.forEach((r, i) => {
                     const near = runs.slice(Math.max(0, i - 7), i + 8).map(q => q.cases[slug].grind);
                     if (r.cases[slug].grind > 3 * med(near)) return;                       // a stray run
-                    const c = by.get(r.sha) || { r, seg: `${r.cases[slug].def || ""}|${r.env || ""}`, vs: [] };
+                    const c = by.get(r.sha) || { r, seg: `${r.cases[slug].def || ""}|${r.cases[slug].cmd || ""}|${r.env || ""}`, vs: [] };
                     c.vs.push(r.cases[slug].grind); by.set(r.sha, c);
                 });
                 const cs = [...by.values()].map(c => ({ ...c, v: med(c.vs) })), score = cs.map(() => null);

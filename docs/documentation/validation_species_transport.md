@@ -1,4 +1,4 @@
-@page validation_species_transport Validation: Species Diffusion, Heat Conduction and the Transport Time Step
+@page validation_species_transport Species Diffusion, Heat Conduction and the Transport Time Step
 
 # 1D species diffusion, conduction and `chem_params%%transport_dt`
 
@@ -7,11 +7,13 @@
 
 ## Purpose
 
-Fuel, oxidizer and heat reach a reacting surface by mixture-averaged species diffusion (with the correction velocity), Fourier
-conduction with the species-enthalpy flux, and the explicit transport time-step limit. This checks each against an exact or an
-independent solution: the erfc solution of a step for trace-species diffusion and for conduction (order of accuracy), an
-independent 1D solver for a multicomponent mixing layer (the face composition of the correction flux was made second order in
-[#2205](https://github.com/MFlowCode/MFC/pull/2205)), and the stability threshold of `chem_params%%transport_dt` for both transport models.
+Mixture-averaged species diffusion (with the correction velocity) and Fourier conduction with the species-enthalpy flux
+bring fuel, oxidizer and heat to a reacting surface, subject to the explicit transport time-step limit. This page checks
+diffusion, conduction and the limit by comparison to exact or independent solutions. The erfc solution of a step tests
+the order of accuracy of trace-species diffusion and of conduction. An independent 1D solver tests a multicomponent
+mixing layer (the face composition of the correction flux was made second order in
+[#2205](https://github.com/MFlowCode/MFC/pull/2205)). The page also checks the stability threshold of
+`chem_params%%transport_dt` for both transport models.
 
 ## Setup
 
@@ -27,29 +29,33 @@ independent 1D solver for a multicomponent mixing layer (the face composition of
 
 ## Reference data
 
-- **Erfc solution.** A step of height A diffusing with a constant coefficient: \f$(A/2)\,\mathrm{erfc}((x-x_0)/\sqrt{4Dt})\f$ \cite Crank1975,
-  averaged over each cell with the antiderivative of erfc. D is Cantera's mixture-averaged value for H2 in the N2 state (7.790e-5 m^2/s;
-  the mixture-averaged and binary values agree in the trace limit) or the thermal diffusivity \f$\lambda/(\rho c_p)\f$ of N2 (2.241e-5 m^2/s).
-- **Mixing-layer reference.** `examples/1D_diffusion_verification/ref_mixing_layer.py` is an independent solver for isobaric multicomponent
-  diffusion in the Lagrangian mass coordinate \f$\psi = \int \rho\,dx\f$: \f$dY_k/dt = -\partial j_k/\partial\psi\f$ and
-  \f$c_p\,dT/dt = -\partial q/\partial\psi + \sum_k h_k\,\partial j_k/\partial\psi\f$, with \f$j_k = -\rho D_k (W_k/W)\,\partial X_k/\partial x + Y_k \sum_j \rho D_j (W_j/W)\,\partial X_j/\partial x\f$ and
-  \f$q = -\lambda\,\partial T/\partial x + \sum_k h_k j_k\f$, Cantera mixture-averaged properties (Soret off), fixed-mass finite volumes with central
-  face averages and SSP-RK3. It shares no code with MFC.
-- **Time-step limit.** The explicit SSP-RK3 stability region on the negative real axis is \f$|z| \le 2.513\f$, and the two-point diffusion operator has the largest
-  eigenvalue \f$4D/\Delta x^2\f$, so the diffusion number \f$D\,\Delta t/\Delta x^2\f$ must stay below 0.628. With `chem_params%%transport_dt` the `cfl_target` is that number on
-  \f$D_\mathrm{max}\f$, so the threshold is expected at 0.628. Derived, not measured.
+- **Erfc solution.** The solution for a step of height A that diffuses with a constant coefficient \cite Crank1975 is
+  \f$(A/2)\,\mathrm{erfc}((x-x_0)/\sqrt{4Dt})\f$, averaged over each cell with the antiderivative of erfc. D is
+  Cantera's mixture-averaged value for H2 in the N2 state (7.790e-5 m^2/s; the mixture-averaged and binary values agree in the trace limit) or the thermal diffusivity \f$\lambda/(\rho c_p)\f$ of N2 (2.241e-5 m^2/s).
+- **Mixing-layer reference.** `examples/1D_diffusion_verification/ref_mixing_layer.py` is an independent solver for
+  isobaric multicomponent diffusion in the Lagrangian mass coordinate \f$\psi = \int \rho\,dx\f$. It solves
+  \f$dY_k/dt = -\partial j_k/\partial\psi\f$ and
+  \f$c_p\,dT/dt = -\partial q/\partial\psi + \sum_k h_k\,\partial j_k/\partial\psi\f$, where
+  \f$j_k = -\rho D_k (W_k/W)\,\partial X_k/\partial x + Y_k \sum_j \rho D_j (W_j/W)\,\partial X_j/\partial x\f$ and
+  \f$q = -\lambda\,\partial T/\partial x + \sum_k h_k j_k\f$. The solver, which shares no code with MFC, uses Cantera
+  mixture-averaged properties (Soret off), fixed-mass finite volumes with central face averages, and SSP-RK3.
+- **Time-step limit.** On the negative real axis, the explicit SSP-RK3 stability region is \f$|z| \le 2.513\f$. Since
+  the largest eigenvalue of the two-point diffusion operator is \f$4D/\Delta x^2\f$, the diffusion number
+  \f$D\,\Delta t/\Delta x^2\f$ must stay below 0.628. For `chem_params%%transport_dt`, the `cfl_target` is that number
+  based on \f$D_\mathrm{max}\f$, such that the threshold is expected at 0.628 (derived, not measured).
 
 ## Quantities
 
-- **L1, Linf (erf).** \f$L_1 = \sum |e_i|\,\Delta x/(A s)\f$ and \f$L_\infty = \max|e_i|/A\f$ at the last save, with e the MFC cell value minus the exact cell average, A the step (1e-6 in Y or 0.01 K) and \f$s = \sqrt{4Dt}\f$ (`check_diffusion.py`).
-- **Mixing layer.** Errors at 10 and 20 us in the mass coordinate (the MFC \f$\psi_i = \sum_{j<i}\rho_j\Delta x + \rho_i\Delta x/2\f$), reference interpolated linearly in \f$\psi\f$:
-  \f$L_1 = \overline{|e|}\,(3\ \mathrm{mm})/(|\Delta Y_k|\,(1\ \mathrm{mm}))\f$ for each species and for T (jump 700 K). MFC's T is first corrected isentropically to the reference
-  pressure, because the extrapolation outflow leaves its pressure up to 3.4e-4 above 1 atm (`check_mixing_layer.py`).
-- **Growth.** The amplitude of the grid-scale (Nyquist) mode of T, \f$|\sum_i (-1)^i (T_i - \bar T)|/N\f$, at the end over its first value; above 1 is unstable.
+- **L1, Linf (erf).** The errors \f$L_1 = \sum |e_i|\,\Delta x/(A s)\f$ and \f$L_\infty = \max|e_i|/A\f$ are evaluated at the last save (`check_diffusion.py`). Here, e is the MFC cell value minus the exact cell average, A is the step (1e-6 in Y or 0.01 K) and \f$s = \sqrt{4Dt}\f$.
+- **Mixing layer.** The errors are evaluated at 10 and 20 us in the mass coordinate, which for MFC is
+  \f$\psi_i = \sum_{j<i}\rho_j\Delta x + \rho_i\Delta x/2\f$. For each species and for T (jump 700 K), the error against
+  the reference interpolated linearly in \f$\psi\f$ is
+  \f$L_1 = \overline{|e|}\,(3\ \mathrm{mm})/(|\Delta Y_k|\,(1\ \mathrm{mm}))\f$. MFC's T is first corrected isentropically to the reference pressure, because the extrapolation outflow leaves its pressure up to 3.4e-4 above 1 atm (`check_mixing_layer.py`).
+- **Growth.** The growth is the amplitude of the grid-scale (Nyquist) mode of T, \f$|\sum_i (-1)^i (T_i - \bar T)|/N\f$, at the end over its first value. A growth above 1 is unstable.
 
 ## Results
 
-**Trace H2 and conduction against the erfc solution** (front 1.6 to 25.6 cells wide):
+**Trace H2 and conduction compared to the erfc solution** (front 1.6 to 25.6 cells wide):
 
 | N | species L1 | order | Linf | heat L1 | order | Linf |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -61,7 +67,7 @@ independent 1D solver for a multicomponent mixing layer (the face composition of
 
 Species diffusion and conduction use the same two-point operator and agree to three digits at equal cells per front width.
 
-**Mixing layer against the reference** (20 us, mass coordinate; reference of 3000 cells, which a 1500-cell run of the same solver differs from by an L1 of 1.8e-5 for H2, 1.1e-5 for O2, 1.5e-5 for H2O, 1.2e-5 for N2 and 2.7e-6 for T, so the 3000-cell error is about a quarter of that):
+**Mixing layer compared to the reference** (20 us, mass coordinate). A 1500-cell run of the same solver differs from the 3000-cell reference by an L1 of 1.8e-5 for H2, 1.1e-5 for O2, 1.5e-5 for H2O, 1.2e-5 for N2 and 2.7e-6 for T. Thus, the 3000-cell error is about a quarter of that difference.
 
 | N | dx [um] | L1 H2 | L1 O2 | L1 H2O | L1 N2 | L1 T | Linf T |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -84,22 +90,22 @@ Species diffusion and conduction use the same two-point operator and agree to th
 
 An A100 (NVHPC 25.11, OpenACC) gives the same growth to four digits in the seven cases run there (N2 under unity Lewis at 0.5, 0.6 and 0.65, N2 mixture-averaged at 0.65, the mixture under unity Lewis at 0.6 and 0.65 and mixture-averaged at 0.7).
 
-The mixture was run at 1050 K: at 1000 K, the switch temperature of the NASA-7 fits, a grid-scale temperature sawtooth is not damped and lowers the threshold.
+The mixture was run at 1050 K. At 1000 K, which is the switch temperature of the NASA-7 fits, a grid-scale temperature sawtooth is not damped and lowers the threshold.
 
 ## Assessment
 
-- Trace-species diffusion and conduction converge to the erfc solutions at second order (2.0 to 2.2 between 32 and 512 cells), with an L1 of 9.6e-4 of the step at 12.8 cells per front width.
-- The multicomponent mixing layer agrees with the independent solver to 3.9e-5 (H2) and 1.2e-5 (T) of the jump in L1 at 2.5 um cells (1200 cells). Since the face composition of the correction flux became second order ([#2205](https://github.com/MFlowCode/MFC/pull/2205)) the species errors fall at 1.5 to 1.7 between 150 and 600 cells and at 1.3 to 1.6 from 600 to 1200 (they fell at about 1.0 beyond 300 cells before it); the temperature error falls at 2.0 to 600 cells and then stalls at 1.2e-5, 0.7 from 600 to 1200. Neither is the second order of the trace case.
-- `chem_params%%transport_dt` is stable at its default `cfl_target` 0.5 for both transport models and goes unstable between 0.6 and 0.65, the SSP-RK3 limit 0.628, whenever conduction sets the step: N2 under both models (a single species has no diffusion term, so the two models are the same) and the mixture under unity Lewis. For the mixture-averaged mixture, \f$D_{H_2}\f$ (7.6e-4 m^2/s) is twice \f$\lambda/(\rho c_v)\f$ (3.7e-4), so the step is half the conduction limit and the temperature-spike test stays stable to 0.7; it perturbs T only, so it does not excite the species mode that \f$D_{H_2}\f$ limits and does not test it.
-- Partially validated: the transport limit was confirmed on the CPU and on an NVIDIA A100 (NVHPC); the order study of the mixing layer is on one grid family and one reference solver.
+- Trace-species diffusion and conduction converge to the erfc solutions at second order (2.0 to 2.2 between 32 and 512 cells). At 12.8 cells per front width, the L1 error is 9.6e-4 of the step.
+- For 2.5 um cells (1200 cells), the multicomponent mixing layer agrees with the independent solver in L1 to 3.9e-5 (H2) and 1.2e-5 (T) of the jump. Since the face composition of the correction flux became second order ([#2205](https://github.com/MFlowCode/MFC/pull/2205)), the species errors converge at orders of 1.5 to 1.7 between 150 and 600 cells and of 1.3 to 1.6 from 600 to 1200. Before this change, they converged at about 1.0 beyond 300 cells. The temperature error converges at order 2.0 up to 600 cells and then stalls at 1.2e-5 with an order of 0.7 from 600 to 1200. Neither error converges at the second order of the trace case.
+- `chem_params%%transport_dt` is stable at its default `cfl_target` 0.5 for both transport models and goes unstable between 0.6 and 0.65, an interval that contains the SSP-RK3 limit 0.628, whenever conduction sets the step. Conduction sets the step for N2 under both models (a single species has no diffusion term, so the two models are the same) and for the mixture under unity Lewis. For the mixture-averaged mixture, \f$D_{H_2}\f$ (7.6e-4 m^2/s) is twice \f$\lambda/(\rho c_v)\f$ (3.7e-4), which makes the step half the conduction limit and keeps the temperature-spike test stable to 0.7. Because this test perturbs T only, it neither excites nor tests the species mode that \f$D_{H_2}\f$ limits.
+- Partially validated: the transport limit was confirmed on the CPU and on an NVIDIA A100 (NVHPC). The order study of the mixing layer uses one grid family and one reference solver.
 
 ## Known limitations
 
-- The step initial condition makes the first steps of the mixing layer an under-resolved start; the errors above include it and converge as the grid is refined.
-- The extrapolation outflow (`bc_x%%end = -3`) lets the pressure of the column drift by about 3.4e-4 in the run, a boundary-condition effect that shifts the profiles in x. The comparison is made in the mass coordinate with an isentropic temperature correction for it. A characteristic outflow holding the pressure (`bc_x%%end = -8` with `bc_x%%grcbc_out`) was tried and drifts further (up to 6e-3 at 300 cells), so it is not used.
-- A species with \f$Y = 0\f$ does not limit the step (it has no flux), so the limit jumps when a trace of it appears: in air a trace of H sets \f$D_\mathrm{max}\f$ to \f$D_H\f$ and \f$\Delta t\f$ shrinks by the ratio (about 4 for air at 300 K). Reacting runs, in which every radical is present, do not gain from the rule.
-- Viscous transport (\f$\mu/\rho\f$ in the limit) was not tested here; the trace and small-\f$\Delta T\f$ cases use amplitudes of 1e-6 and 0.01 K so the variable-property terms are below the discretization error, and the variable-coefficient part is covered by the mixing layer only.
-- The mixing layer does not reach second order for the species, and its temperature error stalls beyond 600 cells (L1 1.2e-5, Linf 7e-5). Three causes are candidates and were not separated: the first-order start of the step, the pressure drift of the outflow (the isentropic temperature correction removes the uniform part), and the species-enthalpy flux, which uses the same limited face composition. Earlier, with the upwind face composition, the species stalled at first order and the stall of T was attributed to it; here both are better but the stall of T remains.
+- The step initial condition makes the first steps of the mixing layer an under-resolved start. The errors above include it and converge as the grid is refined.
+- The extrapolation outflow (`bc_x%%end = -3`) lets the pressure of the column drift by about 3.4e-4 in the run, which is a boundary-condition effect that shifts the profiles in x. The comparison is made in the mass coordinate with an isentropic temperature correction for it. A characteristic outflow holding the pressure (`bc_x%%end = -8` with `bc_x%%grcbc_out`) was tried and is not used because it drifts further (up to 6e-3 at 300 cells).
+- A species with \f$Y = 0\f$ has no flux and does not limit the step, such that the limit jumps when a trace of it appears. In air, \f$\Delta t\f$ shrinks by the ratio (about 4 for air at 300 K) when a trace of H sets \f$D_\mathrm{max}\f$ to \f$D_H\f$. Reacting runs, in which every radical is present, do not gain from the rule.
+- Viscous transport (\f$\mu/\rho\f$ in the limit) was not tested here. The trace and small-\f$\Delta T\f$ cases use amplitudes of 1e-6 and 0.01 K, which keeps the variable-property terms below the discretization error. Only the mixing layer covers the variable-coefficient part.
+- The mixing layer does not reach second order for the species, and its temperature error stalls beyond 600 cells (L1 1.2e-5, Linf 7e-5). Three candidate causes were not separated, namely the first-order start of the step, the pressure drift of the outflow (the isentropic temperature correction removes the uniform part), and the species-enthalpy flux, which uses the same limited face composition. In earlier runs with the upwind face composition, the species stalled at first order, and the stall of T was attributed to it. Here, both are better but the stall of T remains.
 
 ## Reproduce
 

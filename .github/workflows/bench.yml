@@ -283,6 +283,10 @@ jobs:
           echo '{}' > compare.json
           if [ -n "$BASE" ] && [ "$BASE" != "$GITHUB_SHA" ]; then
             gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$GITHUB_SHA" > compare.json || echo '{}' > compare.json
+            # Its files tell which MFC defaults changed since (each case's `dflt`).
+            git fetch --quiet --no-tags --depth=1 origin "$BASE" || BASE=""
+          else
+            BASE=""
           fi
           : > new.jsonl
           for dir in results/bench-result-*; do
@@ -290,7 +294,7 @@ jobs:
             IFS=- read -r cluster device interface <<<"${dir#results/bench-result-}"
             python3 .github/scripts/bench-record.py "$dir/bench-$device-$interface.yaml" \
               "$cluster" "$device" "$interface" "$GITHUB_SHA" "$date" "$subject" \
-              "$(head -n1 "$dir/bench-$device-$interface.gpu" 2>/dev/null)" compare.json >> new.jsonl || true
+              "$(head -n1 "$dir/bench-$device-$interface.gpu" 2>/dev/null)" compare.json "$BASE" >> new.jsonl || true
           done
           if [ ! -s new.jsonl ]; then echo "No benchmark results to record."; exit 0; fi
 

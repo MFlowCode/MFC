@@ -175,8 +175,8 @@ function series(slug) {
     return LANES.filter(l => !state.hidden.has(l.key)).map(lane => {
         let pts = state.records
             .filter(r => r.lane === lane.key && r.t >= from && r.t <= to && r.cases[slug])
-            .map(r => ({ t: r.t, sha: r.sha, pr: r.pr, covers: r.covers?.length || 1, subject: r.subject || "", cdef: r.cases[slug].def || "", env: r.env || "",
-                         def: `${r.cases[slug].def || ""}|${r.env || ""}`, v: r.cases[slug].grind }));
+            .map(r => { const c = r.cases[slug]; return { t: r.t, sha: r.sha, pr: r.pr, covers: r.covers?.length || 1, subject: r.subject || "", cdef: c.def || "", cmd: c.cmd || "",
+                         env: r.env || "", dflt: c.dflt || [], def: `${c.def || ""}|${c.cmd || ""}|${r.env || ""}`, v: c.grind }; });
         // Off-scale: over 3x the median of the runs around it. Judged locally so that a lasting change
         // in level, which is the thing to see, is never mistaken for a stray run.
         pts = pts.map((p, i) => {
@@ -227,8 +227,12 @@ function chart(slug) {
     el("text", { x: L, y: H - 6 }, svg).textContent = new Date(t0).toLocaleString(undefined, span);
     el("text", { x: W - R, y: H - 6, "text-anchor": "end" }, svg).textContent = new Date(t1).toLocaleString(undefined, span);
 
-    // Commits at which the benchmark case itself (its input file or arguments) changed.
+    // Commits at which the benchmark case itself (its input file or arguments) changed, or only how bench.py ran it (`cmd`).
     const changed = new Set(ss.flatMap(s => s.pts.filter((p, i) => i && p.cdef !== s.pts[i - 1].cdef).map(p => p.t)));
+    const harness = new Set(ss.flatMap(s => s.pts.filter((p, i) => i && p.cdef === s.pts[i - 1].cdef && p.cmd !== s.pts[i - 1].cmd).map(p => p.t)));
+    // Commits at which MFC defaults the case leaves unset changed (`dflt`): code changes, so only a ring on the axis, no break.
+    const dflts = new Map();
+    for (const s of ss) for (const p of s.pts) if (p.dflt.length) dflts.set(p.t, [...new Set([...(dflts.get(p.t) || []), ...p.dflt])]);
     // Commits at which the machine's compiler or environment changed (`env`: see environment() in .github/scripts/bench-record.py).
     const envChanged = new Set(ss.flatMap(s => s.pts.filter((p, i) => i && p.env !== s.pts[i - 1].env).map(p => p.t)));
     for (const t of envChanged) {
@@ -241,10 +245,21 @@ function chart(slug) {
         el("path", { d: `M${x(t)},${T - 9}l4,4l-4,4l-4,-4z`, fill: "var(--ink-2)" }, svg);
         mark(x(t), T - 5, `Benchmark case changed at or just before ${named(pointAt(t))}`);
     }
+    for (const t of harness) {
+        el("line", { x1: x(t), x2: x(t), y1: T, y2: H - B, stroke: "var(--ink-2)", "stroke-width": 1, "stroke-dasharray": "3 3" }, svg);
+        el("path", { d: `M${x(t) - 4},${T - 9}h8l-4,7z`, fill: "var(--ink-2)" }, svg);
+        mark(x(t), T - 5, `Benchmark harness changed at or just before ${named(pointAt(t))}`);
+    }
+    for (const [t, names] of dflts) {
+        el("circle", { cx: x(t), cy: H - B, r: 3, fill: "var(--surface)", stroke: "var(--ink-2)", "stroke-width": 1.5 }, svg);
+        mark(x(t), H - B, `MFC defaults this case uses changed at or just before ${named(pointAt(t))}: ${names.join(", ")}`);
+    }
     const off = all.filter(p => p.out).length;
     if (off) noteFor(`${off} off-scale ${off === 1 ? "run" : "runs"}`);
     if (envChanged.size) noteFor(`toolchain changed ${envChanged.size === 1 ? "once" : envChanged.size + " times"}`);
     if (changed.size) noteFor(`case changed ${changed.size === 1 ? "once" : changed.size + " times"}`);
+    if (harness.size) noteFor(`benchmark harness changed ${harness.size === 1 ? "once" : harness.size + " times"}`);
+    if (dflts.size) noteFor(`defaults changed ${dflts.size === 1 ? "once" : dflts.size + " times"}`);
 
     for (const s of ss) {
         for (const p of s.pts) {
@@ -300,6 +315,8 @@ function chart(slug) {
             + (c.covers > 1 ? `<div class="when">First benchmark of ${c.covers} commits</div>` : "")
             + (changed.has(t) ? `<div class="when">◆ Benchmark case changed at this commit</div>` : "")
             + (envChanged.has(t) ? `<div class="when">■ Compiler or environment changed at this commit</div>` : "")
+            + (harness.has(t) ? `<div class="when">▼ Benchmark harness changed at this commit</div>` : "")
+            + (dflts.has(t) ? `<div class="when">○ Defaults changed: ${esc(dflts.get(t).join(", "))}</div>` : "")
             + rows.map(r => `<div class="row"><span class="swatch" style="background:${r.s.lane.color}"></span>${r.s.lane.label}${r.ps.length > 1 ? ` <span class="when">(${r.ps.length} runs)</span>` : ""}<b>${fmt(r.v, state.metric)}</b></div>`).join("")
             + `<div class="when">Click to pin · Drag to zoom</div>`;
         tip.hidden = false;
@@ -350,7 +367,7 @@ function log(slugs) {
         if (!commits.has(r.sha)) commits.set(r.sha, { r, by: {}, covers: [] });
         if ((r.covers?.length || 0) > commits.get(r.sha).covers.length) commits.get(r.sha).covers = r.covers;
         const by = commits.get(r.sha).by[r.lane] ??= {};
-        for (const c in r.cases) (by[c] ??= { vs: [], def: r.cases[c].def }).vs.push(r.cases[c].grind);
+        for (const c in r.cases) (by[c] ??= { vs: [], def: `${r.cases[c].def}|${r.cases[c].cmd || ""}` }).vs.push(r.cases[c].grind);
     }
     const list = [...commits.values()], prev = {}, rows = [];
     for (const cm of list) {
@@ -492,8 +509,9 @@ function legend() {
         });
         $("legend").appendChild(li);
     }
-    const mark = (d, text) => `<li><span style="padding:2px 0;display:inline-flex;align-items:center;gap:6px"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="${d}" fill="var(--ink-2)"/></svg>${text}</span></li>`;
-    $("legend").insertAdjacentHTML("beforeend", mark("M5,1l4,4l-4,4l-4,-4z", "Case changed") + mark("M2,2h6v6h-6z", "Modules changed") + mark("M5,1l4,7h-8z", "Off scale (&gt;3&times; neighbours)")
+    const mark = (d, text, fill = "var(--ink-2)") => `<li><span style="padding:2px 0;display:inline-flex;align-items:center;gap:6px"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="${d}" fill="${fill}" stroke="var(--ink-2)" stroke-width="1.5"/></svg>${text}</span></li>`;
+    $("legend").insertAdjacentHTML("beforeend", mark("M5,1l4,4l-4,4l-4,-4z", "Case changed") + mark("M1,2h8l-4,7z", "Harness changed") + mark("M2,2h6v6h-6z", "Compiler or environment changed")
+        + mark("M2,5a3,3 0 1,0 6,0a3,3 0 1,0 -6,0", "Defaults changed (no break)", "none") + mark("M5,1l4,7h-8z", "Off scale (&gt;3&times; neighbours)")
         + `<li><span style="padding:2px 0;display:inline-flex;align-items:center;gap:6px"><span style="width:2px;height:12px;background:#f59e0b;display:inline-block"></span>Performance change</span></li>`);
 }
 

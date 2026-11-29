@@ -1,4 +1,4 @@
-@page validation_bubbles Validation: Bubble Dynamics
+@page validation_bubbles Bubble Dynamics
 
 # Bubble dynamics: Keller-Miksis collapse in a uniform bubbly liquid
 
@@ -6,10 +6,11 @@
 
 ## Purpose
 
-The Euler-Euler bubble model (`bubbles_euler`) carries a bubble radius and wall velocity per cell and advances them with a bubble
-ODE, here Keller-Miksis \cite Keller80, sub-stepped adaptively (`adap_dt`). In a uniform periodic mixture every cell holds the same
-bubble, so the radius history can be compared with the ODE integrated on its own. This checks the ODE, the adaptive sub-steps and
-the coupling to the mixture pressure, and measures the collapse time against Rayleigh's \cite Rayleigh17.
+The Euler-Euler bubble model (`bubbles_euler`) stores a bubble radius and wall velocity per cell and advances them with a bubble
+ODE, which here is Keller-Miksis \cite Keller80 with adaptive sub-steps (`adap_dt`). Since every cell holds the same bubble in a
+uniform periodic mixture, the radius history can be compared with the ODE integrated on its own. This comparison checks the ODE,
+the adaptive sub-steps and the coupling to the mixture pressure and also compares the collapse time with that of Rayleigh
+\cite Rayleigh17.
 
 ## Setup
 
@@ -25,7 +26,8 @@ the coupling to the mixture pressure, and measures the collapse time against Ray
 
 ## Results
 
-Rayleigh time \f$t_c = 0.915 R_0\sqrt{\rho_l/(p_\infty - p_v)}\f$ = 0.02894 t0 (0.504 us). GNU 13.3 (CPU, one rank):
+The Rayleigh time is \f$t_c = 0.915 R_0\sqrt{\rho_l/(p_\infty - p_v)}\f$ = 0.02894 t0 (0.504 us). The results below use
+GNU 13.3 (CPU, one rank):
 
 | Run | First minimum, MFC [t_c] | vs KM (a) | max abs(R - R_KM)/R0 (a) | same, (b) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -37,21 +39,23 @@ An NVIDIA A100 (NVHPC 25.11, OpenACC, not case-optimized) gives the same values 
 
 ## Assessment
 
-- Driven by its own cell pressure, the ODE reproduces MFC's radius to 9e-5 R0 through the collapse and rebound (1.7 t_c), and the
-  result does not move with the sub-step tolerance or the time step. The bubble ODE and its adaptive integration are verified.
-- Against the constant-pressure ODE the radius differs by 4e-3 R0. This is the two-way coupling, not an error: the mixture
-  pressure falls by 0.27 % as the void fraction collapses from 1e-5 to 3e-8 (stiff liquid, fixed mixture density), and the bubble
-  sees the lower pressure.
-- The collapse takes 1.041 to 1.043 Rayleigh times: the gas, surface tension, viscosity and liquid compressibility of
-  Keller-Miksis lengthen it by 4 % over the empty-cavity value. The time of the minimum is a parabola through the three saves
-  around it and moves by 0.1 % with the save interval; the sampled minimum radius (0.04 to 0.05 R0) is not resolved by the saves.
+- When driven by MFC's cell pressure, the ODE reproduces MFC's radius to 9e-5 R0 through the collapse and rebound (1.7 t_c). The
+  result does not change with the sub-step tolerance or the time step. The bubble ODE and its adaptive integration are verified.
+- Compared with the constant-pressure ODE, the radius differs by 4e-3 R0, which is the two-way coupling and not an
+  error. The mixture pressure decreases by 0.27 % as the void fraction collapses from 1e-5 to 3e-8 (stiff liquid, fixed
+  mixture density), and the bubble sees the lower pressure.
+- The collapse takes 1.041 to 1.043 Rayleigh times. The gas, surface tension, viscosity and liquid compressibility of
+  Keller-Miksis lengthen it by 4 % over the empty-cavity value. The time of the minimum, obtained from a parabola
+  through the three saves around it, changes by 0.1 % with the save interval. The saves do not resolve the sampled
+  minimum radius (0.04 to 0.05 R0).
 
 ## Known limitations
 
-- One bubble size, polytropic gas, no wave propagation. Polydisperse and QBMM closures (`examples/1D_qbmm`), the non-polytropic
-  thermal model, bubble screens with acoustic coupling and the Lagrangian sub-grid bubbles (`bubbles_lagrange`) are not checked here.
-  The Lagrangian model requires `thermal = 3` with the non-polytropic gas model, so the polytropic ODE above does not apply to it.
-- Only the Keller-Miksis model is run; Rayleigh-Plesset and Gilmore are not.
+- The case has one bubble size, a polytropic gas and no wave propagation. Polydisperse and QBMM closures (`examples/1D_qbmm`), the
+  non-polytropic thermal model, bubble screens with acoustic coupling and the Lagrangian sub-grid bubbles (`bubbles_lagrange`) are
+  not checked here. Because the Lagrangian model requires `thermal = 3` with the non-polytropic gas model, the polytropic ODE
+  above does not apply to it.
+- Only the Keller-Miksis model is run. Rayleigh-Plesset and Gilmore are not.
 
 ## Reproduce
 
@@ -60,4 +64,4 @@ An NVIDIA A100 (NVHPC 25.11, OpenACC, not case-optimized) gives the same values 
 python3 examples/0D_bubblecollapse_adap/check_collapse.py examples/0D_bubblecollapse_adap
 ```
 
-Options of `case.py`: `--dt`, `--adap-tol`. The suite runs the example at a reduced size (every example not on the skip list in `toolchain/mfc/test/cases.py` is registered with at most 25 cells and 50 steps), which guards the code path; the checker validates the physics. No test was added.
+Options of `case.py`: `--dt`, `--adap-tol`. The suite runs the example at a reduced size (every example not on the skip list in `toolchain/mfc/test/cases.py` is registered with at most 25 cells and 50 steps), which guards the code path. The checker validates the physics. No test was added.
