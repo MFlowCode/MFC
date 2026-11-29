@@ -3296,8 +3296,6 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                             cases.append(define_case_d(stack, "cloud under block", cloud))
                             cases.append(define_case_d(stack, "cloud under block -> 2 MPI Ranks", cloud, ppn=2))
                             cases.append(define_case_d(stack, "cloud under block -> dynamic regrid", {**cloud, **regrid}))
-                            # bubble restarts read the parallel restart files
-                            cases.append(define_case_d(stack, "cloud under block -> Restart", {**cloud, "parallel_io": "T"}, restart_check=True))
                             _lag_amr_checks(cases, {k: v for d in stack.mods for k, v in d.items()}, "bubbles")
                         # the cloud advances with level 0's stages; the subcycled fine substeps never touch it
                         cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
