@@ -979,13 +979,13 @@ contains
             c02 = d_02 - bv**2._wp
 
             ! First 1D quadrature (X direction)
-            M1 = (/1._wp, 0._wp, c20/)
+            M1(1) = 1._wp; M1(2) = 0._wp; M1(3) = c20
             call s_hyqmom(myrho, up, M1)
             Vf = c11*up/c20
 
             ! Second 1D quadrature (Y direction, conditional on X)
             mu2 = max(0._wp, c02 - sum(myrho*(Vf**2._wp)))
-            M3 = (/1._wp, 0._wp, mu2/)
+            M3(1) = 1._wp; M3(2) = 0._wp; M3(3) = mu2
             call s_hyqmom(myrho3, up3, M3)
 
             ! Assign roots and weights for 2D quadrature
@@ -995,11 +995,13 @@ contains
             rho22 = myrho3(2)
 
             ! Compute weights (vectorized)
-            wght = moms(0, 0)*[myrho(1)*rho21, myrho(1)*rho22, myrho(2)*rho21, myrho(2)*rho22]
+            wght(1) = moms(0, 0)*(myrho(1)*rho21); wght(2) = moms(0, 0)*(myrho(1)*rho22)
+            wght(3) = moms(0, 0)*(myrho(2)*rho21); wght(4) = moms(0, 0)*(myrho(2)*rho22)
 
             ! Compute abscissas (vectorized)
-            abscX = bu + [up(1), up(1), up(2), up(2)]
-            abscY = bv + [Vf(1) + vp21, Vf(1) + vp22, Vf(2) + vp21, Vf(2) + vp22]
+            abscX(1) = bu + up(1); abscX(2) = bu + up(1); abscX(3) = bu + up(2); abscX(4) = bu + up(2)
+            abscY(1) = bv + (Vf(1) + vp21); abscY(2) = bv + (Vf(1) + vp22)
+            abscY(3) = bv + (Vf(2) + vp21); abscY(4) = bv + (Vf(2) + vp22)
 
         end subroutine s_chyqmom
 
@@ -1017,7 +1019,7 @@ contains
             c2 = d2 - bu**2._wp
             frho(1) = fmom(1)/2._wp
             frho(2) = fmom(1)/2._wp
-            c2 = maxval((/c2, sgm_eps/))
+            c2 = max(c2, sgm_eps)
             fup(1) = bu - sqrt(c2)
             fup(2) = bu + sqrt(c2)
 

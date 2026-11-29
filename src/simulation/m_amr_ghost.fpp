@@ -112,7 +112,7 @@ contains
         integer                                             :: i, fi, fj, fk, ci, cj, ck, ox, oy, oz, loc
         integer                                             :: rr, lo1, lo2, lo3, advb, adve
         integer                                             :: s, nsl, lo, hi, md, g, r, n1, n2, stot
-        integer                                             :: ky, kz, wy, wz
+        integer                                             :: ky, kz, wy, wz, iq
         logical                                             :: d2, d3, multi, quart, lin, shx, shy, shz
         real(wp)                                            :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         real(wp)                                            :: av, asum
@@ -128,7 +128,7 @@ contains
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(private='[s, lo, hi, md, r, n1, n2, fi, fj, fk, i, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, &
-                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz]')
+                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz, iq]')
         do g = 0, stot - 1
             lo = 1; hi = nsl
             do while (lo < hi)
@@ -163,7 +163,9 @@ contains
                     if (multi .and. i >= advb .and. i <= adve) cycle  ! volume fractions: closure below
                     do kz = -wz, wz
                         do ky = -wy, wy
-                            q5 = real(q_coarse(i)%sf(ci - 2:ci + 2,cj + ky, ck + kz), wp)
+                            do iq = -2, 2
+                                q5(iq) = real(q_coarse(i)%sf(ci + iq, cj + ky, ck + kz), wp)
+                            end do
                             pl(ky) = f_amr_quartic_half(q5, xix)
                         end do
                         ln(kz) = pl(0)

@@ -750,7 +750,7 @@ contains
                 patch_id = ghost_points(i)%ib_patch_id
 
                 ! Calculate physical location of GP
-                physical_loc = [x_cc(j), y_cc(k), 0._wp]
+                physical_loc(1) = x_cc(j); physical_loc(2) = y_cc(k); physical_loc(3) = 0._wp
                 if (num_dims == 3) physical_loc(3) = z_cc(l)
 
                 ! Interpolate primitive variables at image point associated w/ GP
@@ -1278,7 +1278,8 @@ contains
             i = wc_gp(c)
             gp = ghost_points(i)
             call s_wc_axis(gp, sm, nrm, foot)
-            call s_lag3_weights(ib_markers, foot + sm*nrm, ic, wd, ff)
+            x = foot + sm*nrm
+            call s_lag3_weights(ib_markers, x, ic, wd, ff)
             wc_on(c) = 0
             wc_q(c) = 0._wp
             if (ff < 0.5_wp) cycle
@@ -1298,7 +1299,8 @@ contains
 
             do k = 1, wc_n
                 if (init) then
-                    call s_tsc_weights(ib_markers, foot + f_wc_node(k, sm)*nrm, ic, wd, ff)
+                    x = foot + f_wc_node(k, sm)*nrm
+                    call s_tsc_weights(ib_markers, x, ic, wd, ff)
                     Tc(k) = Tw
                     if (ff > 0._wp) Tc(k) = f_tsc_fluid_mean(q_T_sf, ib_markers, ic, wd)
                 else
@@ -2855,7 +2857,7 @@ contains
                         end do marker_search2
                         if (is_gp) then
                             c = c + 1
-                            ghost_points(c)%loc = [i, j, k]
+                            ghost_points(c)%loc(1) = i; ghost_points(c)%loc(2) = j; ghost_points(c)%loc(3) = k
                             ghost_points(c)%T_cond = T_cond_unset
                             encoded_patch_id = ib_markers%sf(i, j, k)
                             call s_decode_patch_periodicity(encoded_patch_id, patch_id, xp, yp, zp)
@@ -3346,15 +3348,15 @@ contains
             in2 = in2 .and. abs((ghost_depth + probe2_dist)*wall_normal(d)) <= reach*width(d)
         end do
 
-        wf%llin = [1._wp + ghost_depth/probe1_dist, -ghost_depth/probe1_dist]
-        wf%lw = [wf%llin(1), wf%llin(2), 0._wp]
+        wf%llin(1) = 1._wp + ghost_depth/probe1_dist; wf%llin(2) = -ghost_depth/probe1_dist
+        wf%lw(1) = wf%llin(1); wf%lw(2) = wf%llin(2); wf%lw(3) = 0._wp
         wf%tier = 3
         if (probe1_fluid_frac < FLUID_FRAC_MIN .or. .not. in1) return
         wf%tier = 2
         if (probe2_fluid_frac < FLUID_FRAC_MIN .or. .not. in2) return
-        wf%lw = [(ghost_depth + probe1_dist)*(ghost_depth + probe2_dist)/(probe1_dist*probe2_dist), &
-                  & -ghost_depth*(ghost_depth + probe2_dist)/(probe1_dist*(probe2_dist - probe1_dist)), &
-                  & ghost_depth*(ghost_depth + probe1_dist)/(probe2_dist*(probe2_dist - probe1_dist))]
+        wf%lw(1) = (ghost_depth + probe1_dist)*(ghost_depth + probe2_dist)/(probe1_dist*probe2_dist)
+        wf%lw(2) = -ghost_depth*(ghost_depth + probe2_dist)/(probe1_dist*(probe2_dist - probe1_dist))
+        wf%lw(3) = ghost_depth*(ghost_depth + probe1_dist)/(probe2_dist*(probe2_dist - probe1_dist))
         wf%tier = 1
 
     end subroutine s_wall_fill
@@ -4281,7 +4283,7 @@ contains
             moment = 0.4_wp*patch%mass*(patch%radius)**2
         else  ! no analytic moment: from the body-frame second moment summed at set-up (s_sum_ib_inertia_tensors)
             if (p == 0) then
-                normal_axis = [0._wp, 0._wp, 1._wp]
+                normal_axis(1) = 0._wp; normal_axis(2) = 0._wp; normal_axis(3) = 1._wp
             else if (sqrt(sum(axis**2)) < sgm_eps) then
                 ! if the object is not actually rotating at this time, return a dummy value and exit
                 moment = 1._wp
@@ -5455,7 +5457,7 @@ contains
         integer                                          :: d, sgn
 
         w = 0._wp
-        h = [dx(loc(1)), dy(loc(2)), 1._wp]
+        h(1) = dx(loc(1)); h(2) = dy(loc(2)); h(3) = 1._wp
         if (num_dims == 3) h(3) = dz(loc(3))
         do d = 1, num_dims
             do sgn = -1, 1, 2
@@ -5495,7 +5497,7 @@ contains
                     do l = lo(3), hi(3)
                         do k = lo(2), hi(2)
                             do j = lo(1), hi(1)
-                                c = [j, k, l]
+                                c(1) = j; c(2) = k; c(3) = l
                                 dst = c; src_c = c
                                 if (loc == -1) then
                                     dst(d) = -c(d); src_c(d) = nd + 1 - c(d)
