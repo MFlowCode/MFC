@@ -21,7 +21,7 @@ module m_amr_advance
         & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
         & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
         & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
-        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept
+        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers
     use m_amr_state
     use m_amr_distribution
     use m_amr_store
@@ -61,6 +61,8 @@ contains
             call s_amr_restore_coarse()
         end do
         call s_amr_select_slot(save_cur)
+        ! the fine setups left the last block's markers on the host; the swaps restored the coarse ones on the device only
+        $:GPU_UPDATE(host='[ib_markers%sf]')
 
     end subroutine s_amr_setup_ib
 
