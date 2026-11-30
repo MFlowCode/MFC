@@ -515,6 +515,18 @@ contains
                                             do i = 1, eqn_idx%E
                                                 flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
                                             end do
+
+                                            ! Reference map: rho*xi advects conservatively, exactly as the partial densities
+                                            ! above do, so its geometric source is its advective flux. Outside any elasticity
+                                            ! guard on purpose -- rmt is reachable with graded and hypoelasticity in an
+                                            ! axisymmetric case, and sharing such a guard would leave this unset there, which
+                                            ! is the mistake the reservoir's entry beside it was written to avoid.
+                                            if (rmt) then
+                                                $:GPU_LOOP(parallelism='[seq]')
+                                                do i = eqn_idx%xi%beg, eqn_idx%xi%end
+                                                    flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                                end do
+                                            end if
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%int_en%beg, eqn_idx%int_en%end
                                                 flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
@@ -898,6 +910,18 @@ contains
                                             do i = 1, eqn_idx%E
                                                 flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
                                             end do
+
+                                            ! Reference map: rho*xi advects conservatively, exactly as the partial densities
+                                            ! above do, so its geometric source is its advective flux. Outside any elasticity
+                                            ! guard on purpose -- rmt is reachable with graded and hypoelasticity in an
+                                            ! axisymmetric case, and sharing such a guard would leave this unset there, which
+                                            ! is the mistake the reservoir's entry beside it was written to avoid.
+                                            if (rmt) then
+                                                $:GPU_LOOP(parallelism='[seq]')
+                                                do i = eqn_idx%xi%beg, eqn_idx%xi%end
+                                                    flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                                end do
+                                            end if
                                             ! Recalculating the radial momentum geometric source flux
                                             flux_gsrc_rsx_vf(${SF('')}$, &
                                                              & eqn_idx%cont%end + dir_idx(1)) &
