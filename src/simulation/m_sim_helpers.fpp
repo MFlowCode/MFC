@@ -120,9 +120,15 @@ contains
         real(wp), intent(out)                 :: qv
         integer, intent(in)                   :: j, k, l
         real(wp), dimension(2), intent(inout) :: Re
-        real(wp), dimension(2, Re_size_max)   :: Res_graded_loc
-        real(wp)                              :: xi_x, xi_y, xi_z
-        integer                               :: i, j_re
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), dimension(2, ${num_fluids}$) :: Res_graded_loc
+        #:elif USING_AMD
+            real(wp), dimension(2, 3) :: Res_graded_loc
+        #:else
+            real(wp), dimension(2, num_fluids) :: Res_graded_loc
+        #:endif
+        real(wp) :: xi_x, xi_y, xi_z
+        integer  :: i, j_re
 
         call s_compute_species_fraction(q_prim_vf, j, k, l, alpha_rho, alpha)
 

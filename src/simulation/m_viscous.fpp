@@ -88,8 +88,14 @@ contains
         real(wp), dimension(2), intent(out) :: Re_visc
         real(wp)                            :: gamma_dot_c
         real(wp), dimension(3)              :: xi_visc
-        real(wp), dimension(2, Re_size_max) :: Res_axis
-        integer                             :: i, q
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), dimension(2, ${num_fluids}$) :: Res_axis
+        #:elif USING_AMD
+            real(wp), dimension(2, 3) :: Res_axis
+        #:else
+            real(wp), dimension(2, num_fluids) :: Res_axis
+        #:endif
+        integer :: i, q
 
         if (graded .and. rmt) then
             ! zeroed first: only num_dims entries are set below, but s_grade_Re takes all 3

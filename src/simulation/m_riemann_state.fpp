@@ -1300,9 +1300,16 @@ contains
 
         $:GPU_ROUTINE(function_name='s_grade_interface_reynolds', parallelism='[seq]', cray_inline=True)
 
-        real(wp), dimension(3), intent(in)               :: xi_K   !< Reference map of this side, all three components
-        real(wp), dimension(2, Re_size_max), intent(out) :: Res_K  !< Shear and volume Reynolds numbers, per viscous fluid
-        integer                                          :: i, q
+        real(wp), dimension(3), intent(in) :: xi_K  !< Reference map of this side, all three components
+        !> Shear and volume Reynolds numbers, per viscous fluid. Second extent matches the callers' locals.
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), dimension(2, ${num_fluids}$), intent(out) :: Res_K
+        #:elif USING_AMD
+            real(wp), dimension(2, 3), intent(out) :: Res_K
+        #:else
+            real(wp), dimension(2, num_fluids), intent(out) :: Res_K
+        #:endif
+        integer :: i, q
 
         $:GPU_LOOP(parallelism='[seq]')
         do i = 1, 2
@@ -1352,9 +1359,16 @@ contains
             real(wp), dimension(num_fluids), intent(in) :: alpha_K
         #:endif
         real(wp), dimension(2), intent(out) :: Re_K
-        ! Graded Re override for this interface, same shape as the module's own Res_gs; absent, Res_gs is used (unchanged behavior).
-        real(wp), optional, dimension(2, Re_size_max), intent(in) :: Res
-        integer                                                   :: i, q  !< Loop iterators
+        ! Graded Re override for this interface; absent, Res_gs is used (unchanged behavior). Second extent matches the
+        ! callers' locals, not Res_gs, which is a module array and keeps its Re_size_max bound.
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), optional, dimension(2, ${num_fluids}$), intent(in) :: Res
+        #:elif USING_AMD
+            real(wp), optional, dimension(2, 3), intent(in) :: Res
+        #:else
+            real(wp), optional, dimension(2, num_fluids), intent(in) :: Res
+        #:endif
+        integer :: i, q  !< Loop iterators
 
         $:GPU_LOOP(parallelism='[seq]')
         do i = 1, 2

@@ -90,9 +90,15 @@ contains
             !! graded_* are overridden; the rest keep their static values. See s_grade_interface_reynolds and
             !! s_grade_interface_Ca_inv in m_riemann_state, shared with HLL so the two solvers cannot drift apart.
             real(wp), dimension(3) :: xi_field_L, xi_field_R
-            ! Constant upper bound, per #2565: Re_size_max is a runtime value, and a runtime-bound local in a
-            ! kernel is a per-thread device heap allocation. Re_size_max never exceeds num_fluids.
-            real(wp) :: Res_graded_L(2, num_fluids_max), Res_graded_R(2, num_fluids_max)
+            ! Second extent follows master's three-tier idiom (m_riemann_solver_hypo_hlld.fpp): a Fypp literal under case
+            ! optimization, a literal on AMD, the runtime bound elsewhere. Re_size_max never exceeds num_fluids.
+            #:if MFC_CASE_OPTIMIZATION
+                real(wp) :: Res_graded_L(2, ${num_fluids}$), Res_graded_R(2, ${num_fluids}$)
+            #:elif USING_AMD
+                real(wp) :: Res_graded_L(2, 3), Res_graded_R(2, 3)
+            #:else
+                real(wp) :: Res_graded_L(2, num_fluids), Res_graded_R(2, num_fluids)
+            #:endif
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
                 real(wp), dimension(3) :: Ca_inv_rs_graded_L, Ca_inv_rs_graded_R
             #:else

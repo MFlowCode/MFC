@@ -81,9 +81,15 @@ contains
             real(wp)               :: lambda_L, lambda_R
             real(wp)               :: solid_partial_density_L, solid_partial_density_R
             real(wp), dimension(2) :: Re_L, Re_R
-            ! Constant upper bound, per #2565: Re_size_max is a runtime value, and a runtime-bound local in a
-            ! kernel is a per-thread device heap allocation. Re_size_max never exceeds num_fluids.
-            real(wp) :: Res_graded_L(2, num_fluids_max), Res_graded_R(2, num_fluids_max)
+            ! Second extent follows master's three-tier idiom (m_riemann_solver_hypo_hlld.fpp): a Fypp literal under case
+            ! optimization, a literal on AMD, the runtime bound elsewhere. Re_size_max never exceeds num_fluids.
+            #:if MFC_CASE_OPTIMIZATION
+                real(wp) :: Res_graded_L(2, ${num_fluids}$), Res_graded_R(2, ${num_fluids}$)
+            #:elif USING_AMD
+                real(wp) :: Res_graded_L(2, 3), Res_graded_R(2, 3)
+            #:else
+                real(wp) :: Res_graded_L(2, num_fluids), Res_graded_R(2, num_fluids)
+            #:endif
             real(wp) :: rho_avg
             real(wp) :: H_avg
             real(wp) :: qv_avg

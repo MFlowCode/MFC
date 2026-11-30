@@ -58,13 +58,20 @@ contains
     !! procedure pointer.
     subroutine s_convert_to_mixture_variables(q_vf, i, j, k, rho, gamma, pi_inf, qv, Re_K, Ca_inv_K, Ca_inv, Res)
 
-        type(scalar_field), dimension(sys_size), intent(in)       :: q_vf
-        integer, intent(in)                                       :: i, j, k
-        real(wp), intent(out), target                             :: rho, gamma, pi_inf, qv
-        real(wp), optional, dimension(2), intent(out)             :: Re_K
-        real(wp), optional, intent(out)                           :: Ca_inv_K
-        real(wp), optional, dimension(num_fluids), intent(in)     :: Ca_inv
-        real(wp), optional, dimension(2, Re_size_max), intent(in) :: Res
+        type(scalar_field), dimension(sys_size), intent(in)   :: q_vf
+        integer, intent(in)                                   :: i, j, k
+        real(wp), intent(out), target                         :: rho, gamma, pi_inf, qv
+        real(wp), optional, dimension(2), intent(out)         :: Re_K
+        real(wp), optional, intent(out)                       :: Ca_inv_K
+        real(wp), optional, dimension(num_fluids), intent(in) :: Ca_inv
+
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), optional, dimension(2, ${num_fluids}$), intent(in) :: Res
+        #:elif USING_AMD
+            real(wp), optional, dimension(2, 3), intent(in) :: Res
+        #:else
+            real(wp), optional, dimension(2, num_fluids), intent(in) :: Res
+        #:endif
 
         if (model_eqns == model_eqns_gamma_law) then  ! Gamma/pi_inf model
             call s_convert_mixture_to_mixture_variables(q_vf, i, j, k, rho, gamma, pi_inf, qv)
@@ -159,18 +166,25 @@ contains
     !! stores the results into rho, gamma and pi_inf.
     subroutine s_convert_species_to_mixture_variables(q_vf, k, l, r, rho, gamma, pi_inf, qv, Re_K, Ca_inv_K, Ca_inv, Res)
 
-        type(scalar_field), dimension(sys_size), intent(in)       :: q_vf
-        integer, intent(in)                                       :: k, l, r
-        real(wp), intent(out), target                             :: rho
-        real(wp), intent(out), target                             :: gamma
-        real(wp), intent(out), target                             :: pi_inf
-        real(wp), intent(out), target                             :: qv
-        real(wp), optional, dimension(2), intent(out)             :: Re_K
-        real(wp), optional, intent(out)                           :: Ca_inv_K
-        real(wp), dimension(num_fluids)                           :: alpha_rho_K, alpha_K
-        real(wp), optional, dimension(num_fluids), intent(in)     :: Ca_inv
-        real(wp), optional, dimension(2, Re_size_max), intent(in) :: Res
-        integer                                                   :: i, j  !< Generic loop iterator
+        type(scalar_field), dimension(sys_size), intent(in)   :: q_vf
+        integer, intent(in)                                   :: k, l, r
+        real(wp), intent(out), target                         :: rho
+        real(wp), intent(out), target                         :: gamma
+        real(wp), intent(out), target                         :: pi_inf
+        real(wp), intent(out), target                         :: qv
+        real(wp), optional, dimension(2), intent(out)         :: Re_K
+        real(wp), optional, intent(out)                       :: Ca_inv_K
+        real(wp), dimension(num_fluids)                       :: alpha_rho_K, alpha_K
+        real(wp), optional, dimension(num_fluids), intent(in) :: Ca_inv
+
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), optional, dimension(2, ${num_fluids}$), intent(in) :: Res
+        #:elif USING_AMD
+            real(wp), optional, dimension(2, 3), intent(in) :: Res
+        #:else
+            real(wp), optional, dimension(2, num_fluids), intent(in) :: Res
+        #:endif
+        integer :: i, j  !< Generic loop iterator
         ! Computing the density, the specific heat ratio function and the liquid stiffness function, respectively
 
         call s_compute_species_fraction(q_vf, k, l, r, alpha_rho_K, alpha_K)
@@ -206,9 +220,15 @@ contains
         real(wp), optional, dimension(2), intent(out) :: Re_K
         real(wp), optional, intent(out)               :: Ca_inv_K
         ! Graded Re override for this cell, same shape as the module's own Res_vc; absent, Res_vc is used (unchanged behavior).
-        real(wp), optional, dimension(2, Re_size_max), intent(in) :: Res
-        real(wp)                                                  :: alpha_K_sum
-        integer                                                   :: i, j, n_Re  !< Generic loop iterators, Re_size(i)
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), optional, dimension(2, ${num_fluids}$), intent(in) :: Res
+        #:elif USING_AMD
+            real(wp), optional, dimension(2, 3), intent(in) :: Res
+        #:else
+            real(wp), optional, dimension(2, num_fluids), intent(in) :: Res
+        #:endif
+        real(wp) :: alpha_K_sum
+        integer  :: i, j, n_Re  !< Generic loop iterators, Re_size(i)
 
         rho_K = 0._wp
         gamma_K = 0._wp
@@ -427,27 +447,33 @@ contains
             real(wp), dimension(nb)         :: nRtmp
             real(wp), dimension(num_fluids) :: Ca_inv_graded_loc
         #:endif
-        real(wp)                            :: rhoYks(1:${NUM_SPECIES}$)
-        real(wp), dimension(2)              :: Re_K
-        real(wp), dimension(2, Re_size_max) :: Res_graded_loc
-        real(wp)                            :: rho_K, gamma_K, pi_inf_K, qv_K, dyn_pres_K
-        real(wp)                            :: vftmp, nbub_sc
-        real(wp)                            :: Ca_inv_K
-        real(wp)                            :: xi_x, xi_y, xi_z, rho_graded_tmp
-        real(wp)                            :: solid_partial_density
-        real(wp)                            :: pres
-        integer                             :: i, j, k, l, j_re  !< Generic loop iterators
-        real(wp)                            :: T
-        real(wp)                            :: pres_mag
-        real(wp)                            :: Ga  !< Lorentz factor (gamma in relativity)
-        real(wp)                            :: B2  !< Magnetic field magnitude squared
-        real(wp)                            :: B(3)  !< Magnetic field components
-        real(wp)                            :: m2  !< Relativistic momentum magnitude squared
-        real(wp)                            :: S  !< Dot product of the magnetic field and the relativistic momentum
-        real(wp)                            :: W, dW  !< W := rho*v*Ga**2; f = f(W) in Newton-Raphson
-        real(wp)                            :: E, D  !< Prim/Cons variables within Newton-Raphson iteration
-        real(wp)                            :: f, dGa_dW, dp_dW, df_dW  !< Functions within Newton-Raphson iteration
-        integer                             :: iter  !< Newton-Raphson iteration counter
+        real(wp)               :: rhoYks(1:${NUM_SPECIES}$)
+        real(wp), dimension(2) :: Re_K
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), dimension(2, ${num_fluids}$) :: Res_graded_loc
+        #:elif USING_AMD
+            real(wp), dimension(2, 3) :: Res_graded_loc
+        #:else
+            real(wp), dimension(2, num_fluids) :: Res_graded_loc
+        #:endif
+        real(wp) :: rho_K, gamma_K, pi_inf_K, qv_K, dyn_pres_K
+        real(wp) :: vftmp, nbub_sc
+        real(wp) :: Ca_inv_K
+        real(wp) :: xi_x, xi_y, xi_z, rho_graded_tmp
+        real(wp) :: solid_partial_density
+        real(wp) :: pres
+        integer  :: i, j, k, l, j_re         !< Generic loop iterators
+        real(wp) :: T
+        real(wp) :: pres_mag
+        real(wp) :: Ga                       !< Lorentz factor (gamma in relativity)
+        real(wp) :: B2                       !< Magnetic field magnitude squared
+        real(wp) :: B(3)                     !< Magnetic field components
+        real(wp) :: m2                       !< Relativistic momentum magnitude squared
+        real(wp) :: S                        !< Dot product of the magnetic field and the relativistic momentum
+        real(wp) :: W, dW                    !< W := rho*v*Ga**2; f = f(W) in Newton-Raphson
+        real(wp) :: E, D                     !< Prim/Cons variables within Newton-Raphson iteration
+        real(wp) :: f, dGa_dW, dp_dW, df_dW  !< Functions within Newton-Raphson iteration
+        integer  :: iter                     !< Newton-Raphson iteration counter
 
         $:GPU_PARALLEL_LOOP(collapse=3, privateArrays='[alpha_K, alpha_rho_K, Re_K, nRtmp, rhoYks, B, Ca_inv_graded_loc, &
                             & Res_graded_loc]', private='[rho_K, gamma_K, pi_inf_K, qv_K, dyn_pres_K, pres, vftmp, nbub_sc, &
@@ -810,31 +836,38 @@ contains
 
         ! Density, specific heat ratio function, liquid stiffness function and dynamic pressure, as defined in the incompressible
         ! flow sense, respectively
-        real(wp)                            :: rho
-        real(wp)                            :: gamma
-        real(wp)                            :: pi_inf
-        real(wp)                            :: pres_i, alpha_i, alpha_rho_i, e_i
-        real(wp)                            :: qv
-        real(wp)                            :: dyn_pres
-        real(wp)                            :: nbub, R3tmp
-        real(wp), dimension(nb)             :: Rtmp
-        real(wp)                            :: Ca_inv
-        real(wp)                            :: solid_partial_density
-        real(wp), dimension(2)              :: Re_K
-        integer                             :: i, j, k, l  !< Generic loop iterators
-        real(wp), dimension(num_species)    :: Ys
-        real(wp)                            :: e_mix, mix_mol_weight, T
-        real(wp)                            :: pres_mag
-        real(wp)                            :: Ga          !< Lorentz factor (gamma in relativity)
-        real(wp)                            :: h           !< relativistic enthalpy
-        real(wp)                            :: v2          !< Square of the velocity magnitude
-        real(wp)                            :: B2          !< Square of the magnetic field magnitude
-        real(wp)                            :: vdotB       !< Dot product of the velocity and magnetic field vectors
-        real(wp)                            :: B(3)        !< Magnetic field components
-        real(wp)                            :: xi_x, xi_y, xi_z
-        real(wp), dimension(num_fluids)     :: Ca_inv_graded_loc
-        real(wp), dimension(2, Re_size_max) :: Res_graded_loc
-        integer                             :: j_re
+        real(wp)                         :: rho
+        real(wp)                         :: gamma
+        real(wp)                         :: pi_inf
+        real(wp)                         :: pres_i, alpha_i, alpha_rho_i, e_i
+        real(wp)                         :: qv
+        real(wp)                         :: dyn_pres
+        real(wp)                         :: nbub, R3tmp
+        real(wp), dimension(nb)          :: Rtmp
+        real(wp)                         :: Ca_inv
+        real(wp)                         :: solid_partial_density
+        real(wp), dimension(2)           :: Re_K
+        integer                          :: i, j, k, l  !< Generic loop iterators
+        real(wp), dimension(num_species) :: Ys
+        real(wp)                         :: e_mix, mix_mol_weight, T
+        real(wp)                         :: pres_mag
+        real(wp)                         :: Ga          !< Lorentz factor (gamma in relativity)
+        real(wp)                         :: h           !< relativistic enthalpy
+        real(wp)                         :: v2          !< Square of the velocity magnitude
+        real(wp)                         :: B2          !< Square of the magnetic field magnitude
+        real(wp)                         :: vdotB       !< Dot product of the velocity and magnetic field vectors
+        real(wp)                         :: B(3)        !< Magnetic field components
+        real(wp)                         :: xi_x, xi_y, xi_z
+        real(wp), dimension(num_fluids)  :: Ca_inv_graded_loc
+
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), dimension(2, ${num_fluids}$) :: Res_graded_loc
+        #:elif USING_AMD
+            real(wp), dimension(2, 3) :: Res_graded_loc
+        #:else
+            real(wp), dimension(2, num_fluids) :: Res_graded_loc
+        #:endif
+        integer :: j_re
 
         pres_mag = 0._wp
 
