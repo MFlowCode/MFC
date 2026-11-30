@@ -519,7 +519,7 @@ contains
         real(wp)                         :: radius
         real(wp), dimension(3)           :: dist_sides_vec, dist_surface_vec, length, surf_vec
         real(wp), dimension(2)           :: boundary
-        real(wp)                         :: dist_side, dist_surface, side_pos
+        real(wp)                         :: dist_side, dist_surface, side_pos, surf_dist
         integer                          :: i, j, k            !< Loop index variables
         integer                          :: ib_patch_id        !< patch ID
         real(wp), dimension(1:3)         :: xyz_local, center  !< x and y coordinates in local IB frame
@@ -566,7 +566,8 @@ contains
         dist_side = min(abs(side_pos - boundary(1)), abs(boundary(2) - side_pos))
         ! get distance to curved side of cylinder
         surf_vec = xyz_local*dist_surface_vec
-        dist_surface = norm2(surf_vec) - radius
+        surf_dist = sqrt(surf_vec(1)**2 + surf_vec(2)**2 + surf_vec(3)**2)  ! not norm2, which allocates on the device heap
+        dist_surface = surf_dist - radius
 
         if (dist_side < abs(dist_surface)) then
             ! if the closest edge is flat
@@ -579,7 +580,7 @@ contains
             end if
         else
             gp%levelset = dist_surface
-            xyz_local = surf_vec/max(norm2(surf_vec), sgm_eps)
+            xyz_local = surf_vec/max(surf_dist, sgm_eps)
             call s_store_rotated_normal(gp, rotation, xyz_local)
         end if
 
