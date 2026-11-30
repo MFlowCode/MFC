@@ -560,7 +560,7 @@ contains
                 call s_update_lagrange_particles_tdv_rk(bc_type, stage=s, coef=rk_coef(s,:))
                 if (s == time_stepper) call s_write_lag_step_output()
             end if
-            ! TWIN of s_amr_fine_rk_update_batch (m_amr_advance): change the stage algebra here and it must follow
+            ! TWIN of s_amr_fine_rk_update_batch (m_amr_rk_update): change the stage algebra here and it must follow
             $:GPU_PARALLEL_LOOP(collapse=4)
             do i = 1, sys_size
                 do l = 0, p
