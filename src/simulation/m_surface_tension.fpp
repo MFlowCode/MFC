@@ -21,7 +21,7 @@ module m_surface_tension
     implicit none
 
     private; public :: s_initialize_surface_tension_module, s_compute_capillary_source_flux, s_get_capillary, &
-        & s_finalize_surface_tension_module
+        & s_finalize_surface_tension_module, f_capillary_face_mom
 
     !> @name color function gradient components and magnitude
     !> @{
@@ -95,6 +95,43 @@ contains
         end if
 
     end subroutine s_compute_capillary_stress_tensor
+
+    !> Capillary momentum flux (component i) on face (j, k, l) normal to id, as s_compute_capillary_source_flux adds it: entry (id,
+    !! i) of s_compute_capillary_stress_tensor from the averaged face gradient, in the same operation order. The AMR registers
+    !! capture it apart from the viscous flux that shares flux_src_rsx_vf. (Calling a shared face-gradient routine from those
+    !! kernels instead of their inline copy crashes NVHPC 25.5 -mp: fort2 signal 11.)
+    function f_capillary_face_mom(id, j, k, l, i) result(om)
+
+        $:GPU_ROUTINE(function_name='f_capillary_face_mom', parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in) :: id, j, k, l, i
+        real(wp)            :: om, w1, w2, w3, normW, wa, wb
+        integer             :: jr, kr, lr, inw
+
+        inw = 2 + min(n, 1) + min(p, 1)  ! num_dims + 1 (num_dims is not on the device)
+        jr = j; kr = k; lr = l
+        if (id == 1) jr = j + 1
+        if (id == 2) kr = k + 1
+        if (id == 3) lr = l + 1
+        w1 = (gL_x(j, k, l, 1) + gR_x(jr, kr, lr, 1))/2._wp
+        w2 = (gL_x(j, k, l, 2) + gR_x(jr, kr, lr, 2))/2._wp
+        w3 = 0._wp
+        if (p > 0) w3 = (gL_x(j, k, l, 3) + gR_x(jr, kr, lr, 3))/2._wp
+        normW = (gL_x(j, k, l, inw) + gR_x(jr, kr, lr, inw))/2._wp
+        om = 0._wp
+        if (normW <= capillary_cutoff) return
+        if (i == id) then
+            if (id == 1) om = -sigma*(w2*w2 + w3*w3)/normW
+            if (id == 2) om = -sigma*(w1*w1 + w3*w3)/normW
+            if (id == 3) om = -sigma*(w1*w1 + w2*w2)/normW
+        else
+            ! off-diagonal: the lower index's component first, as the tensor routine
+            wa = w1; if (min(id, i) == 2) wa = w2
+            wb = w3; if (max(id, i) == 2) wb = w2
+            om = sigma*wa*wb/normW
+        end if
+
+    end function f_capillary_face_mom
 
     subroutine s_compute_capillary_source_flux(vSrc_rsx_vf, id, isx, isy, isz)
 

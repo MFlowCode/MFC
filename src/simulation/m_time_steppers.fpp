@@ -37,7 +37,8 @@ module m_time_steppers
     use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, dflt_T_guess
     use m_amr_stage, only: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_split_fine, &
         & s_amr_igr_keep_sigma
-    use m_amr_advance, only: s_amr_fine_stage_ib
+    use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_mass
+    use m_amr_state, only: amr_q0, amr_q0s
     use m_amr_registers, only: s_amr_set_rk_table
 
     implicit none
@@ -481,7 +482,6 @@ contains
         integer, intent(in)     :: nstage
         integer                 :: i, j, k, l, q, s  !< Generic loop iterator
         integer(kind=8)         :: step_t0, step_t1
-        real(wp)                :: a_w               !< weight of this stage's state in the step's result (swept-cell booking)
         integer(kind=8)         :: stage_t0, stage_t1, clock_rate, clock_max
         real(wp)                :: stage_time
         integer, parameter      :: n_warmup = 2      !< time steps excluded before the timing floor (warmup/JIT/first-touch)
@@ -506,7 +506,7 @@ contains
                                           & f_vel_ramp(bc_z%vel_in_ramp, bc_z%vel_in_t0, bc_z%vel_in_frac0, t_rhs)]
                 $:GPU_UPDATE(device='[bc_vel_ramp]')
             end if
-            call s_amr_stage_begin(q_cons_ts(1)%vf)
+            if (amr) call s_amr_stage_begin(amr_q0)
             call s_phase_tic(PH_COARSE)
             call s_compute_rhs(q_cons_ts(1)%vf, q_T_sf, q_prim_vf, bc_type, rhs_vf, pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv, &
                                & t_step, s)
@@ -539,16 +539,17 @@ contains
             if (s == 1 .and. bodyForces) call s_update_mean_sources(q_cons_ts(1)%vf, q_T_sf, t_step)
 
             ! subcycled: level 0 steps alone; the fine levels follow after its step (s_amr_subcycle_fine)
-            if (.not. amr_sub_on) call s_amr_stage_fine(s, t_step, rk_coef(s,:), q_cons_ts(1)%vf, q_T_sf, bc_type, rhs_vf, &
+            if (amr .and. .not. amr_sub_on) call s_amr_stage_fine(s, t_step, rk_coef(s,:), amr_q0, q_T_sf, bc_type, rhs_vf, &
                 & pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv)
             ! AMR: move the bodies once the fine frames have added their faces to this stage's forces, then run the fine IB
             ! rebuild and correction the fine stage left waiting, at this stage's pose as the coarse ones are; the fine
             ! containment check reads the pose and rotation on the host
+            if (ib .and. moving_immersed_boundary_flag) call s_ib_check_poses_kept(.true.)
             if (amr .and. moving_immersed_boundary_flag) then
                 call s_advance_ib_pose(s, t_step)
                 call s_update_ib_rotation_matrices(num_ibs)
                 $:GPU_UPDATE(host='[patch_ib(1:num_ibs)]')
-                call s_amr_fine_stage_ib(pb_ts(1)%sf, mv_ts(1)%sf)
+                call s_amr_fine_stage_ib(s, rk_coef, pb_ts(1)%sf, mv_ts(1)%sf)
             end if
             if (bubbles_lagrange .and. .not. adap_dt) then
                 call s_update_lagrange_tdv_rk(q_prim_vf, bc_type, stage=s, coef=rk_coef(s,:))
@@ -559,7 +560,7 @@ contains
                 call s_update_lagrange_particles_tdv_rk(bc_type, stage=s, coef=rk_coef(s,:))
                 if (s == time_stepper) call s_write_lag_step_output()
             end if
-            ! TWIN of s_amr_fine_rk_update_batch (m_amr_advance): change the stage algebra here and it must follow
+            ! TWIN of s_amr_fine_rk_update_batch (m_amr_rk_update): change the stage algebra here and it must follow
             $:GPU_PARALLEL_LOOP(collapse=4)
             do i = 1, sys_size
                 do l = 0, p
@@ -612,17 +613,17 @@ contains
                 ! check if any IBMS are moving, and if so, update the markers, ghost points, levelsets, and levelset norms
                 if (moving_immersed_boundary_flag) then
                     if (.not. amr) call s_advance_ib_pose(s, t_step)
+                end if
+                ! a placement at unchanged poses would redraw the same markers and ghost points
+                if (moving_immersed_boundary_flag .and. .not. ib_poses_kept) then
                     call s_update_mib(num_ibs)
                     ! the cells this placement covered or uncovered, before the ghost correction
-                    if (ib_exchange .or. ib_uncover_fill) then
-                        a_w = 1._wp
-                        do q = s + 1, nstage
-                            a_w = a_w*rk_coef(q, 1)/rk_coef(q, 4)
-                        end do
-                        if (ib_uncover_fill) call s_fill_uncovered_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, &
-                            & nstage > 1))%vf, q_prim_vf)
-                        call s_add_swept_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, a_w, dt)
-                    end if
+                    if (ib_uncover_fill) call s_fill_uncovered_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
+                        & q_prim_vf, .true.)
+                    if (ib_exchange) call s_add_swept_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
+                        & f_ib_swept_weight(s, rk_coef), dt, .false.)
+                else if (moving_immersed_boundary_flag .and. ib_keep_ghost) then
+                    call s_ibm_clear_corrected_gps()
                 end if
 
                 ! update the ghost fluid properties point values based on IB state
@@ -655,22 +656,26 @@ contains
         if (.not. amr_sub_on) call s_split_sources()
 
         if (amr_sub_on) then
-            call s_amr_subcycle_fine(q_cons_ts(1)%vf, q_cons_ts(stor)%vf, rk_coef, q_T_sf, bc_type, pb_ts(1)%sf, rhs_pb, &
-                                     & mv_ts(1)%sf, rhs_mv, t_step)
+            call s_amr_subcycle_fine(amr_q0, amr_q0s, rk_coef, q_T_sf, bc_type, pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv, t_step)
             ! after the substeps: their coarse ghosts blend the step-start and end states of the flow update alone
             call s_split_sources()
         end if
         amr_sub_on = .false.
         if (amr) call s_amr_split_fine(q_T_sf)
-        if (amr) call s_amr_step_fold(q_cons_ts(1)%vf)
+        if (amr) call s_amr_step_fold(amr_q0)
         ! after the fine substeps, so their counts land on this step
         if (chemistry) call s_report_species_cleanup(t_step)
         call s_report_chem_stiffness(t_step)
 
         if (ib) then
-            ! Before the handoff: ib_heat and ib_shell are indexed by the patch_ib slots the stages used
+            ! Before the handoff: ib_heat and the shell are indexed by the patch_ib slots the stages used. AMR: the blocks' shells
+            ! join the sum, and their release is restricted into the covered cells.
+            if (amr .and. ib_mass_relax > 0) call s_amr_ib_mass(.false., amr_q0)
             if (ib_exchange) call s_update_ib_temperatures(dt, q_cons_ts(1)%vf)
-            if (ib_mass_relax > 0) call s_conserve_ib_mass(q_cons_ts(1)%vf)
+            if (ib_mass_relax > 0) then
+                call s_conserve_ib_mass(q_cons_ts(1)%vf, .false.)
+                if (amr) call s_amr_ib_mass(.true., amr_q0)
+            end if
             if (moving_immersed_boundary_flag) then
                 call s_wrap_periodic_ibs()  ! wraps the positions of IBs to the local proc
                 call s_handoff_ib_ownership()  ! recomputes which ranks own which IBs and communicate to neighbors

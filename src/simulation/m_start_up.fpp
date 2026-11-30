@@ -58,7 +58,8 @@ module m_start_up
     use m_amr, only: amr_maxc_fit, s_initialize_amr_module, s_populate_amr_fine, s_finalize_amr_module, s_amr_setup_ib, &
         & s_amr_ib_tcond_restart
     use m_amr_regrid, only: s_amr_regrid
-    use m_amr_stage, only: s_amr_relax_fine, s_amr_apply_ic_patches
+    use m_amr_state, only: amr_q0, s_amr_bind_coarse
+    use m_amr_stage, only: s_amr_relax_fine, s_amr_apply_ic_patches, s_amr_acoustic_rows, s_amr_lag_init, s_amr_lag_refresh
     use m_amr_restart, only: s_write_amr_restart, s_read_amr_restart
     use m_amr_registers, only: s_initialize_amr_registers, s_finalize_amr_registers
     use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, recon_type_weno, &
@@ -712,7 +713,7 @@ contains
 
         if (relax) then
             call s_infinite_relaxation_k(q_cons_ts(1)%vf)
-            if (amr) call s_amr_relax_fine(q_cons_ts(1)%vf)
+            if (amr) call s_amr_relax_fine(amr_q0)
         end if
 
         ! Time-stepping loop controls
@@ -721,8 +722,9 @@ contains
         if (amr .and. amr_regrid_int > 0) then
             if (mod(t_step, amr_regrid_int) == 0) then
                 call s_phase_tic(PH_REGRID)
-                call s_amr_regrid(q_cons_ts(1)%vf)
+                call s_amr_regrid(amr_q0)
                 call s_amr_check_fixed_dt()
+                call s_amr_lag_refresh(bc_type)
                 call s_phase_toc(PH_REGRID)
             end if
         end if
@@ -1013,10 +1015,11 @@ contains
             end do
         end if
         call s_initialize_amr_module()
+        if (amr) call s_amr_bind_coarse(q_cons_ts(1)%vf, q_cons_ts(size(q_cons_ts))%vf)
         call s_initialize_amr_registers(amr_maxc_fit)
         ! restarts restore the saved fine state; otherwise prolong from coarse
         call s_read_amr_restart(amr_restored)
-        if (.not. amr_restored) call s_populate_amr_fine(q_cons_ts(1)%vf)
+        if (amr .and. .not. amr_restored) call s_populate_amr_fine(amr_q0)
         amr_fresh_start = amr .and. .not. amr_restored
 
         if (model_eqns == model_eqns_6eq) call s_initialize_internal_energy_equations(q_cons_ts(1)%vf)
@@ -1044,6 +1047,7 @@ contains
         end if
         if (bodyForces .or. synthetic_turbulence) call s_initialize_body_forces_module()
         if (acoustic_source) call s_precalculate_acoustic_spatial_sources()
+        if (acoustic_source .and. amr) call s_amr_acoustic_rows()
 
         ! Initialize the Temperature cache.
         if (chemistry) call s_compute_q_T_sf(q_T_sf, q_cons_ts(1)%vf, idwint)
@@ -1071,6 +1075,7 @@ contains
             if (bubbles_lagrange) call s_initialize_bubbles_EL_module(q_cons_ts(1)%vf, bc_type, lag_rows, lag_ids, n_lag_loc)
             if (particles_lagrange) call s_initialize_particles_EL_module(bc_type, lag_rows, lag_ids, n_lag_loc)
             call s_initialize_lag_output(save_count, qtime)
+            call s_amr_lag_init()
         end if
 
         if (hypoelasticity) call s_initialize_hypoelastic_module()
@@ -1233,20 +1238,22 @@ contains
 
     end subroutine s_initialize_gpu_vars
 
-    !> Fresh AMR run, before the first save: put the initial condition patches on the blocks and, under dynamic regrid, regrid once
-    !! per level, so each level is tagged on the one above it.
+    !> Before the first save. Fresh AMR run: put the initial condition patches on the blocks and, under dynamic regrid, regrid once
+    !! per level, so each level is tagged on the one above it. Then project the Lagrangian entities over the blocks.
     impure subroutine s_amr_start_fresh_blocks
 
         integer :: i
 
-        if (.not. amr_fresh_start) return
-        call s_amr_apply_ic_patches(q_cons_ts(1)%vf)
-        if (amr_regrid_int > 0) then
-            do i = 1, amr_max_level
-                call s_amr_regrid(q_cons_ts(1)%vf)
-                call s_amr_apply_ic_patches(q_cons_ts(1)%vf)
-            end do
+        if (amr_fresh_start) then
+            call s_amr_apply_ic_patches(amr_q0)
+            if (amr_regrid_int > 0) then
+                do i = 1, amr_max_level
+                    call s_amr_regrid(amr_q0)
+                    call s_amr_apply_ic_patches(amr_q0)
+                end do
+            end if
         end if
+        call s_amr_lag_refresh(bc_type)
 
     end subroutine s_amr_start_fresh_blocks
 
@@ -1665,15 +1672,15 @@ contains
     end subroutine s_read_ib_restart_data
 
     !> ib_mass_relax = -1 (default): N = 30 for a moving body, else 0 (a fixed body leaks little, and the slip-wall N = 1 costs too
-    !! much on some GPUs to be a default). It is 0 wherever an explicit value is refused (amr, cyl_coord, igr, bubbles, model_eqns
-    !! /= 2, a blowing body), with a surface reaction (ib_flux_wall conserves there), and with hypoelasticity or mhd (their extra
+    !! much on some GPUs to be a default). It is 0 wherever an explicit value is refused (cyl_coord, igr, bubbles, model_eqns /= 2,
+    !! a blowing body), with a surface reaction (ib_flux_wall conserves there), and with hypoelasticity or mhd (their extra
     !! variables are not scaled), so the default never invalidates a case. Explicit values are unchanged. Called while patch_ib
     !! still holds the case-file patches (particle-cloud bodies carry no blowing or reaction), so every rank resolves alike.
     impure subroutine s_resolve_ib_mass_relax()
 
         if (ib_mass_relax >= 0) return
         ib_mass_relax = 0
-        if (amr .or. cyl_coord .or. igr .or. bubbles_euler .or. model_eqns /= 2 .or. hypoelasticity .or. mhd) return
+        if (cyl_coord .or. igr .or. bubbles_euler .or. model_eqns /= 2 .or. hypoelasticity .or. mhd) return
         if (any(patch_ib(1:num_ibs)%v_blow > 0._wp) .or. any(patch_ib(1:num_ibs)%inj_species > 0)) return
         if (any(patch_ib(1:num_ibs)%surface_reaction /= 0)) return
         if (moving_immersed_boundary_flag) ib_mass_relax = 30
