@@ -6,17 +6,18 @@
 #:set MFC_OMP_PRESENT_ALLOCATABLE = True
 #:include 'macros.fpp'
 
-!> @brief AMR flux registers: per-RK-stage refluxing at the coarse/fine block boundary. Depends only on m_derived_types and
-!! m_global_parameters so m_rhs (capture) and m_time_steppers (apply) can use it without cycles. creg is indexed 0-based relative to
-!! the rank's block intersection; freg 0-based local fine (children of coarse cell t are 2*t, 2*t+1). The slot dimension grows on
-!! demand (s_amr_reg_reserve). The captured flux is the advective flux of flux_rsx_vf plus the viscous, capillary, species-diffusion
-!! and conduction fluxes of flux_src_rsx_vf. With adv_src_mode_vel_iface a last channel (amr_reg_u) holds the interface velocity, so
-!! the volume fractions' reflux also corrects their alpha*div(u) source (s_amr_apply_reflux).
+!> @brief AMR flux registers: per-RK-stage refluxing at the coarse/fine block boundary. Depends only on m_derived_types,
+!! m_global_parameters and the flux modules so m_rhs (capture) and m_time_steppers (apply) can use it without cycles. creg is
+!! indexed 0-based relative to the rank's block intersection; freg 0-based local fine (children of coarse cell t are 2*t, 2*t+1).
+!! The slot dimension grows on demand (s_amr_reg_reserve). The captured flux is the advective flux of flux_rsx_vf plus the viscous,
+!! capillary, species-diffusion and conduction fluxes of flux_src_rsx_vf. With adv_src_mode_vel_iface a last channel (amr_reg_u)
+!! holds the interface velocity, so the volume fractions' reflux also corrects their alpha*div(u) source (s_amr_apply_reflux).
 module m_amr_registers
 
     use m_derived_types
     use m_global_parameters
     use m_riemann_state, only: flux_rsx_vf, flux_src_rsx_vf
+    use m_surface_tension, only: f_capillary_face_mom
     use m_phase_timing, only: s_mem_note, MEM_REG, s_mem_note_reg_slot
     use m_eos, only: s_compute_mixture_coefficients, f_pressure, s_phase_bulk_modulus
 
@@ -49,8 +50,8 @@ module m_amr_registers
     !! can correct that source too (two or more fluids): the face-normal interface velocity (adv_src_mode_vel_iface, one channel) or
     !! each fluid's interface alpha (adv_src_mode_alpha_iface, HLL Method 1, num_fluids channels; amr_reg_amode).
     integer :: amr_nreg = 0, amr_reg_u = 0
-    !> With surface tension, channels amr_reg_st:amr_reg_st+num_dims-1 hold the capillary momentum flux alone and the next one a
-    !! weight (s_amr_cap_spread_d*).
+    !> With surface tension, channels amr_reg_st:amr_reg_st+num_dims-1 hold the capillary momentum flux alone (not the viscous flux
+    !! that shares flux_src_rsx_vf) and the next one a weight (s_amr_cap_spread_d*).
     integer :: amr_reg_st = 0
     logical :: amr_reg_amode = .false.
     integer :: rc(3), rf(3)  !< coarse / fine transverse extents (creg is 0:rc-1, freg is 0:rf)
@@ -383,16 +384,18 @@ contains
 
     !> Batched boundary-flux capture: reg(id)%lo/hi(eq + doff, t1, t2, slot) [+=/=] cf * flux(eq) over each slot's window (bcap rows
     !! 5:8) for eq in [eqb:eqe]; reg is freg (fine) or creg. acc selects accumulate vs overwrite; advective selects flux_rsx_vf vs
-    !! flux_src_rsx_vf. Inactive slots and out-of-window cells are cycled.
+    !! flux_src_rsx_vf, except that the capillary channels (amr_reg_st:) take the capillary flux alone (f_capillary_face_mom), not
+    !! flux_src_rsx_vf's viscous + capillary sum. Inactive slots and out-of-window cells are cycled.
     impure subroutine s_amr_capture_batch(set, nb, id, fine, advective, cf, acc, maxt1, maxt2, eqb, eqe, doff)
 
         integer, intent(in)  :: set, nb, id, maxt1, maxt2, eqb, eqe, doff
         logical, intent(in)  :: fine, advective, acc
         real(wp), intent(in) :: cf
-        integer              :: eq, t1, t2, slot, i1, i2, i3, j1, j2, j3
+        integer              :: eq, t1, t2, slot, i1, i2, i3, j1, j2, j3, icap
         real(wp)             :: v
 
-        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v]')
+        icap = amr_reg_st
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v]', firstprivate='[icap]')
         do slot = 1, nb
             do t2 = 0, maxt2
                 do t1 = 0, maxt1
@@ -417,6 +420,8 @@ contains
                             if (bcap(${GATE}$, slot, set) == 1) then
                                 if (advective) then
                                     v = flux_rsx_vf(${IX}$1, ${IX}$2, ${IX}$3, eq)
+                                else if (icap > 0 .and. eq + doff >= icap .and. eq + doff < icap + num_dims) then
+                                    v = f_capillary_face_mom(id, ${IX}$1, ${IX}$2, ${IX}$3, eq - eqn_idx%mom%beg + 1)
                                 else
                                     v = flux_src_rsx_vf(${IX}$1, ${IX}$2, ${IX}$3, eq)
                                 end if
