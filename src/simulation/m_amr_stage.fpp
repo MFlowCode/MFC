@@ -518,7 +518,7 @@ contains
 
     end subroutine s_amr_apply_ic_patches
 
-    !> Rebuild the acoustic source points of the owned blocks, each on its own grid (its own spacing sets the support width).
+    !> Rebuild the acoustic source points of the owned blocks, each on its own grid (the support width is the level-0 cell's).
     impure subroutine s_amr_acoustic_rows()
 
         integer :: kk, nb, cur

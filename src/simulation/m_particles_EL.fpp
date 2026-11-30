@@ -24,8 +24,6 @@
                         & ('pres_at_particle', 'real(wp)', []), ('force_status', 'integer', []), &
                         & ('force_re_mach', 'real(wp)', ['1:2'])]
 #:set PARTICLE_STATE_LIST = ', '.join(v[0] for v in PARTICLE_STATE) + ', n_el_particles_loc'
-!> A guest particle's stage results returned to the rank holding it (AMR), after its RNG state: the right-hand side and what
-! the dynamics write (the fluid state at the particle is output)
 !> @brief Euler-Lagrange solid particle solver with two-way coupling.
 !!
 !! Tracks non-deformable solid particles in compressible flow using Gaussian volume-averaging (Maeda & Colonius, J. Computational

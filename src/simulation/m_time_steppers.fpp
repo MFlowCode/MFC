@@ -622,6 +622,8 @@ contains
                         & q_prim_vf, .true.)
                     if (ib_exchange) call s_add_swept_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
                         & f_ib_swept_weight(s, rk_coef), dt, .false.)
+                else if (moving_immersed_boundary_flag .and. ib_keep_ghost) then
+                    call s_ibm_clear_corrected_gps()
                 end if
 
                 ! update the ghost fluid properties point values based on IB state
@@ -668,11 +670,11 @@ contains
         if (ib) then
             ! Before the handoff: ib_heat and the shell are indexed by the patch_ib slots the stages used. AMR: the blocks' shells
             ! join the sum, and their release is restricted into the covered cells.
-            if (amr .and. ib_mass_relax > 0) call s_amr_ib_mass(.false., q_cons_ts(1)%vf)
+            if (amr .and. ib_mass_relax > 0) call s_amr_ib_mass(.false., amr_q0)
             if (ib_exchange) call s_update_ib_temperatures(dt, q_cons_ts(1)%vf)
             if (ib_mass_relax > 0) then
                 call s_conserve_ib_mass(q_cons_ts(1)%vf, .false.)
-                if (amr) call s_amr_ib_mass(.true., q_cons_ts(1)%vf)
+                if (amr) call s_amr_ib_mass(.true., amr_q0)
             end if
             if (moving_immersed_boundary_flag) then
                 call s_wrap_periodic_ibs()  ! wraps the positions of IBs to the local proc

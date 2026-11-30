@@ -485,7 +485,7 @@ contains
         @:ALLOCATE(lag_own(1:max(cap, 1)))
         lag_own = 0
         if (allocated(keep)) lag_own(1:size(keep)) = keep
-        $:GPU_UPDATE(device='[lag_own]')
+        $:GPU_UPDATE(device='[lag_own, lag_frame]')
 
     end subroutine s_lag_own_alloc
 

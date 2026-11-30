@@ -52,6 +52,7 @@ contains
 #endif
         amr_br_batch = amr_bat_lim
         amr_npb = merge(2*nnode*nb, 0, qbmm .and. .not. polytropic); amr_nst = sys_size + amr_npb
+        $:GPU_UPDATE(device='[amr_npb, amr_nst]')
 
         call s_amr_alloc_pool()
         amr_block_level = 1  ! init default (level-1); regrid re-tags each block's level for nesting

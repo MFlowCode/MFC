@@ -221,9 +221,9 @@ contains
     !! so the covered cells hold the scaled fine data.
     impure subroutine s_amr_ib_mass(release, q_cons)
 
-        logical, intent(in)                                    :: release
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
-        integer                                                :: kk, nb, blk
+        logical, intent(in)                                   :: release
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
+        integer                                               :: kk, nb, blk
 
         call s_amr_refresh_my_blocks()
         nb = amr_bat_n; amr_bat_n = 1

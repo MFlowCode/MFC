@@ -311,6 +311,7 @@ module m_global_parameters
     type(pres_field), allocatable, dimension(:) :: mv_ts
 
     $:GPU_DECLARE(create='[t_rhs, pb_ts, mv_ts]')
+    $:GPU_DECLARE(create='[amr_npb, amr_nst]')
 
     !> @name lagrangian subgrid bubble parameters
     !> lag_params: auto-generated in generated_decls.fpp

@@ -62,7 +62,7 @@ module m_ibm
     use m_compute_levelset
     use m_ib_patches
     use m_model
-    use m_phase_timing, only: s_mem_note, MEM_IB, MEM_IBHOST
+    use m_phase_timing, only: s_mem_note, MEM_IB, MEM_IBMK
     use m_patch_geometries
     use m_collisions
     use m_ib_wall_column
@@ -3672,6 +3672,25 @@ contains
 
     end subroutine s_update_ib_rotation_matrices
 
+    !> Clear the corrected-ghost flags over the marker halo: every placement does; a stage that skips its placement at unchanged
+    !! poses (ib_poses_kept) does too when ghost cells keep their last correction (ib_keep_ghost), as a placement would reset them.
+    impure subroutine s_ibm_clear_corrected_gps()
+
+        integer :: i, j, k, z_buff_size
+
+        z_buff_size = 0; if (p /= 0) z_buff_size = buff_size
+        $:GPU_PARALLEL_LOOP(private='[i, j, k]', collapse=3, copyin='[z_buff_size]')
+        do i = -buff_size, m + buff_size
+            do j = -buff_size, n + buff_size
+                do k = -z_buff_size, p + z_buff_size
+                    corrected_gps%sf(i, j, k) = 0
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ibm_clear_corrected_gps
+
     impure subroutine s_update_mib(num_ibs)
 
         integer, intent(in) :: num_ibs
@@ -3686,9 +3705,9 @@ contains
         $:GPU_PARALLEL_LOOP(private='[i, j, k]')
         do i = -buff_size, m + buff_size; do j = -buff_size, n + buff_size; do k = -z_buff_size, p + z_buff_size
             ib_markers%sf(i, j, k) = 0._wp
-            corrected_gps%sf(i, j, k) = 0
         end do; end do; end do
         $:END_GPU_PARALLEL_LOOP()
+        call s_ibm_clear_corrected_gps()
 
         call s_update_ib_rotation_matrices(num_ibs)
 
@@ -5116,7 +5135,7 @@ contains
 
         if (.not. allocated(ib_fine)) return
         call s_mem_note(MEM_IB, storage_size(gp_park, kind=8)/8_8*size(gp_park, kind=8))
-        if (allocated(mk_park)) call s_mem_note(MEM_IBHOST, storage_size(mk_park, kind=8)/8_8*size(mk_park, kind=8))
+        if (allocated(mk_park)) call s_mem_note(MEM_IBMK, storage_size(mk_park, kind=8)/8_8*size(mk_park, kind=8))
 
     end subroutine s_ibm_note_fine_memory
 
