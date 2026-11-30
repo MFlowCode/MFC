@@ -906,16 +906,17 @@ can therefore be removed once CI no longer uses 24.3.
 A temporary whose size or layout amdflang cannot fix at compile time becomes a per-thread device heap
 allocation (`__llvm_libc::gpu::allocate`, `malloc`, or `__kmpc_alloc_shared`) at every launch. CCE does the
 same for some of them (`__cray_device_alloc_vla`). Such a kernel can run 30x slower and use gigabytes of
-extra device memory. Inside a GPU kernel or `GPU_ROUTINE`, avoid these and write the alternative instead:
+extra device memory. Not every use of these forms allocates, but each one has in MFC. Inside a GPU
+kernel or `GPU_ROUTINE`, write the alternative instead:
 
-| Allocates | Write instead |
+| Can allocate | Write instead |
 |---|---|
 | Array constructor, `v = [a, b, c]` | Element stores, `v(1) = a; v(2) = b; v(3) = c` |
 | Array-valued expression as an argument, `call f(x + s*n)` | Compute it into a fixed-size local first, then pass the local |
 | `maxval`/`minval` of an expression, `maxval(1._wp/Re)` | `max(1._wp/Re(1), 1._wp/Re(2))`, or a loop |
-| `norm2(a - b)` or `norm2` of a local | `sqrt(d(1)**2 + d(2)**2 + d(3)**2)` |
+| `norm2(a - b)`, or `norm2` of a local array (`s_cylinder_levelset` did) | `sqrt(d(1)**2 + d(2)**2 + d(3)**2)`, computed once into a scalar |
 | `matmul`/`transpose` on locals or strided sections | Explicit loops, or contiguous fixed-size 3x3 locals |
-| Private array sized at run time (`sys_size`, `num_species`) | Size it by a compile-time bound (`${AMD_SYS_SIZE_MAX}$`, `${NUM_SPECIES}$`) |
+| Private array sized at run time (`sys_size`, `num_fluids`) | Size it by a compile-time bound (`${AMD_SYS_SIZE_MAX}$`, `num_fluids_max`) |
 
 The Frontier AMD CI lane runs `.github/scripts/check-device-allocs.py` on the built binaries and fails if any
 kernel reaches an allocator. It names the kernel's routine and the call path; a justified exception goes in
