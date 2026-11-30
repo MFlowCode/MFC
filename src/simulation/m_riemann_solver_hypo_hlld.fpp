@@ -117,12 +117,7 @@ contains
         real(wp) :: tau_nt2_L, tau_nt2_R, tau_t2t2_L, tau_t2t2_R, tau_t1t2_L, tau_t1t2_R
         real(wp) :: tau_qq_L, tau_qq_R
         real(wp) :: G_L, G_R
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(6) :: tau_e_L, tau_e_R
-        #:else
-            real(wp), dimension(eqn_idx%stress%end - eqn_idx%stress%beg + 1) :: tau_e_L, tau_e_R
-        #:endif
-
+        real(wp) :: tau_e_L(6), tau_e_R(6)  !< at most 6 stress components; a runtime bound is heap-allocated per thread
         real(wp) :: alpha1_L_star, alpha1_R_star, alpha2_L_star, alpha2_R_star
         real(wp) :: u_t_star, tau_nt_star
         real(wp) :: u_t2_star, tau_nt2_star
@@ -144,14 +139,14 @@ contains
         real(wp) :: tau_nt2_hat, tau_t2t2_hat, tau_t1t2_hat
         ! alpha_hat/alpha_rho_hat: same max(num_fluids, 2) reason as alpha_* above
         #:if MFC_CASE_OPTIMIZATION
-            real(wp), dimension(${max(num_fluids, 2)}$)                      :: alpha_hat, alpha_rho_hat
-            real(wp), dimension(eqn_idx%stress%end - eqn_idx%stress%beg + 1) :: tau_e_hat
+            real(wp), dimension(${max(num_fluids, 2)}$) :: alpha_hat, alpha_rho_hat
+            real(wp), dimension(6)                      :: tau_e_hat
         #:elif USING_AMD
             real(wp), dimension(3) :: alpha_hat, alpha_rho_hat
             real(wp), dimension(6) :: tau_e_hat
         #:else
-            real(wp), dimension(num_fluids)                                  :: alpha_hat, alpha_rho_hat
-            real(wp), dimension(eqn_idx%stress%end - eqn_idx%stress%beg + 1) :: tau_e_hat
+            real(wp), dimension(num_fluids) :: alpha_hat, alpha_rho_hat
+            real(wp), dimension(6)          :: tau_e_hat
         #:endif
 
         real(wp)            :: pres_hat, blkmod1_hat, blkmod2_hat, K_hat, alpha_hat_q, alpha_rho_hat_q

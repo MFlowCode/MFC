@@ -598,8 +598,7 @@ contains
 
     ! Batched over level-1 blocks, one kernel per face direction (tables from s_amr_coarse_tables). Same-side corrections of
     ! distinct blocks are disjoint, so the batched kernel is race-free. Per direction d the transverse dims are (ta, tb).
-    #:for D, TA, TB, IDX in [(1, 2, 3, 'aint(1, k, 1), i2, i3'), (2, 1, 3, 'i2, aint(1, k, 2), i3'), (3, 1, 2, &
-                              & 'i2, i3, aint(1, k, 3)')]
+    #:for D, TA, TB in [(1, 2, 3), (2, 1, 3), (3, 1, 2)]
         !> Reflux correction for the faces normal to direction ${D}$. Called only when amr_dim(${D}$).
         impure subroutine s_amr_apply_reflux_d${D}$(rhs_vf, q_src)
 
@@ -654,11 +653,7 @@ contains
                                     end do
                                 end do
                                 fb = fb/real(nch, wp)
-                                if (side == 0) then
-                                    oo = [${IDX}$]
-                                else
-                                    oo = [${IDX.replace('aint(1,', 'aint(2,')}$]
-                                end if
+                                oo(${D}$) = aint(1 + side, k, ${D}$); oo(${TA}$) = i2; oo(${TB}$) = i3
                                 if (usrc) then
                                     ! du sums the nch fine face velocities; fb absorbs s*(du/nch - u_coarse), s the coefficient
                                     ! of the face velocity in eq's rhs at the outside cell, so one update carries both
