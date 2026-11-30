@@ -128,13 +128,10 @@ contains
             integer                :: i, j, k, l, q  !< Generic loop iterators
 
             ! HLLC star-state helpers
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(${AMD_SYS_SIZE_MAX}$) :: U_L, U_R
-                real(wp), dimension(${AMD_SYS_SIZE_MAX}$) :: F_L, F_R, F_star_L, F_star_R, F_HLLC
-            #:else
-                real(wp), dimension(sys_size) :: U_L, U_R
-                real(wp), dimension(sys_size) :: F_L, F_R, F_star_L, F_star_R, F_HLLC
-            #:endif
+            ! Constant upper bound: sys_size is a runtime value even under case optimization (a per-thread heap array)
+            real(wp) :: U_L(${AMD_SYS_SIZE_MAX}$), U_R(${AMD_SYS_SIZE_MAX}$)
+            real(wp) :: F_L(${AMD_SYS_SIZE_MAX}$), F_R(${AMD_SYS_SIZE_MAX}$), F_star_L(${AMD_SYS_SIZE_MAX}$), &
+                 & F_star_R(${AMD_SYS_SIZE_MAX}$), F_HLLC(${AMD_SYS_SIZE_MAX}$)
             real(wp) :: u_n_HLLC, u_t_HLLC, u_t2_HLLC
             real(wp) :: pres_tot_L, pres_tot_R
             real(wp) :: u_n_L, u_n_R, u_t_L, u_t_R
@@ -150,11 +147,7 @@ contains
             integer  :: idx_phys
 
             ! ADC (HLL -> HLLC)
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(${AMD_SYS_SIZE_MAX}$) :: F_HLL
-            #:else
-                real(wp), dimension(sys_size) :: F_HLL
-            #:endif
+            real(wp)            :: F_HLL(${AMD_SYS_SIZE_MAX}$)
             real(wp)            :: u_n_HLL_trace, u_t_HLL_trace
             real(wp)            :: u_t2_HLL_trace
             real(wp)            :: p_face_HLL, tau_qq_face_HLL, tau_nn_HLL

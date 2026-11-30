@@ -426,7 +426,7 @@ contains
 
         type(scalar_field), intent(in) :: qc
         integer, intent(in)            :: loc, ivar                     !< flat-store slot and variable of the fine target
-        integer                        :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, ky, kz, wy, wz
+        integer                        :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, ky, kz, wy, wz, iq
         real(wp)                       :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         real(wp)                       :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
         logical                        :: d2, d3, quart
@@ -440,7 +440,7 @@ contains
         il1 = amr_isect_lo(1); il2 = amr_isect_lo(2); il3 = amr_isect_lo(3)
         d2 = n_glb > 0; d3 = p_glb > 0
         quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3)
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, ky, kz, q5, pl, ln]')
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, ky, kz, q5, pl, ln, iq]')
         do fk = 0, pp
             do fj = 0, nn
                 do fi = 0, mm
@@ -453,7 +453,9 @@ contains
                     if (quart) then
                         do kz = -wz, wz
                             do ky = -wy, wy
-                                q5 = real(qc%sf(ci - 2:ci + 2,cj + ky, ck + kz), wp)
+                                do iq = -2, 2
+                                    q5(iq) = real(qc%sf(ci + iq, cj + ky, ck + kz), wp)
+                                end do
                                 pl(ky) = f_amr_quartic_child(q5, xix)
                             end do
                             ln(kz) = pl(0)
