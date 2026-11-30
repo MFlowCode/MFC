@@ -664,7 +664,7 @@ contains
             integer, intent(in) :: kb, ke, win(4)
             logical, intent(in) :: tab, gate(2)
             integer             :: k, c1w, c2w, c1, c2, f10, f20, f1, f2, dd1, dd2, dd1_hi, dd2_hi, rr, nch, i, icap, iw
-            integer             :: gmax1, gmax2, w1l, w1h, w2l, w2h, a1l, a1h, a2l, a2h, side, pass
+            integer             :: gmax1, gmax2, w1l, w1h, w2l, w2h, a1l, a1h, a2l, a2h, side, pass, ks
             logical             :: dta, dtb, tbl, g_on, g0, g1
             real(wp)            :: fb, cv, w
 
@@ -677,75 +677,81 @@ contains
             if (tab) then
                 gmax1 = a_m(1, ${D}$); gmax2 = a_m(2, ${D}$)
             end if
-            ! One kernel (CCE 19 fails on two in this procedure), run per pass and face. Pass 1, per cell: creg(icap:) <-
+            ! One kernel (CCE 19 fails on two in this procedure), run per pass, face and slot. Pass 1, per cell: creg(icap:) <-
             ! correction, creg(iw) <- weight. Pass 2, per face (first cell's thread): the sums, kept in the first fine cell's
             ! capillary channels (read in pass 1, so free). Pass 3, per cell: shift the fine momentum fluxes so their average
-            ! carries the cell's share instead of its own correction.
+            ! carries the cell's share instead of its own correction. One launch per slot: with the slots collapsed into the
+            ! kernel, NVHPC 25.5 OpenACC (this routine inlined into its caller) skipped all but the first slot.
             do pass = 1, 3
                 do side = 0, 1
-                    $:GPU_PARALLEL_LOOP(collapse=3, private='[c1, c2, f10, f20, f1, f2, dd1, dd2, fb, cv, w, i, a1l, a1h, a2l, &
-                                        & a2h, g_on]', firstprivate='[tbl, g0, g1, w1l, w1h, w2l, w2h, pass, side]')
-                    do k = kb, ke
-                        do c2w = 0, gmax2
-                            do c1w = 0, gmax1
-                                call s_amr_cap_win(k, ${D}$, side, tbl, merge(g0, g1, side == 0), w1l, w1h, w2l, w2h, a1l, a1h, &
-                                                   & a2l, a2h, g_on)
-                                c1 = a1l + c1w; c2 = a2l + c2w
-                                if (.not. g_on .or. c1 > a1h .or. c2 > a2h) cycle
-                                if (pass == 2 .and. c1w + c2w > 0) cycle
-                                f10 = 0; if (dta) f10 = rr*c1
-                                f20 = 0; if (dtb) f20 = rr*c2
-                                f1 = 0; if (dta) f1 = rr*a1l
-                                f2 = 0; if (dtb) f2 = rr*a2l
-                                #:for S, SI in [('lo', 0), ('hi', 1)]
-                                    if (side == ${SI}$) then
-                                        if (pass == 1) then
-                                            w = 0._wp
-                                            do i = 0, num_dims - 1
-                                                fb = 0._wp
-                                                do dd2 = 0, dd2_hi
-                                                    do dd1 = 0, dd1_hi
-                                                        fb = fb + freg(${D}$)%${S}$(icap + i, f10 + dd1, f20 + dd2, k)
-                                                    end do
-                                                end do
-                                                fb = fb/real(nch, wp)
-                                                cv = creg(${D}$)%${S}$(icap + i, c1, c2, k)
-                                                w = w + abs(fb) + abs(cv)
-                                                creg(${D}$)%${S}$(icap + i, c1, c2, k) = fb - cv
-                                            end do
-                                            creg(${D}$)%${S}$(iw, c1, c2, k) = w
-                                        else if (pass == 2) then
-                                            do i = 0, num_dims
+                    do ks = kb, ke
+                        if (tab) then
+                            if (aint(11, ks, ${D}$) == 0 .or. aint(9 + side, ks, ${D}$) == 0) cycle
+                        end if
+                        $:GPU_PARALLEL_LOOP(collapse=3, private='[c1, c2, f10, f20, f1, f2, dd1, dd2, fb, cv, w, i, a1l, a1h, &
+                                            & a2l, a2h, g_on]', firstprivate='[tbl, g0, g1, w1l, w1h, w2l, w2h, pass, side, ks]')
+                        do k = ks, ks
+                            do c2w = 0, gmax2
+                                do c1w = 0, gmax1
+                                    call s_amr_cap_win(k, ${D}$, side, tbl, merge(g0, g1, side == 0), w1l, w1h, w2l, w2h, a1l, &
+                                                       & a1h, a2l, a2h, g_on)
+                                    c1 = a1l + c1w; c2 = a2l + c2w
+                                    if (.not. g_on .or. c1 > a1h .or. c2 > a2h) cycle
+                                    if (pass == 2 .and. c1w + c2w > 0) cycle
+                                    f10 = 0; if (dta) f10 = rr*c1
+                                    f20 = 0; if (dtb) f20 = rr*c2
+                                    f1 = 0; if (dta) f1 = rr*a1l
+                                    f2 = 0; if (dtb) f2 = rr*a2l
+                                    #:for S, SI in [('lo', 0), ('hi', 1)]
+                                        if (side == ${SI}$) then
+                                            if (pass == 1) then
                                                 w = 0._wp
-                                                do c2 = a2l, a2h
-                                                    do c1 = a1l, a1h
-                                                        w = w + creg(${D}$)%${S}$(icap + i, c1, c2, k)
+                                                do i = 0, num_dims - 1
+                                                    fb = 0._wp
+                                                    do dd2 = 0, dd2_hi
+                                                        do dd1 = 0, dd1_hi
+                                                            fb = fb + freg(${D}$)%${S}$(icap + i, f10 + dd1, f20 + dd2, k)
+                                                        end do
+                                                    end do
+                                                    fb = fb/real(nch, wp)
+                                                    cv = creg(${D}$)%${S}$(icap + i, c1, c2, k)
+                                                    w = w + abs(fb) + abs(cv)
+                                                    creg(${D}$)%${S}$(icap + i, c1, c2, k) = fb - cv
+                                                end do
+                                                creg(${D}$)%${S}$(iw, c1, c2, k) = w
+                                            else if (pass == 2) then
+                                                do i = 0, num_dims
+                                                    w = 0._wp
+                                                    do c2 = a2l, a2h
+                                                        do c1 = a1l, a1h
+                                                            w = w + creg(${D}$)%${S}$(icap + i, c1, c2, k)
+                                                        end do
+                                                    end do
+                                                    freg(${D}$)%${S}$(icap + i, f1, f2, k) = w
+                                                end do
+                                            else
+                                                ! the face's weight sum is positive wherever a cell's weight is
+                                                w = creg(${D}$)%${S}$(iw, c1, c2, k)
+                                                if (w > 0._wp) w = w/freg(${D}$)%${S}$(iw, f1, f2, k)
+                                                do i = 0, num_dims - 1
+                                                    cv = w*freg(${D}$)%${S}$(icap + i, f1, f2, k) - creg(${D}$)%${S}$(icap + i, &
+                                                                & c1, c2, k)
+                                                    do dd2 = 0, dd2_hi
+                                                        do dd1 = 0, dd1_hi
+                                                            freg(${D}$)%${S}$(eqn_idx%mom%beg + i, f10 + dd1, f20 + dd2, &
+                                                                 & k) = freg(${D}$)%${S}$(eqn_idx%mom%beg + i, f10 + dd1, &
+                                                                 & f20 + dd2, k) + cv
+                                                        end do
                                                     end do
                                                 end do
-                                                freg(${D}$)%${S}$(icap + i, f1, f2, k) = w
-                                            end do
-                                        else
-                                            ! the face's weight sum is positive wherever a cell's weight is
-                                            w = creg(${D}$)%${S}$(iw, c1, c2, k)
-                                            if (w > 0._wp) w = w/freg(${D}$)%${S}$(iw, f1, f2, k)
-                                            do i = 0, num_dims - 1
-                                                cv = w*freg(${D}$)%${S}$(icap + i, f1, f2, k) - creg(${D}$)%${S}$(icap + i, c1, &
-                                                            & c2, k)
-                                                do dd2 = 0, dd2_hi
-                                                    do dd1 = 0, dd1_hi
-                                                        freg(${D}$)%${S}$(eqn_idx%mom%beg + i, f10 + dd1, f20 + dd2, &
-                                                             & k) = freg(${D}$)%${S}$(eqn_idx%mom%beg + i, f10 + dd1, f20 + dd2, &
-                                                             & k) + cv
-                                                    end do
-                                                end do
-                                            end do
+                                            end if
                                         end if
-                                    end if
-                                #:endfor
+                                    #:endfor
+                                end do
                             end do
                         end do
+                        $:END_GPU_PARALLEL_LOOP()
                     end do
-                    $:END_GPU_PARALLEL_LOOP()
                 end do
             end do
 
