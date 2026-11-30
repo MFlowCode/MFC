@@ -534,13 +534,14 @@ contains
     !! face and performing the paired MPI reduction for processor boundaries.
     impure subroutine s_populate_beta_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_beta, kahan_comp, nvar)
 
-        integer, intent(in)                             :: bc_dir, bc_loc
-        type(int_bounds_info), intent(in)               :: bc_bounds
-        type(integer_field), intent(in)                 :: bc_type_edge
-        type(scalar_field), dimension(:), intent(inout) :: q_beta
-        type(scalar_field), dimension(:), intent(inout) :: kahan_comp
-        integer, intent(in)                             :: nvar
-        integer                                         :: bc_edge, k_beg, k_end, l_beg, l_end, k, l, bc_code
+        integer, intent(in)               :: bc_dir, bc_loc
+        type(int_bounds_info), intent(in) :: bc_bounds
+        type(integer_field), intent(in)   :: bc_type_edge
+        !> contiguous: the device routines below take these assumed-size, which would copy them in per thread otherwise
+        type(scalar_field), dimension(:), contiguous, intent(inout) :: q_beta
+        type(scalar_field), dimension(:), contiguous, intent(inout) :: kahan_comp
+        integer, intent(in)                                         :: nvar
+        integer                                                     :: bc_edge, k_beg, k_end, l_beg, l_end, k, l, bc_code
 
         if (bc_loc == -1) then
             bc_edge = bc_bounds%beg

@@ -89,8 +89,10 @@ contains
             !> Reference map at each side of the face, and the graded material properties evaluated there. Only the fluids flagged
             !! graded_* are overridden; the rest keep their static values. See s_grade_interface_reynolds and
             !! s_grade_interface_Ca_inv in m_riemann_state, shared with HLL so the two solvers cannot drift apart.
-            real(wp), dimension(3)              :: xi_field_L, xi_field_R
-            real(wp), dimension(2, Re_size_max) :: Res_graded_L, Res_graded_R
+            real(wp), dimension(3) :: xi_field_L, xi_field_R
+            ! Constant upper bound, per #2565: Re_size_max is a runtime value, and a runtime-bound local in a
+            ! kernel is a per-thread device heap allocation. Re_size_max never exceeds num_fluids.
+            real(wp) :: Res_graded_L(2, num_fluids_max), Res_graded_R(2, num_fluids_max)
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
                 real(wp), dimension(3) :: Ca_inv_rs_graded_L, Ca_inv_rs_graded_R
             #:else
@@ -146,13 +148,10 @@ contains
             integer  :: i, j, k, l, q  !< Generic loop iterators
 
             ! HLLC star-state helpers
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(${AMD_SYS_SIZE_MAX}$) :: U_L, U_R
-                real(wp), dimension(${AMD_SYS_SIZE_MAX}$) :: F_L, F_R, F_star_L, F_star_R, F_HLLC
-            #:else
-                real(wp), dimension(sys_size) :: U_L, U_R
-                real(wp), dimension(sys_size) :: F_L, F_R, F_star_L, F_star_R, F_HLLC
-            #:endif
+            ! Constant upper bound: sys_size is a runtime value even under case optimization (a per-thread heap array)
+            real(wp) :: U_L(${AMD_SYS_SIZE_MAX}$), U_R(${AMD_SYS_SIZE_MAX}$)
+            real(wp) :: F_L(${AMD_SYS_SIZE_MAX}$), F_R(${AMD_SYS_SIZE_MAX}$), F_star_L(${AMD_SYS_SIZE_MAX}$), &
+                 & F_star_R(${AMD_SYS_SIZE_MAX}$), F_HLLC(${AMD_SYS_SIZE_MAX}$)
             real(wp) :: u_n_HLLC, u_t_HLLC, u_t2_HLLC
             real(wp) :: pres_tot_L, pres_tot_R
             real(wp) :: u_n_L, u_n_R, u_t_L, u_t_R
@@ -171,11 +170,7 @@ contains
             integer  :: idx_phys
 
             ! ADC (HLL -> HLLC)
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(${AMD_SYS_SIZE_MAX}$) :: F_HLL
-            #:else
-                real(wp), dimension(sys_size) :: F_HLL
-            #:endif
+            real(wp)            :: F_HLL(${AMD_SYS_SIZE_MAX}$)
             real(wp)            :: u_n_HLL_trace, u_t_HLL_trace
             real(wp)            :: u_t2_HLL_trace
             real(wp)            :: p_face_HLL, tau_qq_face_HLL, tau_nn_HLL

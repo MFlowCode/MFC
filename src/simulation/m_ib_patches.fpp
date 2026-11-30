@@ -90,7 +90,8 @@ contains
                                 do j = jl, jr
                                     do i = il, ir
                                         ! get coordinate frame centered on IB
-                                        xyz_local = [x_cc(i) - center(1), y_cc(j) - center(2), z_cc(k) - center(3)]
+                                        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
+                                        xyz_local(3) = z_cc(k) - center(3)
                                         ! rotate the frame into the IB's coordinates
                                         xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -104,8 +105,8 @@ contains
                                                 & encoded_patch_id)
                                         else if (patch_ib(patch_id)%geometry == ib_cuboid) then
                                             ! cuboid geometry
-                                            length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, &
-                                                               & patch_ib(patch_id)%length_z]
+                                            length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                            length(3) = patch_ib(patch_id)%length_z
                                             if (f_is_inside_cuboid(xyz_local(1), xyz_local(2), xyz_local(3), &
                                                 & length)) ib_markers%sf(i, j, k) = f_ib_marker(ib_markers%sf(i, j, k), &
                                                 & encoded_patch_id)
@@ -123,8 +124,8 @@ contains
                                                 & patch_ib(patch_id)%length_z, airfoil_id)) ib_markers%sf(i, j, &
                                                 & k) = f_ib_marker(ib_markers%sf(i, j, k), encoded_patch_id)
                                         else if (patch_ib(patch_id)%geometry == ib_ellipsoid) then
-                                            length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, &
-                                                               & patch_ib(patch_id)%length_z]
+                                            length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                            length(3) = patch_ib(patch_id)%length_z
                                             if (f_is_inside_ellipsoid(xyz_local(1), xyz_local(2), xyz_local(3), &
                                                 & length)) ib_markers%sf(i, j, k) = f_ib_marker(ib_markers%sf(i, j, k), &
                                                 & encoded_patch_id)
@@ -170,7 +171,8 @@ contains
                         do j = jl, jr
                             do i = il, ir
                                 ! get coordinate frame centered on IB
-                                xyz_local = [x_cc(i) - center(1), y_cc(j) - center(2), 0._wp]
+                                xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
+                                xyz_local(3) = 0._wp
                                 ! rotate the frame into the IB's coordinates
                                 xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -182,7 +184,8 @@ contains
                                         & j, 0) = f_ib_marker(ib_markers%sf(i, j, 0), encoded_patch_id)
                                 else if (patch_ib(patch_id)%geometry == ib_rectangle) then
                                     ! rectangular geometries
-                                    length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, 0._wp]
+                                    length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                    length(3) = 0._wp
                                     if (f_is_inside_cuboid(xyz_local(1), xyz_local(2), xyz_local(3), length)) ib_markers%sf(i, j, &
                                         & 0) = f_ib_marker(ib_markers%sf(i, j, 0), encoded_patch_id)
                                 else if (patch_ib(patch_id)%geometry == ib_airfoil_2d) then
@@ -202,7 +205,8 @@ contains
                                     end if
                                 else if (patch_ib(patch_id)%geometry == ib_ellipse) then
                                     ! ellipse geometry
-                                    length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, 0._wp]
+                                    length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                    length(3) = 0._wp
                                     if (f_is_inside_ellipse(xyz_local(1), xyz_local(2), length)) ib_markers%sf(i, j, &
                                         & 0) = f_ib_marker(ib_markers%sf(i, j, 0), encoded_patch_id)
                                 end if
@@ -254,7 +258,8 @@ contains
                                         if (i > ib_box(2, patch_id, xp, yp, zp) .or. j > ib_box(4, patch_id, xp, yp, &
                                             & zp) .or. k > ib_box(6, patch_id, xp, yp, zp)) cycle
                                         ! get coordinate frame centered on IB
-                                        xyz_local = [x_cc(i) - center(1), y_cc(j) - center(2), z_cc(k) - center(3)]
+                                        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
+                                        xyz_local(3) = z_cc(k) - center(3)
                                         ! rotate the frame into the IB's coordinates
                                         xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -274,8 +279,8 @@ contains
                                             end if
                                         else if (patch_ib(patch_id)%geometry == ib_cuboid) then
                                             ! cuboid geometry
-                                            length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, &
-                                                               & patch_ib(patch_id)%length_z]
+                                            length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                            length(3) = patch_ib(patch_id)%length_z
                                             if (f_is_inside_cuboid(xyz_local(1), xyz_local(2), xyz_local(3), length)) then
                                                 $:GPU_ATOMIC(atomic='update')
                                                 ib_markers%sf(i, j, k) = max(ib_markers%sf(i, j, k), encoded_patch_id)
@@ -298,8 +303,8 @@ contains
                                                 ib_markers%sf(i, j, k) = max(ib_markers%sf(i, j, k), encoded_patch_id)
                                             end if
                                         else if (patch_ib(patch_id)%geometry == ib_ellipsoid) then
-                                            length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, &
-                                                               & patch_ib(patch_id)%length_z]
+                                            length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                            length(3) = patch_ib(patch_id)%length_z
                                             if (f_is_inside_ellipsoid(xyz_local(1), xyz_local(2), xyz_local(3), length)) then
                                                 $:GPU_ATOMIC(atomic='update')
                                                 ib_markers%sf(i, j, k) = max(ib_markers%sf(i, j, k), encoded_patch_id)
@@ -342,7 +347,8 @@ contains
                                 j = ib_box(3, patch_id, xp, yp, 0) + jj
                                 if (i > ib_box(2, patch_id, xp, yp, 0) .or. j > ib_box(4, patch_id, xp, yp, 0)) cycle
                                 ! get coordinate frame centered on IB
-                                xyz_local = [x_cc(i) - center(1), y_cc(j) - center(2), 0._wp]
+                                xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
+                                xyz_local(3) = 0._wp
                                 ! rotate the frame into the IB's coordinates
                                 xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -361,7 +367,8 @@ contains
                                     end if
                                 else if (patch_ib(patch_id)%geometry == ib_rectangle) then
                                     ! rectangular geometries
-                                    length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, 0._wp]
+                                    length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                    length(3) = 0._wp
                                     if (f_is_inside_cuboid(xyz_local(1), xyz_local(2), xyz_local(3), length)) then
                                         $:GPU_ATOMIC(atomic='update')
                                         ib_markers%sf(i, j, 0) = max(ib_markers%sf(i, j, 0), encoded_patch_id)
@@ -385,7 +392,8 @@ contains
                                     end if
                                 else if (patch_ib(patch_id)%geometry == ib_ellipse) then
                                     ! ellipse geometry
-                                    length = [patch_ib(patch_id)%length_x, patch_ib(patch_id)%length_y, 0._wp]
+                                    length(1) = patch_ib(patch_id)%length_x; length(2) = patch_ib(patch_id)%length_y
+                                    length(3) = 0._wp
                                     if (f_is_inside_ellipse(xyz_local(1), xyz_local(2), length)) then
                                         $:GPU_ATOMIC(atomic='update')
                                         ib_markers%sf(i, j, 0) = max(ib_markers%sf(i, j, 0), encoded_patch_id)
@@ -481,45 +489,52 @@ contains
 
         $:GPU_ROUTINE(parallelism='[seq]')
 
-        integer, intent(in)          :: patch_id
-        real(wp), dimension(3, 3, 3) :: rotation
-        real(wp)                     :: angle
+        integer, intent(in)       :: patch_id
+        real(wp), dimension(3, 3) :: rx, ry, rz  !< x, y and z rotation matrices
+        real(wp), dimension(3, 3) :: rxy, r      !< x then y rotation, and the full rotation
+        real(wp)                  :: angle
+        integer                   :: i, j
 
-        ! construct the x, y, and z rotation matrices
+        ! Element stores and explicit products only: constructors, strided sections and matmul/transpose here cost a device
+        ! allocation (a heap call on AMD, a garbage-sized launch allocation under NVHPC OpenACC)
+        angle = patch_ib(patch_id)%angles(3)
+        rz(1, 1) = cos(angle); rz(1, 2) = -sin(angle); rz(1, 3) = 0._wp
+        rz(2, 1) = sin(angle); rz(2, 2) = cos(angle); rz(2, 3) = 0._wp
+        rz(3, 1) = 0._wp; rz(3, 2) = 0._wp; rz(3, 3) = 1._wp
 
         if (num_dims == 3) then
-            ! also compute the x and y axes in 3D
             angle = patch_ib(patch_id)%angles(1)
-            rotation(1, 1,:) = [1._wp, 0._wp, 0._wp]
-            rotation(1, 2,:) = [0._wp, cos(angle), -sin(angle)]
-            rotation(1, 3,:) = [0._wp, sin(angle), cos(angle)]
+            rx(1, 1) = 1._wp; rx(1, 2) = 0._wp; rx(1, 3) = 0._wp
+            rx(2, 1) = 0._wp; rx(2, 2) = cos(angle); rx(2, 3) = -sin(angle)
+            rx(3, 1) = 0._wp; rx(3, 2) = sin(angle); rx(3, 3) = cos(angle)
 
             angle = patch_ib(patch_id)%angles(2)
-            rotation(2, 1,:) = [cos(angle), 0._wp, sin(angle)]
-            rotation(2, 2,:) = [0._wp, 1._wp, 0._wp]
-            rotation(2, 3,:) = [-sin(angle), 0._wp, cos(angle)]
+            ry(1, 1) = cos(angle); ry(1, 2) = 0._wp; ry(1, 3) = sin(angle)
+            ry(2, 1) = 0._wp; ry(2, 2) = 1._wp; ry(2, 3) = 0._wp
+            ry(3, 1) = -sin(angle); ry(3, 2) = 0._wp; ry(3, 3) = cos(angle)
 
-            ! apply the y rotation to the x rotation
-            patch_ib(patch_id)%rotation_matrix(:,:) = matmul(rotation(1,:,:), rotation(2,:,:))
-            patch_ib(patch_id)%rotation_matrix_inverse(:,:) = matmul(transpose(rotation(2,:,:)), transpose(rotation(1,:,:)))
-        end if
-
-        ! z component first, since it applies in 2D and 3D
-        angle = patch_ib(patch_id)%angles(3)
-        rotation(3, 1,:) = [cos(angle), -sin(angle), 0._wp]
-        rotation(3, 2,:) = [sin(angle), cos(angle), 0._wp]
-        rotation(3, 3,:) = [0._wp, 0._wp, 1._wp]
-
-        if (num_dims == 3) then
-            ! apply the z rotation to the xy rotation in 3D
-            patch_ib(patch_id)%rotation_matrix(:,:) = matmul(patch_ib(patch_id)%rotation_matrix(:,:), rotation(3,:,:))
-            patch_ib(patch_id)%rotation_matrix_inverse(:,:) = matmul(transpose(rotation(3,:,:)), &
-                     & patch_ib(patch_id)%rotation_matrix_inverse(:,:))
+            ! r = (rx ry) rz
+            do j = 1, 3
+                do i = 1, 3
+                    rxy(i, j) = rx(i, 1)*ry(1, j) + rx(i, 2)*ry(2, j) + rx(i, 3)*ry(3, j)
+                end do
+            end do
+            do j = 1, 3
+                do i = 1, 3
+                    r(i, j) = rxy(i, 1)*rz(1, j) + rxy(i, 2)*rz(2, j) + rxy(i, 3)*rz(3, j)
+                end do
+            end do
         else
-            ! write out only the z rotation in 2D
-            patch_ib(patch_id)%rotation_matrix(:,:) = rotation(3,:,:)
-            patch_ib(patch_id)%rotation_matrix_inverse(:,:) = transpose(rotation(3,:,:))
+            r = rz
         end if
+
+        ! r is orthogonal, so its inverse is its transpose
+        do j = 1, 3
+            do i = 1, 3
+                patch_ib(patch_id)%rotation_matrix(i, j) = r(i, j)
+                patch_ib(patch_id)%rotation_matrix_inverse(i, j) = r(j, i)
+            end do
+        end do
 
     end subroutine s_update_ib_rotation_matrix
 
@@ -581,7 +596,7 @@ contains
         type(ib_patch_parameters), intent(in) :: patch
         real(wp), dimension(3), intent(in)    :: center
         real(wp), dimension(3), intent(out)   :: bbox_min, bbox_max
-        real(wp), dimension(3)                :: world_corner
+        real(wp), dimension(3)                :: world_corner, local_corner
         real(wp), dimension(2)                :: lx, ly, lz
         real(wp)                              :: bound
         integer                               :: cx, cy, cz
@@ -602,7 +617,8 @@ contains
             do cx = 1, 2
                 do cy = 1, 2
                     do cz = 1, 2
-                        world_corner = matmul(patch%rotation_matrix, [lx(cx), ly(cy), lz(cz)]) + center
+                        local_corner(1) = lx(cx); local_corner(2) = ly(cy); local_corner(3) = lz(cz)
+                        world_corner = matmul(patch%rotation_matrix, local_corner) + center
                         bbox_min = min(bbox_min, world_corner)
                         bbox_max = max(bbox_max, world_corner)
                     end do

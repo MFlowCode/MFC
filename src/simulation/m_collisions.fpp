@@ -50,15 +50,17 @@ contains
         $:GPU_ROUTINE(parallelism='[seq]')
         type(ib_patch_parameters), intent(in) :: pa, pb
         real(wp), intent(out)                 :: point(3)
-        real(wp)                              :: base(3), rel(3), rb, span
+        real(wp)                              :: base(3), rel(3), rb, span, d
 
         if (pa%gbl_patch_id < pb%gbl_patch_id) then
-            base = [pa%x_centroid, pa%y_centroid, 0._wp]; rel = [pb%x_centroid, pb%y_centroid, 0._wp] - base; rb = pa%radius
+            base(1) = pa%x_centroid; base(2) = pa%y_centroid; base(3) = 0._wp
+            rel(1) = pb%x_centroid - base(1); rel(2) = pb%y_centroid - base(2); rel(3) = 0._wp - base(3); rb = pa%radius
             if (num_dims == 3) then
                 base(3) = pa%z_centroid; rel(3) = pb%z_centroid - base(3)
             end if
         else
-            base = [pb%x_centroid, pb%y_centroid, 0._wp]; rel = [pa%x_centroid, pa%y_centroid, 0._wp] - base; rb = pb%radius
+            base(1) = pb%x_centroid; base(2) = pb%y_centroid; base(3) = 0._wp
+            rel(1) = pa%x_centroid - base(1); rel(2) = pa%y_centroid - base(2); rel(3) = 0._wp - base(3); rb = pb%radius
             if (num_dims == 3) then
                 base(3) = pb%z_centroid; rel(3) = pa%z_centroid - base(3)
             end if
@@ -69,7 +71,8 @@ contains
                 rel(${D}$) = rel(${D}$) - span*anint(rel(${D}$)/span)
             end if
         #:endfor
-        point = base + rel/norm2(rel)*(rb - 0.5_wp*(pa%radius + pb%radius - norm2(rel)))
+        d = norm2(rel)  ! once, as a scalar: norm2 inside the array expression needs a device heap temporary
+        point = base + rel/d*(rb - 0.5_wp*(pa%radius + pb%radius - d))
 
     end subroutine s_pair_owner_point
 
@@ -175,7 +178,7 @@ contains
         integer, dimension(3)                          :: periodic_image_1, periodic_image_2
         logical                                        :: any_wall_collision
         real(wp), dimension(3)                         :: pos, vel, angular_vel, force, torque
-        real(wp), dimension(3)                         :: pos_2, vel_2, angular_vel_2, torque_2, contact_point
+        real(wp), dimension(3)                         :: pos_2, vel_2, angular_vel_2, torque_2, contact_point, dpos
         real(wp), dimension(6)                         :: wall_overlaps
         real(wp)                                       :: radius, mass, max_overlap, distance, overlap_distance
 
@@ -190,7 +193,7 @@ contains
         max_overlap = 0._wp
         $:GPU_PARALLEL_LOOP(private='[i, pos, wall_overlaps]', reduction='[[max_overlap]]', reductionOp='[max]')
         do i = 1, num_ibs
-            pos = [patch_ib(i)%x_centroid, patch_ib(i)%y_centroid, 0._wp]
+            pos(1) = patch_ib(i)%x_centroid; pos(2) = patch_ib(i)%y_centroid; pos(3) = 0._wp
             if (num_dims == 3) pos(3) = patch_ib(i)%z_centroid
             call s_detect_wall_overlaps(pos, patch_ib(i)%radius, .true., wall_overlaps)
             wall_overlap_distances(i,:) = wall_overlaps
@@ -203,7 +206,7 @@ contains
         $:GPU_PARALLEL_LOOP(private='[i, l, pos, vel, radius, angular_vel, mass, wall_overlaps, force, torque]', &
                             & copy='[forces, torques]')
         do i = 1, num_ibs
-            pos = [patch_ib(i)%x_centroid, patch_ib(i)%y_centroid, 0._wp]
+            pos(1) = patch_ib(i)%x_centroid; pos(2) = patch_ib(i)%y_centroid; pos(3) = 0._wp
             if (num_dims == 3) pos(3) = patch_ib(i)%z_centroid
             vel = patch_ib(i)%vel
             angular_vel = patch_ib(i)%angular_vel
@@ -234,8 +237,8 @@ contains
 
         ! apply IB-IB collisions
         $:GPU_PARALLEL_LOOP(private='[i, l, pid1, pid2, decoded_id, periodic_image_1, periodic_image_2, pos, vel, angular_vel, &
-                            & pos_2, vel_2, angular_vel_2, force, torque, torque_2, distance, overlap_distance, contact_point]', &
-                            & copy='[forces, torques]')
+                            & pos_2, vel_2, angular_vel_2, force, torque, torque_2, distance, overlap_distance, contact_point, &
+                            & dpos]', copy='[forces, torques]')
         do i = 1, num_considered_collisions
             pid1 = collision_lookup(i, 1)
             pid2 = collision_lookup(i, 2)
@@ -246,8 +249,8 @@ contains
                                             & periodic_image_1(3))
             call s_decode_patch_periodicity(collision_lookup(i, 4), decoded_id, periodic_image_2(1), periodic_image_2(2), &
                                             & periodic_image_2(3))
-            pos = [patch_ib(pid1)%x_centroid, patch_ib(pid1)%y_centroid, 0._wp]
-            pos_2 = [patch_ib(pid2)%x_centroid, patch_ib(pid2)%y_centroid, 0._wp]
+            pos(1) = patch_ib(pid1)%x_centroid; pos(2) = patch_ib(pid1)%y_centroid; pos(3) = 0._wp
+            pos_2(1) = patch_ib(pid2)%x_centroid; pos_2(2) = patch_ib(pid2)%y_centroid; pos_2(3) = 0._wp
             if (num_dims == 3) then
                 pos(3) = patch_ib(pid1)%z_centroid
                 pos_2(3) = patch_ib(pid2)%z_centroid
@@ -258,7 +261,8 @@ contains
             end do
 
             ! only overlapping pairs are passed to the collision model
-            distance = norm2(pos_2 - pos)
+            dpos = pos_2 - pos
+            distance = norm2(dpos)
             overlap_distance = patch_ib(pid1)%radius + patch_ib(pid2)%radius - distance
             if (overlap_distance <= 0._wp .or. distance < sgm_eps) cycle
 
@@ -451,7 +455,8 @@ contains
 
         ! body 2's lever arm and tangential force both flip, so its torque keeps the sign
         if (present(torque_1)) then
-            call s_cross_product(normal_vector*radius_1, tangential_force, torque_1)
+            radial_vector = normal_vector*radius_1
+            call s_cross_product(radial_vector, tangential_force, torque_1)
             torque_2 = torque_1*radius_2/radius_1
         end if
 
@@ -490,22 +495,22 @@ contains
 
             select case (i)
             case (1)  ! x domain left
-                normal_vector = [-1._wp, 0._wp, 0._wp]
+                normal_vector(1) = -1._wp; normal_vector(2) = 0._wp; normal_vector(3) = 0._wp
                 face_bc = ib_bc_x%beg
             case (2)  ! x domain right
-                normal_vector = [1._wp, 0._wp, 0._wp]
+                normal_vector(1) = 1._wp; normal_vector(2) = 0._wp; normal_vector(3) = 0._wp
                 face_bc = ib_bc_x%end
             case (3)  ! y domain bottom
-                normal_vector = [0._wp, -1._wp, 0._wp]
+                normal_vector(1) = 0._wp; normal_vector(2) = -1._wp; normal_vector(3) = 0._wp
                 face_bc = ib_bc_y%beg
             case (4)  ! y domain top
-                normal_vector = [0._wp, 1._wp, 0._wp]
+                normal_vector(1) = 0._wp; normal_vector(2) = 1._wp; normal_vector(3) = 0._wp
                 face_bc = ib_bc_y%end
             case (5)  ! z domain back
-                normal_vector = [0._wp, 0._wp, -1._wp]
+                normal_vector(1) = 0._wp; normal_vector(2) = 0._wp; normal_vector(3) = -1._wp
                 face_bc = ib_bc_z%beg
             case (6)  ! z domain front
-                normal_vector = [0._wp, 0._wp, 1._wp]
+                normal_vector(1) = 0._wp; normal_vector(2) = 0._wp; normal_vector(3) = 1._wp
                 face_bc = ib_bc_z%end
             end select
 
@@ -531,7 +536,8 @@ contains
 
             ! compute the torque if that is requested
             if (present(torque)) then
-                call s_cross_product(normal_vector*radius, tangential_force, wall_torque)
+                radial_vector = normal_vector*radius
+                call s_cross_product(radial_vector, tangential_force, wall_torque)
                 torque = torque + wall_torque
             end if
         end do

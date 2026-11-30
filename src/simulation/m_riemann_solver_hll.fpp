@@ -78,22 +78,24 @@ contains
             real(wp)                             :: damage_L, damage_R
             !> Specific latent-heat reservoir either side of the interface. Its conserved form is the density alpha_l*rho_l*Lambda,
             !! so it advects like a partial density (see m_derived_types.fpp).
-            real(wp)                            :: lambda_L, lambda_R
-            real(wp)                            :: solid_partial_density_L, solid_partial_density_R
-            real(wp), dimension(2)              :: Re_L, Re_R
-            real(wp), dimension(2, Re_size_max) :: Res_graded_L, Res_graded_R
-            real(wp)                            :: rho_avg
-            real(wp)                            :: H_avg
-            real(wp)                            :: qv_avg
-            real(wp)                            :: gamma_avg
-            real(wp)                            :: c_avg
-            real(wp)                            :: s_L, s_R, s_M, s_P, s_S
-            real(wp)                            :: vel_interface
-            logical                             :: need_nc_vel
-            real(wp)                            :: xi_M, xi_P
-            real(wp)                            :: ptilde_L, ptilde_R
-            real(wp)                            :: vel_L_rms, vel_R_rms, vel_avg_rms
-            real(wp)                            :: Ms_L, Ms_R, pres_SL, pres_SR
+            real(wp)               :: lambda_L, lambda_R
+            real(wp)               :: solid_partial_density_L, solid_partial_density_R
+            real(wp), dimension(2) :: Re_L, Re_R
+            ! Constant upper bound, per #2565: Re_size_max is a runtime value, and a runtime-bound local in a
+            ! kernel is a per-thread device heap allocation. Re_size_max never exceeds num_fluids.
+            real(wp) :: Res_graded_L(2, num_fluids_max), Res_graded_R(2, num_fluids_max)
+            real(wp) :: rho_avg
+            real(wp) :: H_avg
+            real(wp) :: qv_avg
+            real(wp) :: gamma_avg
+            real(wp) :: c_avg
+            real(wp) :: s_L, s_R, s_M, s_P, s_S
+            real(wp) :: vel_interface
+            logical  :: need_nc_vel
+            real(wp) :: xi_M, xi_P
+            real(wp) :: ptilde_L, ptilde_R
+            real(wp) :: vel_L_rms, vel_R_rms, vel_avg_rms
+            real(wp) :: Ms_L, Ms_R, pres_SL, pres_SR
             !> Longitudinal signal speed per side: the acoustic c stiffened by the elastic tangent modulus where an elastic model is
             !! active, c itself otherwise. Shared by both wave-speed estimates, so the pressure-based one cannot silently drop the
             !! elastic term.

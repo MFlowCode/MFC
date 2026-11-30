@@ -343,15 +343,17 @@ contains
                 #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                     if (grid_geometry == 3) then
                         fltr_dtheta = f_compute_filtered_dtheta(k, l)
-                        Rc = min(dx(j)*(abs(vel(1)) + c), dy(k)*(abs(vel(2)) + c), fltr_dtheta*(abs(vel(3)) + c))/maxval(1._wp/Re_l)
+                        Rc = min(dx(j)*(abs(vel(1)) + c), dy(k)*(abs(vel(2)) + c), &
+                                 & fltr_dtheta*(abs(vel(3)) + c))/max(1._wp/Re_l(1), 1._wp/Re_l(2))
                     else
-                        Rc = min(dx(j)*(abs(vel(1)) + c), dy(k)*(abs(vel(2)) + c), dz(l)*(abs(vel(3)) + c))/maxval(1._wp/Re_l)
+                        Rc = min(dx(j)*(abs(vel(1)) + c), dy(k)*(abs(vel(2)) + c), dz(l)*(abs(vel(3)) + c))/max(1._wp/Re_l(1), &
+                                 & 1._wp/Re_l(2))
                     end if
                 #:endif
             else if (n > 0) then
-                Rc = min(dx(j)*(abs(vel(1)) + c), dy(k)*(abs(vel(2)) + c))/maxval(1._wp/Re_l)
+                Rc = min(dx(j)*(abs(vel(1)) + c), dy(k)*(abs(vel(2)) + c))/max(1._wp/Re_l(1), 1._wp/Re_l(2))
             else
-                Rc = dx(j)*(abs(vel(1)) + c)/maxval(1._wp/Re_l)
+                Rc = dx(j)*(abs(vel(1)) + c)/max(1._wp/Re_l(1), 1._wp/Re_l(2))
             end if
         end if
 
@@ -462,7 +464,7 @@ contains
                     hmin = min(hmin, dz(l))
                 end if
             end if
-            max_dt(2) = cfl_target*hmin**2/maxval(1/(rho*Re_l))
+            max_dt(2) = cfl_target*hmin**2/max(1/(rho*Re_l(1)), 1/(rho*Re_l(2)))
         else if (viscous) then
             call s_compute_visc_diffusivity(Re_l, rho, nu)
             max_dt(2) = min(cfl_target, visc_dt_cap)/(nu*inv_dx2)
