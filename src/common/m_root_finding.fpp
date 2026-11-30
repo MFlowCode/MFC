@@ -131,6 +131,7 @@ contains
         type(t_bracket), intent(inout) :: br
         real(wp), intent(in)           :: f, df
         real(wp)                       :: span, xn
+        logical                        :: newton
 
         if (br%state > bracket_step) return
 
@@ -198,15 +199,31 @@ contains
             return
         end if
 
-        ! Newton where it stays inside the bracket, bisection where it does not. The derivative is tested rather than divided
-        ! by blindly, both because a build with floating-point trapping would stop on the division and because an infinite or
-        ! NaN quotient would otherwise have to be caught afterwards. A trial point that is outside, infinite or NaN fails the
-        ! test below -- NaN compares false either way -- and falls back to the midpoint.
-        if (df == 0._wp) then
-            xn = 0.5_wp*(br%lo + br%hi)
-        else
+        ! Newton where it stays inside the bracket, bisection where it does not. The quotient is screened before it is
+        ! formed, not tested afterwards: a derivative small against the residual makes f/df overflow, and a build with
+        ! -ffpe-trap=overflow stops inside the division, so no test on the result would ever run. What is screened for is
+        ! |f/df| <= span, which a step inside the bracket satisfies anyway, so nothing Newton would have been allowed to
+        ! take is lost. The test is split so that neither side can itself overflow: above a derivative of one the quotient
+        ! is no larger than f, and below one the product is no larger than the span. A derivative that is infinite or NaN
+        ! fails both comparisons and bisects, which also keeps an infinite derivative from returning a zero step and
+        ! spending the whole iteration budget re-evaluating one point.
+        span = br%hi - br%lo
+        newton = .false.
+        if (abs(df) < huge(1._wp)) then
+            if (abs(df) >= 1._wp) then
+                newton = abs(f)/abs(df) <= span
+            else
+                newton = abs(f) <= abs(df)*span
+            end if
+        end if
+
+        if (newton) then
             xn = br%x - f/df
-            if (.not. (xn > br%lo .and. xn < br%hi)) xn = 0.5_wp*(br%lo + br%hi)
+            ! A trial point outside the bracket falls back to the midpoint, as does one that did not move: an f/df that
+            ! underflows to zero would otherwise return br%x unchanged and stall.
+            if (.not. (xn > br%lo .and. xn < br%hi) .or. xn == br%x) xn = 0.5_wp*(br%lo + br%hi)
+        else
+            xn = 0.5_wp*(br%lo + br%hi)
         end if
         br%x = xn
 

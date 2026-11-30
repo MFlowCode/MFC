@@ -85,6 +85,33 @@ contains
 
     end subroutine s_initialize_graded
 
+    !> base raised to expo, screened so that an exponent driving the result past the representable range saturates instead of
+    !! overflowing. Both power-law sites need this. A build with -ffpe-trap=overflow stops inside the exponentiation itself, so a
+    !! test on the result would never run -- the same reason s_saturation_temperature screens its exponent before calling exp. Two
+    !! things make the screen necessary rather than defensive: the segment ramp's base is graded_scaling*proj, and proj is bounded
+    !! away from zero only by its caller's proj > 0 test, so a negative graded_exp drives the base to zero and the result past huge;
+    !! and a floor on the base alone does not fix it, since a floor of 1e-12 still leaves 1e48 at an exponent of -4, which is
+    !! outside single precision. The base is also floored positive, because a non-positive base with a real exponent has no value at
+    !! all; the validator keeps graded_scaling positive, so that floor only ever catches a vanishing projection or radius.
+    !! graded_exp is bounded in magnitude by the validator, which keeps the product below finite.
+    function f_graded_power(base, expo) result(val)
+
+        real(wp), intent(in) :: base, expo
+        real(wp)             :: val
+        real(wp)             :: arg
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        arg = expo*log(max(base, verysmall))
+
+        if (arg >= log(huge(1._wp)) - 1._wp) then
+            val = exp(log(huge(1._wp)) - 1._wp)
+        else
+            val = exp(arg)
+        end if
+
+    end function f_graded_power
+
     !> Helper function for graded projection calculation
     function f_calc_projection(xi_x, xi_y, xi_z, fluid_idx) result(proj)
 
@@ -143,7 +170,7 @@ contains
             ramp = 0.5_wp*(1._wp - cos(pi*proj))
         else if (graded_profile_arr(fluid_idx) == 3) then
             ! Power-law ramp: graded_pf_coeff * (graded_scaling * proj)^graded_exp
-            ramp = graded_k(fluid_idx)*(graded_a(fluid_idx)*proj)**(graded_n(fluid_idx))
+            ramp = graded_k(fluid_idx)*f_graded_power(graded_a(fluid_idx)*proj, graded_n(fluid_idx))
         else
             ramp = proj
         end if
@@ -175,8 +202,8 @@ contains
             dx = xi_x - graded_center_arr(1, fluid_idx)
             dy = xi_y - graded_center_arr(2, fluid_idx)
             dz = xi_z - graded_center_arr(3, fluid_idx)
-            r = max(sqrt(dx*dx + dy*dy + dz*dz), 1.e-12_wp)
-            Ca_inv_out = Ca_inv_init*(r/graded_a(fluid_idx))**graded_n(fluid_idx)
+            r = sqrt(dx*dx + dy*dy + dz*dz)
+            Ca_inv_out = Ca_inv_init*f_graded_power(r/graded_a(fluid_idx), graded_n(fluid_idx))
         else
             proj = f_calc_projection(xi_x, xi_y, xi_z, fluid_idx)
 
@@ -220,7 +247,13 @@ contains
             Re_out = Re_init + (Re_end - Re_init)*ramp
         end if
 
-        Re_out = max(Re_out, 0._wp)
+        ! Floored positive, not at zero. Every consumer divides by this value -- s_compute_interface_reynolds and the two
+        ! mixture-variable routines all form alpha_k/Res(i, q) -- so a zero here is a division by zero, which a build with
+        ! -ffpe-trap=zero stops on and which otherwise puts an infinity in the mixture Reynolds number. A zero is reachable
+        ! from a valid case: with graded_profile = 3 the ramp is graded_pf_coeff*(graded_scaling*proj)**graded_exp, and
+        ! graded_pf_coeff has no sign constraint, so the interpolation can carry Re below both endpoints. Ca_inv needs no
+        ! such floor, since it appears in numerators and in max(4*Ca_inv, verysmall) denominators.
+        Re_out = max(Re_out, verysmall)
 
     end subroutine s_grade_Re
 

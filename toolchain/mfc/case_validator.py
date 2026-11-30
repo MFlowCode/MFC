@@ -1063,11 +1063,21 @@ class CaseValidator:
                 graded_profile == 3 and (graded_exp is None or graded_scaling is None),
                 f"fluid_pp({i})%graded_profile = 3 (power law) requires graded_exp and graded_scaling to be set",
             )
-            # Both power-law forms divide or multiply by graded_scaling: the radial one in s_grade_Ca_inv divides the radius
-            # by it, so zero is a division by zero that reaches the wave speed and the CFL bound as a NaN.
+            # Positive, not merely non-zero. Both power-law forms raise a graded_scaling term to graded_exp, which is a
+            # REAL: s_grade_Ca_inv raises r/graded_scaling and f_calc_profile raises graded_scaling*proj. A negative base
+            # with a real exponent has no value, so the result is a NaN that reaches the wave speed and the CFL bound --
+            # and a build with -ffpe-trap=invalid stops inside the exponentiation. Zero is also a division by zero in the
+            # radial form.
             self.prohibit(
-                graded_profile == 3 and graded_scaling is not None and graded_scaling == 0,
-                f"fluid_pp({i})%graded_scaling must be non-zero when graded_profile = 3 (the power law divides by it)",
+                graded_profile == 3 and graded_scaling is not None and graded_scaling <= 0,
+                f"fluid_pp({i})%graded_scaling must be positive when graded_profile = 3: the power law raises a term in it " f"to graded_exp, which is real, so a non-positive base gives a NaN",
+            )
+            # f_graded_power evaluates the power as exp(graded_exp*log(base)) and screens that exponent, which keeps the
+            # result finite -- but only if the exponent itself is. A bound of 50 leaves every power law a material could
+            # need and keeps graded_exp*log(base) inside the representable range whatever the base.
+            self.prohibit(
+                graded_profile == 3 and graded_exp is not None and abs(graded_exp) > 50,
+                f"fluid_pp({i})%graded_exp must lie within +/-50 when graded_profile = 3: the power law is evaluated as " f"exp(graded_exp*log(base)), and a larger exponent overflows that product",
             )
 
             if Ca_inv_graded:
