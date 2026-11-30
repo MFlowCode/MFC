@@ -262,5 +262,7 @@ comparable (forces on coarse faces only).
   which redoes the initial regrid and fills the blocks from the patches. The overlay carries density, pressure, velocity
   and volume fractions only. Probes and derived post_process fields read level 0. `run_time_info` reads the level-0
   state but scales its CFL numbers to the finest level covering each cell. Its Mie-Gruneisen compression check also
-  reads the fine blocks. In `sim_data`, which reads level 0, the volume and total energy sums equal the composite ones
-  since the restriction conserves them. The kinetic and internal energies are level-0 approximations.
+  reads the fine blocks. Its `N Cells` column is the number of cells advanced that step over all levels, and
+  the `Cells L<l>` columns give each level's share (`L00` is the base grid). In `sim_data`, which reads level 0,
+  the volume and total energy sums equal the composite ones since the restriction conserves them. The kinetic and
+  internal energies are level-0 approximations.
