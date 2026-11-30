@@ -318,7 +318,7 @@ def _lag_amr_checks(cases, mods: dict, kind: str):
     for ppn in (1, 2):
         spec = ConvergenceSpec(runner=runner, case_path="", expected_order=0.0, tol=tol, params=ex, files=files, num_ranks=ppn)
         name = "beta integral" if kind == "bubbles" else "momentum exchange"
-        cases.append(define_convergence_case(f"Convergence -> AMR -> Lagrange {kind} under block -> {name}" + (" -> 2 MPI Ranks" if ppn == 2 else ""), spec))
+        cases.append(define_convergence_case(f"Convergence -> AMR -> Lagrange {kind} under block -> {name}" + (" -> 2 MPI Ranks" if ppn == 2 else ""), spec, ppn=ppn))
 
 
 def make_3d_box_patches(

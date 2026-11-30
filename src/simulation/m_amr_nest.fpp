@@ -740,8 +740,9 @@ contains
                             fj = (cj - olo(2))*rr + d2
                             do d1 = 0, rr - 1
                                 fi = (ci - olo(1))*rr + d1
-                                c = [fi, fj, fk]
-                                ip = min(c + 1, [fm1, fm2, fm3]); im = max(c - 1, 0)
+                                c(1) = fi; c(2) = fj; c(3) = fk
+                                ip(1) = min(fi + 1, fm1); ip(2) = min(fj + 1, fm2); ip(3) = min(fk + 1, fm3)
+                                im = max(c - 1, 0)
                                 if (tv == 5) then
                                     g = f_amr_tag_vort_st(loc, c, im, ip)
                                 else
@@ -814,7 +815,7 @@ contains
                     g = 0._wp
                     if (ci >= l1 .and. ci <= u1 .and. cj >= l2 .and. cj <= u2 .and. ck >= l3 .and. ck <= u3) then
                         if (tv == 5) then
-                            c = [ci, cj, ck]; im = c - h; ip = c + h
+                            c(1) = ci; c(2) = cj; c(3) = ck; im = c - h; ip = c + h
                             g = f_amr_tag_vort_sf(q_cons_base, c, im, ip)
                         else
                             ! jump of the tagged variable, max over the active dimensions

@@ -66,23 +66,25 @@ contains
         integer, intent(in) :: plx(:), ply(:), pd(:), pxhi(:), pfm(:,:)  !< per-pair: slots, seam dim, high extent, fine extents
         integer, intent(in) :: ndep, gw
         integer             :: i, a, b, t, na, nb, pr, g, gmax, lx, ly, d, xhi, cnt, ga, gb
-        integer             :: ix1, ix2, ix3, iy1, iy2, iy3
+        integer             :: ix1, ix2, ix3, iy1, iy2, iy3, fmp(3)
 
         ! max thread extent over the pairs on this rank (transverse product x seam depth)
 
         gmax = 0
         do pr = 1, npair
-            call s_seam_transverse(pd(pr), pfm(:,pr), gw, na, nb, ga, gb)
+            fmp = pfm(1:3,pr)
+            call s_seam_transverse(pd(pr), fmp, gw, na, nb, ga, gb)
             gmax = max(gmax, (na + 2*ga)*(nb + 2*gb)*ndep)
         end do
 
         $:GPU_PARALLEL_LOOP(collapse=3, copyin='[plx, ply, pd, pxhi, pfm]', private='[lx, ly, d, xhi, na, nb, ga, gb, cnt, a, b, &
-                            & t, ix1, ix2, ix3, iy1, iy2, iy3]')
+                            & t, ix1, ix2, ix3, iy1, iy2, iy3, fmp]')
         do pr = 1, npair
             do i = 1, amr_nst
                 do g = 0, gmax - 1
                     d = pd(pr)
-                    call s_seam_transverse(d, pfm(:,pr), gw, na, nb, ga, gb)
+                    fmp(1) = pfm(1, pr); fmp(2) = pfm(2, pr); fmp(3) = pfm(3, pr)
+                    call s_seam_transverse(d, fmp, gw, na, nb, ga, gb)
                     cnt = (na + 2*ga)*(nb + 2*gb)*ndep
                     if (g < cnt) then
                         lx = plx(pr); ly = ply(pr); xhi = pxhi(pr)
