@@ -376,6 +376,40 @@ def check_stop_statements(repo_root: Path) -> list[str]:
     return errors
 
 
+# The OpenMP backend renders attach= as map(always,tofrom:) except in GPU_ENTER_DATA, which is not
+# OpenACC's pointer-only attach semantics (#1693). Only GPU_ENTER_DATA may take attach=.
+ATTACH_ALLOWED_MACROS = {"GPU_ENTER_DATA"}
+
+
+def check_gpu_attach(repo_root: Path) -> list[str]:
+    """Flag attach= passed to a GPU_* macro other than GPU_ENTER_DATA."""
+    errors: list[str] = []
+    call_re = re.compile(r"\b(GPU_[A-Z_]+)\s*\(")
+    attach_re = re.compile(r"\battach\s*=", re.IGNORECASE)
+
+    for src in _fortran_fpp_files(repo_root / SRC_DIR):
+        if src.name in RAW_DIRECTIVE_EXCLUDE:
+            continue
+        rel = src.relative_to(repo_root)
+        lines = src.read_text(encoding="utf-8").splitlines()
+        i = 0
+        while i < len(lines):
+            start = i
+            text = lines[i]
+            while text.rstrip().endswith("&") and i + 1 < len(lines):
+                i += 1
+                text += lines[i]
+            i += 1
+            stripped = text.strip()
+            if stripped.startswith("!"):
+                continue
+            match = call_re.search(stripped)
+            if match and match.group(1) not in ATTACH_ALLOWED_MACROS and attach_re.search(stripped[match.end() :]):
+                errors.append(f"  {rel}:{start + 1} attach= passed to {match.group(1)}; its OpenMP form copies the data (#1693). Fix: attach via GPU_ENTER_DATA")
+
+    return errors
+
+
 def check_junk_comments(repo_root: Path) -> list[str]:
     """Flag junk separator patterns (===, ----+) in Python and shell scripts.
 
@@ -842,6 +876,7 @@ def main():
     all_errors.extend(check_false_integers(repo_root))
     all_errors.extend(check_integer_wp(repo_root))
     all_errors.extend(check_stop_statements(repo_root))
+    all_errors.extend(check_gpu_attach(repo_root))
     all_errors.extend(check_junk_comments(repo_root))
     all_errors.extend(check_fypp_list_duplicates(repo_root))
     all_errors.extend(check_duplicate_lines(repo_root))
