@@ -138,31 +138,6 @@
 #endif
 #:enddef
 
-! Cray-specific GPU pointer setup for acoustic source spatials
-#:def ACC_SETUP_source_spatials(*args)
-#ifdef _CRAYFTN
-    block
-        @:LOG({'@:ACC_SETUP_source_spatials(${', '.join(args)}$)'})
-
-        #:for arg in args
-            $:GPU_ENTER_DATA(copyin=('[' + arg + ']'))
-            if (associated(${arg}$%coord)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%coord]'))
-            end if
-            if (associated(${arg}$%val)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%val]'))
-            end if
-            if (associated(${arg}$%angle)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%angle]'))
-            end if
-            if (associated(${arg}$%xyz_to_r_ratios)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%xyz_to_r_ratios]'))
-            end if
-        #:endfor
-    end block
-#endif
-#:enddef
-
 ! Cray-specific GPU pointer setup for multigrid levels
 #:def ACC_SETUP_mg_levels(*args)
 #ifdef _CRAYFTN

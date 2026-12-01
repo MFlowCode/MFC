@@ -42,7 +42,7 @@ contains
 
         file_loc = f_amr_restart_path(t_step)
         open (2, FILE=trim(file_loc), form='unformatted', STATUS='new')
-        write (2) num_procs, amr_num_blocks, sys_size, amr_ref_ratio, amr_max_level, storage_size(0._stp)/8
+        write (2) num_procs, amr_num_blocks, amr_nst, amr_ref_ratio, amr_max_level, storage_size(0._stp)/8
         do k = 1, amr_num_blocks
             ! per-block header: region box, level (the reader needs it to rebuild multi-level geometry), extents; -1 extents
             ! mark a slot this rank does not own (the reader's data-presence flag)
@@ -50,7 +50,7 @@ contains
             if (amr_owns_all(k)) wext = [amr_slots(k)%m, amr_slots(k)%n, amr_slots(k)%p]
             write (2) amr_region_lo_all(:,k), amr_region_hi_all(:,k), amr_block_level(k), wext
             if (amr_owns_all(k)) then
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     write (2) amr_cons_st(0:amr_slots(k)%m,0:amr_slots(k)%n,0:amr_slots(k)%p,i, amr_loc_of(k))
                 end do
             end if
@@ -83,14 +83,14 @@ contains
         call MPI_FILE_OPEN(MPI_COMM_WORLD, file_loc, ior(MPI_MODE_WRONLY, MPI_MODE_CREATE), mpi_info_int, ifile, ierr)
         ! MPI-IO errors are silent unless checked
         if (ierr /= MPI_SUCCESS) call s_mpi_abort('amr restart write: MPI_FILE_OPEN failed for ' // trim(file_loc))
-        if (proc_rank == 0) call MPI_FILE_WRITE_AT(ifile, int(0, MPI_OFFSET_KIND), [-num_procs, amr_num_blocks, sys_size, &
+        if (proc_rank == 0) call MPI_FILE_WRITE_AT(ifile, int(0, MPI_OFFSET_KIND), [-num_procs, amr_num_blocks, amr_nst, &
             & amr_ref_ratio, amr_max_level, sbytes], amr_restart_ghdr_ints, MPI_INTEGER, status, ierr)
         disp0 = int(amr_restart_ghdr_ints*ibytes, MPI_OFFSET_KIND)  ! running byte offset past the global header
         ! one EXSCAN/ALLREDUCE over all blocks, not per block
         allocate (my_cnt_vec(amr_num_blocks), my_off_vec(amr_num_blocks), tot_cnt_vec(amr_num_blocks))
         allocate (myown_all(amr_restart_blk_own_ints*amr_num_blocks))
         do k = 1, amr_num_blocks
-            cnt = sys_size*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
+            cnt = amr_nst*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
             if (.not. amr_owns_all(k)) cnt = 0
             my_cnt_vec(k) = int(cnt, MPI_OFFSET_KIND)
             myown_all(amr_restart_blk_own_ints*(k - 1) + 1:amr_restart_blk_own_ints*k) = 0
@@ -124,7 +124,7 @@ contains
             idx = 0
             ! non-owners have cnt == 0 and an unallocated q_cons, so skip packing; the collective write below still runs
             if (cnt > 0) then
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     do fk = 0, amr_slots(k)%p
                         do fj = 0, amr_slots(k)%n
                             do fi = 0, amr_slots(k)%m
@@ -290,7 +290,7 @@ contains
 
         open (2, FILE=trim(file_loc), form='unformatted', ACTION='read', STATUS='old')
         read (2) ghdr
-        call s_amr_restart_check_header(ghdr, sys_size, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
+        call s_amr_restart_check_header(ghdr, amr_nst, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
         call s_amr_restart_check_blocks(nblk)
         amr_num_blocks = nblk
         allocate (had_data(amr_num_blocks))
@@ -307,7 +307,7 @@ contains
             call s_amr_alloc_slot(k)
             ! zero the whole host column first: the read fills only the interior but the push covers the padded column
             amr_cons_st(:,:,:,:,amr_loc_of(k)) = 0._stp
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 read (2) amr_cons_st(0:rm,0:rn,0:rp,i, amr_loc_of(k))
             end do
             ! Push this block before the next s_amr_alloc_slot: a store growth pulls device->host first and would overwrite this
@@ -346,10 +346,10 @@ contains
         ! a read past EOF returns short with an uninitialized tail, so compare the file size to the catalog's layout below
         call MPI_FILE_GET_SIZE(ifile, fsz, ierr)
         call MPI_FILE_READ_AT_ALL(ifile, int(0, MPI_OFFSET_KIND), ghdr, amr_restart_ghdr_ints, MPI_INTEGER, status, ierr)
-        call s_amr_restart_check_header(ghdr, sys_size, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
+        call s_amr_restart_check_header(ghdr, amr_nst, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
         call s_amr_restart_check_blocks(nblk)
         amr_num_blocks = nblk
-        call s_amr_restart_read_catalog(ifile, amr_num_blocks, sys_size, cat)
+        call s_amr_restart_read_catalog(ifile, amr_num_blocks, amr_nst, cat)
         if (cat%end_disp /= fsz) call s_mpi_abort('amr restart read: file size does not match the expected layout ' &
             & // '(truncated or corrupt amr restart file)')
         do k = 1, amr_num_blocks
@@ -364,7 +364,7 @@ contains
         do k = 1, amr_num_blocks
             cnt = 0
             if (amr_owns_all(k)) then
-                cnt = sys_size*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
+                cnt = amr_nst*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
                 mown = [proc_rank + 1, amr_slots(k)%m, amr_slots(k)%n, amr_slots(k)%p]
                 if (abs(ghdr(1)) == num_procs .and. any(cat%own(:,k) /= mown)) then
                     call s_mpi_abort('amr restart: the per-block owner/extent record in the file does not match ' &
@@ -378,7 +378,7 @@ contains
             ! owner only: zero the whole host column (the unpack fills only the interior, the push covers the padded column)
             if (cnt > 0) amr_cons_st(:,:,:,:,amr_loc_of(k)) = 0._stp
             idx = 0
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do fk = 0, amr_slots(k)%p
                     do fj = 0, amr_slots(k)%n
                         do fi = 0, amr_slots(k)%m

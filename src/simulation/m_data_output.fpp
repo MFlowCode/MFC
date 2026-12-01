@@ -26,7 +26,7 @@ module m_data_output
     use m_particles_EL, only: q_particles, lag_part_id, particle_pos, particle_posPrev, particle_vel, particle_rad, &
         & particle_mass, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle
     use m_constants, only: model_eqns_5eq, precision_single, ib_state_nfields
-    use m_amr_state, only: f_amr_mg_mu_frac_max
+    use m_amr_state, only: f_amr_mg_mu_frac_max, s_get_amr_num_cells
 
     implicit none
 
@@ -93,6 +93,7 @@ contains
         character(LEN=name_len), parameter :: file_name = 'run_time.inf'  !< Name of the run-time information file
         character(LEN=path_len + name_len) :: file_path                   !< Relative path to a file in the case directory
         character(LEN=8)                   :: file_date                   !< Creation date of the run-time information file
+        integer                            :: i
 
         call system_clock(rt_clock0)
         file_path = trim(case_dir) // '/' // trim(file_name)
@@ -124,13 +125,19 @@ contains
 
         write (3, '(A)') ''; write (3, '(A)') ''
 
-        ! Columns two blanks apart; reals to four significant digits (ES10.3), counts exact
+        ! Columns two blanks apart; reals and AMR cell counts to four significant digits (ES10.3), bubble count exact
         write (3, '(A9,3(2X,A10))', advance="no") 'Time-step', 'dt', 'Time', trim(merge('AdvCFL Max', 'ICFL Max  ', proj_method))
         if (proj_method) write (3, '(2X,A10,2X,A7,2X,A10)', advance="no") 'AcCFL Max', 'PCG its', 'PCG res'
         if (surface_tension) write (3, '(2X,A10)', advance="no") 'CCFL Max'
         if (heat_conduction) write (3, '(2X,A10)', advance="no") 'TCFL Max'
         if (viscous) write (3, '(2X,A10,2X,A10)', advance="no") 'VCFL Max', 'Rc Min'
         if (bubbles_lagrange) write (3, '(2X,A10)', advance="no") 'N Bubbles'
+        if (amr) then
+            write (3, '(2X,A10)', advance="no") 'N Cells'
+            do i = 0, amr_max_level
+                write (3, '(2X,A8,I2.2)', advance="no") 'Cells L', i
+            end do
+        end if
 
         write (3, *)  ! new line
 
@@ -205,6 +212,7 @@ contains
         logical                :: include_cell  !< Cell is fluid, not ghost/inside an IB
         real(wp), dimension(4) :: stab_max_loc, stab_max_glb  !< Max-reduced criteria (ICFL, VCFL, CCFL, TCFL), packed
         real(wp), dimension(1) :: stab_min_loc, stab_min_glb  !< Min-reduced criteria (Rc), packed
+        integer(8)             :: n_cells(0:amr_max_level)  !< AMR cells advanced per level
 
         icfl_max_loc = 0._wp
         vcfl_max_loc = 0._wp
@@ -341,6 +349,10 @@ contains
             if (heat_conduction) write (3, '(2X,ES10.3)', advance="no") tcfl_max_glb
             if (viscous) write (3, '(2X,ES10.3,2X,ES10.3)', advance="no") vcfl_max_glb, Rc_min_glb
             if (bubbles_lagrange) write (3, '(2X,I10)', advance="no") n_el_bubs_glb
+            if (amr) then
+                call s_get_amr_num_cells(n_cells)
+                write (3, '(*(2X,ES10.3))', advance="no") real(sum(n_cells), wp), real(n_cells, wp)
+            end if
 
             write (3, *)  ! new line
 
@@ -1250,24 +1262,31 @@ contains
 
         integer, intent(in)                  :: t_step
         character(LEN=path_len + 2*name_len) :: file_loc
-        integer                              :: i, ios, file_unit
+        integer                              :: i, r, ios, file_unit, ib_idx
+        integer(kind=8)                      :: pos
         real(wp)                             :: ib_buf(ib_state_nfields)
 
-        call s_create_directory(trim(case_dir) // '/restart_data')
+        if (proc_rank == 0) call s_create_directory(trim(case_dir) // '/restart_data')
 
         write (file_loc, '(A,I0,A)') '/restart_data/ib_state_', t_step, '.dat'
         file_loc = trim(case_dir) // trim(file_loc)
 
-        open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status='replace', iostat=ios)
-        if (ios /= 0) call s_mpi_abort('Cannot open IB state output file: ' // trim(file_loc))
-
-        do i = 1, num_ibs
-            call s_pack_ib_state(patch_ib(i), mytime, ib_buf, patch_ib(i)%mass_bank)
-
-            write (file_unit) ib_buf
+        ! Each body's owner writes its record at the body's global id (the owner holds the ib_mass_relax bank), one rank at a time
+        do r = 0, num_procs - 1
+            if (r == proc_rank) then
+                open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status=merge('replace', &
+                      & 'old    ', r == 0), iostat=ios)
+                if (ios /= 0) call s_mpi_abort('Cannot open IB state output file: ' // trim(file_loc))
+                do i = 1, num_local_ibs
+                    ib_idx = local_ib_patch_ids(i)
+                    call s_pack_ib_state(patch_ib(ib_idx), mytime, ib_buf, patch_ib(ib_idx)%mass_bank)
+                    pos = int(patch_ib(ib_idx)%gbl_patch_id - 1, 8)*int(ib_state_nfields*storage_size(ib_buf)/8, 8) + 1_8
+                    write (file_unit, pos=pos) ib_buf
+                end do
+                close (file_unit)
+            end if
+            call s_mpi_barrier()
         end do
-
-        close (file_unit)
 
     end subroutine s_write_serial_ib_state
 

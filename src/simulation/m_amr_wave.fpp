@@ -231,7 +231,7 @@ contains
         integer                              :: isl
 
         do isl = 1, msl
-            call s_amr_wave_add(s, peer, blk, tb(:,isl), te(:,isl), sys_size*product(te(:,isl) - tb(:,isl) + 1))
+            call s_amr_wave_add(s, peer, blk, tb(:,isl), te(:,isl), amr_nst*product(te(:,isl) - tb(:,isl) + 1))
         end do
 
     end subroutine s_amr_wave_add_slabs

@@ -278,11 +278,11 @@ contains
         converged = .false.
 
         call s_surface_species_residual(pres, T_s, d, Ys_IP, Ys_IP, W_species, R_species, omega_s, mdot_s)
-        flux_scale = max(maxval(abs(R_species)), 1.e-12_wp)
+        flux_scale = max(f_max_abs(R_species), 1.e-12_wp)
 
         call s_pick_bath_species(Ys_s, k_bath)
         call s_surface_residual(pres, T_s, d, Ys_IP, Ys_s, W_species, k_bath, flux_scale, R, omega_s, mdot_s)
-        norm_R = maxval(abs(R))
+        norm_R = f_max_abs(R)
         if (norm_R < tol) then
             converged = .true.
             return
@@ -320,7 +320,7 @@ contains
 
                 call s_surface_residual(pres, T_s, d, Ys_IP, Ys_trial, W_species, k_bath, flux_scale, R_trial, omega_trial, &
                                         & mdot_trial)
-                norm_trial = maxval(abs(R_trial))
+                norm_trial = f_max_abs(R_trial)
                 if (norm_trial < norm_R) then
                     accepted = .true.
                     exit
@@ -342,7 +342,7 @@ contains
             call s_pick_bath_species(Ys_s, k_bath)
             if (k_bath /= k_bath_prev) then
                 call s_surface_residual(pres, T_s, d, Ys_IP, Ys_s, W_species, k_bath, flux_scale, R, omega_s, mdot_s)
-                norm_R = maxval(abs(R))
+                norm_R = f_max_abs(R)
             end if
 
             if (norm_R < tol) then
@@ -479,6 +479,23 @@ contains
         end do
 
     end subroutine s_solve_surface_energy
+
+    !> maxval(abs(v)), which amdflang evaluates through a device heap temporary. As maxval does (gfortran, flang), NaNs are skipped
+    !! unless all are NaN.
+    pure function f_max_abs(v) result(vmax)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        real(wp), intent(in) :: v(num_species)
+        real(wp)             :: vmax
+        integer              :: k
+
+        vmax = abs(v(1))
+        do k = 2, num_species
+            if (abs(v(k)) > vmax .or. vmax /= vmax) vmax = abs(v(k))
+        end do
+
+    end function f_max_abs
 
     !> Small dense linear solve with partial pivoting for the local surface Newton system.
     subroutine s_solve_surface_linear_system(A, b, x, success)

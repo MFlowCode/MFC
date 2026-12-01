@@ -96,8 +96,8 @@ contains
     !! is untouched. Writes the store at local index loc.
     impure subroutine s_amr_fill_fine_ghosts(q_coarse, loc)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-        integer, intent(in)                                 :: loc
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+        integer, intent(in)                                :: loc
 
         call s_amr_queue_ghost_slabs(loc, 0)
         call s_amr_fill_ghost_rows(q_coarse)
@@ -108,15 +108,15 @@ contains
     !! then the volume-fraction closure. Each row carries its block's store column, coarse origin and patch frame.
     impure subroutine s_amr_fill_ghost_rows(q_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-        integer                                             :: i, fi, fj, fk, ci, cj, ck, ox, oy, oz, loc
-        integer                                             :: rr, lo1, lo2, lo3, advb, adve
-        integer                                             :: s, nsl, lo, hi, md, g, r, n1, n2, stot
-        integer                                             :: ky, kz, wy, wz
-        logical                                             :: d2, d3, multi, quart, lin, shx, shy, shz
-        real(wp)                                            :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
-        real(wp)                                            :: av, asum
-        real(wp)                                            :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+        integer                                            :: i, fi, fj, fk, ci, cj, ck, ox, oy, oz, loc
+        integer                                            :: rr, lo1, lo2, lo3, advb, adve
+        integer                                            :: s, nsl, lo, hi, md, g, r, n1, n2, stot
+        integer                                            :: ky, kz, wy, wz, iq
+        logical                                            :: d2, d3, multi, quart, lin, shx, shy, shz
+        real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
+        real(wp)                                           :: av, asum
+        real(wp)                                           :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
 
         ! patch-local coarse index = row coarse origin (global) + f/rr - patch frame; fine indices are block-local
 
@@ -128,7 +128,7 @@ contains
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(private='[s, lo, hi, md, r, n1, n2, fi, fj, fk, i, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, &
-                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz]')
+                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz, iq]')
         do g = 0, stot - 1
             lo = 1; hi = nsl
             do while (lo < hi)
@@ -159,25 +159,27 @@ contains
             lin = .not. quart
             if (quart) then
                 $:GPU_LOOP(parallelism='[seq]')
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     if (multi .and. i >= advb .and. i <= adve) cycle  ! volume fractions: closure below
                     do kz = -wz, wz
                         do ky = -wy, wy
-                            q5 = real(q_coarse(i)%sf(ci - 2:ci + 2,cj + ky, ck + kz), wp)
-                            pl(ky) = f_amr_quartic_half(q5, xix)
+                            do iq = -2, 2
+                                q5(iq) = real(q_coarse(i)%sf(ci + iq, cj + ky, ck + kz), wp)
+                            end do
+                            pl(ky) = f_amr_quartic_child(q5, xix)
                         end do
                         ln(kz) = pl(0)
-                        if (d2) ln(kz) = f_amr_quartic_half(pl, xiy)
+                        if (d2) ln(kz) = f_amr_quartic_child(pl, xiy)
                     end do
                     u0 = ln(0)
-                    if (d3) u0 = f_amr_quartic_half(ln, xiz)
+                    if (d3) u0 = f_amr_quartic_child(ln, xiz)
                     amr_cons_st(fi, fj, fk, i, loc) = u0
                 end do
                 lin = .not. f_amr_cons_ok(fi, fj, fk, loc)  ! inadmissible quartic cell: limited linear instead
             end if
             if (lin) then
                 $:GPU_LOOP(parallelism='[seq]')
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     if (multi .and. i >= advb .and. i <= adve) cycle
                     u0 = real(q_coarse(i)%sf(ci, cj, ck), wp)
                     xm = real(q_coarse(i)%sf(ci - 1, cj, ck), wp); xp = real(q_coarse(i)%sf(ci + 1, cj, ck), wp)

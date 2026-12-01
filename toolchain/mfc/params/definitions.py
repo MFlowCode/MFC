@@ -1226,6 +1226,7 @@ def _load():
             "rotate_angle",
             "bb_bandwidth",
             "bb_lowest_freq",
+            "support_width",
         ]:
             _r(f"{px}{a}", REAL, {"acoustic"})
         for j in range(1, 4):
@@ -1525,7 +1526,9 @@ _nv(
     "patch_ib",
     "pi_fac",
 )
-_nv(_PRE_POST, "num_fluids", "weno_order", "recon_type", "muscl_order", "mhd", "nb", "igr", "igr_order", "sigR")
+_nv(_PRE_POST, "num_fluids", "weno_order", "recon_type", "muscl_order", "mhd", "nb", "igr", "igr_order")
+# sigR: the QBMM moment initialization, which simulation also runs on AMR blocks
+_nv(_ALL, "sigR")
 _nv(_ALL, "reactive_burn", "rburn")
 _nv(_PRE_SIM, "ib_airfoil")
 _nv(_PRE_SIM, "stl_models", "num_stl_models")

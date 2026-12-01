@@ -12,15 +12,17 @@ whose slug was never pre-built is handed a binary that does not exist:
 What gets pre-built is lane-dependent. Most lanes run `./mfc.sh test --dry-run -a`,
 which builds every case-specific variant. The Frontier AMD gpu-omp lane cannot: each
 amdflang device link is ~1 h, so `.github/scripts/cluster-lane.sh` splits its build into
-concurrent jobs (base, chem-h2o2, chem-carbon, eos) and then runs the chem sweep below, and only
-these slugs exist afterwards:
+concurrent jobs (base, chem-h2o2, chem-other, eos), and only these slugs exist afterwards:
 
     base -> ./mfc.sh build                                  (the default build)
     chem -> ./mfc.sh test --dry-run -a -o Chemistry         (cases the Chemistry label
                                                              selects, which
                                                              test.case_filter_labels
                                                              derives from the params,
-                                                             not only from the trace)
+                                                             not only from the trace;
+                                                             chem-h2o2 and chem-other
+                                                             split them with h2o2.yaml
+                                                             and '!h2o2.yaml')
     eos  -> ./mfc.sh test --dry-run -a -o eos=mie_gruneisen (cases whose trace has an
                                                              "eos=mie_gruneisen" segment)
 

@@ -111,17 +111,16 @@ contains
                                 ! NOTE: unlike HLL, Bx, By, Bz are permutated by dir_idx for simpler logic
                                 if (mhd) then
                                     if (n == 0) then  ! 1D: constant Bx; By, Bz as variables; only in x so not permutated
-                                        B%L = [Bx0, qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg), qL_prim_rsx_vf(${SF('')}$, &
-                                                                   & eqn_idx%B%beg + 1)]
-                                        B%R = [Bx0, qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg), qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                                   & eqn_idx%B%beg + 1)]
+                                        B%L(1) = Bx0; B%R(1) = Bx0
+                                        do i = 2, 3
+                                            B%L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg + i - 2)
+                                            B%R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg + i - 2)
+                                        end do
                                     else  ! 2D/3D: Bx, By, Bz as variables
-                                        B%L = [qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(1) - 1), &
-                                                              & qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(2) - 1), &
-                                                              & qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(3) - 1)]
-                                        B%R = [qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg + dir_idx(1) - 1), &
-                                                              & qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg + dir_idx(2) - 1), &
-                                                              & qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg + dir_idx(3) - 1)]
+                                        do i = 1, 3
+                                            B%L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(i) - 1)
+                                            B%R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg + dir_idx(i) - 1)
+                                        end do
                                     end if
                                 end if
 
@@ -162,10 +161,10 @@ contains
                                 E_starR = ((s_R - vel%R(1))*E%R - pTot_R*vel%R(1) + p_star*s_M)/(s_R - s_M)
 
                                 ! (5) Compute left/right state vectors and fluxes
-                                U_L = [rho%L, rho%L*vel%L(1:3), B%L(2:3), E%L]
-                                U_starL = [rhoL_star, rhoL_star*s_M, rhoL_star*vel%L(2:3), B%L(2:3), E_starL]
-                                U_R = [rho%R, rho%R*vel%R(1:3), B%R(2:3), E%R]
-                                U_starR = [rhoR_star, rhoR_star*s_M, rhoR_star*vel%R(2:3), B%R(2:3), E_starR]
+                                call s_hlld_state(rho%L, rho%L*vel%L(1), vel%L(2), vel%L(3), B%L(2), B%L(3), E%L, U_L)
+                                call s_hlld_state(rhoL_star, rhoL_star*s_M, vel%L(2), vel%L(3), B%L(2), B%L(3), E_starL, U_starL)
+                                call s_hlld_state(rho%R, rho%R*vel%R(1), vel%R(2), vel%R(3), B%R(2), B%R(3), E%R, U_R)
+                                call s_hlld_state(rhoR_star, rhoR_star*s_M, vel%R(2), vel%R(3), B%R(2), B%R(3), E_starR, U_starR)
 
                                 ! Compute the left/right fluxes
                                 F_L(1) = U_L(2)
@@ -206,10 +205,10 @@ contains
                                                                       & + w_double*Bz_double))*sign_Bx
                                 E_double = 0.5_wp*(E_doubleL + E_doubleR)
 
-                                U_doubleL = [rhoL_star, rhoL_star*s_M, rhoL_star*v_double, rhoL_star*w_double, By_double, &
-                                    & Bz_double, E_double]
-                                U_doubleR = [rhoR_star, rhoR_star*s_M, rhoR_star*v_double, rhoR_star*w_double, By_double, &
-                                    & Bz_double, E_double]
+                                call s_hlld_state(rhoL_star, rhoL_star*s_M, v_double, w_double, By_double, Bz_double, E_double, &
+                                                  & U_doubleL)
+                                call s_hlld_state(rhoR_star, rhoR_star*s_M, v_double, w_double, By_double, Bz_double, E_double, &
+                                                  & U_doubleR)
 
                                 ! Select HLLD flux region
                                 if (0.0_wp <= s_L) then
@@ -259,5 +258,17 @@ contains
         #:endif
 
     end subroutine s_hlld_riemann_solver
+
+    !> HLLD conserved state (rho, rho*u, rho*v, rho*w, By, Bz, E) in the permuted frame, element by element
+    subroutine s_hlld_state(rho, mom_n, v, w, By, Bz, E, U)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in)                :: rho, mom_n, v, w, By, Bz, E
+        real(wp), dimension(7), intent(out) :: U
+
+        U(1) = rho; U(2) = mom_n; U(3) = rho*v; U(4) = rho*w
+        U(5) = By; U(6) = Bz; U(7) = E
+
+    end subroutine s_hlld_state
 
 end module m_riemann_solver_hlld

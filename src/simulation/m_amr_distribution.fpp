@@ -251,6 +251,9 @@ contains
             ! cost term could otherwise split identical weights unevenly (e.g. 5/3 instead of 4/4)
             tol = spacing(tgt)*real(n, wp)
             if (cum >= tgt - tol .and. r < num_procs - 1) r = r + 1
+            ! with at least one item per rank, the tail takes one per rank once items left = ranks left (the weight-only cut can
+            ! leave the last rank empty and double up another)
+            if (n >= num_procs) r = max(r, num_procs - (n - k + 1))
             owner(ord(k)) = r
             cut(r) = keys(ord(k))  ! items visited in ascending Morton key => running upper bound for rank r
             cum = cum + wt(ord(k))
@@ -802,6 +805,11 @@ contains
                 end do
             end do
             if (n <= int(amr_max_blocks, 8) .and. minw >= wmin .and. n >= nbest) then
+                ! the first count reaching one tile per rank may overshoot P by a few (those ranks hold two): keep the largest
+                ! count below P when its idle ranks cost less, P/nbest against ceil(n/P)*P/n
+                if (n >= tgt .and. nbest > 0_8) then
+                    if (real(tgt, wp)/real(nbest, wp) < real(((n + tgt - 1)/tgt)*tgt, wp)/real(n, wp)) return
+                end if
                 tc = cur; nbest = n
                 if (n >= tgt) return
             end if

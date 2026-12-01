@@ -19,6 +19,7 @@ module m_amr_state
     use m_amr_registers, only: s_amr_parent_foot
     use m_bubbles_EL, only: s_lag_cloud_bbox_local
     use m_particles_EL, only: s_lag_particle_bbox_local
+    use m_euler_lagrange, only: lag_amr_on
 
     implicit none
 
@@ -63,6 +64,8 @@ module m_amr_state
     !! dummies are intent(inout). Not GPU_DECLARE'd: a declare binds the present-table entry to the descriptor that move_alloc then
     !! swaps out (CCE find_in_present_table failed); allocate via move_alloc + GPU_ENTER_DATA instead (CCE lib-4425 otherwise).
     type(scalar_field), allocatable :: amr_cons_br(:)
+    !> One block's step-start state (amr_stor_st) as a bridge, for the moving-body placement (ib_uncover_fill, ib_mass_relax)
+    type(scalar_field), allocatable :: amr_stor_br(:)
     !> Batched advance: the bridge spans amr_br_batch blocks along the last active dimension, member i at offset (i-1)*amr_bat_w
     !! with its own ghost shell, so no block's stencil reaches another's interior. amr_bat_loc = members' flat-store columns
     !! (device-resident).
@@ -144,6 +147,7 @@ module m_amr_state
     logical :: amr_fw_dev = .false.
     !> seam pairs both of whose blocks this rank owns: exchanged by one batched kernel at drain, no wire
     integer              :: amr_sw_nsame = 0
+    integer              :: amr_sw_lev = 0, amr_sw_gw = 0  !< the open seam round's level (0: all) and corner width
     integer, allocatable :: amr_sw_plx(:), amr_sw_ply(:), amr_sw_pd(:), amr_sw_pxhi(:), amr_sw_pfm(:,:)
     !> Fused exchange packs (amr_device_pack): one row per wave transfer (slab corner (1:3), extents (4:6), payload offset in the
     !! wire pool (7); the child pack also has source store slot (8) and the child's patch frame (9:11)) plus the exclusive element
@@ -160,15 +164,14 @@ module m_amr_state
     integer :: amr_maxc_fit(3) = 1
 
     !> Swap contract (s_amr_swap_to_fine / s_amr_restore_coarse): the fine advance swaps these coarse globals to the block's values
-    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz), acoustic_source; WENO/hypoelastic/IGR
-    !! spacing coefficients are recomputed instead. Any new module-level state derived from m/n/p/idwint/idwbuff/coords that a
-    !! kernel reads on the fine grid must be swapped here or refreshed per fine call, including its device copy (a stale device copy
-    !! reads out of range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in s_compute_rhs). amr_swap_depth makes
-    !! the swap re-entrant and guards an unpaired restore.
+    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz); WENO/hypoelastic/IGR spacing
+    !! coefficients are recomputed instead. Any new module-level state derived from m/n/p/idwint/idwbuff/coords that a kernel reads
+    !! on the fine grid must be swapped here or refreshed per fine call, including its device copy (a stale device copy reads out of
+    !! range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in s_compute_rhs). amr_swap_depth makes the swap
+    !! re-entrant and guards an unpaired restore.
     !> Saved coarse-level global state for swap/restore
     integer               :: sw_m, sw_n, sw_p
     type(int_bounds_info) :: sw_idwint(3), sw_idwbuff(3)
-    logical               :: sw_acoustic_source
 
     !> IGR sigma-state bounce: the fine solve reuses jac/jac_old at fine indices, so the coarse contents (jac_old is the Jacobi warm
     !! start) are saved here across the fine advance.
@@ -210,6 +213,14 @@ module m_amr_state
     !> Subcycling patch cache: the pooled level-1 patches (amr_cg, amr_cg_nuse patches) at the step start (time level 0) then the
     !! step end (1), each flat with g1 fastest, then g2, g3, variable.
     real(stp), allocatable :: amr_pc(:)
+
+    !> Level 0 as amr_nst fields: q_cons_ts(1) and the step-start state, each with views of pb_ts/mv_ts appended
+    type(scalar_field), allocatable :: amr_q0(:), amr_q0s(:)
+    !> Slab-sized pb/mv (viewed by amr_cons_br's columns past sys_size) and their RHS for the batched fine advance; one-cell dummies
+    !! without non-polytropic QBMM
+    real(stp), allocatable, target, dimension(:,:,:,:,:) :: amr_pb_br, amr_mv_br
+    real(wp), allocatable, dimension(:,:,:,:,:)          :: amr_rhs_pb, amr_rhs_mv
+    $:GPU_DECLARE(create='[amr_pb_br, amr_mv_br, amr_rhs_pb, amr_rhs_mv]')
 
 contains
 
@@ -375,30 +386,37 @@ contains
 
     end function f_amr_parent_block
 
-    !> Pack (dir=+1) / unpack (dir=-1) the fine cells of slot's q_cons over [dlo:dhi] in dim d (interior transverse, all sys_size)
+    !> Pack (dir=+1) / unpack (dir=-1) the fine cells of slot's q_cons over [dlo:dhi] in dim d (interior transverse, widened by gw)
     !! in a fixed order, so a packer and unpacker with matching extents align cell-for-cell. On GPU only this near-seam slab moves
     !! device<->host.
-    impure subroutine s_amr_fine_slice(slot, d, dlo, dhi, buf, dir)
+    impure subroutine s_amr_fine_slice(slot, d, dlo, dhi, buf, dir, gw)
 
         integer, intent(in)                 :: slot, d, dlo, dhi, dir
         real(wp), intent(inout), contiguous :: buf(:)
-        integer                             :: i, a, b, c, fm(3), na, nb, nc, loc
+        integer, intent(in), optional       :: gw  !< also the transverse ghost strips, gw wide (active dims)
+        integer                             :: i, a, b, c, fm(3), na, nb, nc, loc, ga, gb
 
         fm(1) = amr_slots(slot)%m; fm(2) = amr_slots(slot)%n; fm(3) = amr_slots(slot)%p
         loc = amr_loc_of(slot)
         nc = dhi - dlo + 1
+        ga = 0; gb = 0
         ! Pack on the device into the contiguous buf and move only buf: flang miscomputes a strided section of a block's field in a
         ! target-update map clause (corrupts 2D+ np>1 seam ghosts). buf runs a fastest, then b, c, i; na/nb = transverse sizes.
         #:for D, TA, TB, IDX in [(1, 2, 3, 'c, a, b'), (2, 1, 3, 'a, c, b'), (3, 1, 2, 'a, b, c')]
             if (d == ${D}$) then
-                na = fm(${TA}$) + 1; nb = fm(${TB}$) + 1  ! scalars: kernel bounds use na-1/nb-1, not host fm(..) (nvfortran/Cray)
+                if (present(gw)) then
+                    ga = merge(gw, 0, amr_dim(${TA}$)); gb = merge(gw, 0, amr_dim(${TB}$))
+                end if
+                ! scalars: kernel bounds use na/nb, not host fm(..) (nvfortran/Cray)
+                na = fm(${TA}$) + 1 + 2*ga; nb = fm(${TB}$) + 1 + 2*gb
                 if (dir == 1) then  ! host <- device: pack on the device, copyout moves the contiguous buffer to host
                     $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]')
-                    do i = 1, sys_size
+                    do i = 1, amr_nst
                         do c = dlo, dhi
-                            do b = 0, nb - 1
-                                do a = 0, na - 1
-                                    buf(1 + a + na*(b + nb*(c - dlo + nc*(i - 1)))) = real(amr_cons_st(${IDX}$, i, loc), wp)
+                            do b = -gb, nb - 1 - gb
+                                do a = -ga, na - 1 - ga
+                                    buf(1 + a + ga + na*(b + gb + nb*(c - dlo + nc*(i - 1)))) = real(amr_cons_st(${IDX}$, i, &
+                                        & loc), wp)
                                 end do
                             end do
                         end do
@@ -406,11 +424,12 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                 else  ! device <- host: copyin moves the contiguous buffer to device, then unpack on the device
                     $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
-                    do i = 1, sys_size
+                    do i = 1, amr_nst
                         do c = dlo, dhi
-                            do b = 0, nb - 1
-                                do a = 0, na - 1
-                                    amr_cons_st(${IDX}$, i, loc) = real(buf(1 + a + na*(b + nb*(c - dlo + nc*(i - 1)))), stp)
+                            do b = -gb, nb - 1 - gb
+                                do a = -ga, na - 1 - ga
+                                    amr_cons_st(${IDX}$, i, &
+                                                & loc) = real(buf(1 + a + ga + na*(b + gb + nb*(c - dlo + nc*(i - 1)))), stp)
                                 end do
                             end do
                         end do
@@ -422,21 +441,24 @@ contains
 
     end subroutine s_amr_fine_slice
 
-    !> Convert a physical-space bbox to a global coarse-index bbox padded by pad_cells (uniform spacing; the axisymmetric half axis
-    !! cell only shrinks dy(0), so the floor stays conservative).
+    !> Convert a physical-space bbox to a global coarse-index bbox padded by pad_cells (uniform spacing). The spacing is the global
+    !! one, so every rank gets the same box (a rank's own dx can differ in the last bit and flip the floor).
     pure subroutine s_amr_phys_to_cells(pmin, pmax, pad_cells, blo, bhi)
 
         real(wp), dimension(3), intent(in) :: pmin, pmax
         integer, intent(in)                :: pad_cells
         integer, intent(out)               :: blo(3), bhi(3)
+        integer                            :: d, ncell(3)
+        real(wp)                           :: h
 
         blo = 0; bhi = 0
-        #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
-            if (amr_dim(${D}$)) then
-                blo(${D}$) = int((pmin(${D}$) - glb_bounds(${D}$)%beg)/d${X}$(${'min(1, n)' if D == 2 else 0}$)) - pad_cells
-                bhi(${D}$) = int((pmax(${D}$) - glb_bounds(${D}$)%beg)/d${X}$(${'min(1, n)' if D == 2 else 0}$)) + pad_cells
-            end if
-        #:endfor
+        ncell = [m_glb, n_glb, p_glb] + 1
+        do d = 1, 3
+            if (.not. amr_dim(d)) cycle
+            h = (glb_bounds(d)%end - glb_bounds(d)%beg)/real(ncell(d), wp)
+            blo(d) = int((pmin(d) - glb_bounds(d)%beg)/h) - pad_cells
+            bhi(d) = int((pmax(d) - glb_bounds(d)%beg)/h) + pad_cells
+        end do
 
     end subroutine s_amr_phys_to_cells
 
@@ -461,7 +483,7 @@ contains
         real(wp), dimension(3) :: pmin_loc, pmax_loc
         integer                :: blo(3), bhi(3)
 
-        if (.not. euler_lagrange) return
+        if (.not. euler_lagrange .or. lag_amr_on) return
         call s_amr_lag_bbox_local(pmin_loc, pmax_loc)
         if (pmin_loc(1) > pmax_loc(1)) return  ! none on this rank
         call s_amr_phys_to_cells(pmin_loc, pmax_loc, mapCells + 2, blo, bhi)
@@ -523,22 +545,31 @@ contains
 
     end function f_amr_cons_ok
 
-    !> Average over one half (xi < 0 left, > 0 right; |xi| = 1/4) of the middle of five cell averages q: the conservative quartic,
-    !! or MC-limited linear where either half leaves the range of the three nearest averages. That range is widened only where the
-    !! three second differences share a sign (smooth data): by the smallest of them, c, at a local extremum of the averages, and
-    !! where they are monotone by c/4 times the ratio of the smallest to the largest, never across zero. A smooth extremum in the
-    !! next cell needs c/8 (without it the fill is second order there) and has a ratio near one; at the foot of a steep front c is
-    !! as large as q(0) and the ratio is small; at an under- or overshoot beside a front the differences change sign and the
-    !! quartic's slope is the front's, not the cell's. Both halves are tested so the two children share one reconstruction (their
-    !! mean stays q(0)).
-    pure real(wp) function f_amr_quartic_half(q, xi) result(v)
+    !> Average over one child (offset xi: +/-1/4 at ratio 2, +/-1/8 or +/-3/8 at ratio 4) of the middle of five cell averages q: the
+    !! conservative quartic, or MC-limited linear where any child leaves the range of the three nearest averages. That range is
+    !! widened only where the three second differences share a sign (smooth data): by the smallest of them, c, at a local extremum
+    !! of the averages, and where they are monotone by c/4 times the ratio of the smallest to the largest, never across zero. A
+    !! smooth extremum in the next cell needs c/8 for halves and 5c/32 for quarters (without it the fill is second order there) and
+    !! has a ratio near one; at the foot of a steep front c is as large as q(0) and the ratio is small; at an under- or overshoot
+    !! beside a front the differences change sign and the quartic's slope is the front's, not the cell's. All children are tested so
+    !! siblings share one reconstruction (their mean stays q(0)).
+    pure real(wp) function f_amr_quartic_child(q, xi) result(v)
         $:GPU_ROUTINE(parallelism='[seq]')
         real(wp), intent(in) :: q(-2:2), xi
-        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi
+        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi, o1, o3, e, vlo, vhi, dv
 
-        d = (3._wp*(q(-2) - q(2)) - 22._wp*(q(-1) - q(1)))/128._wp
         a = q(1) - q(0); b = q(0) - q(-1)
         dl = q(-2) - 2._wp*q(-1) + q(0); dc = a - b; dr = q(0) - 2._wp*q(1) + q(2)
+        if (nint(8._wp*abs(xi)) == 2) then
+            d = (3._wp*(q(-2) - q(2)) - 22._wp*(q(-1) - q(1)))/128._wp
+            vlo = q(0) - abs(d); vhi = q(0) + abs(d); dv = sign(1._wp, xi)*d
+        else
+            o1 = (90._wp*(q(1) - q(-1)) - 13._wp*(q(2) - q(-2)))/1024._wp
+            o3 = (262._wp*(q(1) - q(-1)) - 35._wp*(q(2) - q(-2)))/1024._wp
+            e = (7._wp*(dl + dr) - 78._wp*dc)/2048._wp
+            vlo = min(q(0) + e - abs(o1), q(0) - e - abs(o3)); vhi = max(q(0) + e + abs(o1), q(0) - e + abs(o3))
+            dv = merge(sign(1._wp, xi)*o1 + e, sign(1._wp, xi)*o3 - e, nint(8._wp*abs(xi)) == 1)
+        end if
         lo = min(q(-1), q(0), q(1)); hi = max(q(-1), q(0), q(1))
         c = 0._wp
         if (dl*dc > 0._wp .and. dc*dr > 0._wp) then
@@ -546,14 +577,69 @@ contains
             if (a*b > 0._wp) c = min(0.25_wp*c*c/max(abs(dl), abs(dc), abs(dr)), max(lo, 0._wp, -hi))
         end if
         lo = lo - c; hi = hi + c
-        if (min(q(0) - abs(d), q(0) + abs(d)) >= lo .and. q(0) + abs(d) <= hi) then
-            v = q(0) + sign(1._wp, xi)*d
+        if (vlo >= lo .and. vhi <= hi) then
+            v = q(0) + dv
         else
             v = q(0)
             if (a*b > 0._wp) v = q(0) + sign(min(0.5_wp*abs(a + b), 2._wp*min(abs(a), abs(b))), a)*xi
         end if
 
-    end function f_amr_quartic_half
+    end function f_amr_quartic_child
+
+    !> Point fs(i) at column c = i - sys_size of the pb/mv pair (pb(:,:,:,q,b) for c <= nnode*nb, then mv's), lower bounds lo.
+    impure subroutine s_amr_view_pbmv(fs, i, pb, mv, lo)
+
+        type(scalar_field), dimension(:), intent(inout)        :: fs
+        integer, intent(in)                                    :: i, lo(3)
+        real(stp), dimension(:,:,:,:,:), target, intent(inout) :: pb, mv
+        integer                                                :: c, q, b
+
+        c = mod(i - sys_size - 1, nnode*nb); q = mod(c, nnode) + 1; b = c/nnode + 1
+        if (i - sys_size <= nnode*nb) then
+            fs(i)%sf(lo(1):,lo(2):,lo(3):) => pb(:,:,:,q, b)
+        else
+            fs(i)%sf(lo(1):,lo(2):,lo(3):) => mv(:,:,:,q, b)
+        end if
+        $:GPU_ENTER_DATA(copyin='[fs(i)%sf]')
+        $:GPU_ENTER_DATA(attach='[fs(i)%sf]')
+
+    end subroutine s_amr_view_pbmv
+
+    !> Level 0 as amr_nst fields (amr_q0 from q, amr_q0s from the step-start qs): views of the conserved variables and of
+    !! pb_ts/mv_ts, so the AMR fills, folds, regrids and restarts carry pb/mv with the rest.
+    impure subroutine s_amr_bind_coarse(q, qs)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q, qs
+
+        call s_bind(amr_q0, q, 1)
+        call s_bind(amr_q0s, qs, 2)
+
+    contains
+
+        impure subroutine s_bind(fs, qv, t)
+
+            type(scalar_field), allocatable, intent(inout)      :: fs(:)
+            type(scalar_field), dimension(sys_size), intent(in) :: qv
+            integer, intent(in)                                 :: t
+            type(scalar_field), allocatable                     :: tmp(:)
+            integer                                             :: i
+
+            ! CCE OpenMP-offload: allocate a local, move_alloc (as amr_cg)
+
+            allocate (tmp(1:amr_nst)); call move_alloc(tmp, fs)
+            $:GPU_ENTER_DATA(create='[fs]')
+            do i = 1, sys_size
+                fs(i)%sf => qv(i)%sf
+                $:GPU_ENTER_DATA(copyin='[fs(i)%sf]')
+                $:GPU_ENTER_DATA(attach='[fs(i)%sf]')
+            end do
+            do i = sys_size + 1, amr_nst
+                call s_amr_view_pbmv(fs, i, pb_ts(t)%sf, mv_ts(t)%sf, idwbuff(:)%beg)
+            end do
+
+        end subroutine s_bind
+
+    end subroutine s_amr_bind_coarse
 
     !> Allocate the pooled q_prim/rhs advance scratch (idempotent). The lockstep driver associates it for every block, so it must
     !! exist on every rank, including one that never allocates a slot. rhs gets the igr widening.
@@ -676,7 +762,7 @@ contains
 
         integer(8) :: b
 
-        b = product(int(mbuf_hi - mbuf_lo + 1, 8))*int(sys_size, 8)*int(storage_size(0._stp)/8, 8)
+        b = product(int(mbuf_hi - mbuf_lo + 1, 8))*int(amr_nst, 8)*int(storage_size(0._stp)/8, 8)
 
     end function f_amr_col_bytes
 
@@ -712,5 +798,21 @@ contains
         end do
 
     end function f_amr_mg_mu_frac_max
+
+    !> Cells advanced per step on each level (0 = base grid). Block regions are global, so any rank can count them.
+    pure subroutine s_get_amr_num_cells(nc)
+
+        integer(8), intent(out) :: nc(0:amr_max_level)
+        integer                 :: k, lev
+
+        nc = 0_8
+        nc(0) = product(int((/m_glb, n_glb, p_glb/) + 1, 8))
+        do k = 1, amr_num_blocks
+            lev = amr_block_level(k)
+            nc(lev) = nc(lev) + product(merge(int(amr_region_hi_all(:,k) - amr_region_lo_all(:,k) + 1, 8)*int(amr_ref_ratio, &
+               & 8)**lev, 1_8, amr_dim))
+        end do
+
+    end subroutine s_get_amr_num_cells
 
 end module m_amr_state

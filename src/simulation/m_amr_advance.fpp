@@ -17,11 +17,14 @@ module m_amr_advance
     use m_phase_timing
     use m_stage_hooks, only: s_stage_hooks_pre_ib, s_stage_hooks_post_ib, f_stage_hooks_pre_ib_on_block, f_stage_hooks_post_ib
     use m_amr_registers, only: f_amr_is_child, s_amr_parent_foot
+    use m_euler_lagrange, only: lag_amr_on, lag_fp_of
     use m_ibm, only: s_ibm_setup_fine, s_ibm_swap_to_fine, s_ibm_restore_from_fine, s_ibm_correct_state, s_ibm_load_fine_markers, &
-        & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_tally_gps_by_body, &
-        & s_ibm_check_bodies_on_one_rank, s_ibm_pack_fine_tcond, s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, &
-        & s_read_tcond_box, s_prescribed_kinematics, s_update_ib_rotation_matrices
+        & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
+        & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
+        & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
+        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers
     use m_amr_state
+    use m_amr_rk_update, only: s_amr_fine_rk_update_batch
     use m_amr_distribution
     use m_amr_store
     use m_amr_exchange
@@ -32,7 +35,7 @@ module m_amr_advance
 
     private
     public :: s_amr_fine_stage_advance_batched, s_amr_setup_ib, s_amr_fine_stage_ib, s_amr_ib_tcond_restart, s_amr_ib_pose_begin, &
-        & s_amr_ib_pose
+        & s_amr_ib_pose, s_amr_ib_mass
 
     !> Subcycling with prescribed motion: the bodies' step-end pose (host), and the coarse step's t_step and dt
     type(ib_patch_parameters), allocatable :: ib_end(:)
@@ -45,12 +48,10 @@ contains
     !! AMR), once after the coarse IB setup: swap grid and IB globals to each owned block, run the fine IB pipeline, restore.
     impure subroutine s_amr_setup_ib()
 
-        integer                      :: islot, save_cur
-        integer(kind=8), allocatable :: body_gps(:)
+        integer :: islot, save_cur
 
         if (.not. amr .or. .not. ib) return
         save_cur = amr_cur
-        allocate (body_gps(max(num_gbl_ibs, 1))); body_gps = 0_8
         call s_ibm_reset_fine_park()
         do islot = 1, amr_num_blocks
             call s_amr_select_slot(islot)
@@ -58,15 +59,12 @@ contains
             call s_amr_swap_to_fine()
             call s_ibm_swap_to_fine(islot, gps_on_device=.false.)
             call s_ibm_setup_fine()
-            call s_ibm_tally_gps_by_body(body_gps)
             call s_ibm_restore_from_fine(islot)
             call s_amr_restore_coarse()
         end do
         call s_amr_select_slot(save_cur)
-
-        ! The fine-IB image-point stencil is not decomposition-exact across a rank seam: abort if one body's fine ghost points
-        ! appear on more than one rank.
-        call s_ibm_check_bodies_on_one_rank(body_gps)
+        ! the fine setups left the last block's markers on the host; the swaps restored the coarse ones on the device only
+        $:GPU_UPDATE(host='[ib_markers%sf]')
 
     end subroutine s_amr_setup_ib
 
@@ -126,8 +124,8 @@ contains
 
         !> the q_prim the block's RHS pass filled (pooled scratch)
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_b
-        real(stp), dimension(:,:,:,:,:), intent(inout) :: pb_in, mv_in  !< unread: amr requires polytropic bubbles without QBMM
-        integer :: loc_cur                                              !< plain scalars for device routines (NVHPC -Minline)
+        real(stp), dimension(:,:,:,:,:), intent(inout)           :: pb_in, mv_in  !< unread: amr excludes ib with bubbles
+        integer                                                  :: loc_cur  !< plain scalars for device routines (NVHPC -Minline)
 
         if (.not. ib) return
         if (.not. amr_rank_owns_block) return
@@ -156,14 +154,18 @@ contains
     end subroutine s_amr_fine_hooks_post_ib
 
     !> Rebuild the current fine block's IB state from the moving body's position (prescribed motion, moving_ibm==1) by reusing the
-    !! coarse s_update_mib on the swapped-in slot. Must precede s_amr_ib_correct_fine.
-    impure subroutine s_amr_update_mib_fine()
+    !! coarse s_update_mib on the swapped-in slot, then, as level 0 does, fill (ib_uncover_fill) and book (ib_exchange) the cells
+    !! this placement at stage s uncovered or covered, from amr_scr_prim_blk (the block's stage-start primitives). Must precede
+    !! s_amr_ib_correct_fine.
+    impure subroutine s_amr_update_mib_fine(s, coefs)
 
-        integer :: i, blo(3), bhi(3)
-        logical :: inside, moving_here
+        integer, intent(in)  :: s
+        real(wp), intent(in) :: coefs(:,:)
+        integer              :: i, blo(3), bhi(3), loc_cur
+        logical              :: inside, moving_here
 
         if (.not. ib) return
-        if (.not. amr_rank_owns_block) return
+        if (.not. amr_rank_owns_block .or. ib_poses_kept) return
         moving_here = .false.
         ! A moving body must stay inside its block (an edge overlap would silently clip the forcing). Under dynamic regrid the
         ! expansion left margin max(amr_buf,4) and body + image-point stencil reach (2 coarse cells) must stay contained between
@@ -191,10 +193,60 @@ contains
         call s_amr_swap_to_fine()
         call s_ibm_swap_to_fine(amr_cur, gps_on_device=.true.)
         call s_update_mib(num_ibs)
+        if (ib_uncover_fill .or. ib_exchange) then
+            call s_amr_block_cov_tables()
+            loc_cur = amr_loc_of(amr_cur)
+            call s_amr_br_load(loc_cur)
+            call s_amr_br_stor(loc_cur, .true.)
+            if (ib_uncover_fill) call s_fill_uncovered_cells(amr_cons_br, amr_stor_br, amr_scr_prim_blk, .false.)
+            ! a subcycled substep books at the coarse step's rate, as its faces do
+            if (ib_exchange) call s_add_swept_cells(amr_cons_br, amr_stor_br, f_ib_swept_weight(s, coefs), dt/ib_dt_frac, .true.)
+            call s_amr_br_store(loc_cur)
+            call s_amr_br_stor(loc_cur, .false.)
+        end if
         call s_ibm_restore_from_fine(amr_cur)
         call s_amr_restore_coarse()
 
     end subroutine s_amr_update_mib_fine
+
+    !> The cover boxes of the current block alone, in its own frame (amr_bat_n = 1), for the cell kernels of m_ibm
+    impure subroutine s_amr_block_cov_tables()
+
+        amr_bat_blk(1) = amr_cur
+        call s_amr_bat_ib_tables()
+
+    end subroutine s_amr_block_cov_tables
+
+    !> ib_mass_relax on the owned blocks holding a body, as level 0 does after the step's fold: add each block's shell mass (release
+    !! = F, before s_update_ib_temperatures) or take its share of the release (release = T, after s_conserve_ib_mass), then restrict
+    !! so the covered cells hold the scaled fine data.
+    impure subroutine s_amr_ib_mass(release, q_cons)
+
+        logical, intent(in)                                   :: release
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
+        integer                                               :: kk, nb, blk
+
+        call s_amr_refresh_my_blocks()
+        nb = amr_bat_n; amr_bat_n = 1
+        do kk = 1, amr_n_my
+            blk = amr_my_blk(kk)
+            if (f_ibm_fine_gps(blk) == 0) cycle
+            call s_amr_select_slot(blk)
+            call s_amr_block_cov_tables()
+            call s_amr_fine_enter()
+            call s_ibm_swap_to_fine(blk, gps_on_device=.true.)
+            if (release) then
+                call s_conserve_ib_mass(amr_cons_br, .true.)
+            else
+                call s_ib_shell_mass(amr_cons_br, .true.)
+            end if
+            call s_ibm_restore_from_fine(blk)
+            call s_amr_fine_leave()
+        end do
+        amr_bat_n = nb
+        if (release) call s_amr_restrict_fold(q_cons)
+
+    end subroutine s_amr_ib_mass
 
     !> Batched fine advance: owned fine blocks are advanced in batches of up to amr_bat_lim blocks of the same level and (padded)
     !! extent, stacked two ghost shells apart along the last active dimension, so one s_compute_rhs call and one RK kernel cover a
@@ -255,7 +307,8 @@ contains
                                              & amr_bat_w)
                 call s_amr_bat_ib_tables()
             end if
-            call s_compute_rhs(amr_cons_br, q_T_sf, amr_scr_prim, bc_type, amr_scr_rhs, pb_in, rhs_pb, mv_in, rhs_mv, t_step, s)
+            call s_compute_rhs(amr_cons_br, q_T_sf, amr_scr_prim, bc_type, amr_scr_rhs, amr_pb_br, amr_rhs_pb, amr_mv_br, &
+                               & amr_rhs_mv, t_step, s)
             call s_phase_toc(PH_RHS)
             call s_phase_tic(PH_SWAP)
             call s_amr_restore_coarse(sync_device=last_batch)
@@ -289,10 +342,11 @@ contains
 
         g = my(i)
         amr_bat_n = 1; amr_bat_blk(1) = g
+        if (f_lag_fp(g)) return  ! a block carrying Lagrangian kernels advances alone (its frame locates them)
         do j = i + 1, amr_n_my
             if (amr_bat_n == amr_bat_lim) exit
             h = my(j)
-            if (done(j) .or. amr_block_level(h) /= amr_block_level(g)) cycle
+            if (done(j) .or. amr_block_level(h) /= amr_block_level(g) .or. f_lag_fp(h)) cycle
             ! padded membership: no larger than the leader in any dim, wasting <= amr_bat_pad of the member's cells
             if (amr_slots(h)%m > amr_slots(g)%m .or. amr_slots(h)%n > amr_slots(g)%n .or. amr_slots(h)%p > amr_slots(g)%p) cycle
             if (real((amr_slots(g)%m + 1)*(amr_slots(g)%n + 1)*(amr_slots(g)%p + 1) - (amr_slots(h)%m + 1)*(amr_slots(h)%n + 1) &
@@ -302,6 +356,15 @@ contains
         end do
 
     end subroutine s_amr_form_batch
+
+    logical function f_lag_fp(blk)
+
+        integer, intent(in) :: blk
+
+        f_lag_fp = .false.
+        if (lag_amr_on) f_lag_fp = lag_fp_of(blk) > 0
+
+    end function f_lag_fp
 
     !> For the IB face forces on this batch (s_accumulate_ib_face_fluxes): each member's origin relative to the leader's, and the
     !! boxes its level+1 children cover, in slab indices.
@@ -458,8 +521,10 @@ contains
 
     !> After the bodies have moved on the stage's complete force: the IB rebuild, the correction and the clamps after it, on each
     !! block s_amr_batch_post_rk_hooks left waiting, from its saved primitive state.
-    impure subroutine s_amr_fine_stage_ib(pb_in, mv_in)
+    impure subroutine s_amr_fine_stage_ib(s, coefs, pb_in, mv_in)
 
+        integer, intent(in)                            :: s
+        real(wp), intent(in)                           :: coefs(:,:)  !< the rk_coef table
         real(stp), dimension(:,:,:,:,:), intent(inout) :: pb_in, mv_in
         integer                                        :: i, j, k, l, h, q, b1l, b1h, b2l, b2h, b3l, b3h
         logical                                        :: post
@@ -470,7 +535,6 @@ contains
         do q = 1, amr_ibp_n
             h = amr_ibp_blk(q)
             call s_amr_select_slot(h)
-            call s_amr_update_mib_fine()
             b1l = amr_slots(h)%idwbuff(1)%beg; b1h = amr_slots(h)%idwbuff(1)%end
             b2l = amr_slots(h)%idwbuff(2)%beg; b2h = amr_slots(h)%idwbuff(2)%end
             b3l = amr_slots(h)%idwbuff(3)%beg; b3h = amr_slots(h)%idwbuff(3)%end
@@ -485,6 +549,7 @@ contains
                 end do
             end do
             $:END_GPU_PARALLEL_LOOP()
+            call s_amr_update_mib_fine(s, coefs)
             call s_amr_ib_correct_fine(amr_scr_prim_blk, pb_in, mv_in)
             if (post) call s_amr_fine_hooks_post_ib()
         end do
@@ -502,6 +567,7 @@ contains
         if (.not. (ib .and. moving_immersed_boundary_flag)) return
         ib_end = patch_ib(1:num_ibs)
         ib_t_step = t_step; ib_dt0 = dt
+        call s_ib_check_poses_kept(.false.)
 
     end subroutine s_amr_ib_pose_begin
 
@@ -547,37 +613,5 @@ contains
         end do
 
     end subroutine s_amr_bat_layout
-
-    !> Device RK stage update over the batch: q = (c1*q + c2*q_stor + c3*dt_in*rhs)/c4 (compute in wp, store stp), reading each
-    !! member's rhs at its slab offset. Keep in lockstep with the non-IGR rk_coef form in s_tvd_rk (m_time_steppers).
-    impure subroutine s_amr_fine_rk_update_batch(nb, q_rhs, c1, c2, c3, c4, dt_in)
-
-        integer, intent(in)                                 :: nb
-        type(scalar_field), dimension(sys_size), intent(in) :: q_rhs
-        real(wp), intent(in)                                :: c1, c2, c3, c4, dt_in
-        integer                                             :: ibm, i, fi, fj, fk, fm, fn, fp, loc
-
-        fm = amr_bat_ext(1); fn = amr_bat_ext(2); fp = amr_bat_ext(3)
-        $:GPU_PARALLEL_LOOP(collapse=5, private='[loc]', copyin='[nb, fm, fn, fp]')
-        do ibm = 1, nb
-            do i = 1, sys_size
-                do fk = 0, fp
-                    do fj = 0, fn
-                        do fi = 0, fm
-                            ! padding
-                            if (fi > amr_bat_mext(1, ibm) .or. fj > amr_bat_mext(2, ibm) .or. fk > amr_bat_mext(3, ibm)) cycle
-                            loc = amr_bat_loc(ibm)
-                            amr_cons_st(fi, fj, fk, i, loc) = (c1*real(amr_cons_st(fi, fj, fk, i, loc), &
-                                        & wp) + c2*real(amr_stor_st(fi, fj, fk, i, loc), &
-                                        & wp) + c3*dt_in*real(q_rhs(i)%sf(fi + amr_bat_off(1, ibm), fj + amr_bat_off(2, ibm), &
-                                        & fk + amr_bat_off(3, ibm)), wp))/c4
-                        end do
-                    end do
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-
-    end subroutine s_amr_fine_rk_update_batch
 
 end module m_amr_advance

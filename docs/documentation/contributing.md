@@ -668,7 +668,7 @@ Rules:
 
 ### How to Extend MPI Halo Exchange
 
-Halo exchange is `s_mpi_sendrecv_variables_buffers` in `src/common/m_mpi_common.fpp`.
+Halo exchange is `s_mpi_sendrecv_variables_buffers` in `src/common/m_mpi_common.fpp`. With `pbc_loc = -1` or `1` it fills one side as a global shift; with `pbc_loc = 0` it exchanges with both neighbours of a direction at once (`s_populate_variables_buffers` uses this). Side `t` packs into `buff_send`/`buff_recv` from `boff = (t - 1)*buffer_count`; the buffers are allocated twice the largest face.
 
 To add new data to the halo exchange:
 
@@ -690,7 +690,7 @@ $:GPU_PARALLEL_LOOP(collapse=3, private='[r]')
 do l = 0, p
     do k = 0, n
         do j = 0, buff_size - 1
-            r = nVar + v_size*(j + buff_size*(k + (n + 1)*l))
+            r = boff + nVar + v_size*(j + buff_size*(k + (n + 1)*l))
             buff_send(r) = real(my_data%sf(j + pack_offset, k, l), kind=wp)
         end do
     end do
@@ -700,13 +700,7 @@ $:END_GPU_PARALLEL_LOOP()
 
 **Step 3: GPU data coherence**
 
-For non-RDMA MPI, add host/device transfers around the MPI call:
-
-```fortran
-$:GPU_UPDATE(host='[buff_send]')       ! GPU -> CPU before send
-call MPI_SENDRECV(buff_send, ..., buff_recv, ..., ierr)
-$:GPU_UPDATE(device='[buff_recv]')     ! CPU -> GPU after receive
-```
+The pack and unpack loops run inside `do t = 1, nt` (one pass per side). The existing transfer copies only the sent elements between host and device for non-RDMA MPI and posts every receive and send in `s_mpi_halo_transfer`, so new fields need no change there.
 
 **Step 4: Add unpack loop** mirroring the pack loop with `unpack_offset`.
 
