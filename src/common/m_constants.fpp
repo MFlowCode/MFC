@@ -31,15 +31,21 @@ module m_constants
     integer, parameter :: ib_state_nfields = 22
     !> Radius cutoff to avoid division by zero for 3D spherical harmonic patch (geometry 14)
     real(wp), parameter :: small_radius = 1.e-32_wp
-    integer, parameter  :: num_stcls_min = 5        !< Minimum # of stencils
-    integer, parameter  :: path_len = 400           !< Maximum path length
-    integer, parameter  :: name_len = 50            !< Maximum name length
-    integer, parameter  :: dflt_int = -100          !< Default integer value
-    integer, parameter  :: fourier_rings = 5        !< Fourier filter ring limit
-    integer, parameter  :: num_fluids_max = 10      !< Maximum number of fluids in the simulation
-    integer, parameter  :: num_probes_max = 64      !< Maximum number of flow probes in the simulation
-    integer, parameter  :: num_patches_max = 10     !< Maximum number of IC patches
-    integer, parameter  :: num_ib_airfoils_max = 5  !< Maximum number of ib_airfoil instances
+    integer, parameter  :: num_stcls_min = 5    !< Minimum # of stencils
+    integer, parameter  :: path_len = 400       !< Maximum path length
+    integer, parameter  :: name_len = 50        !< Maximum name length
+    integer, parameter  :: dflt_int = -100      !< Default integer value
+    integer, parameter  :: fourier_rings = 5    !< Fourier filter ring limit
+    integer, parameter  :: num_fluids_max = 10  !< Maximum number of fluids in the simulation
+    integer, parameter  :: num_dims_max = 3     !< Maximum number of spatial dimensions
+
+    ! AMD flang cannot size locals/dummies of device routines with runtime bounds (num_fluids, num_dims, nb), so the
+    ! USING_AMD branches without case optimization fall back to these fixed extents. Exceeding them under-sizes the arrays.
+    integer, parameter :: amd_num_fluids_max = 3   !< Fixed extent of num_fluids-sized arrays in the AMD no-case-opt workaround
+    integer, parameter :: amd_nb_max = 3           !< Fixed extent of nb-sized (bubble bin) arrays in the AMD no-case-opt workaround
+    integer, parameter :: num_probes_max = 64      !< Maximum number of flow probes in the simulation
+    integer, parameter :: num_patches_max = 10     !< Maximum number of IC patches
+    integer, parameter :: num_ib_airfoils_max = 5  !< Maximum number of ib_airfoil instances
     !> Immersed-boundary geometry ids (patch_ib%geometry). They differ from the patch_icpp ids (e.g. 4 is the airfoil here and the
     !! swept line there).
     integer, parameter :: ib_circle = 2, ib_rectangle = 3, ib_airfoil_2d = 4, ib_model_2d = 5, ib_ellipse = 6
@@ -142,6 +148,7 @@ module m_constants
 
     ! System constants
     integer, parameter :: CASE_FILE_ERROR_CODE = 22  !< Exit code for case file validation errors
+    integer, parameter :: down_sample_factor = 3     !< Coarsening factor per direction for down-sampled restart data
 
     ! Boundary condition enumeration Abbreviations CHAR - Characteristic NR - Non-reflecting SUB - subsonic SUP - supersonic FF -
     ! Force-free CP - Constant pressure

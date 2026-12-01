@@ -66,7 +66,7 @@ module m_ibm
     use m_patch_geometries
     use m_collisions
     use m_ib_wall_column
-    use m_riemann_state, only: flux_rsx_vf, flux_src_rsx_vf, flux_hatR_rsx_vf
+    use m_riemann_state, only: flux_rs_vf, flux_src_rs_vf, flux_hatR_rs_vf
     use m_thermochem, only: num_species, gas_constant, molecular_weights, get_mixture_molecular_weight, get_mixture_energy_mass, &
         & get_mixture_thermal_conductivity_mixavg, get_mixture_specific_heat_cp_mass
 
@@ -3835,9 +3835,9 @@ contains
         real(wp)            :: f
 
         if (hatR) then
-            f = flux_hatR_rsx_vf(j, k, l, c)
+            f = flux_hatR_rs_vf(j, k, l, c)
         else
-            f = flux_rsx_vf(j, k, l, c)
+            f = flux_rs_vf(j, k, l, c)
         end if
 
     end function f_ib_face_flux
@@ -3904,7 +3904,7 @@ contains
 
     !> The mass part of s_accumulate_ib_face_fluxes alone: ib_mass_relax on fixed bodies with no forces, heat output, lumped body,
     !! AMR or dual-pass HLLD. A kernel's launch cost grows with the arrays it names (about 0.5 ms on an MI300A for the general one),
-    !! so this one names only what the mass sum needs. It reads flux_rsx_vf itself: f_ib_face_mass, which NVHPC did not inline here,
+    !! so this one names only what the mass sum needs. It reads flux_rs_vf itself: f_ib_face_mass, which NVHPC did not inline here,
     !! returned the fluxes of the first RHS evaluation at every step on an A100 (#2414).
     subroutine s_accumulate_ib_mass(idir, stage)
 
@@ -3948,7 +3948,7 @@ contains
                             area = f_ib_face_area(idir, j, k, l)
                             f_m = 0._wp
                             do i = eqn_idx%cont%beg, eqn_idx%cont%end
-                                f_m = f_m + flux_rsx_vf(j, k, l, i)
+                                f_m = f_m + flux_rs_vf(j, k, l, i)
                             end do
                             g = ib_id
                             sh = f_ib_shard(j, k, l)
@@ -3963,8 +3963,8 @@ contains
 
     end subroutine s_accumulate_ib_mass
 
-    !> Add direction idir's fluid-body face fluxes to each IB. These are the fluxes the RHS differences, Riemann (flux_rsx_vf) plus
-    !! viscous, capillary, conductive and diffusive (flux_src_rsx_vf), so each body receives exactly what the fluid loses. A face
+    !> Add direction idir's fluid-body face fluxes to each IB. These are the fluxes the RHS differences, Riemann (flux_rs_vf) plus
+    !! viscous, capillary, conductive and diffusive (flux_src_rs_vf), so each body receives exactly what the fluid loses. A face
     !! counts on the rank owning its fluid cell. With IB forces: force (1:3) and torque about the centroid (4:6) of each local IB
     !! into ib_face_ft, from the last RHS evaluation (idir = 1 starts afresh); a moving body's momentum flux is taken through a face
     !! moving with its wall (face momentum times the wall's normal velocity is removed). With ib_exchange: energy in and mass out of
@@ -4109,7 +4109,7 @@ contains
                                 f = 0._wp
                                 do i = 1, num_dims
                                     f(i) = f_ib_face_flux(hatR, j, k, l, eqn_idx%mom%beg + i - 1)
-                                    if (has_src) f(i) = f(i) + flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1)
+                                    if (has_src) f(i) = f(i) + flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1)
                                     ! A moving wall's force is the momentum flux through a face moving with it, (rho u_i)(u_n - V_n)
                                     ! + p n_i: the lab flux carries rho u_i u_n, so remove the face momentum (mean of the fluid
                                     ! and body cell) times the wall's normal velocity V_n
@@ -4137,14 +4137,14 @@ contains
                             end if
                             if (heat .and. keep .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3)) then
                                 f_E = f_ib_face_flux(hatR, j, k, l, eqn_idx%E)
-                                if (has_src_E) f_E = f_E + flux_src_rsx_vf(j, k, l, eqn_idx%E)
+                                if (has_src_E) f_E = f_E + flux_src_rs_vf(j, k, l, eqn_idx%E)
                                 if (patch_ib(ib_id)%moving_ibm > 0) then
                                     ! Energy flux in the body frame, f_E - V_b.f_mom + |V_b|^2 f_m/2: the lab flux also carries the
                                     ! wall's pressure/viscous work and the energy of the gas it sweeps (that is booked with the
                                     ! swept cells), neither of which is heat into the body
                                     do i = 1, num_dims
                                         f_mom = f_ib_face_flux(hatR, j, k, l, eqn_idx%mom%beg + i - 1)
-                                        if (has_src) f_mom = f_mom + flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1)
+                                        if (has_src) f_mom = f_mom + flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1)
                                         f_E = f_E - vb(i)*f_mom
                                     end do
                                     f_E = f_E + 0.5_wp*(vb(1)**2 + vb(2)**2 + vb(3)**2)*f_m

@@ -76,7 +76,7 @@ contains
 
         type(scalar_field), dimension(num_dims), intent(in) :: grad_x_vf, grad_y_vf, grad_z_vf
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: alpha_visc
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: alpha_visc
         #:else
             real(wp), dimension(num_fluids), intent(in) :: alpha_visc
         #:endif
@@ -124,8 +124,8 @@ contains
         real(wp), dimension(2) :: Re_visc
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3)    :: alpha_visc, alpha_rho_visc
-            real(wp), dimension(3, 3) :: tau_Re
+            real(wp), dimension(amd_num_fluids_max)         :: alpha_visc, alpha_rho_visc
+            real(wp), dimension(num_dims_max, num_dims_max) :: tau_Re
         #:else
             real(wp), dimension(num_fluids)         :: alpha_visc, alpha_rho_visc
             real(wp), dimension(num_dims, num_dims) :: tau_Re
@@ -362,7 +362,7 @@ contains
         real(wp), dimension(2)                                 :: Re_visc
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: alpha_visc
+            real(wp), dimension(amd_num_fluids_max) :: alpha_visc
         #:else
             real(wp), dimension(num_fluids) :: alpha_visc
         #:endif
@@ -405,11 +405,11 @@ contains
     end subroutine s_compute_axisym_viscous_hoop
 
     !> Computes viscous terms
-    subroutine s_get_viscous(qL_prim_rsx_vf, dqL_prim_dx_n, dqL_prim_dy_n, dqL_prim_dz_n, qL_prim, qR_prim_rsx_vf, dqR_prim_dx_n, &
+    subroutine s_get_viscous(qL_prim_rs_vf, dqL_prim_dx_n, dqL_prim_dy_n, dqL_prim_dz_n, qL_prim, qR_prim_rs_vf, dqR_prim_dx_n, &
                              & dqR_prim_dy_n, dqR_prim_dz_n, qR_prim, q_prim_qp, dq_prim_dx_qp, dq_prim_dy_qp, dq_prim_dz_qp, ix, &
                              & iy, iz)
 
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rs_vf, qR_prim_rs_vf
         type(vector_field), dimension(num_dims), intent(inout) :: qL_prim, qR_prim
         type(vector_field), intent(in) :: q_prim_qp
         type(vector_field), dimension(1:num_dims), intent(inout) :: dqL_prim_dx_n, dqR_prim_dx_n, dqL_prim_dy_n, dqR_prim_dy_n, &
@@ -424,7 +424,7 @@ contains
 
         if (weno_Re_flux) then
             do i = 1, num_dims
-                call s_reconstruct_cell_boundary_values_visc(q_prim_qp%vf(iv%beg:iv%end), qL_prim_rsx_vf, qR_prim_rsx_vf, i, &
+                call s_reconstruct_cell_boundary_values_visc(q_prim_qp%vf(iv%beg:iv%end), qL_prim_rs_vf, qR_prim_rs_vf, i, &
                     & qL_prim(i)%vf(iv%beg:iv%end), qR_prim(i)%vf(iv%beg:iv%end), ix, iy, iz)
             end do
 
@@ -769,7 +769,8 @@ contains
 
     end subroutine s_get_viscous
 
-    !> Reconstruct left and right cell-boundary values of viscous primitive variables
+    !> Reconstruct left and right cell-boundary values of viscous primitive variables. Keep in sync with
+    !! s_reconstruct_cell_boundary_values_visc_deriv.
     subroutine s_reconstruct_cell_boundary_values_visc(v_vf, vL_x, vR_x, norm_dir, vL_prim_vf, vR_prim_vf, ix, iy, iz)
 
         type(scalar_field), dimension(iv%beg:iv%end), intent(in) :: v_vf
@@ -852,7 +853,8 @@ contains
 
     end subroutine s_reconstruct_cell_boundary_values_visc
 
-    !> Reconstruct left and right cell-boundary values of viscous primitive variable derivatives
+    !> Reconstruct left and right cell-boundary values of viscous primitive variable derivatives. Keep in sync with
+    !! s_reconstruct_cell_boundary_values_visc.
     subroutine s_reconstruct_cell_boundary_values_visc_deriv(v_vf, vL_x, vR_x, norm_dir, vL_prim_vf, vR_prim_vf, ix, iy, iz)
 
         type(scalar_field), dimension(iv%beg:iv%end), intent(in) :: v_vf

@@ -24,7 +24,7 @@ module m_boundary_common
     public :: bc_buffers
 
 #ifdef MFC_MPI
-    public :: MPI_BC_TYPE_TYPE, MPI_BC_BUFFER_TYPE
+    public :: mpi_bc_type_dtype, mpi_bc_buffer_dtype
 #endif
 
     !> Lagrangian-bubble beta (void-fraction) buffer bounds (#1290)

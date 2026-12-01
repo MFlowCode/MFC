@@ -24,7 +24,7 @@ contains
         real(wp), dimension(3), intent(in) :: lambda
         real(wp), intent(in)               :: rho, c, dpres_ds
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: dvel_ds
+            real(wp), dimension(num_dims_max), intent(in) :: dvel_ds
         #:else
             real(wp), dimension(num_dims), intent(in) :: dvel_ds
         #:endif
@@ -43,7 +43,7 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: mf, dalpha_rho_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: mf, dalpha_rho_ds
         #:else
             real(wp), dimension(num_fluids), intent(in) :: mf, dalpha_rho_ds
         #:endif
@@ -67,7 +67,7 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: dvel_ds
+            real(wp), dimension(num_dims_max), intent(in) :: dvel_ds
         #:else
             real(wp), dimension(num_dims), intent(in) :: dvel_ds
         #:endif
@@ -90,7 +90,7 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: dadv_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: dadv_ds
         #:else
             real(wp), dimension(num_fluids), intent(in) :: dadv_ds
         #:endif
@@ -136,7 +136,7 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: dvel_ds
+            real(wp), dimension(num_dims_max), intent(in) :: dvel_ds
         #:else
             real(wp), dimension(num_dims), intent(in) :: dvel_ds
         #:endif
@@ -161,9 +161,9 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: mf, dalpha_rho_ds
-            real(wp), dimension(3), intent(in) :: dvel_ds
-            real(wp), dimension(3), intent(in) :: dadv_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: mf, dalpha_rho_ds
+            real(wp), dimension(num_dims_max), intent(in)       :: dvel_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: dadv_ds
         #:else
             real(wp), dimension(num_fluids), intent(in) :: mf, dalpha_rho_ds
             real(wp), dimension(num_dims), intent(in)   :: dvel_ds
@@ -200,7 +200,7 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: dvel_ds
+            real(wp), dimension(num_dims_max), intent(in) :: dvel_ds
         #:else
             real(wp), dimension(num_dims), intent(in) :: dvel_ds
         #:endif
@@ -224,9 +224,9 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: mf, dalpha_rho_ds
-            real(wp), dimension(3), intent(in) :: dvel_ds
-            real(wp), dimension(3), intent(in) :: dadv_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: mf, dalpha_rho_ds
+            real(wp), dimension(num_dims_max), intent(in)       :: dvel_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: dadv_ds
         #:else
             real(wp), dimension(num_fluids), intent(in) :: mf, dalpha_rho_ds
             real(wp), dimension(num_dims), intent(in)   :: dvel_ds
@@ -257,9 +257,9 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: mf, dalpha_rho_ds
-            real(wp), dimension(3), intent(in) :: dvel_ds
-            real(wp), dimension(3), intent(in) :: dadv_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: mf, dalpha_rho_ds
+            real(wp), dimension(num_dims_max), intent(in)       :: dvel_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: dadv_ds
         #:else
             real(wp), dimension(num_fluids), intent(in) :: mf, dalpha_rho_ds
             real(wp), dimension(num_dims), intent(in)   :: dvel_ds
@@ -291,9 +291,9 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: mf, dalpha_rho_ds
-            real(wp), dimension(3), intent(in) :: dvel_ds
-            real(wp), dimension(3), intent(in) :: dadv_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: mf, dalpha_rho_ds
+            real(wp), dimension(num_dims_max), intent(in)       :: dvel_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: dadv_ds
         #:else
             real(wp), dimension(num_fluids), intent(in) :: mf, dalpha_rho_ds
             real(wp), dimension(num_dims), intent(in)   :: dvel_ds
@@ -338,9 +338,9 @@ contains
             real(wp), dimension(sys_size), intent(inout) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: mf, dalpha_rho_ds
-            real(wp), dimension(3), intent(in) :: dvel_ds
-            real(wp), dimension(3), intent(in) :: dadv_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: mf, dalpha_rho_ds
+            real(wp), dimension(num_dims_max), intent(in)       :: dvel_ds
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: dadv_ds
         #:else
             real(wp), dimension(num_fluids), intent(in) :: mf, dalpha_rho_ds
             real(wp), dimension(num_dims), intent(in)   :: dvel_ds

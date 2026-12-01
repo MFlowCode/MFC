@@ -43,8 +43,9 @@ module m_data_output
     real(wp)   :: vcfl_max         !< VCFL criterion maximum
     real(wp)   :: ccfl_max         !< CCFL criterion maximum
     real(wp)   :: tcfl_max         !< TCFL criterion maximum
-    real(wp)   :: Rc_min           !< Rc criterion maximum
+    real(wp)   :: Rc_min           !< Rc criterion minimum
     integer(8) :: rt_clock0 = 0_8  !< system_clock count when run_time.inf was opened
+    integer    :: run_info_unit    !< File unit of run_time.inf
     !> @}
 
     type(scalar_field), allocatable, dimension(:) :: q_cons_temp_ds
@@ -52,13 +53,14 @@ module m_data_output
     !> Per-body history files, one fixed-width text record per body per recorded step (s_write_ib_record): reals per record, and the
     !! units held open for the run (-1 until the first write)
     integer, parameter  :: IB_FORCE_NF = 19, IB_HEAT_NF = 5
-    integer             :: ib_hist_file = -1          !< D/ib_forces.dat
-    integer             :: ib_heat_file = -1          !< D/ib_heat.dat
-    integer, parameter  :: LAG_EVOL_ID = 11           !< Per-rank Lagrangian evolution files
-    integer, parameter  :: LAG_STATS_ID = 12          !< Per-rank bubble statistics files
-    integer, parameter  :: LAG_VOID_ID = 13           !< D/voidfraction.dat
-    real(wp), parameter :: void_stat_min = 5.e-11_wp  !< Volume fraction above which a cell counts in the void statistics
-    real(wp)            :: next_write_time            !< Time of the next particle evolution write
+    integer             :: ib_hist_file = -1                !< D/ib_forces.dat
+    integer             :: ib_heat_file = -1                !< D/ib_heat.dat
+    integer             :: probe_unit(num_probes_max) = -1  !< File units of the D/probe<i>_prim.dat files
+    integer             :: lag_evol_unit = -1               !< Per-rank Lagrangian evolution files
+    integer             :: lag_stats_unit = -1              !< Per-rank bubble statistics files
+    integer             :: lag_void_unit = -1               !< D/voidfraction.dat
+    real(wp), parameter :: void_stat_min = 5.e-11_wp        !< Volume fraction above which a cell counts in the void statistics
+    real(wp)            :: next_write_time                  !< Time of the next particle evolution write
 
 contains
 
@@ -90,34 +92,34 @@ contains
         call system_clock(rt_clock0)
         file_path = trim(case_dir) // '/' // trim(file_name)
 
-        open (3, FILE=trim(file_path), form='formatted', STATUS='replace')
+        open (newunit=run_info_unit, FILE=trim(file_path), form='formatted', STATUS='replace')
 
-        write (3, '(A)') 'Description: Stability information at ' // 'each time-step of the simulation. This'
-        write (3, '(13X,A)') 'data is composed of the inviscid ' // 'Courant-Friedrichs-Lewy (ICFL)'
-        write (3, '(13X,A)') 'number, the viscous CFL (VCFL) number, ' // 'the capillary CFL (CCFL)'
-        write (3, '(13X,A)') 'number, the thermal diffusion CFL (TCFL) ' // 'number, and the cell Reynolds (Rc)'
-        write (3, '(13X,A)') 'number. Please note that only'
-        write (3, '(13X,A)') 'those stability conditions pertinent ' // 'to the physics included in'
-        write (3, '(13X,A)') 'the current computation are displayed.'
+        write (run_info_unit, '(A)') 'Description: Stability information at ' // 'each time-step of the simulation. This'
+        write (run_info_unit, '(13X,A)') 'data is composed of the inviscid ' // 'Courant-Friedrichs-Lewy (ICFL)'
+        write (run_info_unit, '(13X,A)') 'number, the viscous CFL (VCFL) number, ' // 'the capillary CFL (CCFL)'
+        write (run_info_unit, '(13X,A)') 'number, the thermal diffusion CFL (TCFL) ' // 'number, and the cell Reynolds (Rc)'
+        write (run_info_unit, '(13X,A)') 'number. Please note that only'
+        write (run_info_unit, '(13X,A)') 'those stability conditions pertinent ' // 'to the physics included in'
+        write (run_info_unit, '(13X,A)') 'the current computation are displayed.'
         if (hypoelasticity) then
-            write (3, '(13X,A)') 'NOTE: the reported ICFL uses the acoustic ' // 'sound speed only; it may'
-            write (3, '(13X,A)') 'underestimate the elastic characteristic ' // 'speeds.'
+            write (run_info_unit, '(13X,A)') 'NOTE: the reported ICFL uses the acoustic ' // 'sound speed only; it may'
+            write (run_info_unit, '(13X,A)') 'underestimate the elastic characteristic ' // 'speeds.'
         end if
 
         call date_and_time(DATE=file_date)
 
-        write (3, '(A)') 'Date: ' // file_date(5:6) // '/' // file_date(7:8) // '/' // file_date(3:4)
+        write (run_info_unit, '(A)') 'Date: ' // file_date(5:6) // '/' // file_date(7:8) // '/' // file_date(3:4)
 
-        write (3, '(A)') ''; write (3, '(A)') ''
+        write (run_info_unit, '(A)') ''; write (run_info_unit, '(A)') ''
 
         ! Columns two blanks apart; reals to four significant digits (ES10.3), counts exact
-        write (3, '(A9,3(2X,A10))', advance="no") 'Time-step', 'dt', 'Time', 'ICFL Max'
-        if (surface_tension) write (3, '(2X,A10)', advance="no") 'CCFL Max'
-        if (heat_conduction) write (3, '(2X,A10)', advance="no") 'TCFL Max'
-        if (viscous) write (3, '(2X,A10,2X,A10)', advance="no") 'VCFL Max', 'Rc Min'
-        if (bubbles_lagrange) write (3, '(2X,A10)', advance="no") 'N Bubbles'
+        write (run_info_unit, '(A9,3(2X,A10))', advance="no") 'Time-step', 'dt', 'Time', 'ICFL Max'
+        if (surface_tension) write (run_info_unit, '(2X,A10)', advance="no") 'CCFL Max'
+        if (heat_conduction) write (run_info_unit, '(2X,A10)', advance="no") 'TCFL Max'
+        if (viscous) write (run_info_unit, '(2X,A10,2X,A10)', advance="no") 'VCFL Max', 'Rc Min'
+        if (bubbles_lagrange) write (run_info_unit, '(2X,A10)', advance="no") 'N Bubbles'
 
-        write (3, *)  ! new line
+        write (run_info_unit, *)  ! new line
 
     end subroutine s_open_run_time_information_file
 
@@ -145,9 +147,9 @@ contains
             ! down, and the two runs need not even share a grid. Readers see one monotonic series and are
             ! silently wrong.
             if (file_exist .and. .not. fresh_start) then
-                open (i + 30, FILE=trim(file_path), form='formatted', STATUS='old', POSITION='append')
+                open (newunit=probe_unit(i), FILE=trim(file_path), form='formatted', STATUS='old', POSITION='append')
             else
-                open (i + 30, FILE=trim(file_path), form='formatted', STATUS='replace')
+                open (newunit=probe_unit(i), FILE=trim(file_path), form='formatted', STATUS='replace')
             end if
         end do
 
@@ -303,13 +305,13 @@ contains
         call s_mpi_barrier()  ! ensure diagnostic output above is flushed before any rank aborts below
 
         if (proc_rank == 0) then
-            write (3, '(I9,3(2X,ES10.3))', advance="no") t_step, dt, mytime, icfl_max_glb
-            if (surface_tension) write (3, '(2X,ES10.3)', advance="no") ccfl_max_glb
-            if (heat_conduction) write (3, '(2X,ES10.3)', advance="no") tcfl_max_glb
-            if (viscous) write (3, '(2X,ES10.3,2X,ES10.3)', advance="no") vcfl_max_glb, Rc_min_glb
-            if (bubbles_lagrange) write (3, '(2X,I10)', advance="no") n_el_bubs_glb
+            write (run_info_unit, '(I9,3(2X,ES10.3))', advance="no") t_step, dt, mytime, icfl_max_glb
+            if (surface_tension) write (run_info_unit, '(2X,ES10.3)', advance="no") ccfl_max_glb
+            if (heat_conduction) write (run_info_unit, '(2X,ES10.3)', advance="no") tcfl_max_glb
+            if (viscous) write (run_info_unit, '(2X,ES10.3,2X,ES10.3)', advance="no") vcfl_max_glb, Rc_min_glb
+            if (bubbles_lagrange) write (run_info_unit, '(2X,I10)', advance="no") n_el_bubs_glb
 
-            write (3, *)  ! new line
+            write (run_info_unit, *)  ! new line
 
             if (mu_frac_max_glb > 1._wp) then
                 print *, 'compression as a fraction of the Hugoniot fit limit', mu_frac_max_glb
@@ -841,7 +843,7 @@ contains
         integer, dimension(MPI_STATUS_SIZE)  :: status
         integer(kind=MPI_OFFSET_kind)        :: disp
         integer(kind=MPI_OFFSET_kind)        :: m_MOK, n_MOK, p_MOK
-        integer(kind=MPI_OFFSET_kind)        :: WP_MOK, var_MOK, str_MOK
+        integer(kind=MPI_OFFSET_kind)        :: STP_MOK, var_MOK, str_MOK
         integer(kind=MPI_OFFSET_kind)        :: NVARS_MOK
         integer(kind=MPI_OFFSET_kind)        :: MOK
         character(LEN=path_len + 2*name_len) :: file_loc
@@ -909,38 +911,22 @@ contains
                 p_glb_save = p_glb + 1
             end if
 
-            m_MOK = int(m_glb_save + 1, MPI_OFFSET_KIND)
-            n_MOK = int(n_glb_save + 1, MPI_OFFSET_KIND)
-            p_MOK = int(p_glb_save + 1, MPI_OFFSET_KIND)
-            WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
-            MOK = int(1._wp, MPI_OFFSET_KIND)
-            str_MOK = int(name_len, MPI_OFFSET_KIND)
-            NVARS_MOK = int(sys_size, MPI_OFFSET_KIND)
-
             if (bubbles_euler) then
                 do i = 1, sys_size
-                    var_MOK = int(i, MPI_OFFSET_KIND)
-
                     call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                 end do
                 if (qbmm .and. .not. polytropic) then
                     do i = sys_size + 1, sys_size + 2*nb*nnode
-                        var_MOK = int(i, MPI_OFFSET_KIND)
-
                         call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                     end do
                 end if
             else
                 if (down_sample) then
-                    do i = 1, sys_size  ! TODO: check if sys_size is correct
-                        var_MOK = int(i, MPI_OFFSET_KIND)
-
+                    do i = 1, sys_size
                         call MPI_FILE_WRITE_ALL(ifile, q_cons_temp_ds(i)%sf, data_size*mpi_io_type, mpi_io_p, status, ierr)
                     end do
                 else
-                    do i = 1, sys_size  ! TODO: check if sys_size is correct
-                        var_MOK = int(i, MPI_OFFSET_KIND)
-
+                    do i = 1, sys_size
                         call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                     end do
                 end if
@@ -975,7 +961,7 @@ contains
             m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
             n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
             p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-            WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+            STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
             MOK = int(1._wp, MPI_OFFSET_KIND)
             str_MOK = int(name_len, MPI_OFFSET_KIND)
             NVARS_MOK = int(alt_sys, MPI_OFFSET_KIND)
@@ -984,7 +970,7 @@ contains
                 do i = 1, sys_size
                     var_MOK = int(i, MPI_OFFSET_KIND)
 
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                     call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                     call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -993,17 +979,17 @@ contains
                     do i = sys_size + 1, sys_size + 2*nb*nnode
                         var_MOK = int(i, MPI_OFFSET_KIND)
 
-                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                         call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                         call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                     end do
                 end if
             else
-                do i = 1, sys_size  ! TODO: check if sys_size is correct
+                do i = 1, sys_size
                     var_MOK = int(i, MPI_OFFSET_KIND)
 
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                     call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                     call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -1013,7 +999,7 @@ contains
             if (present(beta)) then
                 var_MOK = int(sys_size + 1, MPI_OFFSET_KIND)
 
-                disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                 call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, MPI_IO_DATA%view(sys_size + 1), 'native', mpi_info_int, ierr)
                 call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(sys_size + 1)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, &
@@ -1057,7 +1043,7 @@ contains
         character(LEN=path_len + 2*name_len) :: file_loc
         integer(kind=MPI_OFFSET_kind)        :: disp
         integer(kind=MPI_OFFSET_kind)        :: m_MOK, n_MOK, p_MOK
-        integer(kind=MPI_OFFSET_kind)        :: WP_MOK, var_MOK, MOK
+        integer(kind=MPI_OFFSET_kind)        :: STP_MOK, var_MOK, MOK
         integer                              :: ifile, ierr, data_size
         integer, dimension(MPI_STATUS_SIZE)  :: status
         character(len=10)                    :: t_step_string
@@ -1068,7 +1054,7 @@ contains
         m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
         n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
         p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-        WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+        STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
         MOK = int(1._wp, MPI_OFFSET_KIND)
 
         if (file_per_process) then
@@ -1099,7 +1085,7 @@ contains
             call s_check_mpi_file_open(ierr, file_loc)
 
             var_MOK = int(sys_size + 1, MPI_OFFSET_KIND)
-            disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1 + f_save_index(time_step, cfl_dt, t_step_save))
+            disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1 + f_save_index(time_step, cfl_dt, t_step_save))
             if (time_step == 0) disp = 0
 
             call MPI_FILE_SET_VIEW(ifile, disp, MPI_INTEGER, MPI_IO_IB_DATA%view, 'native', mpi_info_int, ierr)
@@ -1133,7 +1119,7 @@ contains
 #ifdef MFC_MPI
         character(LEN=path_len + 2*name_len) :: file_loc
         integer(kind=MPI_OFFSET_KIND)        :: disp
-        integer(kind=MPI_OFFSET_KIND)        :: WP_MOK
+        integer(kind=MPI_OFFSET_KIND)        :: STP_MOK
         integer                              :: ifile, ierr
         integer, dimension(MPI_STATUS_SIZE)  :: status
         logical                              :: file_exist, dir_check
@@ -1145,7 +1131,7 @@ contains
         ! Partition IBs across ranks round-robin style
         integer :: ib_start, ib_end, nibs_per_rank, remainder
 
-        WP_MOK = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)
+        STP_MOK = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)
 
         if (file_per_process) then
             call s_int_to_str(t_step, t_step_string)
@@ -1200,7 +1186,7 @@ contains
                 call s_pack_ib_state(patch_ib(ib_idx), mytime, ib_buf, patch_ib(ib_idx)%mass_bank)
 
                 ! Global IB index determines position in file
-                disp = int(patch_ib(ib_idx)%gbl_patch_id - 1, MPI_OFFSET_KIND)*int(ib_state_nfields, MPI_OFFSET_KIND)*WP_MOK
+                disp = int(patch_ib(ib_idx)%gbl_patch_id - 1, MPI_OFFSET_KIND)*int(ib_state_nfields, MPI_OFFSET_KIND)*STP_MOK
 
                 call MPI_FILE_WRITE_AT(ifile, disp, ib_buf, ib_state_nfields, mpi_p, status, ierr)
             end do
@@ -1886,51 +1872,52 @@ contains
                 if (n == 0) then
                     if (bubbles_euler .and. (num_fluids <= 2)) then
                         if (qbmm) then
-                            write (i + 30, '(6x,f12.6,14f28.16)') nondim_time, rho, vel(1), pres, alf, R(1), Rdot(1), nR(1), &
-                                   & nRdot(1), varR, varV, M10, M01, M20, M02
+                            write (probe_unit(i), '(6x,f12.6,14f28.16)') nondim_time, rho, vel(1), pres, alf, R(1), Rdot(1), &
+                                   & nR(1), nRdot(1), varR, varV, M10, M01, M20, M02
                         else
-                            write (i + 30, '(6x,f12.6,8f24.8)') nondim_time, rho, vel(1), pres, alf, R(1), Rdot(1), nR(1), nRdot(1)
+                            write (probe_unit(i), '(6x,f12.6,8f24.8)') nondim_time, rho, vel(1), pres, alf, R(1), Rdot(1), nR(1), &
+                                   & nRdot(1)
                             ! ptilde, & ptot
                         end if
                     else if (bubbles_euler .and. (num_fluids == 3)) then
-                        write (i + 30, &
+                        write (probe_unit(i), &
                                & '(6x,f12.6,f24.8,f24.8,f24.8,f24.8,f24.8,' // 'f24.8,f24.8,f24.8,f24.8,f24.8, f24.8)') &
                                & nondim_time, rho, vel(1), pres, alf, alfgr, nR(1), nRdot(1), R(1), Rdot(1), ptilde, ptot
                     else if (bubbles_euler .and. num_fluids == 4) then
-                        write (i + 30, &
+                        write (probe_unit(i), &
                                & '(6x,f12.6,f24.8,f24.8,f24.8,f24.8,' // 'f24.8,f24.8,f24.8,f24.8,f24.8,f24.8,f24.8,f24.8,f24.8)') &
                                & nondim_time, q_cons_vf(1)%sf(j - 2, 0, 0), q_cons_vf(2)%sf(j - 2, 0, 0), q_cons_vf(3)%sf(j - 2, &
                                & 0, 0), q_cons_vf(4)%sf(j - 2, 0, 0), q_cons_vf(5)%sf(j - 2, 0, 0), q_cons_vf(6)%sf(j - 2, 0, 0), &
                                & q_cons_vf(7)%sf(j - 2, 0, 0), q_cons_vf(8)%sf(j - 2, 0, 0), q_cons_vf(9)%sf(j - 2, 0, 0), &
                                & q_cons_vf(10)%sf(j - 2, 0, 0), nbub, R(1), Rdot(1)
                     else if (hypoelasticity) then
-                        write (i + 30, '(6X,F12.6,F24.8,F24.8,F24.8,F24.8)') nondim_time, rho, vel(1), pres, tau_e(1)
+                        write (probe_unit(i), '(6X,F12.6,F24.8,F24.8,F24.8,F24.8)') nondim_time, rho, vel(1), pres, tau_e(1)
                     else
-                        write (i + 30, '(6X,F12.6,F24.8,F24.8,F24.8)') nondim_time, rho, vel(1), pres
+                        write (probe_unit(i), '(6X,F12.6,F24.8,F24.8,F24.8)') nondim_time, rho, vel(1), pres
                     end if
                 else if (p == 0) then
                     if (bubbles_euler) then
                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-                            write (i + 30, '(6X,10F24.8)') nondim_time, rho, vel(1), vel(2), pres, alf, nR(1), nRdot(1), R(1), &
-                                   & Rdot(1)
+                            write (probe_unit(i), '(6X,10F24.8)') nondim_time, rho, vel(1), vel(2), pres, alf, nR(1), nRdot(1), &
+                                   & R(1), Rdot(1)
                         #:endif
                     else if (hypoelasticity) then
                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-                            write (i + 30, '(6X,F12.6,F24.8,F24.8,F24.8,F24.8,' // 'F24.8,F24.8,F24.8)') nondim_time, rho, &
+                            write (probe_unit(i), '(6X,F12.6,F24.8,F24.8,F24.8,F24.8,' // 'F24.8,F24.8,F24.8)') nondim_time, rho, &
                                    & vel(1), vel(2), pres, tau_e(1), tau_e(2), tau_e(3)
                         #:endif
                     else
                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-                            write (i + 30, '(6X,F12.6,F24.8,F24.8,F24.8,F24.8)') nondim_time, rho, vel(1), vel(2), pres
+                            write (probe_unit(i), '(6X,F12.6,F24.8,F24.8,F24.8,F24.8)') nondim_time, rho, vel(1), vel(2), pres
                         #:endif
                     end if
                 else
                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                         if (hypoelasticity) then
-                            write (i + 30, '(6X,F12.6,16F24.8)') nondim_time, rho, vel(1), vel(2), vel(3), pres, gamma, pi_inf, &
-                                   & qv, c, accel, tau_e(1), tau_e(2), tau_e(3), tau_e(4), tau_e(5), tau_e(6)
+                            write (probe_unit(i), '(6X,F12.6,16F24.8)') nondim_time, rho, vel(1), vel(2), vel(3), pres, gamma, &
+                                   & pi_inf, qv, c, accel, tau_e(1), tau_e(2), tau_e(3), tau_e(4), tau_e(5), tau_e(6)
                         else
-                            write (i + 30, &
+                            write (probe_unit(i), &
                                    & '(6X,F12.6,F24.8,F24.8,F24.8,F24.8,' // 'F24.8,F24.8,F24.8,F24.8,F24.8,' // 'F24.8)') &
                                    & nondim_time, rho, vel(1), vel(2), vel(3), pres, gamma, pi_inf, qv, c, accel
                         end if
@@ -1947,22 +1934,22 @@ contains
         real(wp)   :: run_time  !< Wall time since the file was opened (cpu_time overstates GPU runs)
         integer(8) :: c1, rate
 
-        write (3, '(A)') '    '
-        write (3, '(A)') ''
+        write (run_info_unit, '(A)') '    '
+        write (run_info_unit, '(A)') ''
 
-        write (3, '(A,ES10.3)') 'ICFL Max: ', icfl_max
-        if (surface_tension) write (3, '(A,ES10.3)') 'CCFL Max: ', ccfl_max
-        if (heat_conduction) write (3, '(A,ES10.3)') 'TCFL Max: ', tcfl_max
-        if (viscous) write (3, '(A,ES10.3)') 'VCFL Max: ', vcfl_max
-        if (viscous) write (3, '(A,ES10.3)') 'Rc Min: ', Rc_min
+        write (run_info_unit, '(A,ES10.3)') 'ICFL Max: ', icfl_max
+        if (surface_tension) write (run_info_unit, '(A,ES10.3)') 'CCFL Max: ', ccfl_max
+        if (heat_conduction) write (run_info_unit, '(A,ES10.3)') 'TCFL Max: ', tcfl_max
+        if (viscous) write (run_info_unit, '(A,ES10.3)') 'VCFL Max: ', vcfl_max
+        if (viscous) write (run_info_unit, '(A,ES10.3)') 'Rc Min: ', Rc_min
 
         call system_clock(c1, rate)
         run_time = real(c1 - rt_clock0, wp)/real(max(rate, 1_8), wp)
 
-        write (3, '(A)') ''
-        write (3, '(A,I0,A)') 'Run-time: ', int(anint(run_time)), 's'
-        write (3, '(A)') '    '
-        close (3)
+        write (run_info_unit, '(A)') ''
+        write (run_info_unit, '(A,I0,A)') 'Run-time: ', int(anint(run_time)), 's'
+        write (run_info_unit, '(A)') '    '
+        close (run_info_unit)
 
     end subroutine s_close_run_time_information_file
 
@@ -1972,7 +1959,7 @@ contains
         integer :: i  !< Generic loop iterator
 
         do i = 1, num_probes
-            close (i + 30)
+            close (probe_unit(i))
         end do
 
     end subroutine s_close_probe_files
@@ -1997,9 +1984,9 @@ contains
         end if
 
         if (down_sample) then
-            m_ds = int((m + 1)/3) - 1
-            n_ds = int((n + 1)/3) - 1
-            p_ds = int((p + 1)/3) - 1
+            m_ds = int((m + 1)/down_sample_factor) - 1
+            n_ds = int((n + 1)/down_sample_factor) - 1
+            p_ds = int((p + 1)/down_sample_factor) - 1
 
             allocate (q_cons_temp_ds(1:sys_size))
             do i = 1, sys_size
@@ -2114,9 +2101,9 @@ contains
 
         void_evol = merge(lag_params%write_void_evol, particle_params%write_void_evol, bubbles_lagrange)
         evol = merge(lag_params%write_bubbles, particle_params%write_particles, bubbles_lagrange)
-        if (void_evol .and. proc_rank == 0) close (LAG_VOID_ID)
-        if (evol) close (LAG_EVOL_ID)
-        if (bubbles_lagrange .and. lag_params%write_bubbles_stats) close (LAG_STATS_ID)
+        if (void_evol .and. proc_rank == 0) close (lag_void_unit)
+        if (evol) close (lag_evol_unit)
+        if (bubbles_lagrange .and. lag_params%write_bubbles_stats) close (lag_stats_unit)
 
     end subroutine s_close_lag_output
 
@@ -2152,11 +2139,11 @@ contains
 
         call s_get_lag_restart_point(save_count, qtime)
         if (save_count > 0) then
-            open (LAG_EVOL_ID, FILE=trim(file_loc), form='formatted', position='append')
+            open (newunit=lag_evol_unit, FILE=trim(file_loc), form='formatted', position='append')
         else
-            open (LAG_EVOL_ID, FILE=trim(file_loc), form='formatted', position='rewind', status='replace')
+            open (newunit=lag_evol_unit, FILE=trim(file_loc), form='formatted', position='rewind', status='replace')
             write (FMT, '(A,I0,A,I0,A,I0,A)') '(A', width, ',A14,', size(headers) - 2, 'A', width, ')'
-            write (LAG_EVOL_ID, FMT) (trim(headers(i)), i=1, size(headers))
+            write (lag_evol_unit, FMT) (trim(headers(i)), i=1, size(headers))
         end if
 
     end subroutine s_open_lag_evol
@@ -2171,9 +2158,9 @@ contains
             file_loc = trim(case_dir) // '/D/voidfraction.dat'
             call my_inquire(trim(file_loc), file_exist)
             if (.not. file_exist) then
-                open (LAG_VOID_ID, FILE=trim(file_loc), form='formatted', position='rewind')
+                open (newunit=lag_void_unit, FILE=trim(file_loc), form='formatted', position='rewind')
             else
-                open (LAG_VOID_ID, FILE=trim(file_loc), form='formatted', position='append')
+                open (newunit=lag_void_unit, FILE=trim(file_loc), form='formatted', position='append')
             end if
         end if
 
@@ -2223,7 +2210,7 @@ contains
         if (lag_vol > 0._wp) lag_void_avg = lag_void_avg/lag_vol
 
         if (proc_rank == 0) then
-            write (LAG_VOID_ID, '(6X,4e24.8)') qtime, lag_void_avg, lag_void_max, voltot
+            write (lag_void_unit, '(6X,4e24.8)') qtime, lag_void_avg, lag_void_max, voltot
         end if
 
     end subroutine s_write_void_evol
@@ -2245,7 +2232,7 @@ contains
 
         ! Cycle through list
         do k = 1, n_el_particles_loc
-            write (LAG_EVOL_ID, FMT) qtime, lag_part_id(k, 1), particle_pos(k, 1, 1), particle_pos(k, 2, 1), particle_pos(k, 3, &
+            write (lag_evol_unit, FMT) qtime, lag_part_id(k, 1), particle_pos(k, 1, 1), particle_pos(k, 2, 1), particle_pos(k, 3, &
                    & 1), particle_vel(k, 1, 1), particle_vel(k, 2, 1), particle_vel(k, 3, 1), f_p(k, 1), f_p(k, 2), f_p(k, 3), &
                    & particle_rad(k), fluid_vel_at_particle(k, 1), fluid_vel_at_particle(k, 2), fluid_vel_at_particle(k, 3), &
                    & density_at_particle(k)
@@ -2270,7 +2257,7 @@ contains
 
         ! Cycle through list
         do k = 1, n_el_bubs_loc
-            write (LAG_EVOL_ID, FMT) qtime, lag_id(k, 1), mtn_pos(k, 1, 1), mtn_pos(k, 2, 1), mtn_pos(k, 3, 1), gas_mv(k, 1), &
+            write (lag_evol_unit, FMT) qtime, lag_id(k, 1), mtn_pos(k, 1, 1), mtn_pos(k, 2, 1), mtn_pos(k, 3, 1), gas_mv(k, 1), &
                    & gas_mv(k, 1)/(gas_mv(k, 1) + gas_mg(k)), intfc_rad(k, 1), intfc_vel(k, 1), gas_p(k, 1)
         end do
 
@@ -2287,10 +2274,10 @@ contains
         call my_inquire(trim(file_loc), file_exist)
 
         if (.not. file_exist) then
-            open (LAG_STATS_ID, FILE=trim(file_loc), form='formatted', position='rewind')
-            write (LAG_STATS_ID, *) 'proc_rank, particleID, x, y, z, Rmax_glb, Rmin_glb'
+            open (newunit=lag_stats_unit, FILE=trim(file_loc), form='formatted', position='rewind')
+            write (lag_stats_unit, *) 'proc_rank, particleID, x, y, z, Rmax_glb, Rmin_glb'
         else
-            open (LAG_STATS_ID, FILE=trim(file_loc), form='formatted', position='append')
+            open (newunit=lag_stats_unit, FILE=trim(file_loc), form='formatted', position='append')
         end if
 
     end subroutine s_open_lag_bubble_stats
@@ -2311,7 +2298,7 @@ contains
         end if
 
         do k = 1, n_el_bubs_loc
-            write (LAG_STATS_ID, FMT) proc_rank, lag_id(k, 1), mtn_pos(k, 1, 1), mtn_pos(k, 2, 1), mtn_pos(k, 3, 1), &
+            write (lag_stats_unit, FMT) proc_rank, lag_id(k, 1), mtn_pos(k, 1, 1), mtn_pos(k, 2, 1), mtn_pos(k, 3, 1), &
                    & Rmax_stats(k), Rmin_stats(k)
         end do
 

@@ -101,11 +101,10 @@ contains
             ! Compute quadrature weights and nodes for polydisperse simulations
             if (nb > 1) then
                 call s_simpson(weight, R0)
-            else if (nb == 1) then
+            else
+                ! nb == 1 (nb < 1 is rejected by case_validator.py)
                 R0 = 1._wp
                 weight = 1._wp
-            else
-                stop 'Invalid value of nb'
             end if
             R0 = R0*bub_pp%R0ref
         end if
@@ -634,7 +633,7 @@ contains
     elemental function double_factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 
@@ -646,7 +645,7 @@ contains
     elemental function factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 

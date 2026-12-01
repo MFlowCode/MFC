@@ -1016,11 +1016,11 @@ the answer is wrong, or one backend diverges from all the others.
   the time of writing).
 - **A device routine that NVHPC leaves as a call can read a module array stale.**
   `s_accumulate_ib_mass` (`src/simulation/m_ibm.fpp`) took the face mass flux through
-  `f_ib_face_mass`, which reads the module array `flux_rsx_vf`. NVHPC 25.11 inlined the
+  `f_ib_face_mass`, which reads the module array `flux_rs_vf`. NVHPC 25.11 inlined the
   subroutine into its caller and, in that copy, called `f_ib_face_mass` instead of inlining
   it (`-Minfo=accel` lists what each kernel inlined). For OpenACC on an A100, the call
   returned the fluxes of the first RHS evaluation at every step, while
-  `flux_rsx_vf(j, k, l, 1)` in the same kernel read the current ones. As a result,
+  `flux_rs_vf(j, k, l, 1)` in the same kernel read the current ones. As a result,
   `ib_mass_relax` did nothing for a fixed body without IB output (#2414). NVHPC 25.5 OpenACC
   behaved the same, and OpenMP offload was correct. The larger kernel of
   `s_accumulate_ib_face_fluxes` inlines the same routine and was also correct. The fix reads

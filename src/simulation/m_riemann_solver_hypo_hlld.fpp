@@ -61,11 +61,11 @@ contains
     end function f_hll_flux
 
     !> HLLD Riemann solver resolves all 5 waves for the hypoelastic equations: 1 entropy wave, 2 shear stress waves, 2 fast waves.
-    subroutine s_hypo_hlld_riemann_solver(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, &
-                                          & qR_prim_rsx_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, &
-                                          & q_prim_vf, flux_vf, flux_src_vf, flux_gsrc_vf, norm_dir, ix, iy, iz)
+    subroutine s_hypo_hlld_riemann_solver(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, &
+                                          & qR_prim_rs_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, q_prim_vf, &
+                                          & flux_vf, flux_src_vf, flux_gsrc_vf, norm_dir, ix, iy, iz)
 
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rs_vf, qR_prim_rs_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: dqL_prim_dx_vf, dqR_prim_dx_vf, dqL_prim_dy_vf, &
              & dqR_prim_dy_vf, dqL_prim_dz_vf, dqR_prim_dz_vf
 
@@ -84,7 +84,7 @@ contains
         #:if MFC_CASE_OPTIMIZATION
             real(wp), dimension(${max(num_fluids, 2)}$) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
         #:elif USING_AMD
-            real(wp), dimension(3) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
+            real(wp), dimension(amd_num_fluids_max) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
         #:else
             real(wp), dimension(num_fluids) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
         #:endif
@@ -142,8 +142,8 @@ contains
             real(wp), dimension(${max(num_fluids, 2)}$) :: alpha_hat, alpha_rho_hat
             real(wp), dimension(6)                      :: tau_e_hat
         #:elif USING_AMD
-            real(wp), dimension(3) :: alpha_hat, alpha_rho_hat
-            real(wp), dimension(6) :: tau_e_hat
+            real(wp), dimension(amd_num_fluids_max) :: alpha_hat, alpha_rho_hat
+            real(wp), dimension(6)                  :: tau_e_hat
         #:else
             real(wp), dimension(num_fluids) :: alpha_hat, alpha_rho_hat
             real(wp), dimension(6)          :: tau_e_hat
@@ -161,8 +161,8 @@ contains
         logical             :: degenerate, shear_degenerate, fan_fallback, shear_cond
         integer             :: i, j, k, l, ipass, zone
 
-        call s_populate_riemann_states_variables_buffers(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
-            & qR_prim_rsx_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
+        call s_populate_riemann_states_variables_buffers(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
+            & qR_prim_rs_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
 
         call s_initialize_riemann_solver(norm_dir)
 
@@ -225,8 +225,8 @@ contains
                             ! Extract left/right primitive states
 
                             do i = 1, eqn_idx%cont%end
-                                alpha_rho_L(i) = qL_prim_rsx_vf(${SF('')}$, i)
-                                alpha_rho_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                alpha_rho_L(i) = qL_prim_rs_vf(${SF('')}$, i)
+                                alpha_rho_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, i)
                             end do
 
                             ! Initialize the unused third velocity component in 2D
@@ -235,16 +235,16 @@ contains
 
                             ! Load velocities in physical-coordinate order; map directional aliases below via dir_idx
                             do i = 1, num_vels
-                                vel%L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%cont%end + i)
-                                vel%R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
+                                vel%L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%cont%end + i)
+                                vel%R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
                             end do
 
                             vel_rms%L = vel%L(1)**2 + vel%L(2)**2 + vel%L(3)**2
                             vel_rms%R = vel%R(1)**2 + vel%R(2)**2 + vel%R(3)**2
 
                             do i = 1, num_fluids
-                                alpha_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
-                                alpha_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                alpha_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
+                                alpha_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                             end do
 
                             ! Clamp and renormalize volume fractions when mpp_lim is on (match HLL/HLLC)
@@ -266,14 +266,14 @@ contains
                                 alpha_R = alpha_R/max(alpha_R_sum, sgm_eps)
                             end if
 
-                            pres%L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E)
-                            pres%R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E)
+                            pres%L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
+                            pres%R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
 
                             ! Hypoelasticity
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, eqn_idx%stress%end - eqn_idx%stress%beg + 1
-                                tau_e_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%stress%beg - 1 + i)
-                                tau_e_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%stress%beg - 1 + i)
+                                tau_e_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%stress%beg - 1 + i)
+                                tau_e_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%stress%beg - 1 + i)
                             end do
 
                             u_t2_L = 0._wp; u_t2_R = 0._wp
@@ -799,7 +799,7 @@ contains
                                 end if
 
                                 ! Reorder F_HLLD for output: pass 1 (hat_L) -> flux_rs*, pass 2 (hat_R) -> flux_hatR_rs*
-                                #:for HATPASS, FLUX in [(1, 'flux_rsx'), (2, 'flux_hatR_rsx')]
+                                #:for HATPASS, FLUX in [(1, 'flux_rs'), (2, 'flux_hatR_rs')]
                                     if (ipass == ${HATPASS}$) then
                                         if (p > 0 .and. .not. cyl_coord) then
                                             ! 3D Cartesian: 14-state -> physical indices
@@ -886,7 +886,7 @@ contains
                                             u_t_face = u_t_HLL_trace + phi*(u_t_face - u_t_HLL_trace)
                                         end if
                                     end if
-                                    #:for HATPASS, NCV in [(1, 'nc_iface_vel_rsx'), (2, 'nc_iface_vel_hatR_rsx')]
+                                    #:for HATPASS, NCV in [(1, 'nc_iface_vel_rs'), (2, 'nc_iface_vel_hatR_rs')]
                                         if (ipass == ${HATPASS}$) then
                                             if (dir_idx(1) == 1) then
                                                 ${NCV}$_vf(${SF('')}$, 1) = u_n_face
@@ -907,8 +907,8 @@ contains
                                 ! (s_compute_hypoelastic_rhs_axisym_geom_dual_pass).
                                 #:if (NORM_DIR == 2)
                                     if (cyl_coord) then
-                                        #:for HATPASS, GSRC, FLUX in [(1, 'flux_gsrc_rsx', 'flux_rsx'), (2, &
-                                                                       & 'flux_gsrc_hatR_rsx', 'flux_hatR_rsx')]
+                                        #:for HATPASS, GSRC, FLUX in [(1, 'flux_gsrc_rs', 'flux_rs'), (2, &
+                                                                       & 'flux_gsrc_hatR_rs', 'flux_hatR_rs')]
                                             if (ipass == ${HATPASS}$) then
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do i = 1, eqn_idx%E
@@ -951,7 +951,7 @@ contains
                             end do
 
                             ! Dual-pass HLLD: all NC terms stay inside the Riemann flux (anchor-independent; written once)
-                            flux_src_rsx_vf(${SF('')}$, eqn_idx%adv%beg) = 0._wp
+                            flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg) = 0._wp
                         end do
                     end do
                 end do
@@ -964,13 +964,13 @@ contains
     end subroutine s_hypo_hlld_riemann_solver
 
     !> Copy the hypo interface velocities of a fused-solve pass from Riemann-space buffers to physical-space output arrays, called
-    !! after the Riemann solver for each sweep direction. The plain routine handles the hat_L-anchored values (nc_iface_vel_rsx;
-    !! used when hypo_nc_mode_interface is active, and as the hat_L pass of the dual-pass HLLD solve); the _hatR routine handles the
-    !! hat_R-anchored values (nc_iface_vel_hatR_rsx) of the dual-pass solve. Both routines are emitted from one template so the two
+    !! after the Riemann solver for each sweep direction. The plain routine handles the hat_L-anchored values (nc_iface_vel_rs; used
+    !! when hypo_nc_mode_interface is active, and as the hat_L pass of the dual-pass HLLD solve); the _hatR routine handles the
+    !! hat_R-anchored values (nc_iface_vel_hatR_rs) of the dual-pass solve. Both routines are emitted from one template so the two
     !! passes cannot drift apart.
     !! @param nc_iface_vel_vf Output: physical velocity components at interfaces
     !! @param norm_dir Sweep direction (1=x, 2=y, 3=z)
-    #:for SUFFIX, NCV in [('', 'nc_iface_vel_rsx'), ('_hatR', 'nc_iface_vel_hatR_rsx')]
+    #:for SUFFIX, NCV in [('', 'nc_iface_vel_rs'), ('_hatR', 'nc_iface_vel_hatR_rs')]
         subroutine s_finalize_nc_iface_vel${SUFFIX}$ (nc_iface_vel_vf, norm_dir)
 
             type(scalar_field), dimension(:), intent(inout) :: nc_iface_vel_vf

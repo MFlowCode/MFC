@@ -28,18 +28,13 @@ module m_assign_variables
         !> Skeleton of s_assign_patch_mixture_primitive_variables and s_assign_patch_species_primitive_variables
         subroutine s_assign_patch_xxxxx_primitive_variables(patch_id, j, k, l, eta, q_prim_vf, patch_id_fp)
 
-            import :: scalar_field, sys_size, wp
+            import :: scalar_field, sys_size, wp, pid_kind
 
             integer, intent(in)                                      :: patch_id
             integer, intent(in)                                      :: j, k, l
             real(wp), intent(in)                                     :: eta
             type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_vf
-
-#ifdef MFC_MIXED_PRECISION
-            integer(kind=1), dimension(0:,0:,0:), intent(inout) :: patch_id_fp
-#else
-            integer, dimension(0:,0:,0:), intent(inout) :: patch_id_fp
-#endif
+            integer(pid_kind), dimension(0:,0:,0:), intent(inout)    :: patch_id_fp
 
         end subroutine s_assign_patch_xxxxx_primitive_variables
     end interface
@@ -74,16 +69,10 @@ contains
         integer, intent(in)                                      :: j, k, l
         real(wp), intent(in)                                     :: eta
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_vf
-
-#ifdef MFC_MIXED_PRECISION
-        integer(kind=1), dimension(0:,0:,0:), intent(inout) :: patch_id_fp
-#else
-        integer, dimension(0:,0:,0:), intent(inout) :: patch_id_fp
-#endif
-
-        real(wp) :: Ys(1:num_species)
-        integer  :: smooth_patch_id
-        integer  :: i
+        integer(pid_kind), dimension(0:,0:,0:), intent(inout)    :: patch_id_fp
+        real(wp)                                                 :: Ys(1:num_species)
+        integer                                                  :: smooth_patch_id
+        integer                                                  :: i
 
         smooth_patch_id = patch_icpp(patch_id)%smooth_patch_id
 
@@ -133,13 +122,15 @@ contains
         integer, intent(in)                                      :: j, k, l
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_vf
         integer                                                  :: i
-        real(wp)                                                 :: n_tait, B_tait, p0
+        real(wp)                                                 :: n_tait, B_tait
+        real(wp), parameter                                      :: p0 = 101325._wp  !< Standard atmospheric pressure [Pa]
         real(wp)                                                 :: R3bar, n0, ratio, nH, vfH, velH, rhoH, deno
 
-        p0 = 101325._wp
         n_tait = isentrope_n(1)
         B_tait = isentrope_B(1)
 
+        ! Legacy hardcoded x-index of the Ando perturbation cutoff: cells with j < 177 have their pressure halved. The value is
+        ! tied to one specific grid (no derivation exists in the code), and nothing currently calls this subroutine.
         if (j < 177) then
             q_prim_vf(eqn_idx%E)%sf(j, k, l) = 0.5_wp*q_prim_vf(eqn_idx%E)%sf(j, k, l)
         end if
@@ -200,15 +191,10 @@ contains
     !! ensemble-averaged bubble modeling
     impure subroutine s_assign_patch_species_primitive_variables(patch_id, j, k, l, eta, q_prim_vf, patch_id_fp)
 
-        integer, intent(in)  :: patch_id
-        integer, intent(in)  :: j, k, l
-        real(wp), intent(in) :: eta
-
-#ifdef MFC_MIXED_PRECISION
-        integer(kind=1), dimension(0:,0:,0:), intent(inout) :: patch_id_fp
-#else
-        integer, dimension(0:,0:,0:), intent(inout) :: patch_id_fp
-#endif
+        integer, intent(in)                                      :: patch_id
+        integer, intent(in)                                      :: j, k, l
+        real(wp), intent(in)                                     :: eta
+        integer(pid_kind), dimension(0:,0:,0:), intent(inout)    :: patch_id_fp
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_vf
 
         ! Density, gamma, and liquid stiffness from current and smoothing patches
@@ -220,7 +206,6 @@ contains
         real(wp)                       :: orig_gamma
         real(wp)                       :: orig_pi_inf
         real(wp)                       :: orig_qv
-        real(wp)                       :: muR, muV
         real(wp)                       :: R3bar
         real(wp)                       :: Ys(1:num_species)
         real(stp), dimension(sys_size) :: orig_prim_vf  !< Vector to hold original values of cell for smoothing purposes
@@ -266,33 +251,7 @@ contains
 
         if (bubbles_euler) then
             do i = 1, nb
-                muR = R0(i)*patch_icpp(smooth_patch_id)%r0/R0ref
-                muV = patch_icpp(smooth_patch_id)%v0
-                if (qbmm) then
-                    ! Initialize the moment set
-                    if (dist_type == 1) then
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 0))%sf(j, k, l) = 1._wp
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 0))%sf(j, k, l) = muR
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 1))%sf(j, k, l) = muV
-                        q_prim_vf(qbmm_idx%fullmom(i, 2, 0))%sf(j, k, l) = muR**2 + (sigR*R0ref)**2
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 1))%sf(j, k, l) = muR*muV + rhoRV*(sigR*R0ref)*(sigV*sqrt(p0ref/rho0ref))
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 2))%sf(j, k, l) = muV**2 + (sigV*sqrt(p0ref/rho0ref))**2
-                    else if (dist_type == 2) then
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 0))%sf(j, k, l) = 1._wp
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 0))%sf(j, k, l) = exp((sigR**2)/2._wp)*muR
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 1))%sf(j, k, l) = muV
-                        q_prim_vf(qbmm_idx%fullmom(i, 2, 0))%sf(j, k, l) = exp((sigR**2)*2._wp)*(muR**2)
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 1))%sf(j, k, l) = exp((sigR**2)/2._wp)*muR*muV
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 2))%sf(j, k, l) = muV**2 + (sigV*sqrt(p0ref/rho0ref))**2
-                    end if
-                else
-                    q_prim_vf(qbmm_idx%rs(i))%sf(j, k, l) = muR
-                    q_prim_vf(qbmm_idx%vs(i))%sf(j, k, l) = muV
-                    if (.not. polytropic) then
-                        q_prim_vf(qbmm_idx%ps(i))%sf(j, k, l) = patch_icpp(patch_id)%p0
-                        q_prim_vf(qbmm_idx%ms(i))%sf(j, k, l) = patch_icpp(patch_id)%m0
-                    end if
-                end if
+                call s_assign_patch_bubble_variables(smooth_patch_id, patch_id, i, j, k, l, q_prim_vf)
             end do
 
             if (adv_n) then
@@ -390,34 +349,7 @@ contains
 
         if (bubbles_euler) then
             do i = 1, nb
-                muR = R0(i)*patch_icpp(patch_id)%r0/R0ref
-                muV = patch_icpp(patch_id)%v0
-                if (qbmm) then
-                    ! Initialize the moment set
-                    if (dist_type == 1) then
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 0))%sf(j, k, l) = 1._wp
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 0))%sf(j, k, l) = muR
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 1))%sf(j, k, l) = muV
-                        q_prim_vf(qbmm_idx%fullmom(i, 2, 0))%sf(j, k, l) = muR**2 + (sigR*R0ref)**2
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 1))%sf(j, k, l) = muR*muV + rhoRV*(sigR*R0ref)*(sigV*sqrt(p0ref/rho0ref))
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 2))%sf(j, k, l) = muV**2 + (sigV*sqrt(p0ref/rho0ref))**2
-                    else if (dist_type == 2) then
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 0))%sf(j, k, l) = 1._wp
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 0))%sf(j, k, l) = exp((sigR**2)/2._wp)*muR
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 1))%sf(j, k, l) = muV
-                        q_prim_vf(qbmm_idx%fullmom(i, 2, 0))%sf(j, k, l) = exp((sigR**2)*2._wp)*(muR**2)
-                        q_prim_vf(qbmm_idx%fullmom(i, 1, 1))%sf(j, k, l) = exp((sigR**2)/2._wp)*muR*muV
-                        q_prim_vf(qbmm_idx%fullmom(i, 0, 2))%sf(j, k, l) = muV**2 + (sigV*sqrt(p0ref/rho0ref))**2
-                    end if
-                else
-                    q_prim_vf(qbmm_idx%rs(i))%sf(j, k, l) = muR
-                    q_prim_vf(qbmm_idx%vs(i))%sf(j, k, l) = muV
-
-                    if (.not. polytropic) then
-                        q_prim_vf(qbmm_idx%ps(i))%sf(j, k, l) = patch_icpp(patch_id)%p0
-                        q_prim_vf(qbmm_idx%ms(i))%sf(j, k, l) = patch_icpp(patch_id)%m0
-                    end if
-                end if
+                call s_assign_patch_bubble_variables(patch_id, patch_id, i, j, k, l, q_prim_vf)
             end do
 
             if (adv_n) then
@@ -450,6 +382,44 @@ contains
         if (1._wp - eta < 1.e-16_wp) patch_id_fp(j, k, l) = patch_id
 
     end subroutine s_assign_patch_species_primitive_variables
+
+    !> Initialize the state of bubble bin i at cell (j,k,l): the bubble moment set (QBMM) or radius, velocity, pressure, and mass.
+    !! The radius and velocity come from patch src_patch, while the pressure and mass come from patch patch_id.
+    subroutine s_assign_patch_bubble_variables(src_patch, patch_id, i, j, k, l, q_prim_vf)
+
+        integer, intent(in)                                      :: src_patch, patch_id, i, j, k, l
+        type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_vf
+        real(wp)                                                 :: muR, muV
+
+        muR = R0(i)*patch_icpp(src_patch)%r0/R0ref
+        muV = patch_icpp(src_patch)%v0
+        if (qbmm) then
+            ! Initialize the moment set
+            if (dist_type == 1) then
+                q_prim_vf(qbmm_idx%fullmom(i, 0, 0))%sf(j, k, l) = 1._wp
+                q_prim_vf(qbmm_idx%fullmom(i, 1, 0))%sf(j, k, l) = muR
+                q_prim_vf(qbmm_idx%fullmom(i, 0, 1))%sf(j, k, l) = muV
+                q_prim_vf(qbmm_idx%fullmom(i, 2, 0))%sf(j, k, l) = muR**2 + (sigR*R0ref)**2
+                q_prim_vf(qbmm_idx%fullmom(i, 1, 1))%sf(j, k, l) = muR*muV + rhoRV*(sigR*R0ref)*(sigV*sqrt(p0ref/rho0ref))
+                q_prim_vf(qbmm_idx%fullmom(i, 0, 2))%sf(j, k, l) = muV**2 + (sigV*sqrt(p0ref/rho0ref))**2
+            else if (dist_type == 2) then
+                q_prim_vf(qbmm_idx%fullmom(i, 0, 0))%sf(j, k, l) = 1._wp
+                q_prim_vf(qbmm_idx%fullmom(i, 1, 0))%sf(j, k, l) = exp((sigR**2)/2._wp)*muR
+                q_prim_vf(qbmm_idx%fullmom(i, 0, 1))%sf(j, k, l) = muV
+                q_prim_vf(qbmm_idx%fullmom(i, 2, 0))%sf(j, k, l) = exp((sigR**2)*2._wp)*(muR**2)
+                q_prim_vf(qbmm_idx%fullmom(i, 1, 1))%sf(j, k, l) = exp((sigR**2)/2._wp)*muR*muV
+                q_prim_vf(qbmm_idx%fullmom(i, 0, 2))%sf(j, k, l) = muV**2 + (sigV*sqrt(p0ref/rho0ref))**2
+            end if
+        else
+            q_prim_vf(qbmm_idx%rs(i))%sf(j, k, l) = muR
+            q_prim_vf(qbmm_idx%vs(i))%sf(j, k, l) = muV
+            if (.not. polytropic) then
+                q_prim_vf(qbmm_idx%ps(i))%sf(j, k, l) = patch_icpp(patch_id)%p0
+                q_prim_vf(qbmm_idx%ms(i))%sf(j, k, l) = patch_icpp(patch_id)%m0
+            end if
+        end if
+
+    end subroutine s_assign_patch_bubble_variables
 
     !> Scale the liquid volume fractions of cell (j,k,l) so they sum to one minus the modeled gas void fraction
     subroutine s_scale_volume_fractions_to_void(q_prim_vf, j, k, l)

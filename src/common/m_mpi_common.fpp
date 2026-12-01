@@ -65,7 +65,7 @@ contains
         if (num_beta_vars > num_beta_vars_max) call s_mpi_abort('More Lagrangian beta fields than num_beta_vars_max')
 
 #ifdef MFC_MPI
-        ! Allocating buff_send/recv and. Please note that for the sake of simplicity, both variables are provided sufficient storage
+        ! Allocating buff_send/recv. Please note that for the sake of simplicity, both variables are provided sufficient storage
         ! to hold the largest buffer in the computational domain.
 
         if (qbmm .and. .not. polytropic) then
@@ -299,7 +299,7 @@ contains
     end subroutine s_mpi_gather_data
 
     !> Gather per-rank time step wall-clock times onto rank 0 for performance reporting.
-    impure subroutine mpi_bcast_time_step_values(proc_time, time_avg)
+    impure subroutine s_mpi_gather_time_step_values(proc_time, time_avg)
 
         real(wp), dimension(0:num_procs - 1), intent(inout) :: proc_time
         real(wp), intent(inout)                             :: time_avg
@@ -310,7 +310,7 @@ contains
         call MPI_GATHER(time_avg, 1, mpi_p, proc_time(0), 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
 #endif
 
-    end subroutine mpi_bcast_time_step_values
+    end subroutine s_mpi_gather_time_step_values
 
     !> Print a case file error with the prohibited condition and message, then abort execution.
     impure subroutine s_prohibit_abort(condition, message)
@@ -575,7 +575,6 @@ contains
     end subroutine s_mpi_reduce_min
 
     !> Reduce a 2-element variable to its global maximum value with the owning processor rank (MPI_MAXLOC).
-    !> Reduce a local value to its global maximum with location (rank) across all ranks
     impure subroutine s_mpi_reduce_maxloc(var_loc)
 
         real(wp), dimension(2), intent(inout) :: var_loc

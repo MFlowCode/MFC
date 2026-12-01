@@ -18,10 +18,10 @@ module m_riemann_solver_hlld
 contains
 
     !> HLLD Riemann solver for MHD, Miyoshi & Kusano JCP (2005)
-    subroutine s_hlld_riemann_solver(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rsx_vf, &
+    subroutine s_hlld_riemann_solver(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rs_vf, &
                                      & dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, q_prim_vf, norm_dir, ix, iy, iz)
 
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rs_vf, qR_prim_rs_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: dqL_prim_dx_vf, dqR_prim_dx_vf, dqL_prim_dy_vf, &
              & dqR_prim_dy_vf, dqL_prim_dz_vf, dqR_prim_dz_vf
 
@@ -36,7 +36,7 @@ contains
             ! Local variables:
 
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(3) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
+                real(wp), dimension(amd_num_fluids_max) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
             #:else
                 real(wp), dimension(num_fluids) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
             #:endif
@@ -63,8 +63,8 @@ contains
             real(wp) :: v_double, w_double, By_double, Bz_double, E_doubleL, E_doubleR, E_double
             integer  :: i, j, k, l
 
-            call s_populate_riemann_states_variables_buffers(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
-                & qR_prim_rsx_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
+            call s_populate_riemann_states_variables_buffers(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
+                & qR_prim_rs_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
 
             call s_initialize_riemann_solver(norm_dir)
 
@@ -87,39 +87,39 @@ contains
                             do j = ${X_BND}$%beg, ${X_BND}$%end
                                 ! (1) Extract the left/right primitive states
                                 do i = 1, eqn_idx%cont%end
-                                    alpha_rho_L(i) = qL_prim_rsx_vf(${SF('')}$, i)
-                                    alpha_rho_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                    alpha_rho_L(i) = qL_prim_rs_vf(${SF('')}$, i)
+                                    alpha_rho_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, i)
                                 end do
 
                                 ! NOTE: unlike HLL & HLLC, vel_L here is permutated by dir_idx for simpler logic
                                 do i = 1, num_vels
-                                    vel%L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(i))
-                                    vel%R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%cont%end + dir_idx(i))
+                                    vel%L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(i))
+                                    vel%R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%cont%end + dir_idx(i))
                                 end do
 
                                 vel_rms%L = sum(vel%L**2._wp)
                                 vel_rms%R = sum(vel%R**2._wp)
 
                                 do i = 1, num_fluids
-                                    alpha_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
-                                    alpha_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                    alpha_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
+                                    alpha_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                                 end do
 
-                                pres%L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E)
-                                pres%R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E)
+                                pres%L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
+                                pres%R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
 
                                 ! NOTE: unlike HLL, Bx, By, Bz are permutated by dir_idx for simpler logic
                                 if (mhd) then
                                     if (n == 0) then  ! 1D: constant Bx; By, Bz as variables; only in x so not permutated
                                         B%L(1) = Bx0; B%R(1) = Bx0
                                         do i = 2, 3
-                                            B%L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg + i - 2)
-                                            B%R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg + i - 2)
+                                            B%L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%B%beg + i - 2)
+                                            B%R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%B%beg + i - 2)
                                         end do
                                     else  ! 2D/3D: Bx, By, Bz as variables
                                         do i = 1, 3
-                                            B%L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(i) - 1)
-                                            B%R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%B%beg + dir_idx(i) - 1)
+                                            B%L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(i) - 1)
+                                            B%R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%B%beg + dir_idx(i) - 1)
                                         end do
                                     end if
                                 end if
@@ -226,29 +226,29 @@ contains
                                 end if
 
                                 ! (12) Write HLLD flux to output arrays
-                                flux_rsx_vf(${SF('')}$, 1) = F_hlld(1)  ! TODO multi-component
+                                flux_rs_vf(${SF('')}$, 1) = F_hlld(1)  ! TODO multi-component
                                 ! Momentum
-                                flux_rsx_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(1)) = F_hlld(2)
-                                flux_rsx_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(2)) = F_hlld(3)
-                                flux_rsx_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(3)) = F_hlld(4)
+                                flux_rs_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(1)) = F_hlld(2)
+                                flux_rs_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(2)) = F_hlld(3)
+                                flux_rs_vf(${SF('')}$, eqn_idx%cont%end + dir_idx(3)) = F_hlld(4)
                                 ! Magnetic field
                                 if (n == 0) then
-                                    flux_rsx_vf(${SF('')}$, eqn_idx%B%beg) = F_hlld(5)
-                                    flux_rsx_vf(${SF('')}$, eqn_idx%B%beg + 1) = F_hlld(6)
+                                    flux_rs_vf(${SF('')}$, eqn_idx%B%beg) = F_hlld(5)
+                                    flux_rs_vf(${SF('')}$, eqn_idx%B%beg + 1) = F_hlld(6)
                                 else
-                                    flux_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(1) - 1) = 0._wp
-                                    flux_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(2) - 1) = F_hlld(5)
-                                    flux_rsx_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(3) - 1) = F_hlld(6)
+                                    flux_rs_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(1) - 1) = 0._wp
+                                    flux_rs_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(2) - 1) = F_hlld(5)
+                                    flux_rs_vf(${SF('')}$, eqn_idx%B%beg + dir_idx(3) - 1) = F_hlld(6)
                                 end if
                                 ! Energy
-                                flux_rsx_vf(${SF('')}$, eqn_idx%E) = F_hlld(7)
+                                flux_rs_vf(${SF('')}$, eqn_idx%E) = F_hlld(7)
                                 ! Volume fractions
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                    flux_rsx_vf(${SF('')}$, i) = 0._wp  ! TODO multi-component (zero for now)
+                                    flux_rs_vf(${SF('')}$, i) = 0._wp  ! TODO multi-component (zero for now)
                                 end do
 
-                                flux_src_rsx_vf(${SF('')}$, eqn_idx%adv%beg) = 0._wp
+                                flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg) = 0._wp
                             end do
                         end do
                     end do
