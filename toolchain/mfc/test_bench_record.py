@@ -60,8 +60,8 @@ def _replace(path, old, new):
         # a message or a comment: none
         (LOADER, FC, f'# a comment\n    log "a message"\n    {FC}', set()),
         ("toolchain/modules", "\np-gpu ", "\np-gpu another/1.0 ", {"phoenix"}),
-        ("toolchain/modules", "\nf-all ", "\nf-all another/1.0 ", {"frontier"}),
-        ("toolchain/modules", "\nfamd-all ", "\nfamd-all another/1.0 ", {"frontier_amd"}),
+        ("toolchain/modules", "\nfcce-all ", "\nfcce-all another/1.0 ", {"frontier"}),
+        ("toolchain/modules", "\nf-all ", "\nf-all another/1.0 ", {"frontier_amd"}),
         ("toolchain/templates/phoenix-bench.mako", "mfc.sh load -c p", "mfc.sh load  -c p", {"phoenix"}),
         ("toolchain/templates/frontier_amd.mako", "MPICH_GPU_SUPPORT_ENABLED=1", "MPICH_GPU_SUPPORT_ENABLED=0", {"frontier_amd"}),
     ],
@@ -73,7 +73,7 @@ def test_a_change_moves_the_env_of_the_clusters_it_reaches(path, old, new, moved
 
 def test_moving_a_command_into_a_branch_that_still_runs_it_changes_nothing():
     # as #2032 did when it nested Frontier AMD's AFAR path in an if/else beside Tuolumne AMD's
-    nested = f"if [ \"$u_c\" '==' 'famd' ]; then\n    {FC}\nelse\n    {FC}\nfi"
+    nested = f"if [ \"$u_c\" '==' 'f' ]; then\n    {FC}\nelse\n    {FC}\nfi"
     assert _envs(_replace(LOADER, FC, nested)) == _envs()
 
 

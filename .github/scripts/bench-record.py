@@ -86,7 +86,7 @@ def covers(compare_path: str) -> list:
     return out
 
 
-SLUGS = {"frontier": "f", "frontier_amd": "famd", "phoenix": "p"}  # each cluster's `mfc.sh load -c` slug
+SLUGS = {"frontier": "fcce", "frontier_amd": "f", "phoenix": "p"}  # each cluster's `mfc.sh load -c` slug
 TEMPLATES = {"phoenix": "phoenix-bench"}  # the batch template a lane runs with (`-c`), when not named after the cluster
 
 TEST = re.compile(r"""\$\{?u_c\}?"?\s+['"]?(==|=|!=)['"]?\s+['"]?([\w-]+)""")  # modules.sh's test of the slug
@@ -97,7 +97,7 @@ def loader_lines(text: str, slug: str) -> list:
     """The commands toolchain/bootstrap/modules.sh runs only for some computers, and runs for `slug`.
 
     A line counts when every `if`/`elif`/`else` arm around it holds for the slug and at least one
-    of them tests the slug (`"$u_c" == 'famd'`, `!= 'c'`, ...): so AFAR's path counts for famd
+    of them tests the slug (`"$u_c" == 'f'`, `!= 'c'`, ...): so AFAR's path counts for f
     alone, and the loader's code for every computer counts for none. A test of anything else
     (the mode, a file) may hold. Comments, messages and the if/fi lines themselves are left out,
     so moving a command into a new branch changes nothing while it still runs.

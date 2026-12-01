@@ -63,7 +63,7 @@ case "$cluster" in
         gpu_partition_dynamic=true
         ;;
     frontier)
-        compiler_flag="f"
+        compiler_flag="fcce"
         account="CFD154"
         job_prefix="MFC"
         # The hackathon QOS was a temporary grant and is no longer held by
@@ -84,7 +84,7 @@ case "$cluster" in
         gpu_partition_dynamic=false
         ;;
     frontier_amd)
-        compiler_flag="famd"
+        compiler_flag="f"
         account="CFD154"
         job_prefix="MFC"
         qos="normal"

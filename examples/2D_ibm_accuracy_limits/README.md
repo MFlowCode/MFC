@@ -25,7 +25,7 @@ The finest grid (184 x 184 cells, 8648 steps) takes about 3 minutes on one MI300
 
 ## Run
 
-    python3 examples/2D_ibm_accuracy_limits/order_study.py -- -n 1 --gpu mp -c tuo   # options for ./mfc.sh run after --
+    python3 examples/2D_ibm_accuracy_limits/order_study.py -- -n 1 --gpu mp -c tcce   # options for ./mfc.sh run after --
 
 Without options after `--` each run uses `-n 1`. A single run:
 `./mfc.sh run examples/2D_ibm_accuracy_limits/case.py -n 1 -- --cells_per_R 20 --interp 2`. The study is not a
