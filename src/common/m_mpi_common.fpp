@@ -22,7 +22,7 @@ module m_mpi_common
 
     implicit none
 
-    private :: s_apply_decomposition_policies
+    private :: s_apply_decomposition_policies, s_mpi_halo_transfer
 
     integer, private :: v_size
     $:GPU_DECLARE(create='[v_size]')
@@ -66,7 +66,7 @@ contains
 
 #ifdef MFC_MPI
         ! Allocating buff_send/recv and. Please note that for the sake of simplicity, both variables are provided sufficient storage
-        ! to hold the largest buffer in the computational domain, twice (one half per side of a two-sided exchange).
+        ! to hold the largest buffer in the computational domain, twice (one per side of a two-sided exchange).
 
         if (qbmm .and. .not. polytropic) then
             v_size = sys_size + 2*nb*nnode
@@ -78,8 +78,9 @@ contains
 
         if (n > 0) then
             if (p > 0) then
-                halo_size = nint(-1._wp + 1._wp*buff_size*(v_size)*(m + 2*buff_size + 1)*(n + 2*buff_size + 1)*(p + 2*buff_size &
-                                 & + 1)/(cells_bounds%mnp_min + 2*buff_size + 1))
+                halo_size = -1_8 + int(buff_size, &
+                                       & 8)*v_size*(m + 2*buff_size + 1)*(n + 2*buff_size + 1)*(p + 2*buff_size + 1) &
+                                       & /(cells_bounds%mnp_min + 2*buff_size + 1)
             else
                 halo_size = -1 + buff_size*(v_size)*(cells_bounds%mn_max + 2*buff_size + 1)
             end if
@@ -720,7 +721,6 @@ contains
         integer :: buffer_counts(1:3), buffer_count
         type(int_bounds_info) :: boundary_conditions(1:3)
         integer :: beg_end(1:2), grid_dims(1:3)
-        integer :: dst_proc, src_proc, recv_tag, send_tag
         logical :: beg_end_geq_0, qbmm_comm, chem_T_comm
         integer :: pack_offset, unpack_offset
         integer :: nt, t, s, boff
@@ -729,8 +729,6 @@ contains
         type(scalar_field), optional, intent(inout) :: q_T_sf
 
 #ifdef MFC_MPI
-        integer :: ierr  !< Generic flag used to identify and report MPI errors
-
         call nvtxStartRange("RHS-COMM-PACKBUF")
 
         qbmm_comm = .false.
@@ -791,11 +789,11 @@ contains
             end do
         end if
 
-        hi = (nt - 1)*(halo_size + 1) + buffer_count - 1
+        hi = int(nt, 8)*buffer_count - 1
 
         ! Pack Buffer to Send
         do t = 1, nt
-            pack_offset = poffs(t); boff = (t - 1)*(halo_size + 1)
+            pack_offset = poffs(t); boff = (t - 1)*buffer_count
             #:for mpi_dir in [1, 2, 3]
                 if (mpi_dir == ${mpi_dir}$) then
                     #:if mpi_dir == 1
@@ -1012,7 +1010,7 @@ contains
         ! Unpack Received Buffer
         call nvtxStartRange("RHS-COMM-UNPACKBUF")
         do t = 1, nt
-            unpack_offset = uoffs(t); boff = (t - 1)*(halo_size + 1)
+            unpack_offset = uoffs(t); boff = (t - 1)*buffer_count
             #:for mpi_dir in [1, 2, 3]
                 if (mpi_dir == ${mpi_dir}$) then
                     #:if mpi_dir == 1
@@ -1244,7 +1242,7 @@ contains
 
     end subroutine s_mpi_sendrecv_variables_buffers
 
-    !> Post every receive, then every send, of one halo exchange (side t uses the buffer half from (t-1)*(halo_size+1)) and wait
+    !> Post every receive, then every send, of one halo exchange (side t uses buffer elements (t-1)*cnt onward) and wait
     impure subroutine s_mpi_halo_transfer(sbuf, rbuf, nt, cnt, dsts, srcs, stags, rtags)
 
         real(wp), dimension(0:*), intent(inout) :: sbuf, rbuf
@@ -1256,11 +1254,11 @@ contains
         integer(kind=8) :: o
 
         do t = 1, nt
-            o = (t - 1)*(halo_size + 1)
+            o = int(t - 1, 8)*cnt
             call MPI_IRECV(rbuf(o), cnt, mpi_p, srcs(t), rtags(t), MPI_COMM_WORLD, req(t), ierr)
         end do
         do t = 1, nt
-            o = (t - 1)*(halo_size + 1)
+            o = int(t - 1, 8)*cnt
             call MPI_ISEND(sbuf(o), cnt, mpi_p, dsts(t), stags(t), MPI_COMM_WORLD, req(nt + t), ierr)
         end do
         call MPI_WAITALL(2*nt, req, MPI_STATUSES_IGNORE, ierr)
@@ -1409,7 +1407,7 @@ contains
                     $:GPU_WAIT()
                 #:else
                     call nvtxStartRange("BETA-COMM-DEV2HOST")
-                    $:GPU_UPDATE(host='[buff_send]')
+                    $:GPU_UPDATE(host='[buff_send(0:buffer_count - 1)]')
                     call nvtxEndRange
                     call nvtxStartRange("BETA-COMM-SENDRECV-NO-RMDA")
 
@@ -1419,7 +1417,7 @@ contains
                     call nvtxEndRange  ! BETA-MPI-SENDRECV-(NO)-RDMA
 
                     call nvtxStartRange("BETA-COMM-HOST2DEV")
-                    $:GPU_UPDATE(device='[buff_recv]')
+                    $:GPU_UPDATE(device='[buff_recv(0:buffer_count - 1)]')
                     call nvtxEndRange
                 #:endif
             end if
