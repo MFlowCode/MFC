@@ -1087,7 +1087,7 @@ _ERROR_HINTS = {
 }
 
 
-def should_retry(attempt: int, max_attempts: int, aborting: bool, exc: Exception | None = None) -> bool:
+def should_retry(attempt: int, max_attempts: int, aborting: bool, exc: typing.Optional[Exception] = None) -> bool:
     """Whether a failed case gets another attempt.
 
     Retries here are expensive and, as far as can be measured, rarely help:
