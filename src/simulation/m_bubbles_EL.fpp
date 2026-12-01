@@ -9,7 +9,6 @@
 #:set LAG_BUBBLE_REALS = [(['bub_R0', 'Rmax_stats', 'Rmin_stats', 'gas_mg', 'gas_betaT', 'gas_betaC', 'bub_dphidt'], '(k)', '1'), &
                         & (['gas_p', 'gas_mv', 'intfc_rad', 'intfc_vel'], '(k, 1:2)', '2'), &
                         & (['mtn_pos', 'mtn_posPrev', 'mtn_vel', 'mtn_s'], '(k, 1:3, 1:2)', '6')]
-
 !> @brief Tracks Lagrangian bubbles and couples their dynamics to the Eulerian flow via volume averaging
 module m_bubbles_EL
 
@@ -165,25 +164,21 @@ contains
             @:ALLOCATE(grad_p_x(0:m_alloc, 0:n_alloc, 0:p_alloc))
             ! s_compute_finite_difference_coefficients always extends fd_number beyond the interior on each side
             @:ALLOCATE(fd_coeff_x_pgrad(-fd_number:fd_number,-fd_number:m_alloc + fd_number))
-            call s_compute_finite_difference_coefficients(m, x_cc, fd_coeff_x_pgrad, buff_size, fd_number, fd_order)
-            $:GPU_UPDATE(device='[fd_coeff_x_pgrad]')
             if (n > 0) then
                 @:ALLOCATE(grad_p_y(0:m_alloc, 0:n_alloc, 0:p_alloc))
                 @:ALLOCATE(fd_coeff_y_pgrad(-fd_number:fd_number,-fd_number:n_alloc + fd_number))
-                call s_compute_finite_difference_coefficients(n, y_cc, fd_coeff_y_pgrad, buff_size, fd_number, fd_order)
-                $:GPU_UPDATE(device='[fd_coeff_y_pgrad]')
             end if
             if (num_dims == 3) then
                 @:ALLOCATE(grad_p_z(0:m_alloc, 0:n_alloc, 0:p_alloc))
                 @:ALLOCATE(fd_coeff_z_pgrad(-fd_number:fd_number,-fd_number:p_alloc + fd_number))
-                call s_compute_finite_difference_coefficients(p, z_cc, fd_coeff_z_pgrad, buff_size, fd_number, fd_order)
-                $:GPU_UPDATE(device='[fd_coeff_z_pgrad]')
             end if
+            call s_pgrad_coeffs()
         end if
 
         @:ALLOCATE(cell_list_start(0:m_alloc, 0:n_alloc, 0:p_alloc))
         @:ALLOCATE(cell_list_count(0:m_alloc, 0:n_alloc, 0:p_alloc))
         @:ALLOCATE(cell_list_idx(1:lag_params%nBubs_glb))
+        call s_lag_own_alloc(nBubs_glb)
 
         call s_load_bubbles(q_cons_vf, bc_type, rows, ids, n_loc)
 
@@ -380,7 +375,8 @@ contains
             call nvtxStartRange("LAGRANGE-BUBBLE-PINF-CORRECTION")
             ! Calculate velocity potentials (valid for one bubble per cell)
             $:GPU_PARALLEL_LOOP(private='[k, cell, paux, preterm1, term2, Romega, myR0, myR, myV, myPb, pint, term1_fac]')
-            do k = 1, n_el_bubs_loc
+            do k = 1, n_el_bubs_loc + n_lag_guest
+                if (lag_own(k) /= lag_frame) cycle
                 call s_get_pinf(k, q_prim_vf, 2, paux, cell, preterm1, term2, Romega)
                 myR0 = bub_R0(k)
                 myR = intfc_rad(k, 2)
@@ -414,7 +410,8 @@ contains
                             & term1_fac, myR_m, mygamma_m, myPb, myMass_n, myMass_v, myR, myV, myBeta_c, myBeta_t, myR0, myPbdot, &
                             & myMvdot, myPinf, aux1, aux2, myCson, myRho, gamma, pi_inf, qv, dmalf, dmntait, dmBtait, &
                             & dm_bub_adv_src, dm_divu, adap_dt_stop, myPos, myVel]', copy='[adap_dt_stop_sum]')
-        do k = 1, n_el_bubs_loc
+        do k = 1, n_el_bubs_loc + n_lag_guest
+            if (lag_own(k) /= lag_frame) cycle
             ! Keller-Miksis model
 
             ! Current bubble state
@@ -599,13 +596,67 @@ contains
 
     end subroutine s_compute_bubbles_EL_source
 
-    !> Smear the bubble effects onto the Eulerian grid
+    !> Smear the bubble effects onto the level-0 grid. With AMR the blocks' bubbles are folded in first (lag_smear_hook) and the
+    !! blocks' injection values are taken once the rank halos are exchanged.
     subroutine s_smear_voidfraction(bc_type)
 
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
-        integer                                                    :: i, j, k, l
 
+        if (associated(lag_smear_hook)) call lag_smear_hook()
         call nvtxStartRange("BUBBLES-LAGRANGE-SMEARING")
+        call s_gather_beta()
+        if (lag_fp_n > 0) call s_lag_fp_add(q_beta, 1, bub_q_idx%num, 0)
+
+        call nvtxStartRange("BUBBLES-LAGRANGE-BETA-COMM")
+        if (lag_params%cluster_type >= 4) then
+            call s_populate_beta_buffers(q_beta, kahan_comp, bc_type, 3, [bub_q_idx%alphaf, bub_q_idx%dbetadt, &
+                                         & bub_q_idx%beta_dbetadt])
+        else
+            call s_populate_beta_buffers(q_beta, kahan_comp, bc_type, 2, [bub_q_idx%alphaf, bub_q_idx%dbetadt])
+        end if
+        call nvtxEndRange
+
+        if (lag_fp_n > 0) call s_lag_fp_fill(q_beta, 1, bub_q_idx%num, .true.)
+        call s_beta_to_alphaf()
+        call nvtxEndRange  ! BUBBLES-LAGRANGE-SMEARING
+
+    end subroutine s_smear_voidfraction
+
+    !> Block frame lag_frame: smear its own bubbles, then fold them into its footprint (fold) or add the footprint's level-0
+    !! injection (the RHS frame).
+    impure subroutine s_bubbles_EL_frame_smear(fold)
+
+        logical, intent(in)    :: fold
+        integer                :: ifp, k
+        integer, dimension(3)  :: cell
+        real(wp), dimension(3) :: pos, s_loc
+
+        ! the frame's own bubbles in its cell coordinates
+
+        $:GPU_PARALLEL_LOOP(private='[k, cell, pos, s_loc]')
+        do k = 1, n_el_bubs_loc + n_lag_guest
+            if (lag_own(k) /= lag_frame) cycle
+            pos = mtn_pos(k,1:3,2)
+            call s_locate_cell(pos, cell, s_loc)
+            mtn_s(k,1:3,2) = s_loc
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        call s_gather_beta()
+        ifp = lag_fp_of(lag_frame)
+        if (fold) then
+            call s_lag_fp_fold(q_beta, 1, bub_q_idx%num, ifp, .false., 0)
+            return
+        end if
+        call s_lag_fp_inject(q_beta, 1, bub_q_idx%num, ifp)
+        call s_beta_to_alphaf()
+
+    end subroutine s_bubbles_EL_frame_smear
+
+    !> Zero the projected fields over the frame and gather the frame's own bubbles into them.
+    subroutine s_gather_beta()
+
+        integer :: i, j, k, l
+
         $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=4)
         do i = 1, bub_q_idx%num
             do l = idwbuff(3)%beg, idwbuff(3)%end
@@ -620,20 +671,17 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         ! Build cell list before smearing (CPU-side counting sort)
-        call s_build_cell_list(n_el_bubs_loc, mtn_s)
+        call s_build_cell_list(n_el_bubs_loc + n_lag_guest, mtn_s)
 
-        call s_smoothfunction(n_el_bubs_loc, intfc_rad, intfc_vel, mtn_s, mtn_pos, q_beta, kahan_comp)
+        call s_smoothfunction(n_el_bubs_loc + n_lag_guest, intfc_rad, intfc_vel, mtn_s, mtn_pos, q_beta, kahan_comp)
 
-        call nvtxStartRange("BUBBLES-LAGRANGE-BETA-COMM")
-        if (lag_params%cluster_type >= 4) then
-            call s_populate_beta_buffers(q_beta, kahan_comp, bc_type, 3, [bub_q_idx%alphaf, bub_q_idx%dbetadt, &
-                                         & bub_q_idx%beta_dbetadt])
-        else
-            call s_populate_beta_buffers(q_beta, kahan_comp, bc_type, 2, [bub_q_idx%alphaf, bub_q_idx%dbetadt])
-        end if
-        call nvtxEndRange
+    end subroutine s_gather_beta
 
-        ! Store 1-beta
+    !> Store 1 - beta, limited by the maximum void fraction.
+    subroutine s_beta_to_alphaf()
+
+        integer :: j, k, l
+
         $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
         do l = idwbuff(3)%beg, idwbuff(3)%end
             do k = idwbuff(2)%beg, idwbuff(2)%end
@@ -645,9 +693,37 @@ contains
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
-        call nvtxEndRange  ! BUBBLES-LAGRANGE-SMEARING
 
-    end subroutine s_smear_voidfraction
+    end subroutine s_beta_to_alphaf
+
+    !> RHS hooks on the current frame: refresh the frame's grid weights, and on a block frame smear its bubbles with the footprint's
+    !! injection (begin) or put the RHS bounds back (end).
+    impure subroutine s_bubbles_EL_rhs_frame(begin)
+
+        logical, intent(in) :: begin
+        logical             :: changed
+
+        call s_lag_rhs_frame(begin, changed)
+        if (changed .and. lag_params%vel_model > 0 .and. lag_params%pressure_force) call s_pgrad_coeffs()
+        if (begin .and. lag_frame > 0) call s_bubbles_EL_frame_smear(.false.)
+
+    end subroutine s_bubbles_EL_rhs_frame
+
+    !> Pressure-gradient finite-difference coefficients on the installed grid.
+    impure subroutine s_pgrad_coeffs()
+
+        call s_compute_finite_difference_coefficients(m, x_cc, fd_coeff_x_pgrad, buff_size, fd_number, fd_order)
+        $:GPU_UPDATE(device='[fd_coeff_x_pgrad]')
+        if (n > 0) then
+            call s_compute_finite_difference_coefficients(n, y_cc, fd_coeff_y_pgrad, buff_size, fd_number, fd_order)
+            $:GPU_UPDATE(device='[fd_coeff_y_pgrad]')
+        end if
+        if (num_dims == 3) then
+            call s_compute_finite_difference_coefficients(p, z_cc, fd_coeff_z_pgrad, buff_size, fd_number, fd_order)
+            $:GPU_UPDATE(device='[fd_coeff_z_pgrad]')
+        end if
+
+    end subroutine s_pgrad_coeffs
 
     !> Compute the bubble driving pressure p_inf
     subroutine s_get_pinf(bub_id, q_prim_vf, ptype, f_pinfl, cell, preterm1, term2, Romega)
@@ -1128,6 +1204,79 @@ contains
 #endif
 
     end subroutine s_unpack_lag_bubble
+
+    !> AMR, several ranks: copy each bubble that a block on another rank owns to that rank, a guest there for the stage.
+    impure subroutine s_bubbles_EL_ship_guests()
+
+        integer              :: q, ns, nr
+        integer, allocatable :: idx(:), dest(:), tag(:,:), src(:), tin(:,:)
+
+        n_lag_guest = 0
+        if (num_procs == 1) return
+        $:GPU_UPDATE(host='[bub_R0, Rmax_stats, Rmin_stats, gas_mg, gas_betaT, gas_betaC, bub_dphidt, lag_id, gas_p, gas_mv, &
+                     & intfc_rad, intfc_vel, mtn_pos, mtn_posPrev, mtn_vel, mtn_s]')
+        call s_lag_guest_sends(n_el_bubs_loc, ns, idx, dest, tag)
+        call s_lag_reserve_send(ns)
+        do q = 1, ns
+            call s_pack_lag_bubble(idx(q), q)
+        end do
+        call s_lag_entity_alltoall(ns, dest, tag, nr, src, tin)
+        do q = 1, nr
+            call s_unpack_lag_bubble(n_el_bubs_loc + q, q)
+        end do
+        call s_lag_guest_keep(n_el_bubs_loc, nr, src, tin)
+        $:GPU_UPDATE(device='[bub_R0, Rmax_stats, Rmin_stats, gas_mg, gas_betaT, gas_betaC, bub_dphidt, lag_id, gas_p, gas_mv, &
+                     & intfc_rad, intfc_vel, mtn_pos, mtn_posPrev, mtn_vel, mtn_s]')
+
+    end subroutine s_bubbles_EL_ship_guests
+
+    !> AMR, several ranks: return the guests' stage results to the ranks holding them.
+    impure subroutine s_bubbles_EL_return_guests()
+
+        integer              :: g, k, nr, pos, offset, ierr
+        integer, allocatable :: dest(:), tag(:,:), src(:), tin(:,:)
+
+        if (num_procs == 1) return
+        $:GPU_UPDATE(host='[intfc_draddt, intfc_dveldt, gas_dpdt, gas_dmvdt, bub_dphidt, mtn_dposdt, mtn_dveldt, mtn_vel]')
+        call s_lag_reserve_send(n_lag_guest)
+        allocate (dest(max(n_lag_guest, 1)), tag(2, max(n_lag_guest, 1)))
+#ifdef MFC_MPI
+        do g = 1, n_lag_guest
+            k = n_el_bubs_loc + g
+            dest(g) = lag_guest_src(g); tag(:,g) = [lag_guest_home(g), 0]
+            offset = (g - 1)*p_var_size; pos = 0
+            call MPI_Pack(intfc_draddt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(intfc_dveldt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(gas_dpdt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(gas_dmvdt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(bub_dphidt(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(mtn_dposdt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(mtn_dveldt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            ! advected bubbles: the committed velocity is the fluid's (a guest's own committed state is stale on a last stage)
+            if (lag_vel_model == 1) call MPI_Pack(mtn_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, pos, &
+                & MPI_COMM_WORLD, ierr)
+        end do
+#endif
+        call s_lag_entity_alltoall(n_lag_guest, dest, tag, nr, src, tin)
+#ifdef MFC_MPI
+        do g = 1, nr
+            k = tin(1, g)
+            offset = (g - 1)*p_var_size; pos = 0
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, intfc_draddt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, intfc_dveldt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, gas_dpdt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, gas_dmvdt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, bub_dphidt(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, mtn_dposdt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, mtn_dveldt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            if (lag_vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, mtn_vel(k,1:3,1), 3, mpi_p, &
+                & MPI_COMM_WORLD, ierr)
+        end do
+#endif
+        n_lag_guest = 0
+        $:GPU_UPDATE(device='[intfc_draddt, intfc_dveldt, gas_dpdt, gas_dmvdt, bub_dphidt, mtn_dposdt, mtn_dveldt, mtn_vel]')
+
+    end subroutine s_bubbles_EL_return_guests
 
     !> Copy a lag bubble from a src index to a destination index
     impure subroutine s_copy_lag_bubble(dest, src)

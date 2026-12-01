@@ -1228,24 +1228,31 @@ contains
 
         integer, intent(in)                  :: t_step
         character(LEN=path_len + 2*name_len) :: file_loc
-        integer                              :: i, ios, file_unit
+        integer                              :: i, r, ios, file_unit, ib_idx
+        integer(kind=8)                      :: pos
         real(wp)                             :: ib_buf(ib_state_nfields)
 
-        call s_create_directory(trim(case_dir) // '/restart_data')
+        if (proc_rank == 0) call s_create_directory(trim(case_dir) // '/restart_data')
 
         write (file_loc, '(A,I0,A)') '/restart_data/ib_state_', t_step, '.dat'
         file_loc = trim(case_dir) // trim(file_loc)
 
-        open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status='replace', iostat=ios)
-        if (ios /= 0) call s_mpi_abort('Cannot open IB state output file: ' // trim(file_loc))
-
-        do i = 1, num_ibs
-            call s_pack_ib_state(patch_ib(i), mytime, ib_buf, patch_ib(i)%mass_bank)
-
-            write (file_unit) ib_buf
+        ! Each body's owner writes its record at the body's global id (the owner holds the ib_mass_relax bank), one rank at a time
+        do r = 0, num_procs - 1
+            if (r == proc_rank) then
+                open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status=merge('replace', &
+                      & 'old    ', r == 0), iostat=ios)
+                if (ios /= 0) call s_mpi_abort('Cannot open IB state output file: ' // trim(file_loc))
+                do i = 1, num_local_ibs
+                    ib_idx = local_ib_patch_ids(i)
+                    call s_pack_ib_state(patch_ib(ib_idx), mytime, ib_buf, patch_ib(ib_idx)%mass_bank)
+                    pos = int(patch_ib(ib_idx)%gbl_patch_id - 1, 8)*int(ib_state_nfields*storage_size(ib_buf)/8, 8) + 1_8
+                    write (file_unit, pos=pos) ib_buf
+                end do
+                close (file_unit)
+            end if
+            call s_mpi_barrier()
         end do
-
-        close (file_unit)
 
     end subroutine s_write_serial_ib_state
 

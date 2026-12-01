@@ -16,7 +16,8 @@ on each side by a quarter of its parent's extent (at least the stencil margin). 
 static nesting with `ib` stops at `amr_max_level = 2`.
 
 On a fresh run, the blocks start from `patch_icpp` evaluated at their own cell centers, as on a uniform grid at that
-resolution. If the patches alone do not reproduce the level-0 data, the simulation prints a note and the blocks start
+resolution; a smoothed patch (`smoothen`) keeps its level-0 interface width on every
+level, so the levels agree at a block face. If the patches alone do not reproduce the level-0 data, the simulation prints a note and the blocks start
 from data interpolated from level 0. Hard-coded or STL patches, a perturbed or smoothed initial condition and old data
 are examples of such cases. Under a block, the run starts from the average of the fine data instead of the level-0 data
 that pre_process wrote to the step-0 files. The two differ where a patch varies within a coarse cell. For a smooth
@@ -63,7 +64,8 @@ AMR is implemented in `simulation` (`src/simulation/m_amr*.fpp`). post_process c
   with `hll_u_interface` and LF, with two or more fluids). The same correction covers the `alt_soundspeed`
   \f$K\,\nabla\cdot u\f$ term, the 6-equation internal energies' \f$\alpha_k p\,\nabla\cdot u\f$, the surface-tension
   colour function's \f$c\,\nabla\cdot u\f$, and HLL Method 1, whose per-fluid interface volume fractions the registers
-  also hold. Each covered coarse cell is then set to the average of its fine children.
+  also hold. The capillary momentum correction is spread over each block face (see the surface-tension row
+  below). Each covered coarse cell is then set to the average of its fine children.
 
 ## Conservation and accuracy {#amr-conservation}
 
@@ -72,7 +74,9 @@ uniform state also stays uniform with regrid on. Interiors keep the WENO order. 
 order (linear) or fifth order (quartic). For a smooth wave crossing a static block, the measured global L2 rate is 2.5
 with the linear fill and 5 with the quartic fill (as for WENO5 on a uniform grid). In the linear case, the second-order
 ghost values leave a second-order error in the few cells at each interface. The `Convergence -> 1D -> AMR` tests track
-these rates. Where a composition jump (two gases of different molar mass at one pressure) crosses a block edge, the
+these rates. With the blocks following the wave (regrid every 10 steps), the rate is about 2 (linear) and 4
+(quartic) at both ratios. The quartic fill at ratio 4 reproduces the parent average over its four children exactly, and
+its error at 128 cells is 1/35 of the linear fill's. Where a composition jump (two gases of different molar mass at one pressure) crosses a block edge, the
 ghost fill of the coarse jump gives the edge cells over the jump a velocity across the edge. The uniform grid does not
 have this velocity. In the H2/air diffusion check of
 `Convergence -> amr_check -> 2D -> immersed body -> chemistry diffusion`, with or without the body and wherever the jump
@@ -98,13 +102,13 @@ level, sets `amr_snap = min(2, amr_buf - 2)` (regrid hysteresis).
 
 `rank_time_wrt = T` prints a per-phase time budget of the AMR step and the block-balance report. At the end of the run,
 it also prints the memory that each group of AMR arrays holds per rank (`[amr-mem]`: block store, advance scratch,
-coarse patches, flux registers, the fine IB ghost-point park, and the host-side per-slot IB marker copies). Since every
+coarse patches, flux registers, the fine IB ghost-point park, and the per-slot IB marker park). Since every
 block's store column is sized to the block size cap (`amr_max_grid_size`, or the rank-derived cap) plus ghost layers,
 the report also gives that column's size. For each level, the report gives the most blocks any rank held over the run,
 their store and how much of its column a block's interior fills (min, mean, max). This fraction is below 1 even at the
 cap because the column includes the ghost layers. Each level's row also splits its store into the ghost-layer part and
 gives its flux registers (one register slot per block). GPU builds add one line with the device and host totals, where
-every group but the IB marker copies is device-resident and keeps a host mirror.
+every group is device-resident and keeps a host mirror.
 
 ## Supported physics {#amr-physics}
 
@@ -116,10 +120,10 @@ Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL
 | Single- and multi-fluid Euler, 6-equation model | Supported |
 | Viscous (`weno_Re_flux` with or without `weno_Re_flux_compact`), Fourier heat conduction (`k_therm`), hypoelastic (with continuum damage), body forces | Supported |
 | Chemistry (reactions, diffusion) | Supported; with `chem_params%%reaction_substeps > 0` each block takes the split reaction at the end of the step, before the fold |
-| Immersed boundaries (fixed, prescribed or force-driven motion, STL included; adiabatic or isothermal walls, reacting (`surface_reaction`) or not; not `thermal_bc = 2` or `3`, `thermal_layer`, `ib_flux_wall`, `ib_surface_wrt`, `ib_heat_wrt`, `ib_mass_relax` or `ib_uncover_fill`) | Supported; blocks always contain each body; moving bodies run lock-step or subcycled (each fine stage sets the pose at its own time; a force-driven body's step impulse then takes the fine faces in place of the covered coarse ones, as the reflux does for the fluid); with `amr_max_level > 1` moving bodies need `amr_regrid_int > 0`; multi-level with IB is single-rank; forces and torques are summed on the finest level covering each face (the written forces: the coarse grid only with `amr_subcycle`); the default `ib_mass_relax = -1` resolves to off, so a moving body differs from a uniform-grid run, where it is on |
-| Lagrangian bubbles | Supported, lock-step or subcycled; the cloud stays on the base grid (blocks are kept clear of it) |
-| Lagrangian particles (`particles_lagrange`) | Supported, lock-step or subcycled; the particles stay on the base grid (blocks are kept clear of their kernel and stencils) |
-| Acoustic sources | On the base grid; blocks are kept clear of the source support |
+| Immersed boundaries (fixed, prescribed or force-driven motion, STL included; adiabatic or isothermal walls, reacting (`surface_reaction`) or not; not `thermal_bc = 2` or `3`, `thermal_layer`, `ib_flux_wall`, `ib_surface_wrt`, `ib_heat_wrt`, or `ib_mass_relax` with a reacting body) | Supported; blocks always contain each body; moving bodies run lock-step or subcycled (each fine stage sets the pose at its own time; a particle cloud subcycles with `moving_ibm = 1`, lock-step only when force-driven; a force-driven body's step impulse then takes the fine faces in place of the covered coarse ones, as the reflux does for the fluid); with `amr_max_level > 1` moving bodies need `amr_regrid_int > 0`; forces and torques are summed on the finest level covering each face (the written forces: the coarse grid only with `amr_subcycle`); `ib_mass_relax` and `ib_uncover_fill` act on the composite grid (each face, swept cell and shell cell on the finest level covering it, so the gas mass less the bank stays constant to round-off), the default `ib_mass_relax = -1` resolves as on a uniform grid, and with `amr_subcycle` the relaxation counts coarse steps |
+| Lagrangian bubbles | Supported. Lock-step with `amr_max_level = 1`, fixed `dt` (not `adap_dt`) and Cartesian coordinates: each bubble is advanced and smeared by the block whose interior holds its position at the step start (the base grid outside the blocks), with that level's kernel width; a kernel cut by a block face folds its part outside the block onto the base grid, and base-grid kernels reach the block cells by injection, both keeping the integral of beta dV; a kernel reaching a neighbour block reaches it through the base grid the same way. A kernel may not leave its block's ghost shell within a step. Otherwise (subcycled, deeper levels, `adap_dt`) the cloud stays on the base grid and blocks are kept clear of it |
+| Lagrangian particles (`particles_lagrange`) | Supported. As the bubbles, also without `added_mass_force` and four-way coupling: each particle's force is projected on its own level and the part outside its block is folded onto the base grid, so the momentum and energy exchange stays conservative to round-off. Otherwise the particles stay on the base grid (blocks are kept clear of their kernel and stencils) |
+| Acoustic sources | Supported on every level, with supports anywhere relative to the blocks: the kernel's width is set by the base-grid cell on all levels and each level deposits the kernel's cell average, so the forcing is continuous across block faces and a coarse cell's weight is the mean of its children's; the source is a volume term (no reflux). A uniform run reproduces it with `acoustic(i)%%support_width` set to the base-grid width in its own cells (`amr_check` does this) |
 | Body forces (`bf_x/y/z`, `bf_spatial_support`) | Supported; the source is evaluated on each block's own grid |
 | Mean pressure gradient and bulk-flux / bulk-temperature controllers (`mean_dpdx`, `mean_mflux`, `mean_qdot`, `mean_temp`, `mean_temp_wall`) | Supported, `mean_temp_wall` included (each block's source reads its own temperatures); each block zeroes the sources in its own solid cells; the controllers measure level 0 after the fold (exact for the mass flux, second order for the temperature) and apply one uniform source on every level |
 | MHD / RMHD | 1D only |
@@ -127,9 +131,9 @@ Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL
 | Synthetic turbulence forcing | Supported; evaluated on each block's own grid |
 | Phase change (`relax`) | Supported; each block is relaxed at the end of the step, then restricted |
 | Condensed-phase burn (`reactive_burn`) | Supported; with `rburn%%substeps > 0` each block takes the split burn at the end of the step, before the fold |
-| Surface tension | One refined level (`amr_max_level = 1`); the capillary flux is refluxed, so mass, momentum and energy are conserved across block faces also without `viscous` |
-| Euler-Euler bubbles (`bubbles_euler`) | Single fluid, polytropic, with `adv_n` or `polydisperse`; not with `adap_dt`, `qbmm`, immersed bodies or `amr_prolong = 2`; the bubble variables are prolonged, restricted and refluxed like the others |
-| QBMM | Not supported |
+| Surface tension | Any number of levels; the capillary flux is refluxed, so mass, momentum and energy are conserved across block faces also without `viscous`, and tiles share their seam corners, which the capillary gradient reads. Where a block face cuts the interface, the fine and coarse capillary stresses differ cell by cell along the face by more than the net capillary force, while their sums over the face nearly agree; the reflux therefore hands the outside cells the face's summed capillary momentum correction (over each rank's part of the face) in proportion to their own capillary flux, which keeps the coarse stress profile (and so the coarse cells' balance with the pressure) and conserves momentum to round-off. Spurious currents in the three coarse cells beside the block (max\f$\vert u\vert\f$, time-averaged): Laplace-jump drop (`examples/2D_laplace_pressure_jump`, `smooth_coeff = 0.3`, interface three cells wide, \f$t \le 0.1\f$) 0.0025 on a 50^2 base and 0.0028 on 100^2, against 0.0043 and 0.0051 on the uniform base grid (cell-by-cell reflux: 0.015 and 0.032); static droplet with a block face through its center (\f$\sigma = 0.05\f$, radius 0.2, \f$t \le 1\f$) 0.15 on 48^2 and 0.059 on 96^2, against 0.072 and 0.048 (cell-by-cell: 0.33 and 0.55); over \f$t \le 0.25\f$, 0.092, 0.067 and 0.077 on 48^2, 96^2 and 192^2, against 0.088, 0.066 and 0.067. The remaining excess comes from block faces in the interface's diffuse tail, where the two sums differ (over \f$t \le 1\f$: 2.1 times the uniform grid's on 48^2, 1.2 times on 96^2) |
+| Euler-Euler bubbles (`bubbles_euler`) | Single fluid, polytropic or not, with `adv_n`, `polydisperse` or `qbmm`; not with `adap_dt`, immersed bodies or `amr_prolong = 2`; the bubble variables (the QBMM moments included) are prolonged, restricted and refluxed like the others |
+| QBMM | Supported (see Euler-Euler bubbles); with `polytropic = F` each block carries the node values `pb`/`mv` after its conserved variables: prolonged limited-linear, restricted as the mean of the children, never refluxed; fine blocks fill them from their own moments at the start, as pre_process does |
 | Riemann-extrapolation boundaries (`bc = -4`) | Supported, except with `null_weights` |
 | Characteristic boundaries (`bc = -5` to `-12`, GRCBC included) | Supported; the coarse grid applies them at the domain boundary (blocks stay `buff_size` cells inside it) |
 | Cylindrical coordinates, stretched grids | Not supported |
@@ -145,7 +149,7 @@ Full descriptions: @ref case.
 | `amr_regrid_int` | 0 | Steps between regrids; 0 keeps the initial block |
 | `amr_tag_eps` | 0.1 | Tagging threshold on the normalized density jump (> 0 with regrid) |
 | `amr_tag_abs` | F | Tag on the absolute jump; `amr_tag_eps` then has the units of the tagged variable |
-| `amr_tag_var` | 1 | Tagged variable: 1 total density, 2 volume fraction of fluid 1, 3 velocity magnitude (needs `amr_tag_abs`), 4 pressure (five-equation model), 5 vorticity (magnitude times the cell size against `amr_tag_eps`; 2D/3D), 6 temperature (chemistry), 7 mass fraction of species `amr_tag_species` (chemistry, needs `amr_tag_abs`) |
+| `amr_tag_var` | 1 | Tagged variable: 1 total density, 2 volume fraction of fluid 1, 3 velocity magnitude (needs `amr_tag_abs`), 4 pressure (not with relativity), 5 vorticity (magnitude times the cell size against `amr_tag_eps`; 2D/3D), 6 temperature (chemistry), 7 mass fraction of species `amr_tag_species` (chemistry, needs `amr_tag_abs`) |
 | `amr_tag_species` | 1 | Species index tagged by `amr_tag_var = 7` |
 | `amr_buf` | 3 | Padding around tagged cells, coarse cells (>= 1 with regrid) |
 | `amr_cluster_eff` | 0.7 | Minimum tag efficiency of a clustered box |
@@ -153,9 +157,9 @@ Full descriptions: @ref case.
 | `amr_max_grid_size` | 0 | Maximum box width, coarse cells; 0 derives it from the decomposition (and, on several ranks, tiles regrid boxes smaller, not below 16, until there is one per rank) |
 | `amr_max_blocks` | 1024 | Maximum number of blocks |
 | `amr_max_level` | 1 | Number of refined levels |
-| `amr_ref_ratio` | 2 | Refinement ratio, 2 or 4 (4: no quartic) |
+| `amr_ref_ratio` | 2 | Refinement ratio, 2 or 4 |
 | `amr_subcycle` | F | Subcycle refined levels in time (`amr_ref_ratio` substeps per parent step, any depth) |
-| `amr_prolong` | 1 | 1: limited linear, 2: quartic (ratio 2) |
+| `amr_prolong` | 1 | 1: limited linear, 2: quartic |
 | `amr_place_owner` | F | Owner-aware block placement |
 | `amr_snap` | 0 | Regrid hysteresis, coarse cells (<= `amr_buf - 2`; one refined level only under regrid) |
 | `amr_device_pack` | F | Fused device pack/unpack of the coarse-patch exchange |
@@ -238,7 +242,8 @@ comparable (forces on coarse faces only).
   Several blocks cover larger features. On several ranks, regrid tiles the level-1 boxes smaller (not below 16 coarse
   cells) until there is at least one per rank (or per block-pool slot, if `amr_max_blocks` is smaller). A small refined
   region thus still spreads over the ranks. Regrid skips a size that would overflow the block pool or leave a tile
-  narrower than the ghost layer.
+  narrower than the ghost layer. A static (`amr_regrid_int = 0`) immersed-body block is never tiled: it may be wider
+  than `amr_max_grid_size`, but must fit in half a rank's subdomain.
 - **Restart.** When `amr_max_grid_size` is set, `parallel_io` restarts work on any rank count. Otherwise, restart on no
   more ranks than wrote the checkpoint. The serial format needs the rank count that wrote it. The file header records
   `amr_ref_ratio`, `amr_max_level` and the storage precision, which must match (the level count may only grow). A

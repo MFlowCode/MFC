@@ -647,6 +647,8 @@ def input_bubbles_lagrange(self):
         copy_input_lagrange("/3D_lagrange_bubblescreen", f"{self.get_dirpath()}")
     elif "lagrange_shbubcollapse" in self.trace:
         copy_input_lagrange("/3D_lagrange_shbubcollapse", f"{self.get_dirpath()}")
+    elif "cloud under block" in self.trace:
+        write_input_file(self.get_dirpath(), "lag_bubbles.dat", lag_cloud_bubbles())
     else:
         create_input_lagrange(f"{self.get_dirpath()}")
 
@@ -662,6 +664,8 @@ def input_particles(self):
         create_input_wall_particles(self.get_dirpath())
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
+    elif "cloud under block" in trace:
+        write_input_file(self.get_dirpath(), "particles.dat", lag_cloud_particles())
     else:
         create_input_particles(self.get_dirpath(), int(self.params["p"]) > 0)
 
@@ -674,6 +678,31 @@ def create_input_lagrange(path_test):
 
     with open(file_path_lagrange, "w") as file:
         file.write("0.5\t0.5\t0.5\t0.0\t0.0\t0.0\t8.0e-03\t0.0\n")
+
+
+# A Lagrangian cloud along y = 0.5013 across both x faces of the 2D test grid's block LAG_CLOUD_BLOCK (x in [0.44, 0.6], y in
+# [0.4, 0.6]): two level-0 entities whose kernels reach into it, four owned by it with kernels past its faces. No entity starts
+# on a cell face.
+LAG_CLOUD_X = (0.4105, 0.4305, 0.4455, 0.4705, 0.5105, 0.5505, 0.5905)
+LAG_CLOUD_COUNT = len(LAG_CLOUD_X)
+LAG_CLOUD_BLOCK = {"amr_block_beg(1)": 22, "amr_block_end(1)": 29, "amr_block_beg(2)": 16, "amr_block_end(2)": 23}
+
+
+def lag_cloud_bubbles(xs=LAG_CLOUD_X, y=0.5013, rdot=0.0, r0=8.0e-3):
+    """lag_bubbles.dat rows (x, y, z, u, v, w, R0, Rdot) for bubbles at xs on the line y."""
+    return "".join(f"{x}\t{y}\t0.0\t0.0\t0.0\t0.0\t{r0}\t{rdot}\n" for x in xs)
+
+
+def lag_cloud_particles(xs=LAG_CLOUD_X, y=0.5013, rp=5.0e-3, v=0.5):
+    """particles.dat rows (x, y, z, u, v, w, r) for particles at xs on the line y, moving along x in alternating directions; the
+    one at 0.4455 crosses the block face x = 0.44 within 25 steps of the test dt."""
+    return "".join(f"{x:.6e} {y:.6e} 0.0 {v if i % 2 else -v:.6e} 0.0 0.0 {rp:.6e}\n" for i, x in enumerate(xs))
+
+
+def write_input_file(path_test: str, name: str, text: str):
+    os.makedirs(os.path.join(path_test, "input"), exist_ok=True)
+    with open(os.path.join(path_test, "input", name), "w") as f:
+        f.write(text)
 
 
 # Number of particles create_input_particles writes; particle tests set nparticles_glb to it

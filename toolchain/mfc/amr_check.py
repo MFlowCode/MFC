@@ -36,6 +36,10 @@ def block(params):
     return out
 
 
+def ratio(params):
+    return params.get("amr_ref_ratio") or 2
+
+
 def variants(params, steps):
     """The case with one static block, and the same case on a uniform grid at the block's resolution."""
     if any(params.get(k) == "T" for k in ("cfl_dt", "cfl_adap_dt", "cfl_const_dt")):
@@ -47,9 +51,13 @@ def variants(params, steps):
     for d, (lo, hi) in zip(_active(params), block(params)):
         amr.update({f"amr_block_beg({d + 1})": lo, f"amr_block_end({d + 1})": hi})
     fine = {k: v for k, v in both.items() if not k.startswith("amr")}
-    fine.update({DIMS[d]: 2 * params[DIMS[d]] + 1 for d in _active(params)})
+    rr = ratio(params)
+    fine.update({DIMS[d]: rr * (params[DIMS[d]] + 1) - 1 for d in _active(params)})
+    # an acoustic kernel keeps its physical width: rr times as many fine cells as the block's level-0 cells
+    for i in range(1, int(params.get("num_source", 1) or 1) + 1 if params.get("acoustic_source") == "T" else 1):
+        fine[f"acoustic({i})%support_width"] = rr * params.get(f"acoustic({i})%support_width", 2.5)
     if params.get("amr_subcycle") == "T":
-        fine.update({"dt": params["dt"] / 2, "t_step_stop": 2 * steps, "t_step_save": 2 * steps})
+        fine.update({"dt": params["dt"] / rr, "t_step_stop": rr * steps, "t_step_save": rr * steps})
     return amr, fine
 
 
@@ -57,7 +65,8 @@ def reach(params, steps):
     """Coarse cells from a block edge that the edge can influence in `steps` steps: one stencil per Runge-Kutta stage."""
     stencil = (2 if params.get("recon_type") in (2, "muscl") else params.get("weno_order", 5) // 2 + 1) + 1
     stages = params["time_stepper"] if isinstance(params.get("time_stepper"), int) else 3
-    return math.ceil(steps * stages * (2 if params.get("amr_subcycle") == "T" else 1) * stencil / 2) + 1
+    rr = ratio(params)
+    return math.ceil(steps * stages * (rr if params.get("amr_subcycle") == "T" else 1) * stencil / rr) + 1
 
 
 def load_fields(dirpath, step):
@@ -77,10 +86,10 @@ def _cells(blk):
     return itertools.product(*(range(lo, hi + 1) for lo, hi in blk))
 
 
-def restrict(fine, blk):
+def restrict(fine, blk, rr):
     """Mean of the fine cells under each block cell."""
-    corners = list(itertools.product((0, 1), repeat=len(blk)))
-    return {var: {c: sum(f[tuple(2 * i + o for i, o in zip(c, corner))] for corner in corners) / len(corners) for c in _cells(blk)} for var, f in fine.items()}
+    corners = list(itertools.product(range(rr), repeat=len(blk)))
+    return {var: {c: sum(f[tuple(rr * i + o for i, o in zip(c, corner))] for corner in corners) / len(corners) for c in _cells(blk)} for var, f in fine.items()}
 
 
 def depth_errors(a, b, blk):
@@ -139,7 +148,7 @@ def amr_check():
         cons.print(f"Running the {name} case in {os.path.join(work, name)}...")
         _run(os.path.join(work, name), params)
         saves[name] = [load_fields(os.path.join(work, name), t) for t in (0, params["t_step_stop"])]
-    fine = [restrict(f, blk) for f in saves["fine"]]
+    fine = [restrict(f, blk, ratio(case.params)) for f in saves["fine"]]
     initial, final = (depth_errors(a, f, blk) for a, f in zip(saves["amr"], fine))
     active = depth_errors(fine[1], fine[0], blk)
     passed, reason = verdict(initial, final, active, far, tol)

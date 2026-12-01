@@ -26,6 +26,7 @@ module m_rhs
     use m_bubbles_EE
     use m_bubbles_EL
     use m_particles_EL
+    use m_euler_lagrange, only: f_lag_frame_on
     use m_qbmm
     use m_hypoelastic
     use m_acoustic_src
@@ -931,9 +932,9 @@ contains
             call s_compute_ptilde(q_cons_qp%vf(1:sys_size), q_prim_qp%vf(1:sys_size))
         end if
 
-        ! Lagrangian bubbles couple on the coarse grid only: skip the EL hooks during the fine advance (positions would map to wrong
-        ! cells on the swapped block grid)
-        if (bubbles_lagrange .and. .not. amr_in_fine_advance) then
+        ! Lagrangian bubbles: each frame (level 0, or a block whose footprint the cloud reaches) advances the bubbles it owns
+        if (bubbles_lagrange .and. f_lag_frame_on()) then
+            call s_bubbles_EL_rhs_frame(.true.)
             if (.not. adap_dt) then
                 call nvtxStartRange("RHS-EL-BUBBLES-DYN")
                 call s_compute_bubble_EL_dynamics(q_prim_qp%vf(1:sys_size), bc_type)
@@ -946,14 +947,16 @@ contains
                 call s_compute_bubbles_EL_source(q_cons_qp%vf(1:sys_size), q_prim_qp%vf(1:sys_size), rhs_vf)
                 call nvtxEndRange
             end if
+            call s_bubbles_EL_rhs_frame(.false.)
         end if
 
         ! The face fluxes are formed: the ghosts' own temperatures back for the reaction source and the split chemistry (the set
         ! call is inside the .not. igr conversion above, and ib is not supported with igr)
         if (ib .and. chemistry .and. chem_params%diffusion .and. .not. igr) call s_ibm_conduction_temperature(q_T_sf, .false.)
 
-        ! Lagrangian particles too live on the coarse grid only (blocks are kept clear of them)
-        if (particles_lagrange .and. .not. amr_in_fine_advance) then
+        ! Lagrangian particles: as the bubbles
+        if (particles_lagrange .and. f_lag_frame_on()) then
+            call s_particles_EL_rhs_frame(.true.)
             call nvtxStartRange("RHS-EL-PARTICLES-DYN")
             call s_compute_particles_EL_dynamics(q_prim_qp%vf(1:sys_size), bc_type, stage)
             call nvtxEndRange
@@ -964,6 +967,7 @@ contains
                 call s_compute_particles_EL_source(q_cons_qp%vf(1:sys_size), q_prim_qp%vf(1:sys_size), rhs_vf)
                 call nvtxEndRange
             end if
+            call s_particles_EL_rhs_frame(.false.)
         end if
 
         ! When reaction_substeps > 0 the reaction source is integrated by operator splitting
@@ -1128,7 +1132,7 @@ contains
                 & dqR_prim_dy_n(id)%vf(iv%beg:iv%end), dqL_prim_dz_n(id)%vf(iv%beg:iv%end), dqR_prim_dz_n(id)%vf(iv%beg:iv%end))
         end if
 
-        if (particles_lagrange .and. .not. amr_in_fine_advance) call s_compute_particle_gradients(qL_rsx_vf, qR_rsx_vf, id)
+        if (particles_lagrange .and. f_lag_frame_on()) call s_compute_particle_gradients(qL_rsx_vf, qR_rsx_vf, id)
 
         call nvtxEndRange
 

@@ -305,9 +305,13 @@ module m_global_parameters
     real(wp)                                    :: mytime  !< Current simulation time (start of the step)
     real(wp)                                    :: t_rhs   !< Time of the state the current RHS evaluates (its RK stage time)
     type(pres_field), allocatable, dimension(:) :: pb_ts
+    !> AMR fields per block: sys_size conserved variables, then with non-polytropic QBMM each R0 bin's pb then mv node values
+    !! (amr_npb columns, in the pb/mv file order). Store, patch, waves and restart move amr_nst; reflux and diagnostics sys_size.
+    integer                                     :: amr_npb = 0, amr_nst = 0
     type(pres_field), allocatable, dimension(:) :: mv_ts
 
     $:GPU_DECLARE(create='[t_rhs, pb_ts, mv_ts]')
+    $:GPU_DECLARE(create='[amr_npb, amr_nst]')
 
     !> @name lagrangian subgrid bubble parameters
     !> lag_params: auto-generated in generated_decls.fpp
@@ -803,6 +807,7 @@ contains
             acoustic(j)%element_on = dflt_int
             acoustic(j)%bb_num_freq = dflt_int
             acoustic(j)%bb_lowest_freq = dflt_real
+            acoustic(j)%support_width = dflt_real
             acoustic(j)%bb_bandwidth = dflt_real
         end do
 
@@ -1025,10 +1030,18 @@ contains
 
             if (qbmm) then
                 @:ALLOCATE(qbmm_idx%moms(nb, nmom))
+                ! fullmom: read by the patch routines that fill AMR blocks
+                @:ALLOCATE(qbmm_idx%fullmom(nb, 0:nmom, 0:nmom))
                 do i = 1, nb
                     do j = 1, nmom
                         qbmm_idx%moms(i, j) = eqn_idx%bub%beg + (j - 1) + (i - 1)*nmom
                     end do
+                    qbmm_idx%fullmom(i, 0, 0) = qbmm_idx%moms(i, 1)
+                    qbmm_idx%fullmom(i, 1, 0) = qbmm_idx%moms(i, 2)
+                    qbmm_idx%fullmom(i, 0, 1) = qbmm_idx%moms(i, 3)
+                    qbmm_idx%fullmom(i, 2, 0) = qbmm_idx%moms(i, 4)
+                    qbmm_idx%fullmom(i, 1, 1) = qbmm_idx%moms(i, 5)
+                    qbmm_idx%fullmom(i, 0, 2) = qbmm_idx%moms(i, 6)
                     qbmm_idx%rs(i) = qbmm_idx%moms(i, 2)
                     qbmm_idx%vs(i) = qbmm_idx%moms(i, 3)
                 end do
@@ -1245,7 +1258,7 @@ contains
                      & avg_state, model_eqns, mixture_err, grid_geometry, cyl_coord, mp_weno, weno_eps, teno_CT, low_Mach, ib]')
         $:GPU_UPDATE(device='[riemann_hypo_ADC, ADC_kappa, hll_u_interface, hypo_hll_interface_rhs, hypo_nc_mode]')
 
-        $:GPU_UPDATE(device='[Bx0]')
+        $:GPU_UPDATE(device='[Bx0, amr_tag_var, amr_tag_species, amr_tag_abs]')
 
         $:GPU_UPDATE(device='[chem_params]')
 
@@ -1436,7 +1449,7 @@ contains
             @:DEALLOCATE(ptil)
             @:DEALLOCATE(qbmm_idx%rs, qbmm_idx%vs, qbmm_idx%ps, qbmm_idx%ms)
             if (qbmm) then
-                @:DEALLOCATE(qbmm_idx%moms)
+                @:DEALLOCATE(qbmm_idx%moms, qbmm_idx%fullmom)
             end if
         end if
 
