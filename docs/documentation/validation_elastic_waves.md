@@ -51,8 +51,7 @@ For the example jump (1e8 Pa, \f$\Delta\sigma/M\f$ = 6e-3) on 202 cells, the err
 
 The plateau is exact to round-off once the waves have left the contact region (at 64 cells the plateau is only a few cells wide). The front speeds converge at first order, which is the order of the scheme. At every resolution, both measured fronts sit about 0.2 cells to the left of the linear positions, which makes the left wave look fast and the right one slow by the same amount. The 128-cell run on the A100 gives the same values.
 
-Limits: the tests cover only linear waves (the jumps are small or their nonlinear error is reported) in one material per test, without plastic or damage models. The hyperelastic model
-(`hyperelasticity`) is not covered.
+Limits: the tests cover only linear waves (the jumps are small or their nonlinear error is reported) in one material per test, without plastic or damage models.
 
 ## Reproduce {#sec-validation-elastic-run}
 
