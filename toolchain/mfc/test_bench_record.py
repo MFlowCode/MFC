@@ -171,3 +171,19 @@ def test_record_writes_cmd_and_dflt(tmp_path, ibm):
     assert rec["cases"]["ibm"]["cmd"] == bench_record.harness(RUN, LOCK, {})
     assert rec["cases"]["ibm"]["dflt"] == ["ib_wall_order: 1 -> -1"]
     assert "dflt" not in bench_record.record(*lane, read=read)["cases"]["ibm"]
+
+
+def test_the_slug_comes_from_the_commits_own_template():
+    # #2574 renamed Frontier's slugs (famd -> f, f -> fcce); a backfill reads older commits with today's script
+    files = {"toolchain/modules": "f-all cce/1\nfamd-all afar/1\n", "toolchain/templates/frontier_amd.mako": ". ./mfc.sh load -c famd -m g\n"}
+
+    def read(path):
+        if path not in files:
+            raise OSError(path)
+        return files[path].encode()
+
+    before = bench_record.environment("frontier_amd", read)
+    files["toolchain/modules"] = "f-all cce/2\nfamd-all afar/1\n"
+    assert bench_record.environment("frontier_amd", read) == before  # Cray CCE's lines were not this lane's
+    files["toolchain/modules"] = "f-all cce/2\nfamd-all afar/2\n"
+    assert bench_record.environment("frontier_amd", read) != before

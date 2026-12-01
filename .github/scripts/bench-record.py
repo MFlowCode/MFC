@@ -86,7 +86,8 @@ def covers(compare_path: str) -> list:
     return out
 
 
-SLUGS = {"frontier": "fcce", "frontier_amd": "f", "phoenix": "p"}  # each cluster's `mfc.sh load -c` slug
+SLUGS = {"frontier": "fcce", "frontier_amd": "f", "phoenix": "p"}  # fallback when a template has no `mfc.sh load -c` line
+LOAD = re.compile(r"mfc\.sh load\s+-c\s+([\w-]+)")  # the slug a template loads (it changed meaning at #2574)
 TEMPLATES = {"phoenix": "phoenix-bench"}  # the batch template a lane runs with (`-c`), when not named after the cluster
 
 TEST = re.compile(r"""\$\{?u_c\}?"?\s+['"]?(==|=|!=)['"]?\s+['"]?([\w-]+)""")  # modules.sh's test of the slug
@@ -156,10 +157,11 @@ def environment(cluster: str, read=None) -> str:
         except (OSError, ValueError):
             return ""
 
-    slug = SLUGS.get(cluster, cluster)
+    template = text(f"toolchain/templates/{TEMPLATES.get(cluster, cluster)}.mako")
+    load = LOAD.search(template)
+    slug = load.group(1) if load else SLUGS.get(cluster, cluster)
     modules = [line.strip() for line in text("toolchain/modules").splitlines() if re.match(rf"^{slug}(-|\s)", line)]
     loader = loader_lines(text("toolchain/bootstrap/modules.sh"), slug)
-    template = text(f"toolchain/templates/{TEMPLATES.get(cluster, cluster)}.mako")
     return hashlib.sha1(json.dumps([modules, loader, template]).encode()).hexdigest()[:10]
 
 
