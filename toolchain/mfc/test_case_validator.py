@@ -1549,3 +1549,24 @@ class TestTwoWayBodyMass(ConstraintTestCase):
     def test_a_fixed_or_prescribed_body_needs_no_mass(self):
         self.assertAccepts(self.case(moving_ibm=0))
         self.assertAccepts(self.case(moving_ibm=1))
+
+
+class TestDownSample(unittest.TestCase):
+    """down_sample is rejected with bubbles_euler: its output branch ignores the downsampled buffer (#1680)."""
+
+    GOOD = {"parallel_io": "T", "file_per_process": "T", "down_sample": "T", "igr": "T", "m": 29, "n": 29, "p": 29}
+
+    def errors(self, params):
+        validator = CaseValidator(dict(params))
+        validator.check_parallel_io_pre_process()
+        return validator.errors
+
+    def test_accepts_igr_down_sample(self):
+        self.assertEqual(self.errors(self.GOOD), [])
+
+    def test_rejects_bubbles_euler(self):
+        self.assertTrue(any("not supported with bubbles_euler" in e for e in self.errors({**self.GOOD, "bubbles_euler": "T"})))
+        self.assertTrue(any("not supported with bubbles_euler" in e for e in self.errors({**self.GOOD, "bubbles_euler": "T", "qbmm": "T"})))
+
+    def test_bubbles_euler_without_down_sample_is_fine(self):
+        self.assertEqual(self.errors({"parallel_io": "T", "bubbles_euler": "T"}), [])
