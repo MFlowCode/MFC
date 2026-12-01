@@ -82,9 +82,9 @@ contains
             call s_update_cell_bounds(cells_bounds, m, n, p)
 
             if (down_sample) then
-                m = int((m + 1)/3) - 1
-                n = int((n + 1)/3) - 1
-                p = int((p + 1)/3) - 1
+                m = int((m + 1)/down_sample_factor) - 1
+                n = int((n + 1)/down_sample_factor) - 1
+                p = int((p + 1)/down_sample_factor) - 1
             end if
 
             m_glb = m

@@ -10,7 +10,7 @@ module m_helper
 
     use m_derived_types
     use m_global_parameters
-    use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields
+    use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields, down_sample_factor
     use m_helper_basic, only: f_is_finite_gpu
     use ieee_arithmetic  !< For checking NaN
 
@@ -699,13 +699,13 @@ contains
         integer                :: ix, iy, iz, x_id, y_id, z_id
         integer, intent(inout) :: m_ds, n_ds, p_ds, m_glb_ds, n_glb_ds, p_glb_ds
 
-        m_ds = int((m + 1)/3) - 1
-        n_ds = int((n + 1)/3) - 1
-        p_ds = int((p + 1)/3) - 1
+        m_ds = int((m + 1)/down_sample_factor) - 1
+        n_ds = int((n + 1)/down_sample_factor) - 1
+        p_ds = int((p + 1)/down_sample_factor) - 1
 
-        m_glb_ds = int((m_glb + 1)/3) - 1
-        n_glb_ds = int((n_glb + 1)/3) - 1
-        p_glb_ds = int((p_glb + 1)/3) - 1
+        m_glb_ds = int((m_glb + 1)/down_sample_factor) - 1
+        n_glb_ds = int((n_glb + 1)/down_sample_factor) - 1
+        p_glb_ds = int((p_glb + 1)/down_sample_factor) - 1
 
         do l = -1, p_ds + 1
             do k = -1, n_ds + 1

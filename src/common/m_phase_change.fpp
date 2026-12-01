@@ -62,7 +62,7 @@ contains
         logical :: ptg_conv               !< pTg Newton solver converged
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: p_infpT, sk, hk, gk, ek, rhok
+            real(wp), dimension(amd_num_fluids_max) :: p_infpT, sk, hk, gk, ek, rhok
         #:else
             real(wp), dimension(num_fluids) :: p_infpT, sk, hk, gk, ek, rhok
         #:endif

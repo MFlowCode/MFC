@@ -744,8 +744,8 @@ contains
         type(int_bounds_info), intent(in)                                                          :: ix, iy, iz
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(6)    :: moms, msum
-            real(wp), dimension(4, 3) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
+            real(wp), dimension(6)             :: moms, msum
+            real(wp), dimension(4, amd_nb_max) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
         #:else
             real(wp), dimension(nmom)      :: moms, msum
             real(wp), dimension(nnode, nb) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
@@ -1030,7 +1030,7 @@ contains
 
             $:GPU_ROUTINE(parallelism='[seq]')
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(4, 3), intent(in) :: abscX, abscY, wght_in
+                real(wp), dimension(4, amd_nb_max), intent(in) :: abscX, abscY, wght_in
             #:else
                 real(wp), dimension(nnode, nb), intent(in) :: abscX, abscY, wght_in
             #:endif

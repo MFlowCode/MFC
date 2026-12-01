@@ -170,8 +170,8 @@ contains
         real(wp)                                            :: rho  !< Cell-avg. density
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
-            real(wp), dimension(3) :: vel               !< Cell-avg. velocity
+            real(wp), dimension(amd_num_fluids_max) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
+            real(wp), dimension(num_dims_max)       :: vel               !< Cell-avg. velocity
         #:else
             real(wp), dimension(num_fluids) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
             real(wp), dimension(num_vels)   :: vel               !< Cell-avg. velocity
@@ -866,7 +866,6 @@ contains
         ! Down sampling variables
         integer :: m_ds, n_ds, p_ds
         integer :: m_glb_ds, n_glb_ds, p_glb_ds
-        integer :: m_glb_save, n_glb_save, p_glb_save  !< Global save size
 
         if (down_sample) then
             call s_downsample_data(q_cons_vf, q_cons_temp_ds, m_ds, n_ds, p_ds, m_glb_ds, n_glb_ds, p_glb_ds)
@@ -913,14 +912,8 @@ contains
 
             if (down_sample) then
                 data_size = (m_ds + 3)*(n_ds + 3)*(p_ds + 3)
-                m_glb_save = m_glb_ds + 1
-                n_glb_save = n_glb_ds + 1
-                p_glb_save = p_glb_ds + 1
             else
                 data_size = (m + 1)*(n + 1)*(p + 1)
-                m_glb_save = m_glb + 1
-                n_glb_save = n_glb + 1
-                p_glb_save = p_glb + 1
             end if
 
             if (bubbles_euler) then
@@ -1131,7 +1124,7 @@ contains
 #ifdef MFC_MPI
         character(LEN=path_len + 2*name_len) :: file_loc
         integer(kind=MPI_OFFSET_KIND)        :: disp
-        integer(kind=MPI_OFFSET_KIND)        :: STP_MOK
+        integer(kind=MPI_OFFSET_KIND)        :: WP_MOK
         integer                              :: ifile, ierr
         integer, dimension(MPI_STATUS_SIZE)  :: status
         logical                              :: file_exist, dir_check
@@ -1143,7 +1136,7 @@ contains
         ! Partition IBs across ranks round-robin style
         integer :: ib_start, ib_end, nibs_per_rank, remainder
 
-        STP_MOK = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)
+        WP_MOK = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)
 
         if (file_per_process) then
             call s_int_to_str(t_step, t_step_string)
@@ -1198,7 +1191,7 @@ contains
                 call s_pack_ib_state(patch_ib(ib_idx), mytime, ib_buf, patch_ib(ib_idx)%mass_bank)
 
                 ! Global IB index determines position in file
-                disp = int(patch_ib(ib_idx)%gbl_patch_id - 1, MPI_OFFSET_KIND)*int(ib_state_nfields, MPI_OFFSET_KIND)*STP_MOK
+                disp = int(patch_ib(ib_idx)%gbl_patch_id - 1, MPI_OFFSET_KIND)*int(ib_state_nfields, MPI_OFFSET_KIND)*WP_MOK
 
                 call MPI_FILE_WRITE_AT(ifile, disp, ib_buf, ib_state_nfields, mpi_p, status, ierr)
             end do

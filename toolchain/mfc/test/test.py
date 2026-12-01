@@ -365,7 +365,7 @@ def __filter(cases_) -> typing.Tuple[typing.List[TestCase], typing.List[TestCase
             raise MFCException(f"--only filter matched zero test cases. Specified: {ARG('only')}. Check that UUIDs/names are valid.")
 
     # Convergence cases are slow (multiple resolutions × MPI ranks). Skip
-    # unless the user explicitly opted in via --only "Convergence" or a
+    # unless the user explicitly opted in via --only "Convergence" (any case) or a
     # specific convergence UUID. A label like --only "2D" must not
     # accidentally pull in "Convergence -> 2D -> ..." cases.
     if not ARG("list"):
@@ -374,7 +374,7 @@ def __filter(cases_) -> typing.Tuple[typing.List[TestCase], typing.List[TestCase
         only_uuids = [t for t in only_terms if _is_uuid(t)]
 
         convergence_uuids = {c.get_uuid() for c in cases if getattr(c, "kind", "golden") == "convergence"}
-        user_wants_convergence = "Convergence" in only_labels or any(u in convergence_uuids for u in only_uuids)
+        user_wants_convergence = "convergence" in {t.lower() for t in only_labels} or any(u.upper() in convergence_uuids for u in only_uuids)
 
         if not user_wants_convergence:
             convergence_cases = [c for c in cases if getattr(c, "kind", "golden") == "convergence"]

@@ -152,8 +152,8 @@ contains
         real(wp) :: chi_vw_l, k_mw_l, rho_mw_l     !< Per-thread bubble-wall scratch (avoid module-scalar race)
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: Rtmp, Vtmp
-            real(wp), dimension(3) :: myalpha, myalpha_rho
+            real(wp), dimension(amd_nb_max)         :: Rtmp, Vtmp
+            real(wp), dimension(amd_num_fluids_max) :: myalpha, myalpha_rho
         #:else
             real(wp), dimension(nb)         :: Rtmp, Vtmp
             real(wp), dimension(num_fluids) :: myalpha, myalpha_rho

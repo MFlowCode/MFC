@@ -148,7 +148,9 @@ module m_constants
 
     ! System constants
     integer, parameter :: CASE_FILE_ERROR_CODE = 22  !< Exit code for case file validation errors
-    integer, parameter :: down_sample_factor = 3     !< Coarsening factor per direction for down-sampled restart data
+    !> Coarsening factor per direction for down-sampled restart data. Fixed at 3 by the 3x3x3 averaging stencil in s_downsample_data
+    !! and the interpolation in s_upsample_data, so changing it alone is not enough.
+    integer, parameter :: down_sample_factor = 3
 
     ! Boundary condition enumeration Abbreviations CHAR - Characteristic NR - Non-reflecting SUB - subsonic SUP - supersonic FF -
     ! Force-free CP - Constant pressure

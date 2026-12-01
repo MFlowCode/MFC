@@ -644,10 +644,10 @@ contains
         integer :: nf1, nf2, nf3  !< Per-call fill-tier tallies
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3)  :: alpha_rho_IP, alpha_IP, alpha_rho_GP
-            real(wp), dimension(3)  :: r_IP, v_IP, pb_IP, mv_IP
-            real(wp), dimension(18) :: nmom_IP
-            real(wp), dimension(12) :: presb_IP, massv_IP
+            real(wp), dimension(amd_num_fluids_max) :: alpha_rho_IP, alpha_IP, alpha_rho_GP
+            real(wp), dimension(amd_nb_max)         :: r_IP, v_IP, pb_IP, mv_IP
+            real(wp), dimension(18)                 :: nmom_IP
+            real(wp), dimension(12)                 :: presb_IP, massv_IP
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho_IP, alpha_IP, alpha_rho_GP
             real(wp), dimension(nb)         :: r_IP, v_IP, pb_IP, mv_IP
@@ -2557,7 +2557,7 @@ contains
         logical, intent(in)                                    :: halo
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: alpha_rho_f, alpha_f
+            real(wp), dimension(amd_num_fluids_max) :: alpha_rho_f, alpha_f
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho_f, alpha_f
         #:endif
@@ -3543,7 +3543,7 @@ contains
         real(wp), dimension(3), intent(inout) :: vel_IP
         real(wp), intent(inout) :: c_IP
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(inout) :: alpha_IP, alpha_rho_IP
+            real(wp), dimension(amd_num_fluids_max), intent(inout) :: alpha_IP, alpha_rho_IP
         #:else
             real(wp), dimension(num_fluids), intent(inout) :: alpha_IP, alpha_rho_IP
         #:endif

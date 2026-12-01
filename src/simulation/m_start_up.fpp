@@ -305,7 +305,6 @@ contains
         ! Downsampled data variables
         integer :: m_ds, n_ds, p_ds
         integer :: m_glb_ds, n_glb_ds, p_glb_ds
-        integer :: m_glb_read  !< data size of read
 
         allocate (x_cb_glb(-1:m_glb))
         allocate (y_cb_glb(-1:n_glb))
@@ -404,10 +403,8 @@ contains
 
                 if (down_sample) then
                     data_size = (m_ds + 3)*(n_ds + 3)*(p_ds + 3)
-                    m_glb_read = m_glb_ds + 1
                 else
                     data_size = (m + 1)*(n + 1)*(p + 1)
-                    m_glb_read = m_glb + 1
                 end if
                 call s_check_restart_file_size(ifile, file_loc, int(data_size, MPI_OFFSET_KIND)*int(storage_size(0._stp)/8, &
                                                & MPI_OFFSET_KIND)*nvars_MOK)
