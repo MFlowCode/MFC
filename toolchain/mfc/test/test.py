@@ -254,7 +254,7 @@ def case_filter_labels(case, include_chemistry: bool = False) -> typing.Set[str]
 def _filter_only(cases, skipped_cases):
     """Filter cases by --only terms using AND for labels, OR for UUIDs.
 
-    Labels (non-UUID terms): case must match ALL labels (AND logic).
+    Labels (non-UUID terms): case must match ALL labels (AND logic); a label written "!L" must not match.
     UUIDs (8-char hex terms): case must match ANY UUID (OR logic).
     Mixed: keep case if all labels match OR any UUID matches.
     """
@@ -270,7 +270,7 @@ def _filter_only(cases, skipped_cases):
     for case in cases[:]:
         check = case_filter_labels(case, include_chemistry)
 
-        label_ok = all(label in check for label in labels) if labels else True
+        label_ok = all((label[1:] not in check) if label.startswith("!") else (label in check) for label in labels) if labels else True
         uuid_ok = any(u in check for u in uuids) if uuids else True
 
         if labels and uuids:

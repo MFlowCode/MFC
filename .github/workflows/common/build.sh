@@ -58,15 +58,15 @@ fi
 # Serial amdflang device links exceed the 2 h walltime, so $job_variant lets the caller split them
 # into concurrent jobs that write to disjoint staging directories:
 #   base -> empty case (chemistry=False, eos_state_dependent=False)
-#   chem -> the chemistry variants only; side by side, chem-h2o2 and chem-carbon split them by mechanism
+#   chem -> the chemistry variants only; side by side, chem-h2o2 and chem-other (every other mechanism) split them
 #   eos  -> eos_state_dependent=True (Mie-Gruneisen, JWL, Vinet); one slug per target, so any such case builds it
 # Unset builds everything in this job (default for every other cluster).
-variant_cmd() {                                 # <base|chem[-h2o2|-carbon]|eos|all>: sets build_cmd
+variant_cmd() {                                 # <base|chem[-h2o2|-other]|eos|all>: sets build_cmd
     case "$1" in
         base) build_cmd=(./mfc.sh build -j 8 $build_opts) ;;
         chem) build_cmd=(./mfc.sh test -v --dry-run -a -j 8 -o Chemistry $build_opts) ;;
         chem-h2o2)   build_cmd=(./mfc.sh test -v --dry-run -a -j 8 -o Chemistry h2o2.yaml $build_opts) ;;
-        chem-carbon) build_cmd=(./mfc.sh test -v --dry-run -a -j 8 -o Chemistry carbon_gasphase_reduced_gri11.yaml $build_opts) ;;
+        chem-other)  build_cmd=(./mfc.sh test -v --dry-run -a -j 8 -o Chemistry '!h2o2.yaml' $build_opts) ;;
         eos)  build_cmd=(./mfc.sh test -v --dry-run -a -j 8 -o eos=mie_gruneisen $build_opts) ;;
         all)  build_cmd=(./mfc.sh test -v --dry-run -a -j 8 $build_opts) ;;
         *)    echo "ERROR: unknown job_variant '$1'"; exit 1 ;;
@@ -129,7 +129,7 @@ if [ -z "${job_variant:-}" ] && [[ "$job_cluster" =~ ^(frontier|frontier_amd|pho
     fi
     variant_pids=()
     # Each chemistry mechanism is its own ~16 min simulation build; split, they no longer run back to back.
-    for v in base chem-h2o2 chem-carbon eos; do
+    for v in base chem-h2o2 chem-other eos; do
         variant_cmd "$v"
         (
             set -o pipefail
