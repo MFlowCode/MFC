@@ -1,7 +1,7 @@
 """Tests for the concurrent build variants in .github/workflows/common/build.sh.
 
-The suite needs four kinds of simulation binary (base, two chemistry mechanisms,
-state-dependent EOS), and a Frontier job built them one after another: 67-89 minutes with CCE on
+The suite needs four kinds of simulation binary (base, h2o2 chemistry, every other
+chemistry mechanism, state-dependent EOS), and a Frontier job built them one after another: 67-89 minutes with CCE on
 GPUs, of a two-hour allocation, so a retry after a late failure could not finish.
 They stage under different slugs, the allocation is a whole node, and the AMD GPU
 lane has long built them as separate concurrent jobs. Here they build side by side
@@ -72,13 +72,13 @@ def _is(kind, cmd):
         "base": cmd.startswith("build -j"),
         "chem": "-o Chemistry" in cmd and ".yaml" not in cmd,
         "chem-h2o2": "-o Chemistry h2o2.yaml" in cmd,
-        "chem-carbon": "-o Chemistry carbon_gasphase_reduced_gri11.yaml" in cmd,
+        "chem-other": "-o Chemistry !h2o2.yaml" in cmd,
         "eos": "-o eos=mie_gruneisen" in cmd,
         "sweep": cmd.startswith("test") and " -o " not in cmd,
     }[kind]
 
 
-SIDE_BY_SIDE = ("base", "chem-h2o2", "chem-carbon", "eos")
+SIDE_BY_SIDE = ("base", "chem-h2o2", "chem-other", "eos")
 
 
 def test_the_variants_build_side_by_side_then_the_sweep(tmp_path):
@@ -94,7 +94,7 @@ def test_the_variants_build_side_by_side_then_the_sweep(tmp_path):
 
 def test_each_variants_output_is_labelled_and_kept_in_its_own_log(tmp_path):
     result, _ = _run(tmp_path)
-    for name, arg in (("base", "build -j 8 --gpu acc"), ("chem-h2o2", "-o Chemistry h2o2.yaml"), ("chem-carbon", "-o Chemistry carbon_"), ("eos", "-o eos=mie_gruneisen")):
+    for name, arg in (("base", "build -j 8 --gpu acc"), ("chem-h2o2", "-o Chemistry h2o2.yaml"), ("chem-other", "-o Chemistry !h2o2.yaml"), ("eos", "-o eos=mie_gruneisen")):
         assert any(line.startswith(f"[{name}] ") and arg in line for line in result.stdout.splitlines()), f"no labelled output for {name}"
         assert arg in (tmp_path / f"build-gpu-acc-{name}.log").read_text()
 
@@ -103,7 +103,7 @@ def test_a_failed_variant_fails_the_job_after_the_others_finish(tmp_path):
     result, calls = _run(tmp_path, fail_arg="h2o2.yaml")
     assert result.returncode == 1
     assert not [c for c in calls if _is("sweep", c[2])], "the sweep must not run after a failed variant"
-    assert all([c for c in calls if _is(k, c[2])] for k in ("base", "chem-carbon", "eos")), "the other variants must be allowed to finish"
+    assert all([c for c in calls if _is(k, c[2])] for k in ("base", "chem-other", "eos")), "the other variants must be allowed to finish"
     assert len([c for c in calls if _is("chem-h2o2", c[2])]) == 2, "the failed variant gets its one retry"
 
 
