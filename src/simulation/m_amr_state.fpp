@@ -799,4 +799,20 @@ contains
 
     end function f_amr_mg_mu_frac_max
 
+    !> Cells advanced per step on each level (0 = base grid). Block regions are global, so any rank can count them.
+    pure subroutine s_get_amr_num_cells(nc)
+
+        integer(8), intent(out) :: nc(0:amr_max_level)
+        integer                 :: k, lev
+
+        nc = 0_8
+        nc(0) = product(int((/m_glb, n_glb, p_glb/) + 1, 8))
+        do k = 1, amr_num_blocks
+            lev = amr_block_level(k)
+            nc(lev) = nc(lev) + product(merge(int(amr_region_hi_all(:,k) - amr_region_lo_all(:,k) + 1, 8)*int(amr_ref_ratio, &
+               & 8)**lev, 1_8, amr_dim))
+        end do
+
+    end subroutine s_get_amr_num_cells
+
 end module m_amr_state

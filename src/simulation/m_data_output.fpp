@@ -26,7 +26,7 @@ module m_data_output
     use m_particles_EL, only: q_particles, lag_part_id, particle_pos, particle_posPrev, particle_vel, particle_rad, &
         & particle_mass, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle
     use m_constants, only: model_eqns_5eq, precision_single, ib_state_nfields
-    use m_amr_state, only: f_amr_mg_mu_frac_max
+    use m_amr_state, only: f_amr_mg_mu_frac_max, s_get_amr_num_cells
 
     implicit none
 
@@ -86,6 +86,7 @@ contains
         character(LEN=name_len), parameter :: file_name = 'run_time.inf'  !< Name of the run-time information file
         character(LEN=path_len + name_len) :: file_path                   !< Relative path to a file in the case directory
         character(LEN=8)                   :: file_date                   !< Creation date of the run-time information file
+        integer                            :: i
 
         call system_clock(rt_clock0)
         file_path = trim(case_dir) // '/' // trim(file_name)
@@ -110,12 +111,18 @@ contains
 
         write (3, '(A)') ''; write (3, '(A)') ''
 
-        ! Columns two blanks apart; reals to four significant digits (ES10.3), counts exact
+        ! Columns two blanks apart; reals and AMR cell counts to four significant digits (ES10.3), bubble count exact
         write (3, '(A9,3(2X,A10))', advance="no") 'Time-step', 'dt', 'Time', 'ICFL Max'
         if (surface_tension) write (3, '(2X,A10)', advance="no") 'CCFL Max'
         if (heat_conduction) write (3, '(2X,A10)', advance="no") 'TCFL Max'
         if (viscous) write (3, '(2X,A10,2X,A10)', advance="no") 'VCFL Max', 'Rc Min'
         if (bubbles_lagrange) write (3, '(2X,A10)', advance="no") 'N Bubbles'
+        if (amr) then
+            write (3, '(2X,A10)', advance="no") 'N Cells'
+            do i = 0, amr_max_level
+                write (3, '(2X,A8,I2.2)', advance="no") 'Cells L', i
+            end do
+        end if
 
         write (3, *)  ! new line
 
@@ -189,6 +196,7 @@ contains
         logical                :: include_cell  !< Cell is fluid, not ghost/inside an IB
         real(wp), dimension(4) :: stab_max_loc, stab_max_glb  !< Max-reduced criteria (ICFL, VCFL, CCFL, TCFL), packed
         real(wp), dimension(1) :: stab_min_loc, stab_min_glb  !< Min-reduced criteria (Rc), packed
+        integer(8)             :: n_cells(0:amr_max_level)  !< AMR cells advanced per level
 
         icfl_max_loc = 0._wp
         vcfl_max_loc = 0._wp
@@ -308,6 +316,10 @@ contains
             if (heat_conduction) write (3, '(2X,ES10.3)', advance="no") tcfl_max_glb
             if (viscous) write (3, '(2X,ES10.3,2X,ES10.3)', advance="no") vcfl_max_glb, Rc_min_glb
             if (bubbles_lagrange) write (3, '(2X,I10)', advance="no") n_el_bubs_glb
+            if (amr) then
+                call s_get_amr_num_cells(n_cells)
+                write (3, '(*(2X,ES10.3))', advance="no") real(sum(n_cells), wp), real(n_cells, wp)
+            end if
 
             write (3, *)  ! new line
 
