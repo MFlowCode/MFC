@@ -56,10 +56,10 @@
 
 ## Why MFC?
 
-- **Performant at exascale** - Ideal weak scaling to 43K+ GPUs. Near compute-roofline behavior. [Compile-time case optimization](https://mflowcode.github.io/documentation/running.html) for ~10x speedup.
-- **Compact code** - ~40K lines of Fortran with [Fypp](https://fypp.readthedocs.io/en/stable/fypp.html) metaprogramming. Small enough to read and modify; powerful enough for [Gordon Bell](https://awards.acm.org/bell).
-- **Native multi-phase** - 4, 5, and 6-equation models, phase change, surface tension, bubble dynamics, and Euler-Lagrange particle tracking, all built in.
-- **Particle-resolved** - Immersed boundaries with two-way coupled moving bodies, collisions, and heat transfer, checked against exact and reference solutions on the [validation page](https://mflowcode.github.io/documentation/validation.html).
+- **Performant at exascale** - Ideal weak scaling to 43K+ GPUs. Near compute-roofline behavior. Block-structured AMR + load balancing. [Compile-time case optimization](https://mflowcode.github.io/documentation/running.html) for ~10x speedup.
+- **Compact code** - ~50K lines of Fortran with [Fypp](https://fypp.readthedocs.io/en/stable/fypp.html) metaprogramming. Small enough to read and modify; powerful enough for [Gordon Bell](https://awards.acm.org/bell).
+- **Native multi-phase** - 4, 5, and 6-equation models, phase change, surface tension, bubble dynamics, and Euler-Lagrange particle tracking.
+- **Particle-resolved** - 2nd-order immersed boundaries with two-way coupled moving bodies, collisions, and heat transfer.
 - **Portable** - NVIDIA and AMD GPUs, CPUs, laptops to exascale. Docker, Codespaces, Homebrew, and [16+ HPC system templates](https://mflowcode.github.io/documentation/running.html).
 - **Tested** - 900+ regression tests per PR with line-level [coverage](https://app.codecov.io/gh/MFlowCode/MFC) on GNU, Intel, Cray, NVIDIA, and AMD compilers.
 - **Easy to shape** - If MFC is missing something you need, do not get stuck maintaining an old private copy. Open a PR and make your feature, fix, machine support, or workflow part of the maintained codebase.

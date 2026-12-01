@@ -394,7 +394,7 @@ TEST_COMMAND = Command(
         Argument(
             name="only",
             short="o",
-            help="Only run tests with specified properties.",
+            help="Only run tests with specified properties; a label written '!L' excludes cases with label L.",
             nargs="+",
             type=str,
             default=[],

@@ -344,13 +344,18 @@ PHYSICS_DOCS = {
         "explanation": (
             "Block-structured AMR adds up to amr_max_blocks refined blocks at amr_ref_ratio:1 refinement "
             "(amr_ref_ratio = 2 or 4); amr_max_level > 1 nests blocks recursively and needs amr_max_blocks >= amr_max_level; "
-            "amr_prolong = 2 needs amr_ref_ratio = 2; static nesting with ib goes up to amr_max_level = 2. "
+            "static nesting with ib goes up to amr_max_level = 2. "
             "Requires WENO or MUSCL reconstruction (recon_type = 1 or 2) or IGR, SSP-RK (time_stepper = 1, 2 or 3; 2 or 3 with amr_subcycle) and "
-            "model_eqns = 2 or 3; num_fluids > 1 additionally requires mpp_lim. Surface tension needs amr_max_level = 1; Euler-Euler bubbles need one "
-            "fluid and polytropic bubbles. Incompatible with QBMM, cylindrical coordinates, stretched grids, 2D/3D MHD, Riemann-extrapolation "
-            "and CBC boundaries. Operator-split reaction and burn substeps also run on each block. No immersed body may have a "
-            "reacting surface, thermal_bc = 2 or 3, or a thermal layer; the isothermal wall (thermal_bc = 1) is supported, with "
-            "or without chemistry. Dynamic regrid (amr_regrid_int > 0) requires amr_tag_eps > 0 "
+            "model_eqns = 2 or 3; num_fluids > 1 additionally requires mpp_lim. Surface tension and acoustic sources run on any "
+            "number of levels. Euler-Euler bubbles (QBMM included) need one fluid, amr_prolong = 1, no adap_dt and no ib. IGR needs "
+            "num_procs = 1. Incompatible with cylindrical coordinates, stretched grids, 2D/3D MHD, airfoil patches, and "
+            "Riemann-extrapolation boundaries (bc = -4) under null_weights; characteristic boundaries are supported. Operator-split "
+            "reaction and burn substeps also run on each block. No immersed body may have thermal_bc = 2 or 3, a thermal layer, "
+            "ib_flux_wall or a wall column, nor a reacting surface under ib_mass_relax; the isothermal wall (thermal_bc = 1) is "
+            "supported, with or without chemistry. amr_subcycle excludes force-driven particle clouds. Lagrangian bubbles and "
+            "particles live under level-1 blocks in lock-step runs with amr_max_level = 1 and a fixed dt (particles without added "
+            "mass or four-way coupling); otherwise the blocks are kept clear of the cloud. The pressure tag "
+            "(amr_tag_var = 4) excludes relativity. Dynamic regrid (amr_regrid_int > 0) requires amr_tag_eps > 0 "
             "and amr_buf >= 1. Under MPI a block covers at most about half of a rank's subdomain per dimension unless "
             "amr_max_grid_size caps it explicitly. See docs/documentation/amr.md."
         ),
@@ -490,6 +495,7 @@ AMR_VETTED_FLAGS = (
     "ib",
     "ib_second_order_vel",
     "ib_slip_ccst",
+    "ib_uncover_fill",
     "ib_visc_compact",
     "many_ib_patch_parallelism",
     "patch_ib(*)%slip",
@@ -509,6 +515,7 @@ AMR_VETTED_FLAGS = (
     "relativity",
     "viscous",
     "polytropic",
+    "qbmm",
     "polydisperse",
     "adv_n",
     "bubbles_euler",
@@ -1386,14 +1393,13 @@ class CaseValidator:
         self.prohibit(ib_mass_relax > 0 and self.get("igr", "F") == "T", "ib_mass_relax is not supported with igr")
         self.prohibit(ib_mass_relax > 0 and self.get("model_eqns", 2) != 2, "ib_mass_relax requires model_eqns = 2")
         self.prohibit(ib_mass_relax > 0 and self.get("bubbles_euler", "F") == "T", "ib_mass_relax is not supported with bubbles")
-        self.prohibit(ib_mass_relax > 0 and self.get("amr", "F") == "T", "ib_mass_relax is not supported with amr")
+        self.prohibit(ib_mass_relax > 0 and self.get("amr", "F") == "T" and bool(reacting), "ib_mass_relax with amr does not support a reacting body (surface_reaction = 1)")
         self.prohibit(ib_mass_relax > 0 and self.get("cyl_coord", "F") == "T", "ib_mass_relax requires Cartesian coordinates")
         self.prohibit(ib_mass_relax > 0 and any(blows.values()), "ib_mass_relax is not supported with a blowing body (v_blow, inj_species): its account counts only gasification")
         if self.get("ib_uncover_fill", "F") == "T":
             self.prohibit(not ib, "ib_uncover_fill requires ib to be enabled")
             self.prohibit(self.get("model_eqns", 2) != 2, "ib_uncover_fill requires model_eqns = 2")
             self.prohibit(self.get("riemann_solver", 2) != 2, "ib_uncover_fill requires riemann_solver = 2 (HLLC)")
-            self.prohibit(self.get("amr", "F") == "T", "ib_uncover_fill is not supported with amr")
             self.prohibit(self.get("cyl_coord", "F") == "T", "ib_uncover_fill requires Cartesian coordinates")
             self.prohibit(
                 any(self.get(k, "F") == "T" for k in ("igr", "bubbles_euler", "hypoelasticity", "mhd", "surface_tension")),
@@ -2446,6 +2452,8 @@ class CaseValidator:
             bb_num_freq = self.get(f"acoustic({j})%bb_num_freq")
             bb_bandwidth = self.get(f"acoustic({j})%bb_bandwidth")
             bb_lowest_freq = self.get(f"acoustic({j})%bb_lowest_freq")
+            support_width = self.get(f"acoustic({j})%support_width")
+            self.prohibit(support_width is not None and support_width <= 0, f"acoustic({j})%support_width must be positive")
             npulse = self.get(f"acoustic({j})%npulse")
             dipole = self.get(f"acoustic({j})%dipole", "F") == "T"
             dir_val = self.get(f"acoustic({j})%dir")
@@ -2567,27 +2575,19 @@ class CaseValidator:
 
         # PHYSICS_DOCS: the fine advance is batched (one solver call over a stacked slab of equal-shape blocks), which needs
         # a Cartesian uniform grid and excludes every per-block hook a single call cannot dispatch per member:
-        # QBMM, moving particle clouds, and the null_weights edit of the WENO weights at bc = -4 faces (the slab
-        # applies it at the slab ends only; bc = -4 without null_weights is fine, the fine frames skip its edge-state
-        # copy). Surface tension and Euler bubbles have no AMR golden. MHD, relativity, hypoelasticity, continuum damage,
-        # Lagrangian and single-fluid polytropic Euler bubbles, chemistry, IGR, the 6-equation model, surface tension and
+        # force-driven particle clouds under amr_subcycle and the null_weights edit of the WENO weights at bc = -4 faces (the
+        # slab applies it at the slab ends only; bc = -4 without null_weights is fine, the fine frames skip its edge-state
+        # copy). MHD, relativity, hypoelasticity, continuum damage, Lagrangian and single-fluid Euler bubbles (QBMM included;
+        # non-polytropic QBMM's pb/mv ride in the block store), chemistry, IGR, the 6-equation model, surface tension and
         # prescribed-motion immersed bodies are supported.
         self.prohibit(self.get("cyl_coord", "F") == "T", "amr requires Cartesian coordinates (cyl_coord = F)")
         self.prohibit(
             any(self.get(k, "F") == "T" for k in ("stretch_x", "stretch_y", "stretch_z")),
             "amr requires a uniform grid (no stretching)",
         )
-        for k in ("qbmm",):
-            self.prohibit(self.get(k, "F") == "T", f"amr is incompatible with {k} = T")
-        # surface tension is validated on one refined level only (static, regrid, subcycled, multi-rank)
-        self.prohibit(
-            self.get("surface_tension", "F") == "T" and (self.get("amr_max_level") or 1) > 1,
-            "amr with surface_tension supports one refined level (amr_max_level = 1)",
-        )
         # adap_dt integrates the bubble ODE on level 0 only; the other combinations are not checked on blocks
         if self.get("bubbles_euler", "F") == "T":
             self.prohibit(self.get("adap_dt", "F") == "T", "amr with bubbles_euler does not support adap_dt (it advances the bubbles on level 0 only)")
-            self.prohibit(self.get("polytropic", "T") != "T", "amr with bubbles_euler requires polytropic = T (not yet validated)")
             self.prohibit((self.get("num_fluids") or 1) > 1, "amr with bubbles_euler requires num_fluids = 1 (not yet validated)")
             self.prohibit(self.get("amr_prolong", 1) == 2, "amr with bubbles_euler requires amr_prolong = 1 (not yet validated)")
             self.prohibit(self.get("ib", "F") == "T", "amr with bubbles_euler does not support ib (not yet validated)")
@@ -2635,11 +2635,10 @@ class CaseValidator:
         )
         self.prohibit(amr_ref_ratio is not None and amr_ref_ratio not in (2, 4), "amr_ref_ratio must be 2 or 4")
         self.prohibit(self.get("amr_prolong", 1) not in (1, 2), "amr_prolong must be 1 (minmod-limited linear) or 2 (quartic)")
-        self.prohibit(self.get("amr_prolong", 1) == 2 and amr_ref_ratio not in (None, 2), "amr_prolong = 2 requires amr_ref_ratio = 2")
         if self.get("amr_subcycle", "F") == "T":
             self.prohibit(time_stepper == 1, "amr_subcycle requires time_stepper = 2 or 3 (RK1 keeps no step-start state)")
             clouds = [v for k, v in self.params.items() if re.fullmatch(r"particle_cloud\(\d+\)%moving_ibm", k)]
-            self.prohibit(any(m not in (0, None) for m in clouds), "amr_subcycle does not support moving particle clouds")
+            self.prohibit(any(m not in (0, 1, None) for m in clouds), "amr_subcycle does not support force-driven particle clouds (moving_ibm >= 2): their collisions run on the coarse stages only")
         self.prohibit(
             amr_cluster_eff is not None and (amr_cluster_eff <= 0 or amr_cluster_eff > 1),
             "amr_cluster_eff must satisfy 0 < amr_cluster_eff <= 1",
@@ -2729,10 +2728,7 @@ class CaseValidator:
         self.prohibit(amr_tag_var == 5 and (self.get("n") or 0) == 0, "amr_tag_var = 5 (vorticity) vanishes in 1D: it requires n > 0")
         self.prohibit(amr_tag_var in (6, 7) and self.get("chemistry", "F") != "T", "amr_tag_var = 6 (temperature) and 7 (species mass fraction) require chemistry = T")
         self.prohibit(amr_tag_var == 7 and self.get("amr_tag_species", 1) < 1, "amr_tag_species must be >= 1 (and <= the mechanism's species count, checked at run time)")
-        self.prohibit(
-            amr_tag_var == 4 and (self.get("model_eqns") != 2 or any(self.get(k, "F") == "T" for k in ("chemistry", "mhd", "bubbles_euler", "hypoelasticity"))),
-            "amr_tag_var = 4 (pressure) uses the five-equation mixture pressure: it requires model_eqns = 2 without chemistry, mhd, bubbles_euler or hypoelasticity",
-        )
+        self.prohibit(amr_tag_var == 4 and self.get("relativity", "F") == "T", "amr_tag_var = 4 (pressure) is not available with relativity")
         self.prohibit(
             amr_tag_var in (3, 7) and self.get("amr_tag_abs", "F") != "T",
             f"amr_tag_var = {amr_tag_var} (velocity magnitude, species mass fraction) requires amr_tag_abs = T: a relative jump is undefined where the variable vanishes",

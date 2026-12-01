@@ -18,8 +18,8 @@ module m_amr_transfer
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_integer_max
-    use m_amr_registers, only: s_amr_reflux_apply_faces, s_amr_parent_foot, freg, s_amr_reg_prepare, s_amr_reflux_faces, &
-        & f_amr_block_near
+    use m_amr_registers, only: s_amr_reflux_apply_faces, s_amr_cap_spread_faces, s_amr_parent_foot, freg, s_amr_reg_prepare, &
+        & s_amr_reflux_faces, f_amr_block_near
     use m_phase_timing
     use m_amr_state
     use m_amr_wave
@@ -456,13 +456,13 @@ contains
                                 do iq = -2, 2
                                     q5(iq) = real(qc%sf(ci + iq, cj + ky, ck + kz), wp)
                                 end do
-                                pl(ky) = f_amr_quartic_half(q5, xix)
+                                pl(ky) = f_amr_quartic_child(q5, xix)
                             end do
                             ln(kz) = pl(0)
-                            if (d2) ln(kz) = f_amr_quartic_half(pl, xiy)
+                            if (d2) ln(kz) = f_amr_quartic_child(pl, xiy)
                         end do
                         u0 = ln(0)
-                        if (d3) u0 = f_amr_quartic_half(ln, xiz)
+                        if (d3) u0 = f_amr_quartic_child(ln, xiz)
                         amr_cons_st(fi, fj, fk, ivar, loc) = u0
                     else
                         u0 = real(qc%sf(ci, cj, ck), wp)
@@ -488,12 +488,12 @@ contains
     !! energy) is re-prolonged minmod-limited linear in every variable.
     impure subroutine s_prolong_guard(qc, loc)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: qc
-        integer, intent(in)                                 :: loc
-        integer                                             :: i, pi, pj, pk, a, b, c, fi, fj, fk, ci, cj, ck, rrat, ry, rz
-        integer                                             :: ox, oy, oz, il1, il2, il3, nx, ny, nz, advb, adve, spb, spe
-        real(wp)                                            :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
-        logical                                             :: d2, d3, bad, skip_alpha
+        type(scalar_field), dimension(amr_nst), intent(in) :: qc
+        integer, intent(in)                                :: loc
+        integer                                            :: i, pi, pj, pk, a, b, c, fi, fj, fk, ci, cj, ck, rrat, ry, rz
+        integer                                            :: ox, oy, oz, il1, il2, il3, nx, ny, nz, advb, adve, spb, spe
+        real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
+        logical                                            :: d2, d3, bad, skip_alpha
 
         ox = amr_cpat_off(1); oy = amr_cpat_off(2); oz = amr_cpat_off(3)
         rrat = amr_slots(amr_cur)%amr_ref_ratio
@@ -529,7 +529,7 @@ contains
                                     xiy = 0._wp; if (d2) xiy = (real(b, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                                     xiz = 0._wp; if (d3) xiz = (real(c, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                                     $:GPU_LOOP(parallelism='[seq]')
-                                    do i = 1, sys_size
+                                    do i = 1, amr_nst
                                         if (skip_alpha .and. i >= advb .and. i <= adve) cycle
                                         if (chemistry .and. i >= spb .and. i <= spe) cycle
                                         u0 = real(qc(i)%sf(ci, cj, ck), wp)
@@ -566,7 +566,7 @@ contains
 
         integer :: loc_cur  !< plain scalar for device routines (NVHPC -Minline)
 
-        do i = 1, sys_size
+        do i = 1, amr_nst
             ! Lagrangian bubbles: alphas sum to beta, not 1, so each alpha prolongs plainly
             if (num_fluids > 1 .and. (.not. bubbles_lagrange) .and. i >= eqn_idx%adv%beg .and. i <= eqn_idx%adv%end) cycle
             if (chemistry .and. i >= eqn_idx%species%beg .and. i <= eqn_idx%species%end) cycle  ! closure below
@@ -586,12 +586,12 @@ contains
     !! residual closure undershoot is handled by mpp_lim. Index mapping as s_prolong_one_var.
     impure subroutine s_prolong_alphas_closure(qc, loc)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: qc
-        integer, intent(in)                                 :: loc
-        integer                                             :: fi, fj, fk, ci, cj, ck, ox, oy, oz, i
-        integer                                             :: rrat, mm, nn, pp, il1, il2, il3, advb, adve
-        real(wp)                                            :: xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, av, asum
-        logical                                             :: shx, shy, shz, d2, d3
+        type(scalar_field), dimension(amr_nst), intent(in) :: qc
+        integer, intent(in)                                :: loc
+        integer                                            :: fi, fj, fk, ci, cj, ck, ox, oy, oz, i
+        integer                                            :: rrat, mm, nn, pp, il1, il2, il3, advb, adve
+        real(wp)                                           :: xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, av, asum
+        logical                                            :: shx, shy, shz, d2, d3
 
         ! qc is the gathered patch amr_cg (patch-frame offset). Device kernel; the shared limiter switch is inlined.
 
@@ -660,12 +660,12 @@ contains
     !! runs.
     impure subroutine s_prolong_species_closure(qc, loc)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: qc
-        integer, intent(in)                                 :: loc
-        integer                                             :: fi, fj, fk, ci, cj, ck, ox, oy, oz, i
-        integer                                             :: rrat, mm, nn, pp, il1, il2, il3, spb, spe, cte
-        real(wp)                                            :: xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, av, rsum, rscale
-        logical                                             :: d2, d3
+        type(scalar_field), dimension(amr_nst), intent(in) :: qc
+        integer, intent(in)                                :: loc
+        integer                                            :: fi, fj, fk, ci, cj, ck, ox, oy, oz, i
+        integer                                            :: rrat, mm, nn, pp, il1, il2, il3, spb, spe, cte
+        real(wp)                                           :: xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, av, rsum, rscale
+        logical                                            :: d2, d3
 
         ! qc is the gathered patch amr_cg (patch-frame offset). Device kernel; the rescale reads only the thread's own cell.
 
@@ -715,14 +715,14 @@ contains
     !> Disblock prolongation. Guard: no-op unless amr.
     impure subroutine s_populate_amr_fine(q_cons_base)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_base
-        integer                                                :: islot, kk, i
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_base
+        integer                                               :: islot, kk, i
 
         if (.not. amr) return
         ! Prolong every block from its coarse patch, assembled by the level-1 fill wave (no coarse-ghost halo needed). Runs
         ! before s_initialize_gpu_vars and the wave packs from the device, so push the ICs first. All ranks enter the wave;
         ! only owners prolong.
-        do i = 1, sys_size
+        do i = 1, amr_nst
             $:GPU_UPDATE(device='[q_cons_base(i)%sf]')
         end do
         call s_amr_l1_fill_exchange(q_cons_base, .true.)
@@ -837,9 +837,9 @@ contains
     !! has no peers. Within a level the covered targets are disjoint.
     impure subroutine s_amr_restrict_wave(coarse_tgt, dt_reflux)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: coarse_tgt
-        real(wp), intent(in)                                   :: dt_reflux
-        integer                                                :: lev
+        type(scalar_field), dimension(amr_nst), intent(inout) :: coarse_tgt
+        real(wp), intent(in)                                  :: dt_reflux
+        integer                                               :: lev
 
         call s_amr_refresh_lists()
         ! under subcycling the levels >= 2 were synced after each of their parent's substeps
@@ -859,8 +859,8 @@ contains
     !! step's fold (phase-change relaxation).
     impure subroutine s_amr_restrict_fold(coarse_tgt)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: coarse_tgt
-        integer                                                :: lev
+        type(scalar_field), dimension(amr_nst), intent(inout) :: coarse_tgt
+        integer                                               :: lev
 
         call s_amr_refresh_lists()
         call s_phase_tic(PH_RESTR)
@@ -903,7 +903,7 @@ contains
                 call s_amr_restrict_device_st(h_ploc, h_cloc, plo, phi, plo, rr, 0, 0, 0)
                 cycle
             end if
-            call s_amr_wave_add(amr_wsend, powner, k, plo, phi, sys_size*product(phi - plo + 1))
+            call s_amr_wave_add(amr_wsend, powner, k, plo, phi, amr_nst*product(phi - plo + 1))
         end do
         call s_amr_wave_close(amr_wsend, amr_fw_sq, amr_fw_dev)
         ! receive side: level-lev children of my parents that another rank owns
@@ -916,7 +916,7 @@ contains
             if (cowner == powner .or. proc_rank /= powner) cycle
             call s_amr_parent_foot(k, pblk, plo, phi)
             if (any(plo > phi)) cycle
-            call s_amr_wave_add(amr_wrecv, cowner, k, plo, phi, sys_size*product(phi - plo + 1))
+            call s_amr_wave_add(amr_wrecv, cowner, k, plo, phi, amr_nst*product(phi - plo + 1))
         end do
         call s_amr_wave_close(amr_wrecv, amr_fw_rq, amr_fw_dev)
         if (amr_wsend%np + amr_wrecv%np == 0) return
@@ -946,9 +946,9 @@ contains
     !! region(k) over level-1 blocks I do not own) equals the sender's list membership.
     impure subroutine s_amr_restrict_l1_wave(coarse_tgt)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: coarse_tgt
-        integer                                                :: k, owner, rr, idx, r, lo, hi, o1, o2, o3, cur, kk
-        integer                                                :: rlo(3), rhi(3), ilo(3), ihi(3), milo(3), mihi(3), bl(3), bh(3)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: coarse_tgt
+        integer                                               :: k, owner, rr, idx, r, lo, hi, o1, o2, o3, cur, kk
+        integer                                               :: rlo(3), rhi(3), ilo(3), ihi(3), milo(3), mihi(3), bl(3), bh(3)
 
         call s_amr_wave_open(amr_wave, amr_band_restrict_l1)
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
@@ -968,7 +968,7 @@ contains
                 call s_amr_rank_interior(r, ilo, ihi)
                 call s_amr_box_isect(rlo, rhi, ilo, ihi, bl, bh)
                 if (any(bl > bh)) cycle
-                call s_amr_wave_add(amr_wsend, r, k, bl, bh, sys_size*product(bh - bl + 1))
+                call s_amr_wave_add(amr_wsend, r, k, bl, bh, amr_nst*product(bh - bl + 1))
             end do
         end do
         call s_amr_wave_close(amr_wsend, amr_fw_sq, amr_fw_dev)
@@ -980,7 +980,7 @@ contains
             owner = amr_block_owner(k)
             call s_amr_region_box(k, rlo, rhi)
             call s_amr_box_isect(rlo, rhi, milo, mihi, bl, bh)
-            call s_amr_wave_add(amr_wrecv, owner, k, bl, bh, sys_size*product(bh - bl + 1))
+            call s_amr_wave_add(amr_wrecv, owner, k, bl, bh, amr_nst*product(bh - bl + 1))
         end do
         call s_amr_wave_close(amr_wrecv, amr_fw_rq, amr_fw_dev)
         call s_amr_wave_post(amr_wave, amr_wrecv, amr_fw_rq, amr_fw_dev)
@@ -992,9 +992,9 @@ contains
     !! each over slab rows.
     impure subroutine s_amr_restrict_l1_batched(coarse_tgt, milo, mihi)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: coarse_tgt
-        integer, intent(in)                                    :: milo(3), mihi(3)
-        integer                                                :: k, kk, t, rlo(3), rhi(3), bl(3), bh(3)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: coarse_tgt
+        integer, intent(in)                                   :: milo(3), mihi(3)
+        integer                                               :: k, kk, t, rlo(3), rhi(3), bl(3), bh(3)
 
         call s_amr_refresh_my_blocks()
         do kk = 1, amr_n_my
@@ -1092,6 +1092,7 @@ contains
         #:endfor
         loc_pblk = amr_loc_of(pblk)
         call s_amr_br_load_faces(loc_pblk, olo, ohi, glo, ghi, woff, w_lo, w_hi)
+        call s_amr_cap_spread_faces(amr_reg_cur, glo, ghi, w_lo, w_hi)
         call s_amr_reflux_apply_faces(amr_cons_br, amr_reg_cur, amr_ref_ratio, dt_reflux, olo, ohi, glo, ghi, woff, w_lo, w_hi, &
                                       & mlo, mhi)
         loc_pblk = amr_loc_of(pblk)
@@ -1126,7 +1127,7 @@ contains
             #:else
                 $:GPU_PARALLEL_LOOP(collapse=4, private='[fi0, fj0, fk0, ddi, ddj, ddk, acc]')
             #:endif
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do ck = bl3, bh3
                     do cj = bl2, bh2
                         do ci = bl1, bh1

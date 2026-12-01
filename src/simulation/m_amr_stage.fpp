@@ -19,18 +19,25 @@ module m_amr_stage
     use m_amr_state, only: amr_scr_prim
     use m_icpp_patches, only: s_apply_icpp_patches
     use m_assign_variables, only: s_initialize_assign_variables_module
-    use m_variables_conversion, only: s_convert_primitive_to_conservative_variables
+    use m_variables_conversion, only: s_convert_primitive_to_conservative_variables, s_initialize_mv, s_initialize_pb
     use m_mpi_common, only: s_mpi_allreduce_sum
     use m_igr, only: jac
     use m_amr
     use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_pose_begin, s_amr_ib_pose
-    use m_ibm, only: s_correct_ib_subcycle_impulse
+    use m_ibm, only: s_correct_ib_subcycle_impulse, ib_dt_frac
+    use m_acoustic_src, only: s_acoustic_src_add_frame, s_acoustic_src_publish
+    use m_euler_lagrange
+    use m_bubbles_EL, only: mtn_pos, s_smear_voidfraction, s_bubbles_EL_frame_smear, s_bubbles_EL_ship_guests, &
+        & s_bubbles_EL_return_guests
+    use m_particles_EL, only: particle_pos, s_particles_EL_frame_smear, s_particles_EL_resmear, s_particles_EL_ship_guests, &
+        & s_particles_EL_return_guests
+    use m_constants, only: coupling_one_way, coupling_four_way, mapCells, mapCells_loc
 
     implicit none
 
     private
     public :: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_relax_fine, s_amr_split_fine, &
-        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma
+        & s_amr_apply_ic_patches, s_amr_fill_levels, s_amr_igr_keep_sigma, s_amr_acoustic_rows, s_amr_lag_init, s_amr_lag_refresh
 
     !> cell-local end-of-step operators of s_amr_fine_cell_op
     integer, parameter :: fine_op_relax = 1, fine_op_split = 2
@@ -53,7 +60,7 @@ contains
     !! q_T_sf, no igr).
     impure subroutine s_amr_stage_begin(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
 
         amr_cons_ghosts_valid = amr .and. amr_xchg_coarse_ghosts .and. (.not. euler_lagrange) .and. (.not. chemistry) &
             & .and. (.not. igr)
@@ -72,7 +79,8 @@ contains
 
         integer, intent(in)                                        :: s, t_step
         real(wp), intent(in)                                       :: coefs(4)
-        type(scalar_field), dimension(sys_size), intent(inout)     :: q_cons, rhs_vf
+        type(scalar_field), dimension(amr_nst), intent(inout)      :: q_cons
+        type(scalar_field), dimension(sys_size), intent(inout)     :: rhs_vf
         type(scalar_field), intent(inout)                          :: q_T_sf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         real(stp), dimension(:,:,:,:,:), intent(inout)             :: pb_in, mv_in
@@ -85,12 +93,24 @@ contains
         amr_cons_ghosts_valid = .false.
         call s_amr_fill_levels(q_cons, 1, amr_num_levels)
         call s_amr_keep_temperature(q_T_sf, .true.)
+        if (f_amr_lag_src()) call s_lag_fp_zero(part_q_idx%Sm%beg, part_q_idx%SE)
         call s_amr_fine_stage_advance_batched(s, coefs, bc_type, q_T_sf, pb_in, rhs_pb, mv_in, rhs_mv, t_step)
         call s_amr_keep_temperature(q_T_sf, .false.)
         call s_phase_tic(PH_REFLUX)
         call s_amr_reflux_faces_wave()
         call s_amr_apply_reflux(rhs_vf, q_cons)
         call s_phase_toc(PH_REFLUX)
+        ! the particle sources the blocks deposited past their interiors, onto level 0
+        if (f_amr_lag_src()) then
+            call s_lag_fp_reduce(lag_fp_fold, part_q_idx%Sm%beg, part_q_idx%SE)
+            call s_lag_fp_add(rhs_vf, part_q_idx%Sm%beg, part_q_idx%SE, eqn_idx%mom%beg - part_q_idx%Sm%beg)
+            call s_amr_lag_src_blocks(coefs(3)*dt/coefs(4))
+        end if
+        ! the guests' right-hand sides back to the ranks holding them
+        if (lag_amr_on .and. lag_fp_n > 0) then
+            if (bubbles_lagrange) call s_bubbles_EL_return_guests()
+            if (particles_lagrange) call s_particles_EL_return_guests()
+        end if
         call s_amr_select_slot(1)  ! the next stage's coarse RHS captures creg into slot 1
 
     end subroutine s_amr_stage_fine
@@ -100,7 +120,7 @@ contains
     !! registers. The registers then correct the coarse state (Berger-Colella) and the caller's fold restricts.
     impure subroutine s_amr_subcycle_fine(q_new, q_old, coefs, q_T_sf, bc_type, pb_in, rhs_pb, mv_in, rhs_mv, t_step)
 
-        type(scalar_field), dimension(sys_size), intent(inout)     :: q_new, q_old
+        type(scalar_field), dimension(amr_nst), intent(inout)      :: q_new, q_old
         real(wp), intent(in)                                       :: coefs(:,:)
         type(scalar_field), intent(inout)                          :: q_T_sf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
@@ -122,6 +142,7 @@ contains
         call s_amr_keep_temperature(q_T_sf, .false.)
         amr_adv_level = 0
         dt = dt0
+        ib_dt_frac = 1._wp
         $:GPU_UPDATE(device='[dt]')
         call s_amr_ib_pose(1._wp)
         call s_correct_ib_subcycle_impulse()
@@ -143,7 +164,7 @@ contains
 
         integer, intent(in)                                        :: lev, t_step
         real(wp), intent(in)                                       :: th0, dth, dtl
-        type(scalar_field), dimension(sys_size), intent(inout)     :: q_new
+        type(scalar_field), dimension(amr_nst), intent(inout)      :: q_new
         real(wp), intent(in)                                       :: coefs(:,:)
         type(scalar_field), intent(inout)                          :: q_T_sf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
@@ -157,6 +178,7 @@ contains
             amr_sub_first = k == 0
             amr_adv_level = lev
             dt = dtl
+            ib_dt_frac = fs*dth
             $:GPU_UPDATE(device='[dt]')
             do s = 1, ns
                 ! this substage's time: fraction th0 + dth*(k + c_s)/rr of the coarse step dtl*rr/dth
@@ -167,7 +189,7 @@ contains
                 call s_amr_fine_stage_advance_batched(s, coefs(s,:), bc_type, q_T_sf, pb_in, rhs_pb, mv_in, rhs_mv, t_step)
                 ! moving bodies: the rebuild and correction the stage left waiting, at the pose of the state it produced
                 call s_amr_ib_pose(th0 + fs*dth*(real(k, wp) + merge(1._wp, amr_rk_c(min(s + 1, ns)), s == ns)))
-                call s_amr_fine_stage_ib(pb_in, mv_in)
+                call s_amr_fine_stage_ib(s, coefs, pb_in, mv_in)
             end do
             if (lev >= amr_max_level) cycle
             call s_amr_fill_sub(lev, q_new, fs*real(k + 1, wp), th0, dth)
@@ -187,9 +209,9 @@ contains
     !> Ghost fill of level lev at the fraction th of its parent's current substep, which spans [th0, th0 + dth] of the coarse step.
     impure subroutine s_amr_fill_sub(lev, q_new, th, th0, dth)
 
-        integer, intent(in)                                    :: lev
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_new
-        real(wp), intent(in)                                   :: th, th0, dth
+        integer, intent(in)                                   :: lev
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_new
+        real(wp), intent(in)                                  :: th, th0, dth
 
         call s_amr_igr_sigma(-1, th0 + dth*th)  ! the fine sigma seeds read the coarse sigma at this time
         if (lev == 1) then
@@ -207,10 +229,10 @@ contains
     !! level gathers, since that block's parent patch reads them.
     impure subroutine s_amr_fill_levels(q_cons, lev_lo, lev_hi, theta)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
-        integer, intent(in)                                    :: lev_lo, lev_hi
-        real(wp), intent(in), optional                         :: theta
-        integer                                                :: ilev
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
+        integer, intent(in)                                   :: lev_lo, lev_hi
+        real(wp), intent(in), optional                        :: theta
+        integer                                               :: ilev
 
         call s_amr_refresh_lists()
         if (.not. amr_nest_seam) call s_amr_fine_fine_post()
@@ -236,8 +258,8 @@ contains
     !! start, 1: step end), once per coarse step; stages then blend in time with no wave or halo.
     impure subroutine s_amr_pc_gather(q, t)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q
-        integer, intent(in)                                    :: t
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer, intent(in)                                   :: t
 
         call s_amr_l1_fill_exchange(q, .false.)
         call s_amr_l1_pool_gather(q)
@@ -267,7 +289,7 @@ contains
         real(wp) :: th  !< host copy of theta for the kernel (theta can arrive as an optional dummy of an inlined caller)
 
         n1 = amr_cpat_hi(1) + 1; n2 = amr_cpat_hi(2) + 1; n3 = amr_cg_nuse*(amr_cpat_hi(3) + 1)
-        nl = sys_size*n1*n2*n3
+        nl = amr_nst*n1*n2*n3
         if (t == 0) then
             if (allocated(amr_pc)) then
                 if (size(amr_pc) < 2*nl) then
@@ -281,7 +303,7 @@ contains
         if (t >= 0) then
             o = t*nl
             $:GPU_PARALLEL_LOOP(collapse=4, private='[c]')
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g3 = 0, n3 - 1
                     do g2 = 0, n2 - 1
                         do g1 = 0, n1 - 1
@@ -296,7 +318,7 @@ contains
         end if
         th = theta
         $:GPU_PARALLEL_LOOP(collapse=4, private='[c]', firstprivate='[th]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = 0, n3 - 1
                 do g2 = 0, n2 - 1
                     do g1 = 0, n1 - 1
@@ -359,7 +381,7 @@ contains
     !! state-reflux each level>=2 block into its parent. Bottom-up (per-level waves), so covered cells hold the finest data.
     impure subroutine s_amr_step_fold(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
 
         call s_phase_tic(PH_RESTR)
         ! level>=2 freg exchange: the registers are final after the advance (subcycling synced level 2 already)
@@ -379,7 +401,7 @@ contains
     !! block last used the scratch.
     impure subroutine s_amr_relax_fine(q_cons, q_T_sf, bc_type)
 
-        type(scalar_field), dimension(sys_size), intent(inout)     :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout)      :: q_cons
         type(scalar_field), intent(inout)                          :: q_T_sf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
 
@@ -488,8 +510,8 @@ contains
     !! data interpolated from level 0, then restrict. Skipped when the patches alone do not reproduce the level-0 data.
     impure subroutine s_amr_apply_ic_patches(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
-        integer                                                :: kk, nb, i
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
+        integer                                               :: kk, nb, i
 
         if (.not. ic_checked) call s_amr_check_ic_patches(q_cons)
         if (.not. ic_from_patches) return
@@ -499,11 +521,16 @@ contains
             call s_amr_select_slot(amr_my_blk(kk))
             call s_amr_fine_enter()
             ! the patches run on the host and fill the interior only
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 $:GPU_UPDATE(host='[amr_cons_br(i)%sf]')
             end do
-            call s_amr_ic_on_frame(amr_cons_br)
-            do i = 1, sys_size
+            call s_amr_ic_on_frame(amr_cons_br, amr_block_level(amr_cur))
+            ! non-polytropic QBMM: the node pressures and vapour masses from the block's own moments, as pre_process does
+            if (amr_npb > 0) then
+                call s_initialize_mv(amr_cons_br, amr_mv_br(0:,0:,0:,:,:))
+                call s_initialize_pb(amr_cons_br, amr_mv_br(0:,0:,0:,:,:), amr_pb_br(0:,0:,0:,:,:))
+            end if
+            do i = 1, amr_nst
                 $:GPU_UPDATE(device='[amr_cons_br(i)%sf]')
             end do
             call s_amr_fine_leave()
@@ -512,6 +539,25 @@ contains
         call s_amr_restrict_fold(q_cons)
 
     end subroutine s_amr_apply_ic_patches
+
+    !> Rebuild the acoustic source points of the owned blocks, each on its own grid (the support width is the level-0 cell's).
+    impure subroutine s_amr_acoustic_rows()
+
+        integer :: kk, nb, cur
+
+        call s_acoustic_src_add_frame(-1)
+        call s_amr_refresh_my_blocks()
+        nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
+        do kk = 1, amr_n_my
+            call s_amr_select_slot(amr_my_blk(kk))
+            call s_amr_swap_to_fine()
+            call s_acoustic_src_add_frame(amr_cur)
+            call s_amr_restore_coarse()
+        end do
+        amr_bat_n = nb; call s_amr_select_slot(cur)
+        call s_acoustic_src_publish()
+
+    end subroutine s_amr_acoustic_rows
 
     !> Compare the patches evaluated on level 0 with the loaded initial data. They differ when pre_process perturbed or smoothed the
     !! patches or started from old data; hard-coded and STL patches are not evaluated in the simulation.
@@ -534,7 +580,7 @@ contains
                     allocate (q_ic(i)%sf(0:m,0:n,0:p))
                     $:GPU_UPDATE(host='[q_cons(i)%sf]')
                 end do
-                call s_amr_ic_on_frame(q_ic)
+                call s_amr_ic_on_frame(q_ic, 0)
                 do i = 1, sys_size
                     if (maxval(abs(q_ic(i)%sf - real(q_cons(i)%sf(0:m,0:n,0:p), wp))) > tol*maxval(abs(q_ic(i)%sf))) bad = 1._wp
                     deallocate (q_ic(i)%sf)
@@ -549,13 +595,16 @@ contains
 
     end subroutine s_amr_check_ic_patches
 
-    !> Evaluate the initial condition patches on the installed grid frame into the interior of q_cons, on the host.
-    impure subroutine s_amr_ic_on_frame(q_cons)
+    !> Evaluate the initial condition patches on the installed grid frame of level lev into the interior of q_cons, on the host. The
+    !! spacings are scaled to level 0, so smoothed patches keep the level-0 interface width on every level.
+    impure subroutine s_amr_ic_on_frame(q_cons, lev)
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        integer, intent(in)                                    :: lev
         type(scalar_field), dimension(sys_size)                :: q_prim
         type(ic_grid)                                          :: g
         integer                                                :: i
+        real(wp)                                               :: rl
 
 #ifdef MFC_MIXED_PRECISION
         integer(kind=1), allocatable, dimension(:,:,:) :: patch_id_fp
@@ -564,12 +613,16 @@ contains
 #endif
 
         g%m = m; g%n = n; g%p = p
-        g%x_cc = x_cc; g%dx_min = minval(dx(0:m))
+        rl = real(amr_ref_ratio, wp)**lev
+        ! the smoothing width at level 0, the analytic patches' dx, dy, dz at the block's own spacing (a cell-average expression in
+        ! dx would otherwise average a fine cell over a coarse width)
+        g%x_cc = x_cc; g%dx_cell = minval(dx(0:m)); g%dx_min = rl*g%dx_cell
+        g%dy_cell = 0._wp; g%dz_cell = 0._wp
         if (n > 0) then
-            g%y_cc = y_cc; g%dy_min = minval(dy(0:n))
+            g%y_cc = y_cc; g%dy_cell = minval(dy(0:n)); g%dy_min = rl*g%dy_cell
         end if
         if (p > 0) then
-            g%z_cc = z_cc; g%dz_min = minval(dz(0:p))
+            g%z_cc = z_cc; g%dz_cell = minval(dz(0:p)); g%dz_min = rl*g%dz_cell
         end if
         allocate (patch_id_fp(0:m,0:n,0:p)); patch_id_fp = 0
         do i = 1, sys_size
@@ -582,5 +635,112 @@ contains
         end do
 
     end subroutine s_amr_ic_on_frame
+
+    !> Lagrangian entities under blocks (lag_amr_on): level-1 blocks only, lock-step, fixed dt, no added mass or contacts. Otherwise
+    !! the cloud is kept clear of every block.
+    impure subroutine s_amr_lag_init()
+
+        if (.not. (amr .and. euler_lagrange)) return
+        lag_amr_on = .not. (amr_subcycle .or. adap_dt .or. cyl_coord) .and. amr_max_level == 1
+        if (particles_lagrange) lag_amr_on = lag_amr_on .and. particle_params%added_mass_force == 0 &
+            & .and. particle_params%coupling /= coupling_four_way
+        if (.not. lag_amr_on) return
+        allocate (lag_fp_of(amr_max_blocks), lag_fp_blk(amr_max_blocks), lag_fp_off(amr_max_blocks), lag_fp_lo(3, &
+                  & amr_max_blocks), lag_fp_hi(3, amr_max_blocks))
+        lag_fp_of = 0
+        lag_smear_hook => s_amr_lag_pass
+
+    end subroutine s_amr_lag_init
+
+    !> The blocks changed (start, regrid): project the entities again over them.
+    impure subroutine s_amr_lag_refresh(bc_type)
+
+        type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
+
+        if (.not. lag_amr_on) return
+        lag_coef_frame = -1
+        if (bubbles_lagrange) call s_smear_voidfraction(bc_type)
+        if (particles_lagrange) call s_particles_EL_resmear(bc_type)
+
+    end subroutine s_amr_lag_refresh
+
+    !> Particles' two-way sources fold across the block faces.
+    logical function f_amr_lag_src()
+
+        f_amr_lag_src = lag_amr_on .and. particles_lagrange .and. particle_params%coupling /= coupling_one_way
+        if (f_amr_lag_src) f_amr_lag_src = lag_fp_n > 0
+
+    end function f_amr_lag_src
+
+    !> The particle sources one block deposited past its interior onto another's cells (already advanced this stage): add them to
+    !! that block's stage state, scaled by its RK weight fac (the update is linear in the RHS).
+    impure subroutine s_amr_lag_src_blocks(fac)
+
+        real(wp), intent(in) :: fac
+        integer              :: i, j, b, cur, nb
+
+        nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
+        do i = 1, lag_fp_n
+            b = lag_fp_blk(i)
+            if (amr_block_owner(b) /= proc_rank) cycle
+            if (.not. any([(j /= i .and. f_lag_fp_meets(j, b), j=1, lag_fp_n)])) cycle
+            call s_amr_select_slot(b)
+            call s_amr_fine_enter()
+            do j = 1, lag_fp_n
+                if (j == i .or. .not. f_lag_fp_meets(j, b)) cycle
+                call s_lag_fp_add_fine(amr_cons_br, part_q_idx%Sm%beg, part_q_idx%SE, eqn_idx%mom%beg - part_q_idx%Sm%beg, j, b, &
+                                       & fac)
+            end do
+            call s_amr_fine_leave()
+        end do
+        amr_bat_n = nb; call s_amr_select_slot(cur)
+
+    end subroutine s_amr_lag_src_blocks
+
+    !> Whether footprint j's box meets block b's region.
+    logical function f_lag_fp_meets(j, b)
+
+        integer, intent(in) :: j, b
+
+        f_lag_fp_meets = all(lag_fp_lo(:,j) <= amr_region_hi_all(:,b) .and. lag_fp_hi(:,j) >= amr_region_lo_all(:,b))
+
+    end function f_lag_fp_meets
+
+    !> Top of each level-0 projection (lag_smear_hook): own the entities by block, then each owned footprint block smears its own
+    !! entities on its grid and folds them into its footprint, summed over the ranks.
+    impure subroutine s_amr_lag_pass()
+
+        integer :: i, b, nq, cur, nb
+
+        n_lag_guest = 0  ! the last stage's guests were returned; a refresh drops those of a pass no stage used
+        if (bubbles_lagrange) then
+            nq = bub_q_idx%num
+            $:GPU_UPDATE(host='[mtn_pos]')
+            call s_lag_set_owners(n_el_bubs_loc, mtn_pos, mapCells, nq)
+        else
+            nq = part_q_idx%alpha_p_up_squared%end
+            $:GPU_UPDATE(host='[particle_pos]')
+            call s_lag_set_owners(n_el_particles_loc, particle_pos, mapCells_loc, part_q_idx%num)
+        end if
+        if (lag_fp_n == 0) return
+        if (bubbles_lagrange) call s_bubbles_EL_ship_guests()
+        if (particles_lagrange) call s_particles_EL_ship_guests()
+        call s_lag_fp_zero(1, nq)
+        nb = amr_bat_n; amr_bat_n = 1; cur = amr_cur
+        do i = 1, lag_fp_n
+            b = lag_fp_blk(i)
+            if (amr_block_owner(b) /= proc_rank) cycle
+            call s_amr_select_slot(b)
+            call s_amr_swap_to_fine()
+            call s_lag_mark_frame(b)
+            if (bubbles_lagrange) call s_bubbles_EL_frame_smear(.true.)
+            if (particles_lagrange) call s_particles_EL_frame_smear(.true.)
+            call s_lag_mark_frame(0)
+            call s_amr_restore_coarse()
+        end do
+        amr_bat_n = nb; call s_amr_select_slot(cur)
+        call s_lag_fp_reduce(lag_fp_fold, 1, nq)
+
+    end subroutine s_amr_lag_pass
 
 end module m_amr_stage

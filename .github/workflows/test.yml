@@ -467,6 +467,7 @@ jobs:
         run:  bash .github/workflows/${{ matrix.cluster }}/build.sh ${{ matrix.device }} ${{ matrix.interface }}
 
       - name: Build
+        id:   build
         run:  bash .github/scripts/cluster-lane.sh build ${{ matrix.device }} ${{ matrix.interface }} ${{ matrix.cluster }}
 
       - name: Test
@@ -476,6 +477,14 @@ jobs:
           SHARDS: ${{ needs.cluster-mode.outputs.mode == 'smoke' && ' ' || '1/2 2/2' }}
           MFC_TEST_EXTRA_OPTS: ${{ needs.cluster-mode.outputs.mode == 'smoke' && '--select-enforce --max-tests 120' || '' }}
         run:  bash .github/scripts/cluster-lane.sh test ${{ matrix.device }} ${{ matrix.interface }} ${{ matrix.cluster }} $SHARDS
+
+      - name: Check device heap allocations
+        # amdflang turns some Fortran temporaries in kernels into per-thread device heap allocations
+        # (gpuParallelization.md). Scans the built binaries' device code on the login node: no GPU, under a minute.
+        if:   ${{ !cancelled() && matrix.cluster == 'frontier_amd' && steps.build.outcome == 'success' }}
+        run:  |
+          . ./mfc.sh load -c famd -m g
+          python3 .github/scripts/check-device-allocs.py --allowlist .github/scripts/device-alloc-allowlist.txt build/install
 
       - name: Cancel SLURM Jobs
         if: cancelled()
@@ -558,6 +567,7 @@ jobs:
         run:  bash .github/workflows/${{ matrix.cluster }}/build.sh ${{ matrix.device }} ${{ matrix.interface }}
 
       - name: Pre-Build (SLURM)
+        id:   prebuild
         if:   matrix.cluster == 'frontier_amd'
         # AMD flang case-opt builds are ~30 min/case, so one serial pre-build
         # job exceeds its walltime. Split the case list across three concurrent
@@ -593,6 +603,13 @@ jobs:
           rc=0
           for p in $pids; do wait "$p" || rc=1; done
           exit $rc
+
+      - name: Check device heap allocations
+        # As in the self job, for the case-optimized builds.
+        if:   ${{ !cancelled() && matrix.cluster == 'frontier_amd' && steps.prebuild.outcome == 'success' }}
+        run:  |
+          . ./mfc.sh load -c famd -m g
+          python3 .github/scripts/check-device-allocs.py --allowlist .github/scripts/device-alloc-allowlist.txt build/install
 
       - name: Cancel SLURM Jobs
         if: cancelled()

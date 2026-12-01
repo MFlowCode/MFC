@@ -276,10 +276,11 @@ module m_derived_types
 
     !> Grid the initial condition patches are evaluated on
     type ic_grid
-        integer                             :: m, n, p                 !< Last cell index in each direction
-        real(wp), allocatable, dimension(:) :: x_cc, y_cc, z_cc        !< Cell centers, from index 0
-        real(wp)                            :: dx_min, dy_min, dz_min  !< Smallest cell widths
-        logical                             :: hardcoded = .false.     !< The pre_process grid that hard-coded patches (hcid) assume
+        integer :: m, n, p                                       !< Last cell index in each direction
+        real(wp), allocatable, dimension(:) :: x_cc, y_cc, z_cc  !< Cell centers, from index 0
+        real(wp) :: dx_min, dy_min, dz_min                       !< Smallest cell widths (sets the smoothing width)
+        real(wp) :: dx_cell, dy_cell, dz_cell                    !< The frame's own cell widths: dx, dy, dz in analytic patches
+        logical :: hardcoded = .false.                           !< The pre_process grid that hard-coded patches (hcid) assume
     end type ic_grid
 
     !> Defines parameters for a Model Patch
@@ -470,7 +471,7 @@ module m_derived_types
         real(wp) :: min_spacing  !< Minimum surface-to-surface gap (particle centers are 2*radius + min_spacing apart)
         real(wp) :: shell_inner_radius  !< Inner radius for shell packing
         real(wp) :: shell_outer_radius  !< Outer radius for shell packing
-        integer  :: moving_ibm  !< Motion flag: 0=static, 1=moving (forces), 2=forced path
+        integer  :: moving_ibm  !< Motion flag: 0=static, 1=prescribed path, 2=moving (forces)
         integer  :: seed  !< Random seed for reproducible placement
         integer  :: cloud_geometry  !< Cloud region geometry: 1=box, 2=hemisphere shell
         integer  :: shell_axis  !< Axis the hemisphere shell opens toward: 1=x, 2=y, 3=z (2D ignores 3)
@@ -611,18 +612,11 @@ module m_derived_types
         real(wp) :: rotate_angle    !< Angle of rotation of the entire circular 3D acoustic array
         real(wp) :: bb_bandwidth    !< Bandwidth of each frequency in broadband wave
         real(wp) :: bb_lowest_freq  !< The lower frequency bound of broadband wave
+        real(wp) :: support_width   !< Spatial kernel width in cells (level-0 cells with AMR); set: the kernel is cell-averaged
         integer  :: num_elements    !< Number of elements in the acoustic array
         integer  :: element_on      !< Element in the acoustic array to turn on
         integer  :: bb_num_freq     !< Number of frequencies in the broadband wave
     end type acoustic_parameters
-
-    !> Acoustic source source_spatial pre-calculated values
-    type source_spatial_type
-        integer, pointer, dimension(:,:)  :: coord => null()  !< List of grid points indices with non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: val => null()  !< List of non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: angle => null()  !< List of angles with x-axis for mom source term vector
-        real(wp), pointer, dimension(:,:) :: xyz_to_r_ratios => null()  !< List of [xyz]/r for mom source term vector
-    end type source_spatial_type
 
     !> Ghost Point for Immersed Boundaries
     type ghost_point

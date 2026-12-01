@@ -2,9 +2,8 @@
 # One cluster lane's SLURM work, shared by test.yml and cluster-bisect.sh.
 #   cluster-lane.sh build <device> <interface> <cluster>
 #   cluster-lane.sh test  <device> <interface> <cluster> [shard ...]
-# build: one job, except Frontier AMD, whose variants (MFC_BUILD_VARIANTS, default "base chem-h2o2 chem-carbon eos")
-#        are concurrent jobs so the amdflang LTO links do not serialize past the 2 h walltime, followed by a
-#        short job that builds any chemistry mechanism those did not name.
+# build: one job, except Frontier AMD, whose variants (MFC_BUILD_VARIANTS, default "base chem-h2o2 chem-other eos")
+#        are concurrent jobs so the amdflang LTO links do not serialize past the 2 h walltime.
 # test:  one job per shard, concurrently, from this workspace and the binaries build left in it
 #        (test.sh passes --no-build; each shard writes only its own tests/<UUID> directories).
 #        No shard: one job. MFC_TEST_EXTRA_OPTS is appended to the test command.
@@ -42,14 +41,13 @@ case "$step" in
     build)
         if [ "$cluster" = "frontier_amd" ]; then
             pids=()
-            for v in ${MFC_BUILD_VARIANTS:-base chem-h2o2 chem-carbon eos}; do
+            # chem-other builds every mechanism but h2o2, so a test with a new mechanism needs no change
+            # here (lint_test_suite.py counts on that).
+            for v in ${MFC_BUILD_VARIANTS:-base chem-h2o2 chem-other eos}; do
                 "${submit[@]}" .github/workflows/common/build.sh "$device" "$interface" "$cluster" "" "$v" &
                 pids+=($!)
             done
             wait_all "${pids[@]}"
-            # Sweep: `-o Chemistry` finds the named mechanisms built and builds any other, so a test
-            # with a new mechanism needs no change here (lint_test_suite.py counts on that).
-            "${submit[@]}" .github/workflows/common/build.sh "$device" "$interface" "$cluster" "" chem
         else
             # build.sh records the partition it ran on: a binary built on one Phoenix node type can
             # SIGILL on another, so the tests are pinned to it.

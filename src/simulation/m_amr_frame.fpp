@@ -64,10 +64,6 @@ contains
             sw_m = m; sw_n = n; sw_p = p
             sw_idwint = idwint; sw_idwbuff = idwbuff
         end if
-        ! the acoustic source's spatials are coarse-grid cell indices; its support never overlaps a block (checked at startup), so
-        ! the fine RHS skips it
-        if (amr_swap_depth == 1) sw_acoustic_source = acoustic_source
-        acoustic_source = .false.
         m = amr_slots(amr_cur)%m; n = amr_slots(amr_cur)%n; p = amr_slots(amr_cur)%p
         idwint%beg = 0; idwint%end = [m, n, p]
         idwbuff = amr_slots(amr_cur)%idwbuff
@@ -172,7 +168,6 @@ contains
         if (amr_swap_depth > 0) return
         m = sw_m; n = sw_n; p = sw_p
         idwint = sw_idwint; idwbuff = sw_idwbuff
-        acoustic_source = sw_acoustic_source
         ! restore full coarse coords
         #:for D, X, E in [(1, 'x', 'm'), (2, 'y', 'n'), (3, 'z', 'p')]
             if (amr_dim(${D}$)) then; ${X}$_cb = sw_${X}$_cb; ${X}$_cc = sw_${X}$_cc; d${X}$ = sw_d${X}$; end if

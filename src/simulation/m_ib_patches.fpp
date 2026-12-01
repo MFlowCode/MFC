@@ -25,7 +25,8 @@ module m_ib_patches
 
     private; public :: s_apply_ib_patches, s_update_ib_rotation_matrix, s_instantiate_STL_models, s_decode_patch_periodicity, &
         & s_encode_patch_periodicity, s_initialize_ib_airfoils, s_get_periodicities, s_get_ib_bound, s_get_ib_aabb, &
-        & s_get_neighborhood_idx, s_update_ib_lookup, s_compact_ib_lookup, s_merge_ib_lookup, s_finalize_ib_patches
+        & s_get_neighborhood_idx, s_update_ib_lookup, s_compact_ib_lookup, s_merge_ib_lookup, s_finalize_ib_patches, &
+        & s_get_ib_markers_bbox
 
     !> lookup arrays for converting global IB indices to local indices
     integer, dimension(num_ib_patches_max_namelist) :: ib_lookup_keys, ib_lookup_vals
@@ -631,6 +632,38 @@ contains
         end if
 
     end subroutine s_get_ib_aabb
+
+    !> Interior cells (0:m, 0:n, 0:p) that can hold a body marker: the union over every body and periodic image of the boxes
+    !! s_apply_ib_patches draws in (s_get_bounding_indices); empty (hi < lo) if no body reaches this rank's frame.
+    impure subroutine s_get_ib_markers_bbox(lo, hi)
+
+        integer, intent(out) :: lo(3), hi(3)
+        integer              :: patch_id, xp, yp, zp, il, ir, jl, jr, kl, kr
+        integer              :: xp_lower, xp_upper, yp_lower, yp_upper, zp_lower, zp_upper
+        real(wp)             :: center(3)
+
+        $:GPU_UPDATE(host='[patch_ib(1:num_ibs)]')
+        lo = [m, n, p] + 1; hi = -1
+        call s_get_periodicities(xp_lower, xp_upper, yp_lower, yp_upper, zp_lower, zp_upper)
+        do xp = xp_lower, xp_upper
+            do yp = yp_lower, yp_upper
+                do zp = zp_lower, zp_upper
+                    do patch_id = 1, num_ibs
+                        center(1) = patch_ib(patch_id)%x_centroid + real(xp, wp)*(glb_bounds(1)%end - glb_bounds(1)%beg)
+                        center(2) = patch_ib(patch_id)%y_centroid + real(yp, wp)*(glb_bounds(2)%end - glb_bounds(2)%beg)
+                        center(3) = 0._wp
+                        if (num_dims == 3) center(3) = patch_ib(patch_id)%z_centroid + real(zp, &
+                            & wp)*(glb_bounds(3)%end - glb_bounds(3)%beg)
+                        call s_get_bounding_indices(patch_ib(patch_id), center, il, ir, jl, jr, kl, kr)
+                        if (ir < il .or. jr < jl .or. kr < kl) cycle
+                        lo = min(lo, [il, jl, kl]); hi = max(hi, [ir, jr, kr])
+                    end do
+                end do
+            end do
+        end do
+        lo = max(lo, 0); hi = min(hi, [m, n, p])
+
+    end subroutine s_get_ib_markers_bbox
 
     subroutine s_get_bounding_indices(patch, center, il, ir, jl, jr, kl, kr)
 

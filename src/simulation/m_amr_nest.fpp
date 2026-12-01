@@ -15,15 +15,15 @@ module m_amr_nest
     use m_derived_types
     use m_global_parameters
     use m_amr_cluster, only: s_amr_cluster
-    use m_eos, only: s_compute_mixture_coefficients, f_pressure
-    use m_thermochem, only: num_species, get_temperature
+    use m_variables_conversion, only: s_convert_species_to_mixture_variables_kernel, s_compute_pressure, f_elastic_energy
+    use m_thermochem, only: num_species
     use m_amr, only: amr_slots, amr_cons_st, amr_loc_of, amr_my_blk, amr_n_my, s_amr_refresh_my_blocks, amr_maxc_fit, &
         & amr_cpat_mar, s_amr_body_bbox, s_amr_expand_box_over_bodies, s_amr_tile_box, f_amr_boxes_overlap
 
     implicit none
 
     private
-    public :: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, f_amr_tag_val_sf, f_amr_tag_vort_sf, f_amr_tag_ind
+    public :: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
 
     !> Nested children were dropped for lack of block capacity (warn once per regrid)
     logical :: amr_child_dropped = .false.
@@ -92,7 +92,7 @@ contains
         type(t_box), allocatable, intent(inout) :: boxes(:)
         integer, intent(inout)                  :: nboxes, box_level(:)
         type(t_box), allocatable                :: grown(:)
-        integer                                 :: lev, plo, phi, newlo, kb, ob, jch, nloc_send, ntot_g, nmych, ntot_ch, nct
+        integer                                 :: lev, plo, phi, newlo, kb, jch, nloc_send, ntot_g, nmych, ntot_ch, nct
         integer                                 :: mlo(3), mhi(3)
         integer, allocatable                    :: mlo_all(:,:), mhi_all(:,:), powner(:), mych(:,:), gch(:,:), chord(:)
         integer, allocatable                    :: skb(:), gkb(:), ctags(:,:), par(:)
@@ -107,11 +107,6 @@ contains
         if (size(boxes) < amr_max_blocks) then
             allocate (grown(amr_max_blocks)); grown(1:nboxes) = boxes(1:nboxes); call move_alloc(grown, boxes)
         end if
-        ! host-refresh the old blocks: the sensor reads the flat store on the host, stale until the stash's update
-        do ob = 1, amr_num_blocks
-            if (.not. amr_owns_all(ob)) cycle
-            $:GPU_UPDATE(host='[amr_cons_st(:, :, :, :, amr_loc_of(ob))]')
-        end do
         call s_amr_refresh_my_blocks()
         allocate (par(amr_max_blocks))
 
@@ -203,12 +198,12 @@ contains
     end subroutine s_amr_nest_mark_parents
 
     !> Join children across parent seams. Where parent pb sits on parent pa's high face in dim d, and a child of each ends at its
-    !! nesting window there with the same transverse extents, both are brought to the shared parent face (s_amr_nest_reach): the
-    !! boxes on it become a fine-fine seam pair and the strip between the children is refined. The parent patch of such a box
-    !! reaches amr_cpat_mar cells into the parent's ghosts, which the parents' own seam exchange fills. A closure that leaves a
-    !! neighbour with a partly shared face is undone (a tile joins only if the tiles beside it do), as is one the block pool has no
-    !! room for. One dim at a time, so a later dim sees the new extents and can close the corner where four parents meet. Replicated
-    !! inputs: rank-invariant. Not with IB.
+    !! nesting window there with the same transverse extents (s_amr_nest_match_seams widens them to match), both are brought to the
+    !! shared parent face (s_amr_nest_reach): the boxes on it become a fine-fine seam pair and the strip between the children is
+    !! refined. The parent patch of such a box reaches amr_cpat_mar cells into the parent's ghosts, which the parents' own seam
+    !! exchange fills. A closure that leaves a neighbour with a partly shared face is undone (a tile joins only if the tiles beside
+    !! it do), as is one the block pool has no room for. One dim at a time, so a later dim sees the new extents and can close the
+    !! corner where four parents meet. Replicated inputs: rank-invariant. Not with IB.
     impure subroutine s_amr_nest_close_seams(boxes, par, box_level, clo, nboxes, lev)
 
         type(t_box), intent(inout) :: boxes(:)
@@ -224,6 +219,7 @@ contains
             cap = max(amr_maxc_fit(d)/amr_ref_ratio**(lev - 1), 1) - amr_cpat_mar  ! widest box that may still be extended
             if (cap < 0) cycle  ! a strip itself would break the level cap
             tr = [1, 2, 3] /= d
+            call s_amr_nest_match_seams(boxes, par, clo, nboxes, d, lev)
             nc = 0; n0 = nboxes
             do a = clo, n0
                 if (boxes(a)%hi(d) /= boxes(par(a))%hi(d) - amr_cpat_mar) cycle
@@ -262,6 +258,48 @@ contains
         end do
 
     end subroutine s_amr_nest_close_seams
+
+    !> Before closing dim d: two children that end at their windows facing each other across a parent seam, overlapping but
+    !! differing transversally, both widen to their transverse union (inside both windows and the level's slot cap) so the pair can
+    !! close, unless that breaks compatibility with another box. Repeats so a chain of tiles ends with one extent. Refines more,
+    !! never less: tags in the strip between the windows would otherwise stay on the parent level, a C/F face through the tagged
+    !! feature.
+    pure subroutine s_amr_nest_match_seams(boxes, par, clo, nboxes, d, lev)
+
+        type(t_box), intent(inout) :: boxes(:)
+        integer, intent(in)        :: par(:), clo, nboxes, d, lev
+        type(t_box)                :: sa, sb
+        integer                    :: a, b, alo(3), ahi(3), blo(3), bhi(3)
+        logical                    :: changed, tr(3)
+
+        tr = [1, 2, 3] /= d .and. amr_dim
+        changed = .true.
+        do while (changed)
+            changed = .false.
+            do a = clo, nboxes
+                if (boxes(a)%hi(d) /= boxes(par(a))%hi(d) - amr_cpat_mar) cycle
+                do b = clo, nboxes
+                    if (boxes(par(b))%lo(d) /= boxes(par(a))%hi(d) + 1 .or. boxes(b)%lo(d) /= boxes(par(b))%lo(d) + amr_cpat_mar) &
+                        & cycle
+                    if (any(tr .and. (boxes(b)%lo > boxes(a)%hi .or. boxes(a)%lo > boxes(b)%hi))) cycle
+                    if (all(.not. tr .or. (boxes(b)%lo == boxes(a)%lo .and. boxes(b)%hi == boxes(a)%hi))) cycle
+                    call s_amr_nest_window(boxes(par(a)), alo, ahi); call s_amr_nest_window(boxes(par(b)), blo, bhi)
+                    sa = boxes(a); sb = boxes(b)
+                    boxes(a)%lo = merge(min(sa%lo, sb%lo), sa%lo, tr); boxes(a)%hi = merge(max(sa%hi, sb%hi), sa%hi, tr)
+                    boxes(b)%lo = merge(boxes(a)%lo, sb%lo, tr); boxes(b)%hi = merge(boxes(a)%hi, sb%hi, tr)
+                    if (any(tr .and. (boxes(a)%lo < max(alo, blo) .or. boxes(a)%hi > min(ahi, &
+                        & bhi) .or. boxes(a)%hi - boxes(a)%lo + 1 > amr_maxc_fit/amr_ref_ratio**(lev - 1))) &
+                        & .or. .not. (f_amr_nest_fits(boxes, clo, nboxes, a, d) .and. f_amr_nest_fits(boxes, clo, nboxes, b, &
+                        & d))) then
+                        boxes(a) = sa; boxes(b) = sb
+                    else
+                        changed = .true.
+                    end if
+                end do
+            end do
+        end do
+
+    end subroutine s_amr_nest_match_seams
 
     !> Bring box k from its nesting window to its parent's edge in dim d on `side` (+1 high, -1 low): extend it, or, if it is wider
     !! than `cap`, append the strip between as its own tile. j = the box now on the edge.
@@ -646,70 +684,177 @@ contains
 
     end subroutine s_amr_nest_gather_children
 
-    !> Sensor-on-fine child tagging: OR the density-gradient tags of an old fine block into an L0 tag grid over a parent window.
-    !! Reads the flat store on the host (caller refreshes it); one-sided differences at the fine edges avoid stale ghosts.
+    !> Sensor-on-fine child tagging: OR the tags of an old fine block into an L0 tag grid over a parent window, on the device (the
+    !! pressure and temperature sensors evaluate the tagged variable on the host). One-sided differences at the fine edges avoid
+    !! stale ghosts.
     impure subroutine s_amr_tag_child_from_fine(ob, win_lo, win_hi, ctag, any_tag)
 
         integer, intent(in)    :: ob, win_lo(3), win_hi(3)
         logical, intent(inout) :: ctag(win_lo(1):,win_lo(2):,win_lo(3):)
         logical, intent(inout) :: any_tag
-        integer                :: rr, ci, cj, ck, fi, fj, fk, d1, d2, d3, fm1, fm2, fm3, olo(3), lo(3), hi(3)
-        real(wp)               :: g
+        integer                :: rr, ci, cj, ck, fi, fj, fk, d1, d2, d3, fm1, fm2, fm3, olo(3), lo(3), hi(3), loc, r2, r3, tv
+        integer                :: c(3), ip(3), im(3)
+        real(wp)               :: g, eps
         logical                :: tagged
+        logical, allocatable   :: tg(:,:,:)
+        real(wp), allocatable  :: rf(:,:,:)  !< the tagged variable on the block, one evaluation per fine cell
 
         rr = amr_slots(ob)%amr_ref_ratio
         olo = amr_region_lo_all(:,ob)
         fm1 = amr_slots(ob)%m; fm2 = amr_slots(ob)%n; fm3 = amr_slots(ob)%p
         lo = merge(max(win_lo, amr_region_lo_all(:,ob)), 0, amr_dim); hi = merge(min(win_hi, amr_region_hi_all(:,ob)), 0, amr_dim)
+        if (any(lo > hi)) return
+        loc = amr_loc_of(ob); eps = amr_tag_eps; tv = amr_tag_var
+        r2 = merge(rr - 1, 0, n_glb > 0); r3 = merge(rr - 1, 0, p_glb > 0)
+        @:ALLOCATE(tg(lo(1):hi(1), lo(2):hi(2), lo(3):hi(3)), rf(0:fm1, 0:fm2, 0:fm3))
+        if (tv == 4 .or. tv == 6) then
+            $:GPU_UPDATE(host='[amr_cons_st(:, :, :, :, loc)]')
+            do fk = 0, fm3
+                do fj = 0, fm2
+                    do fi = 0, fm1
+                        rf(fi, fj, fk) = f_amr_tag_val_st(loc, fi, fj, fk)
+                    end do
+                end do
+            end do
+            $:GPU_UPDATE(device='[rf]')
+        else if (tv /= 5) then
+            $:GPU_PARALLEL_LOOP(collapse=3, copyin='[loc, fm1, fm2, fm3]')
+            do fk = 0, fm3
+                do fj = 0, fm2
+                    do fi = 0, fm1
+                        rf(fi, fj, fk) = f_amr_tag_cons_st(loc, fi, fj, fk)
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[tagged, fi, fj, fk, g, d1, d2, d3, c, ip, im]', copyin='[olo, lo, hi, rr, r2, &
+                            & r3, loc, eps, fm1, fm2, fm3, tv]')
         do ck = lo(3), hi(3)
             do cj = lo(2), hi(2)
                 do ci = lo(1), hi(1)
                     tagged = .false.
-                    do d3 = 0, merge(rr - 1, 0, p_glb > 0)
+                    do d3 = 0, r3
                         fk = (ck - olo(3))*rr + d3
-                        do d2 = 0, merge(rr - 1, 0, n_glb > 0)
+                        do d2 = 0, r2
                             fj = (cj - olo(2))*rr + d2
                             do d1 = 0, rr - 1
                                 fi = (ci - olo(1))*rr + d1
-                                g = f_amr_tag_grad_st(amr_loc_of(ob), fi, fj, fk, fm1, fm2, fm3)
-                                if (g > amr_tag_eps) tagged = .true.
+                                c(1) = fi; c(2) = fj; c(3) = fk
+                                ip(1) = min(fi + 1, fm1); ip(2) = min(fj + 1, fm2); ip(3) = min(fk + 1, fm3)
+                                im = max(c - 1, 0)
+                                if (tv == 5) then
+                                    g = f_amr_tag_vort_st(loc, c, im, ip)
+                                else
+                                    g = f_amr_tag_ind(rf(ip(1), fj, fk), rf(fi, fj, fk), rf(im(1), fj, fk))
+                                    if (n > 0) g = max(g, f_amr_tag_ind(rf(fi, ip(2), fk), rf(fi, fj, fk), rf(fi, im(2), fk)))
+                                    if (p > 0) g = max(g, f_amr_tag_ind(rf(fi, fj, ip(3)), rf(fi, fj, fk), rf(fi, fj, im(3))))
+                                end if
+                                if (g > eps) tagged = .true.
                             end do
                         end do
                     end do
-                    if (tagged) then
-                        ctag(ci, cj, ck) = .true.
-                        any_tag = .true.
-                    end if
+                    tg(ci, cj, ck) = tagged
                 end do
             end do
         end do
+        $:END_GPU_PARALLEL_LOOP()
+        $:GPU_UPDATE(host='[tg]')
+        ctag(lo(1):hi(1),lo(2):hi(2),lo(3):hi(3)) = ctag(lo(1):hi(1),lo(2):hi(2),lo(3):hi(3)) .or. tg
+        any_tag = any_tag .or. any(tg)
+        @:DEALLOCATE(tg, rf)
 
     end subroutine s_amr_tag_child_from_fine
 
+    !> Level-0 tags over the window [lo, hi] (the tagged variable's jump, or vorticity): tag_grid(0:m, 0:n, 0:p) on the host. Kept
+    !! beside the tag functions: NVHPC 26.9 -mp at -march=sapphirerapids crashes (fort2 signal 11) compiling m_amr_regrid's later
+    !! kernels when these calls are inlined there.
+    impure subroutine s_amr_tag_base(q_cons_base, lo, hi, tag_grid)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_base
+        integer, intent(in)                                 :: lo(3), hi(3)
+        logical, allocatable, intent(inout)                 :: tag_grid(:,:,:)
+        integer                                             :: ci, cj, ck, h(3), c(3), im(3), ip(3)
+        integer                                             :: l1, l2, l3, u1, u2, u3, tv, i
+        real(wp)                                            :: g, eps
+        real(wp), allocatable                               :: r(:,:,:)  !< the tagged variable, one evaluation per cell
+        logical, allocatable                                :: tg(:,:,:)
+
+        l1 = lo(1); l2 = lo(2); l3 = lo(3); u1 = hi(1); u2 = hi(2); u3 = hi(3)
+        h = merge(1, 0, amr_dim)
+        tv = amr_tag_var; eps = amr_tag_eps
+        @:ALLOCATE(tg(0:m, 0:n, 0:p), r(l1 - h(1):u1 + h(1), l2 - h(2):u2 + h(2), l3 - h(3):u3 + h(3)))
+        if (tv == 4 .or. tv == 6) then
+            ! pressure and temperature: the mixture rule runs on the host
+            do i = 1, sys_size
+                $:GPU_UPDATE(host='[q_cons_base(i)%sf]')
+            end do
+            do ck = l3 - h(3), u3 + h(3)
+                do cj = l2 - h(2), u2 + h(2)
+                    do ci = l1 - h(1), u1 + h(1)
+                        r(ci, cj, ck) = f_amr_tag_val_sf(q_cons_base, ci, cj, ck)
+                    end do
+                end do
+            end do
+            $:GPU_UPDATE(device='[r]')
+        else if (tv /= 5) then
+            $:GPU_PARALLEL_LOOP(collapse=3, copyin='[h]')
+            do ck = l3 - h(3), u3 + h(3)
+                do cj = l2 - h(2), u2 + h(2)
+                    do ci = l1 - h(1), u1 + h(1)
+                        r(ci, cj, ck) = f_amr_tag_cons_sf(q_cons_base, ci, cj, ck)
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[g, c, im, ip]', copyin='[h, tv, eps, l1, l2, l3, u1, u2, u3]')
+        do ck = 0, p
+            do cj = 0, n
+                do ci = 0, m
+                    g = 0._wp
+                    if (ci >= l1 .and. ci <= u1 .and. cj >= l2 .and. cj <= u2 .and. ck >= l3 .and. ck <= u3) then
+                        if (tv == 5) then
+                            c(1) = ci; c(2) = cj; c(3) = ck; im = c - h; ip = c + h
+                            g = f_amr_tag_vort_sf(q_cons_base, c, im, ip)
+                        else
+                            ! jump of the tagged variable, max over the active dimensions
+                            g = f_amr_tag_ind(r(ci + 1, cj, ck), r(ci, cj, ck), r(ci - 1, cj, ck))
+                            if (n > 0) g = max(g, f_amr_tag_ind(r(ci, cj + 1, ck), r(ci, cj, ck), r(ci, cj - 1, ck)))
+                            if (p > 0) g = max(g, f_amr_tag_ind(r(ci, cj, ck + 1), r(ci, cj, ck), r(ci, cj, ck - 1)))
+                        end if
+                    end if
+                    tg(ci, cj, ck) = g > eps
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        $:GPU_UPDATE(host='[tg]')
+        allocate (tag_grid(0:m,0:n,0:p)); tag_grid = tg
+        @:DEALLOCATE(tg, r)
+
+    end subroutine s_amr_tag_base
+
     !> The tagged variable at one cell (amr_tag_var): 1 total density (sum of the continuity variables), 2 volume fraction of fluid
-    !! 1, 3 velocity magnitude, 4 pressure (five-equation mixture), 6 temperature (as s_compute_q_T_sf), 7 mass fraction of species
-    !! amr_tag_species. `_st` reads the flat store, `_sf` the level-0 field. The vorticity (5) has its own stencil, f_amr_tag_vort.
+    !! 1, 3 velocity magnitude, 4 pressure and 6 temperature (both from s_compute_pressure, as the solver's primitives), 7 mass
+    !! fraction of species amr_tag_species. `_st` reads the flat store, `_sf` the level-0 field. f_amr_tag_cons (device) covers the
+    !! variables read off the conserved state; f_amr_tag_val (host) adds 4 and 6, whose mixture rule is not callable from a device
+    !! routine on Cray OpenACC. The vorticity (5) has its own stencil, f_amr_tag_vort.
     #:for RSFX, RSRC in [('st', 'amr_cons_st'), ('sf', '')]
         #:set RARG = 'loc' if RSRC else 'q'
-        #:set RHO = 'f_amr_tag_val_' + RSFX
         #:set QPRE = 'real(amr_cons_st(ci, cj, ck, ' if RSRC else 'real(q('
         #:set QPOST = ', loc), wp)' if RSRC else ')%sf(ci, cj, ck), wp)'
-        function f_amr_tag_val_${RSFX}$(${RARG}$, ci, cj, ck) result(r)
+        function f_amr_tag_cons_${RSFX}$(${RARG}$, ci, cj, ck) result(r)
 
+            $:GPU_ROUTINE(function_name='f_amr_tag_cons_' + RSFX, parallelism='[seq]', cray_inline=True)
             #:if RSRC
                 integer, intent(in) :: loc  !< flat-store slot
             #:else
-                type(scalar_field), dimension(:), intent(in) :: q
+                type(scalar_field), dimension(sys_size), intent(in) :: q
             #:endif
             integer, intent(in) :: ci, cj, ck
-            real(wp)            :: r, u2, gam, pinf, qv, T
-            real(wp)            :: Ys(num_species)
+            real(wp)            :: r, u2
             integer             :: f
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(3) :: ar, al
-            #:else
-                real(wp), dimension(num_fluids) :: ar, al
-            #:endif
 
             r = 0._wp
             if (amr_tag_var == 2) then
@@ -719,34 +864,72 @@ contains
             do f = eqn_idx%cont%beg, eqn_idx%cont%end
                 r = r + ${QPRE}$f${QPOST}$
             end do
-            if (amr_tag_var < 3) return
             if (amr_tag_var == 7) then
                 r = ${QPRE}$eqn_idx%species%beg + amr_tag_species - 1${QPOST}$/max(r, 1.e-30_wp)
-                return
+            else if (amr_tag_var == 3) then
+                u2 = 0._wp
+                do f = eqn_idx%mom%beg, eqn_idx%mom%end
+                    u2 = u2 + ${QPRE}$f${QPOST}$**2
+                end do
+                r = sqrt(u2)/max(r, 1.e-30_wp)
             end if
+
+        end function f_amr_tag_cons_${RSFX}$
+
+        function f_amr_tag_val_${RSFX}$(${RARG}$, ci, cj, ck) result(r)
+
+            #:if RSRC
+                integer, intent(in) :: loc  !< flat-store slot
+            #:else
+                type(scalar_field), dimension(sys_size), intent(in) :: q
+            #:endif
+            integer, intent(in) :: ci, cj, ck
+            real(wp)            :: r, u2, gam, pinf, qv, T, gk, ee, pm, p, alf
+            real(wp)            :: Ys(num_species)
+            integer             :: f
+            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+                real(wp), dimension(3) :: ar, al, gs
+            #:else
+                real(wp), dimension(num_fluids) :: ar, al, gs
+            #:endif
+
+            r = f_amr_tag_cons_${RSFX}$(${RARG}$, ci, cj, ck)
+            if (amr_tag_var /= 4 .and. amr_tag_var /= 6) return
             u2 = 0._wp
             do f = eqn_idx%mom%beg, eqn_idx%mom%end
                 u2 = u2 + ${QPRE}$f${QPOST}$**2
             end do
-            if (amr_tag_var == 3) then
-                r = sqrt(u2)/max(r, 1.e-30_wp)
-                return
-            end if
-            if (amr_tag_var == 6) then
-                do f = 1, num_species
-                    Ys(f) = ${QPRE}$eqn_idx%species%beg + f - 1${QPOST}$/r
-                end do
-                call get_temperature((${QPRE}$eqn_idx%E${QPOST}$ - 0.5_wp*u2/r)/r, dflt_T_guess, Ys, .true., T)
-                r = T
-                return
-            end if
-            ar = 0._wp; al = 0._wp
+            ar = 0._wp; al = 0._wp; gs = 0._wp
             do f = 1, num_fluids
                 ar(f) = ${QPRE}$eqn_idx%cont%beg + f - 1${QPOST}$
                 al(f) = ${QPRE}$eqn_idx%adv%beg + f - 1${QPOST}$
+                gs(f) = fluid_pp(f)%G
             end do
-            call s_compute_mixture_coefficients(ar, al, r, gam, pinf, qv)
-            r = f_pressure(${QPRE}$eqn_idx%E${QPOST}$ - 0.5_wp*u2/max(r, 1.e-30_wp), gam, pinf, qv)
+            call s_convert_species_to_mixture_variables_kernel(r, gam, pinf, qv, al, ar, G_K=gk, G=gs)
+            ee = 0._wp
+            if (hypoelasticity) then
+                do f = eqn_idx%stress%beg, eqn_idx%stress%end
+                    ee = ee + f_elastic_energy(${QPRE}$f${QPOST}$/r, gk, ${IS_SHEAR('f')}$)
+                end do
+            end if
+            pm = 0._wp
+            if (mhd) then
+                do f = eqn_idx%B%beg, eqn_idx%B%end
+                    pm = pm + ${QPRE}$f${QPOST}$**2
+                end do
+                pm = 0.5_wp*(pm + merge(Bx0**2, 0._wp, n_glb == 0))
+            end if
+            Ys = 0._wp
+            if (chemistry) then
+                do f = 1, num_species
+                    Ys(f) = ${QPRE}$eqn_idx%species%beg + f - 1${QPOST}$
+                end do
+            end if
+            alf = 0._wp; if (bubbles_euler) alf = ${QPRE}$eqn_idx%alf${QPOST}$
+            T = dflt_T_guess
+            call s_compute_pressure(real(${QPRE}$eqn_idx%E${QPOST}$, stp), real(alf, stp), 0.5_wp*u2/max(r, 1.e-30_wp), pinf, &
+                                    & gam, r, qv, Ys, p, T, ee, pm)
+            r = merge(T, p, amr_tag_var == 6)
 
         end function f_amr_tag_val_${RSFX}$
 
@@ -754,10 +937,11 @@ contains
         !! neighbours im and ip along each direction (im = ip - 1 at a clamped block edge: a one-sided difference).
         function f_amr_tag_vort_${RSFX}$(${RARG}$, c, im, ip) result(w)
 
+            $:GPU_ROUTINE(function_name='f_amr_tag_vort_' + RSFX, parallelism='[seq]', cray_inline=True)
             #:if RSRC
                 integer, intent(in) :: loc  !< flat-store slot
             #:else
-                type(scalar_field), dimension(:), intent(in) :: q
+                type(scalar_field), dimension(sys_size), intent(in) :: q
             #:endif
             integer, intent(in) :: c(3), im(3), ip(3)
             real(wp)            :: w, rho, wt, hr(3)
@@ -765,8 +949,8 @@ contains
             integer             :: a, d, s, f, ci, cj, ck, e(3)
 
             hr = 1._wp
-            if (n_glb > 0) hr(2) = dx(0)/dy(0)
-            if (p_glb > 0) hr(3) = dx(0)/dz(0)
+            if (n > 0) hr(2) = dx(0)/dy(0)
+            if (p > 0) hr(3) = dx(0)/dz(0)
             du = 0._wp
             do d = 1, num_dims
                 do s = -1, 1, 2
@@ -787,30 +971,10 @@ contains
         end function f_amr_tag_vort_${RSFX}$
     #:endfor
 
-    !> Tag indicator (jump of the amr_tag_var variable, or the cell-scaled vorticity) at one cell of a block in the flat store, max
-    !! over the active dimensions. The stencil is clamped to the block (fm1:fm3 = block extents) since its ghosts are stale.
-    function f_amr_tag_grad_st(loc, ci, cj, ck, fm1, fm2, fm3) result(g)
-
-        integer, intent(in) :: loc, fm1, fm2, fm3
-        integer, intent(in) :: ci, cj, ck
-        real(wp)            :: g, r0
-        integer             :: ip(3), im(3)
-
-        ip = min([ci, cj, ck] + 1, [fm1, fm2, fm3]); im = max([ci, cj, ck] - 1, 0)
-        if (amr_tag_var == 5) then
-            g = f_amr_tag_vort_st(loc, [ci, cj, ck], im, ip)
-            return
-        end if
-        r0 = f_amr_tag_val_st(loc, ci, cj, ck)
-        g = f_amr_tag_ind(f_amr_tag_val_st(loc, ip(1), cj, ck), r0, f_amr_tag_val_st(loc, im(1), cj, ck))
-        if (n_glb > 0) g = max(g, f_amr_tag_ind(f_amr_tag_val_st(loc, ci, ip(2), ck), r0, f_amr_tag_val_st(loc, ci, im(2), ck)))
-        if (p_glb > 0) g = max(g, f_amr_tag_ind(f_amr_tag_val_st(loc, ci, cj, ip(3)), r0, f_amr_tag_val_st(loc, ci, cj, im(3))))
-
-    end function f_amr_tag_grad_st
-
     !> Tag indicator from the tagged variable at i+1, i, i-1: central difference over 2*r_i, or with amr_tag_abs the larger absolute
     !! face jump.
     pure real(wp) function f_amr_tag_ind(rp, r0, rm) result(v)
+        $:GPU_ROUTINE(function_name='f_amr_tag_ind', parallelism='[seq]', cray_inline=True)
         real(wp), intent(in) :: rp, r0, rm
 
         if (amr_tag_abs) then
