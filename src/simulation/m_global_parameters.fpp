@@ -183,6 +183,12 @@ module m_global_parameters
 
     $:GPU_DECLARE(create='[any_non_newtonian, is_non_newtonian, hb_tau0, hb_K, hb_nn, hb_m_arr, hb_mu_min, hb_mu_max, fluid_inv_re]')
 
+    !> Cap on the VCFL of the adaptive step: the measured SSP-RK3 limit of the viscous stencil in num_dims dimensions with a margin
+    !! (s_set_visc_dt_cap); visc_dt_stencil names the stencil for messages
+    real(wp)          :: visc_dt_cap
+    character(len=40) :: visc_dt_stencil
+    $:GPU_DECLARE(create='[visc_dt_cap]')
+
     ! WENO averaging flag: use arithmetic mean or unaltered WENO-reconstructed cell-boundary values
     !> @{
     real(wp) :: wa_flg
@@ -205,7 +211,8 @@ module m_global_parameters
     $:GPU_DECLARE(create='[dir_idx, dir_flg, dir_idx_tau, stress_perm]')
 
     integer :: buff_size  !< Number of ghost cells for boundary condition storage
-    $:GPU_DECLARE(create='[buff_size]')
+    integer :: gp_layers  !< Depth of the solid shell the IBM fills with ghost points
+    $:GPU_DECLARE(create='[buff_size, gp_layers]')
 
     ! shear_num, shear_indices, shear_BC_flip_num, shear_BC_flip_indices: in m_global_parameters_common
 
@@ -231,7 +238,7 @@ module m_global_parameters
     !> @name Immersed Boundaries
     !> patch_ib, ib_airfoil, stl_models, particle_cloud: auto-generated in generated_decls.fpp
     !> @{
-    integer, dimension(num_local_ibs_max) :: local_ib_patch_ids  !< lookup table of IBs in the local compute domain
+    integer, allocatable, dimension(:) :: local_ib_patch_ids  !< lookup table of IBs in the local compute domain
     integer, allocatable, dimension(:,:,:) :: ib_neighbor_ranks  !< MPI ranks of neighborhood domains, indexed (-N:N,-N:N,-N:N)
     type(ib_airfoil_grid), dimension(num_ib_airfoils_max) :: ib_airfoil_grids  !< Per-airfoil computed surface grids
 
@@ -295,11 +302,12 @@ module m_global_parameters
     !> @{
     !> @}
 
-    real(wp)                                    :: mytime  !< Current simulation time
+    real(wp)                                    :: mytime  !< Current simulation time (start of the step)
+    real(wp)                                    :: t_rhs   !< Time of the state the current RHS evaluates (its RK stage time)
     type(pres_field), allocatable, dimension(:) :: pb_ts
     type(pres_field), allocatable, dimension(:) :: mv_ts
 
-    $:GPU_DECLARE(create='[mytime, pb_ts, mv_ts]')
+    $:GPU_DECLARE(create='[t_rhs, pb_ts, mv_ts]')
 
     integer  :: proj_pcg_iters = 0    !< Pressure-solve iterations of the last time step, summed over its stages
     real(wp) :: proj_pcg_res = 0._wp  !< Largest final pressure-solve residual of the last time step, relative to its initial one
@@ -435,6 +443,22 @@ contains
 
     end subroutine s_amr_select_slot
 
+    !> Time at the fraction c of the step of length dt_step that starts at mytime. A fixed dt uses the t_step*dt form a restart
+    !! resumes from (m_start_up), so a restarted run sees bitwise the same times.
+    pure function f_step_time(c, t_step, dt_step) result(t)
+
+        real(wp), intent(in) :: c, dt_step
+        integer, intent(in)  :: t_step
+        real(wp)             :: t
+
+        if (cfl_dt) then
+            t = mytime + c*dt_step
+        else
+            t = (t_step + c)*dt_step
+        end if
+
+    end function f_step_time
+
     !> Assigns default values to the user inputs before reading them in. This enables for an easier consistency check of these
     !! parameters once they are read from the input file.
     impure subroutine s_assign_default_values_to_user_inputs
@@ -499,7 +523,7 @@ contains
         mp_weno = .false.
         weno_avg = .false.
         weno_Re_flux = .false.
-        weno_Re_flux_compact = .false.
+        weno_Re_flux_compact = .true.
         riemann_hypo_ADC = .false.
         ADC_kappa = 1.0_wp
         hll_u_interface = .false.
@@ -668,11 +692,12 @@ contains
 
         ! Immersed Boundaries (sim-specific extras)
         ib_neighborhood_radius = 0
+        num_local_ibs_max = 30000
         collision_model = 0
         collision_temporal_resolution = 0
         coefficient_of_restitution = dflt_real
         collision_time = dflt_real
-        ib_coefficient_of_friction = dflt_real
+        coefficient_of_friction = 0._wp
         ib_friction_slip_eps = 0._wp
         ib_state_wrt = .false.
         rank_time_wrt = .false.
@@ -709,12 +734,11 @@ contains
         ib_ip_min_dist = 0._wp
         ib_flux_wall = .false.
         ib_slip_ccst = .false.
-        ib_ip_interp = 1
-        ib_wall_order = 1
+        ib_ip_interp = -1  ! auto (s_initialize_ibm_module): 2, or 1 with ib_second_order_vel
+        ib_wall_order = -1  ! auto (s_initialize_ibm_module): 2, or 1 with ib_second_order_vel
         ib_mass_relax = -1
         wall_column_dt_frac = 0.1_wp
-        ib_smooth_contact = .false.
-        ib_visc_compact = .false.
+        ib_visc_compact = .true.
         ib_uncover_fill = .false.
 
         ! Bubble modeling (sim-specific)
@@ -1079,6 +1103,18 @@ contains
                 end do
             end if
         end if
+        ! weno_Re_flux_compact (default T) applies to Cartesian weno_Re_flux runs only
+        weno_Re_flux_compact = weno_Re_flux_compact .and. weno_Re_flux .and. .not. cyl_coord
+        ! ib_visc_compact (default T) applies to Cartesian viscous weno_Re_flux runs with a body: the wide WENO gradient would read
+        ! solid cells past the filled ghost layers, which hold the frozen wall velocity, not the ghost fill (#2041)
+        ib_visc_compact = ib_visc_compact .and. ib .and. viscous .and. weno_Re_flux .and. .not. cyl_coord
+        ! Without it and without weno_Re_flux_compact (cylindrical, or both opted out) the WENO-chain face-normal viscous gradient
+        ! reads 2*weno_polyn + 2 cells into the solid: fill them all
+        gp_layers = 3
+        if (ib .and. viscous .and. weno_Re_flux .and. .not. (ib_visc_compact .or. weno_Re_flux_compact)) then
+            gp_layers = max(gp_layers, 2*weno_polyn + 2)
+        end if
+        call s_set_visc_dt_cap()
 
         ! Herschel-Bulkley non-Newtonian viscosity: gather per-fluid parameters into device arrays
         @:ALLOCATE(is_non_newtonian(1:num_fluids))
@@ -1114,6 +1150,7 @@ contains
             allocate (MPI_IO_DATA%view(1:sys_size))
             allocate (MPI_IO_DATA%var(1:sys_size))
         end if
+        if (ib) allocate (local_ib_patch_ids(num_local_ibs_max))
 
         ! Configure WENO averaging flag (arithmetic mean vs. unaltered values)
         wa_flg = 0._wp; if (weno_avg) wa_flg = 1._wp
@@ -1157,7 +1194,7 @@ contains
         end if
 
         call s_configure_coordinate_bounds(recon_type, weno_polyn, muscl_polyn, igr_order, buff_size, idwint, idwbuff, viscous, &
-                                           & euler_lagrange, m, n, p, num_dims, igr, ib, fd_number)
+                                           & euler_lagrange, m, n, p, num_dims, igr, ib, fd_number, gp_layers)
         $:GPU_UPDATE(device='[idwint, idwbuff]')
 
         ! Allocation bounds: the coarse subdomain, widened to hold a refined block when amr_max_grid_size pins one larger than it.
@@ -1218,7 +1255,7 @@ contains
         use_nc_iface_vel = hypo_nc_mode == hypo_nc_mode_interface .or. (hypo_nc_mode == hypo_nc_mode_dual_pass &
             & .and. grid_geometry == 2) .or. (adv_src_mode == adv_src_mode_alpha_iface .and. alt_soundspeed)
 
-        $:GPU_UPDATE(device='[sys_size, buff_size, eqn_idx, adv_n, adap_dt, pi_fac, adap_dt_tol, adap_dt_max_iters]')
+        $:GPU_UPDATE(device='[sys_size, buff_size, gp_layers, eqn_idx, adv_n, adap_dt, pi_fac, adap_dt_tol, adap_dt_max_iters]')
         $:GPU_UPDATE(device='[cfl_target, m, n, p]')
 
         $:GPU_UPDATE(device='[alt_soundspeed, acoustic_source, num_source]')
@@ -1289,6 +1326,28 @@ contains
 
     end subroutine s_initialize_global_parameters_module
 
+    !> visc_dt_cap: about 0.9 of the largest VCFL, (4/3 mu + mu_b)/rho*dt*sum(dx_d^-2), measured stable with SSP-RK3 (periodic box,
+    !! seeded noise, uniform grid, no bulk viscosity) for the stencil in 1D/2D/3D. Bulk viscosity raises the VCFL faster than the
+    !! stiffest mode's rate, so the cap stays conservative with it. chem_params%transport_dt and igr keep their own limits (no cap).
+    impure subroutine s_set_visc_dt_cap()
+
+        real(wp), dimension(3), parameter :: cap_face = [0.56_wp, 0.61_wp, 0.64_wp]  !< weno_Re_flux = F or compact
+        real(wp), dimension(3), parameter :: cap_ibvc = [0.56_wp, 0.67_wp, 0.72_wp]  !< ib_visc_compact (needs 2D+)
+        ! WENO chain of weno_Re_flux: stable to about 1.6 (2D), capped at 1 to stay within run_time_info's VCFL <= 1 abort
+        real(wp), dimension(3), parameter :: cap_weno = [1._wp, 1._wp, 1._wp]
+
+        if (.not. weno_Re_flux .or. weno_Re_flux_compact) then
+            visc_dt_cap = cap_face(num_dims); visc_dt_stencil = 'the face-difference viscous gradient'
+        else if (ib_visc_compact) then
+            visc_dt_cap = cap_ibvc(num_dims); visc_dt_stencil = 'ib_visc_compact'
+        else
+            visc_dt_cap = cap_weno(num_dims); visc_dt_stencil = 'the weno_Re_flux viscous gradient'
+        end if
+        if (igr .or. chem_params%transport_dt) visc_dt_cap = huge(1._wp)
+        $:GPU_UPDATE(device='[visc_dt_cap]')
+
+    end subroutine s_set_visc_dt_cap
+
     !> Initialize the Lagrangian bubble projected-field indices (bub_q_idx).
     impure subroutine s_initialize_bubble_idx
 
@@ -1319,7 +1378,7 @@ contains
 
         logical :: two_way, qs_fluct, added_mass
 
-        two_way = particle_params%coupling == coupling_two_way
+        two_way = particle_params%coupling /= coupling_one_way  ! four-way also projects sources onto the fluid
         qs_fluct = particle_params%qs_fluct_force
         added_mass = particle_params%added_mass_force > 0
 
@@ -1407,6 +1466,7 @@ contains
         deallocate (MPI_IO_DATA%var, MPI_IO_DATA%view)
 
         if (ib) MPI_IO_IB_DATA%var%sf => null()
+        if (allocated(local_ib_patch_ids)) deallocate (local_ib_patch_ids)
 
         if (allocated(neighbor_ranks)) then
             @:DEALLOCATE(neighbor_ranks)

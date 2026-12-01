@@ -4,8 +4,8 @@
 (mean_mflux). The thermostat with mean_temp_wall = Tw holds the gas in the thermally fully developed state
 T = Tw + psi(y) exp(-beta x), with the mixing-cup temperature at T0. Constant-property reference (Shah & London 1978):
 Nu = q_w D_h / (k (Tw - T_m)) = 7.541, D_h = 2H, T_m the mixing-cup temperature; axial conduction changes it by
-under 0.02 % for Pe_Dh > 100. q_w = -mean_qdot V_f / (2 L_x) at steady state (mean_temp.dat). A hot/cold wall pair
-(--tw above and below --t0) cancels the viscous heating to first order.
+under 0.02 % for Pe_Dh > 100. q_w = -mean_qdot V_f / (2 L_x) at steady state (mean_temp.dat). The source removes the viscous
+dissipation; a hot/cold wall pair (--tw above and below --t0) cancels the property asymmetry to first order.
 """
 
 import argparse
@@ -23,6 +23,7 @@ parser.add_argument("--mach", type=float, default=0.1, help="bulk Mach number")
 parser.add_argument("--re", type=float, default=150.0, help="Re_Dh = rho U_b 2H / mu")
 parser.add_argument("--tend", type=float, default=0.5, help="run time [H^2 / alpha]; developed in about 0.1")
 parser.add_argument("--saves", type=int, default=10)
+parser.add_argument("--body", action="store_true", help="add an isothermal square body (side H/4, at Tw) inside the channel")
 args, _ = parser.parse_known_args()
 
 gas = ct.Solution("h2o2.yaml")
@@ -107,6 +108,9 @@ case = {
     "mean_temp_gain": 0.05,
     "mean_temp_wall": args.tw,
 }
+if args.body:
+    case.update({"ib": "T", "num_ibs": 1, "patch_ib(1)%geometry": 3, "patch_ib(1)%x_centroid": 0.4880 * Lx, "patch_ib(1)%y_centroid": 0.4510 * H})
+    case.update({"patch_ib(1)%length_x": 0.25 * H, "patch_ib(1)%length_y": 0.25 * H, "patch_ib(1)%slip": "F", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": args.tw})
 for i, y in enumerate(gas.Y):
     case[f"patch_icpp(1)%Y({i + 1})"] = y
     case[f"chem_wrt_Y({i + 1})"] = "T"

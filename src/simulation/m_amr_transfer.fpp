@@ -159,7 +159,7 @@ contains
             type(t_amr_wave_side), intent(in) :: w
             logical, intent(in)               :: pack
             integer                           :: tsl(w%nx), toff(w%nx), tsd(w%nx)
-            integer                           :: t, nt, n1, n2, eq, a, b, j
+            integer                           :: t, nt, n0, n1, n2, eq, a, b, j
 
             nt = 0
             do t = 1, w%nx
@@ -167,13 +167,13 @@ contains
                 nt = nt + 1; tsl(nt) = w%bl(3, t); toff(nt) = w%off(t); tsd(nt) = w%bl(2, t)
             end do
             if (nt == 0) return
-            n1 = size(freg(${D}$)%lo, 2); n2 = size(freg(${D}$)%lo, 3)
+            n0 = size(freg(${D}$)%lo, 1); n1 = size(freg(${D}$)%lo, 2); n2 = size(freg(${D}$)%lo, 3)
             $:GPU_PARALLEL_LOOP(collapse=4, copyin='[tsl, toff, tsd]', private='[j]')
             do t = 1, nt
                 do b = 0, n2 - 1
                     do a = 0, n1 - 1
-                        do eq = 1, sys_size
-                            j = toff(t) + eq + sys_size*(a + n1*b)
+                        do eq = 1, n0
+                            j = toff(t) + eq + n0*(a + n1*b)
                             if (pack) then
                                 if (tsd(t) == 1) then
                                     amr_rf_sq(j) = freg(${D}$)%lo(eq, a, b, tsl(t))
@@ -738,51 +738,54 @@ contains
 
     end subroutine s_populate_amr_fine
 
-    !> Build the static multi-level hierarchy (amr_regrid_int = 0): nest one level-2 block inside level-1 block 1 by a fixed
-    !! geometric inset, prolong the parent state into it and keep it persistent.
+    !> Build the static multi-level hierarchy (amr_regrid_int = 0): for each level 2..amr_max_level nest one block inside the
+    !! previous level's block (level 2 inside level-1 block 1) by a fixed geometric inset, prolong the parent state into it and keep
+    !! it persistent.
     impure subroutine s_amr_build_static_multilevel()
 
-        integer :: L2, n1, par, inset(3)
+        integer :: blk, par, lev, inset(3), ext(3)
 
         if (amr_max_level < 2) return
-        n1 = amr_num_blocks
-        if (n1 < 1) return
-        ! the static hierarchy nests one level-2 block; without pool room it would silently refine only to level 1, so abort
-        ! here (n1 is unknown at checker time). Replicated inputs: collective-safe.
-        if (n1 + 1 > amr_max_blocks) call s_mpi_abort('amr static multi-level (amr_max_level > 1, ' &
-            & // 'amr_regrid_int = 0): amr_max_blocks is too small to nest the level-2 block (need >= level-1 block count + 1); ' &
-            & // 'increase amr_max_blocks')
-        L2 = n1 + 1
+        if (amr_num_blocks < 1) return
+        ! without pool room the static hierarchy would silently stop short of amr_max_level, so abort here (the level-1 block
+        ! count is unknown at checker time). Replicated inputs: collective-safe.
+        if (amr_num_blocks + amr_max_level - 1 > amr_max_blocks) call s_mpi_abort('amr static multi-level (amr_max_level > ' &
+            & // '1, amr_regrid_int = 0): amr_max_blocks is too small to nest one block per level (need >= level-1 block ' &
+            & // 'count + amr_max_level - 1); increase amr_max_blocks')
         par = 1
-        inset = merge(max((amr_region_hi_all(:,par) - amr_region_lo_all(:,par) + 1)/4, amr_cpat_mar), 0, amr_dim)
-        amr_region_lo_all(:,L2) = amr_region_lo_all(:,par) + inset
-        amr_region_hi_all(:,L2) = amr_region_hi_all(:,par) - inset
-        ! Guard the fixed-inset box against configs this builder cannot represent: (a) a level-1 block smaller than 2*inset
-        ! inverts the box; (b) a level-2 L0 extent > amr_maxc_fit/2 overruns the creg register (0:amr_maxc_fit-1) in the L2->L1
-        ! reflux capture. Replicated inputs: collective-safe.
-        if (any(amr_dim .and. amr_region_lo_all(:,L2) > amr_region_hi_all(:, &
-            & L2))) call s_mpi_abort('amr static multi-level: level-1 block 1 is too small to nest a level-2 block (the fixed ' &
-            & // 'inset inverts the box); enlarge the base amr block or reduce amr_cpat_mar')
-        if (any(amr_dim .and. amr_ref_ratio*(amr_region_hi_all(:,L2) - amr_region_lo_all(:, &
-            & L2) + 1) > amr_maxc_fit)) &
-            & call s_mpi_abort('amr static multi-level: the nested level-2 block exceeds the per-rank scratch cap ' &
-            & // '(2*L0-extent > amr_maxc_fit); static multi-level does not tile the level-2 block - use a smaller base amr ' &
-            & // 'block or the dynamic regrid path (amr_regrid_int > 0)')
-        amr_block_level(L2) = 2
-        amr_block_owner(L2) = amr_block_owner(par); amr_myblk_dirty = .true.
-        amr_num_blocks = L2; amr_num_levels = 2
-        call s_amr_reconcile_slots()
-        amr_cur = L2
-        call s_set_amr_fine_geometry(amr_region_lo_all(:,L2), amr_region_hi_all(:,L2))
-        call s_amr_reduce_xchg_flag()
-        ! the parent-fill wave assembles the L2 patch from the parent's fine array (all ranks enter; the owner prolongs in place)
-        call s_amr_parent_fill_exchange(2, .true.)
-        call s_amr_select_slot(L2)
-        if (amr_rank_owns_block) then
-            call s_amr_parent_fill_consume(L2, .true.)
-            call s_interpolate_coarse_to_fine()
-        end if
-        call s_amr_fill_wave_done()
+        do lev = 2, amr_max_level
+            blk = amr_num_blocks + 1
+            inset = merge(max((amr_region_hi_all(:,par) - amr_region_lo_all(:,par) + 1)/4, amr_cpat_mar), 0, amr_dim)
+            amr_region_lo_all(:,blk) = amr_region_lo_all(:,par) + inset
+            amr_region_hi_all(:,blk) = amr_region_hi_all(:,par) - inset
+            ! Guard the fixed-inset box against configs this builder cannot represent: (a) a parent smaller than 2*inset inverts
+            ! the box; (b) an L0 extent > amr_maxc_fit/amr_ref_ratio**(lev-1) overruns the fine coordinate arrays and the creg
+            ! register (0:amr_maxc_fit-1) in the reflux capture into the parent. Replicated inputs: collective-safe.
+            ext = amr_region_hi_all(:,blk) - amr_region_lo_all(:,blk) + 1
+            if (any(amr_dim .and. ext < 1)) call s_mpi_abort('amr static multi-level: a block is too small to nest the next ' &
+                & // 'level (the fixed inset inverts the box); enlarge the base amr block, reduce amr_max_level or reduce ' &
+                & // 'amr_cpat_mar')
+            if (any(amr_dim .and. amr_ref_ratio**(lev - 1)*ext > amr_maxc_fit)) call s_mpi_abort('amr static multi-level: ' &
+                & // 'a nested block exceeds the per-rank scratch cap (amr_ref_ratio**(level-1)*L0-extent > amr_maxc_fit); ' &
+                & // 'static multi-level does not tile nested blocks - use a smaller base amr block or the dynamic regrid ' &
+                & // 'path (amr_regrid_int > 0)')
+            amr_block_level(blk) = lev
+            amr_block_owner(blk) = amr_block_owner(par); amr_myblk_dirty = .true.
+            amr_num_blocks = blk; amr_num_levels = lev
+            call s_amr_reconcile_slots()
+            amr_cur = blk
+            call s_set_amr_fine_geometry(amr_region_lo_all(:,blk), amr_region_hi_all(:,blk))
+            call s_amr_reduce_xchg_flag()
+            ! the parent-fill wave assembles the patch from the parent's fine array (all ranks enter; the owner prolongs in place)
+            call s_amr_parent_fill_exchange(lev, .true.)
+            call s_amr_select_slot(blk)
+            if (amr_rank_owns_block) then
+                call s_amr_parent_fill_consume(blk, .true.)
+                call s_interpolate_coarse_to_fine()
+            end if
+            call s_amr_fill_wave_done()
+            par = blk
+        end do
         call s_amr_select_slot(1)
 
     end subroutine s_amr_build_static_multilevel
@@ -1016,8 +1019,9 @@ contains
     end subroutine s_amr_restrict_l1_batched
 
     !> Sibling-seam face weights for level>=2 block kb under parent pblk: 0 on a face shared with a same-parent sibling tile
-    !! (fine-fine; refluxing there double-writes), 1 otherwise. Uses replicated metadata only, and both the reflux apply and the
-    !! freg wire-skip call it, so shipped and consumed faces agree.
+    !! (fine-fine; refluxing there double-writes) and on a face on the parent's edge (a seam with a child of the neighbouring
+    !! parent, f_amr_nested; the outside cell is not the parent's), 1 otherwise. Uses replicated metadata only, and both the reflux
+    !! apply and the freg wire-skip call it, so shipped and consumed faces agree.
     impure subroutine s_amr_sibling_face_weights(kb, pblk, w_lo, w_hi)
 
         integer, intent(in)   :: kb, pblk
@@ -1028,6 +1032,10 @@ contains
 
         w_lo = 1._wp; w_hi = 1._wp
         if (pblk <= 0) return  ! orphan parent: no siblings; the CSR would index ptr(-1)
+        do d = 1, num_dims
+            if (amr_region_lo_all(d, kb) == amr_region_lo_all(d, pblk)) w_lo(d) = 0._wp
+            if (amr_region_hi_all(d, kb) == amr_region_hi_all(d, pblk)) w_hi(d) = 0._wp
+        end do
         do c = amr_child_ptr(pblk - 1) + 1, amr_child_ptr(pblk)
             y = amr_child_idx(c)
             if (y == kb) cycle
@@ -1073,9 +1081,12 @@ contains
             ghi(d) = phi(d) - plo(d)
             woff(d) = plo(d)
         end do
+        ! a zero-weight face may have its outside cell beyond the parent's coordinates
         #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
-            if (amr_dim(${D}$)) then; mlo(${D}$) = amr_slots(pblk)%d${X}$(olo(${D}$)); mhi(${D}$) &
-                & = amr_slots(pblk)%d${X}$(ohi(${D}$)); end if
+            if (amr_dim(${D}$)) then
+                if (w_lo(${D}$) /= 0._wp) mlo(${D}$) = amr_slots(pblk)%d${X}$(olo(${D}$))
+                if (w_hi(${D}$) /= 0._wp) mhi(${D}$) = amr_slots(pblk)%d${X}$(ohi(${D}$))
+            end if
         #:endfor
         loc_pblk = amr_loc_of(pblk)
         call s_amr_br_load_faces(loc_pblk, olo, ohi, glo, ghi, woff, w_lo, w_hi)

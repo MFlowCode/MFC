@@ -1,10 +1,44 @@
-This file was created on 2026-11-19 23:10:46.261679.
+This file was created on 2026-11-25 15:43:54.823309.
 
 mfc.sh:
 
-    Invocation: test --no-build --gpu mp --only AMR 987D9025 BD21A5C0 7816E2BC 6ED98BCF --generate -j 8 --max-attempts 1 -- -c frontier_amd
-    Lock:       mpi=Yes & gpu=Mp & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        89f068a2156ec5edbc7ac2768da767202032fcc6 on ic-fine-eval (dirty)
+    Invocation: test --no-build --no-gpu --generate -o 22789119 3A474BEE 5EBC6418 EC935FC5 3D28F3B1 DF3FF10D ECFE38B1 6EBD0A89 -j 8 --max-attempts 1 -- -c frontier_amd
+    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        bb9cfe5e134861e2cc39f1fd01d319c609710b53 on amr-alpha-reflux (dirty)
+
+simulation:
+
+    CMake Configuration:
+    
+        CMake v3.31.11 on login10
+    
+        C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
+        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wseam2/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : 
+        CXX      : 
+        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
 
 pre_process:
 
@@ -13,7 +47,7 @@ pre_process:
         CMake v3.31.11 on login10
     
         C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
-        Fortran : LLVMFlang v24.0.0 (/sw/crusher/ums/compilers/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c/bin/amdflang)
+        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
     
         PRE_PROCESS   : ON
         SIMULATION    : OFF
@@ -24,9 +58,9 @@ pre_process:
     
         MPI     : ON
         OpenACC : OFF
-        OpenMP  : ON
+        OpenMP  : OFF
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wv/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wseam2/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -35,7 +69,7 @@ pre_process:
     
         CC       : 
         CXX      : 
-        FC       : /sw/crusher/ums/compilers/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c/bin/amdflang
+        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
@@ -47,7 +81,7 @@ syscheck:
         CMake v3.31.11 on login10
     
         C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
-        Fortran : LLVMFlang v24.0.0 (/sw/crusher/ums/compilers/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c/bin/amdflang)
+        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
     
         PRE_PROCESS   : OFF
         SIMULATION    : OFF
@@ -58,9 +92,9 @@ syscheck:
     
         MPI     : ON
         OpenACC : OFF
-        OpenMP  : ON
+        OpenMP  : OFF
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wv/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wseam2/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -69,41 +103,41 @@ syscheck:
     
         CC       : 
         CXX      : 
-        FC       : /sw/crusher/ums/compilers/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c/bin/amdflang
+        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
 
-simulation:
+post_process:
 
     CMake Configuration:
     
         CMake v3.31.11 on login10
     
         C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
-        Fortran : LLVMFlang v24.0.0 (/sw/crusher/ums/compilers/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c/bin/amdflang)
+        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
     
         PRE_PROCESS   : OFF
-        SIMULATION    : ON
-        POST_PROCESS  : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : ON
         SYSCHECK      : OFF
         DOCUMENTATION : OFF
         ALL           : OFF
     
         MPI     : ON
         OpenACC : OFF
-        OpenMP  : ON
+        OpenMP  : OFF
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wv/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wseam2/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
     
     Configuration Environment:
     
-        CC       : 
-        CXX      : 
-        FC       : /sw/crusher/ums/compilers/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c/bin/amdflang
+        CC       : /opt/cray/pe/craype/2.7.36/bin/cc
+        CXX      : /opt/cray/pe/craype/2.7.36/bin/CC
+        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 

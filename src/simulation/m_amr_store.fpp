@@ -277,8 +277,7 @@ contains
 
         if (nloc <= amr_st_cap) return
         oldcap = amr_st_cap
-        st_col_bytes = int(mbuf_hi(1) - mbuf_lo(1) + 1, 8)*int(mbuf_hi(2) - mbuf_lo(2) + 1, 8)*int(mbuf_hi(3) - mbuf_lo(3) + 1, &
-                           & 8)*int(sys_size, 8)*int(storage_size(0._stp)/8, 8)
+        st_col_bytes = f_amr_col_bytes()
         ! Staging one array on the device peaks at 2*newcap - oldcap extra columns: double when that fits in free device memory,
         ! else grow 1.25x (16-slot cap, +8 floor) and stage through the host if the device copy does not fit either.
         call s_amr_dev_mem(free_b, total_b)
@@ -497,13 +496,15 @@ contains
 
     end subroutine s_amr_br_load_batch
 
-    !> Copy batch member ibm's primitive state from the slab scratch into the block-frame scratch over its buffered extent, for the
-    !! per-member IB correction.
-    impure subroutine s_amr_bat_member_prim(ibm, src, dst)
+    !> Copy batch member ibm's primitive state (and, given T_src, its temperature) from the slab scratch into the block-frame
+    !! scratch over its buffered extent, for the per-member hooks.
+    impure subroutine s_amr_bat_member_prim(ibm, src, dst, T_src, T_dst)
 
         integer, intent(in)                                    :: ibm
         type(scalar_field), dimension(sys_size), intent(in)    :: src
         type(scalar_field), dimension(sys_size), intent(inout) :: dst
+        type(scalar_field), intent(in), optional               :: T_src
+        type(scalar_field), intent(inout), optional            :: T_dst
         integer                                                :: i, j, k, l, h, o1, o2, o3, b1l, b1h, b2l, b2h, b3l, b3h
 
         h = amr_bat_blk(ibm)
@@ -518,6 +519,16 @@ contains
                     do j = b1l, b1h
                         dst(i)%sf(j, k, l) = src(i)%sf(j + o1, k + o2, l + o3)
                     end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (.not. present(T_src)) return
+        $:GPU_PARALLEL_LOOP(collapse=3, copyin='[o1, o2, o3, b1l, b1h, b2l, b2h, b3l, b3h]')
+        do l = b3l, b3h
+            do k = b2l, b2h
+                do j = b1l, b1h
+                    T_dst%sf(j, k, l) = T_src%sf(j + o1, k + o2, l + o3)
                 end do
             end do
         end do
@@ -563,6 +574,10 @@ contains
                 @:DEALLOCATE(amr_scr_prim_blk(i)%sf)
             end do
             @:DEALLOCATE(amr_scr_prim_blk)
+        end if
+        if (associated(amr_T_blk%sf)) then
+            @:ACC_TEARDOWN_SFs(amr_T_blk)
+            @:DEALLOCATE(amr_T_blk%sf)
         end if
         amr_st_cap = 0
 
@@ -630,6 +645,7 @@ contains
         end do
         ! every reader of a stale slot has finished by here, which is what makes the renumbering safe
         call s_amr_compact_store()
+        call s_amr_note_level_fill()  ! every layout change (regrid, static multi-level, restart adopt) passes here
         amr_mesh_epoch = amr_mesh_epoch + 1  ! local slot indices may have been renumbered: plans that baked them are stale
 
     end subroutine s_amr_reconcile_slots

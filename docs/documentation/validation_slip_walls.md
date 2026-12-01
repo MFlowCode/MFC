@@ -1,18 +1,18 @@
-@page validation_slip_walls Validation: Slip Immersed Walls
+@page validation_slip_walls Slip Immersed Walls
 
 # Slip immersed walls: mass conservation, curvature pressure and the CCST ghost state
 
-**Status:** partially validated (mass budget and exact vortex); open discrepancy for slip walls in unsteady shock flow and close approach.
-**Code:** `master` at 0cdfdf02a. **Example:** `examples/2D_ibm_slip_cylinder`.
-**Last run:** 2026-11-23.
+**Status:** partially validated (mass budget and exact vortex). Slip walls have an open discrepancy in unsteady shock flow
+and close approach. **Code:** `master` at 0cdfdf02a. **Example:** `examples/2D_ibm_slip_cylinder`. **Last run:** 2026-11-23.
 
 ## Purpose
 
-Gas at tens to hundreds of m/s slides along 50-micron bodies in particle-resolved shock flows, and the slip wall has to conserve the gas
-mass and give the right pressure on a curved surface. This checks three things of the slip-wall ghost state of an immersed boundary
-against exact results: the gas mass in a closed box (with and without `ib_mass_relax`), the near-wall pressure and velocity of an exact
-steady vortex (the curvature term of the ghost pressure, the image-point interpolation `ib_ip_interp` and `ib_slip_ccst`, the
-curvature-corrected symmetry technique of \cite DadoneGrossman2004), and records two cases of slip walls that do not work.
+In particle-resolved shock flows, gas at tens to hundreds of m/s slides along 50-micron bodies. The slip wall has to conserve
+the gas mass and give the right pressure on a curved surface. This checks three things of the slip-wall ghost state of an
+immersed boundary against exact results: the gas mass in a closed box (with and without `ib_mass_relax`), the near-wall
+pressure and velocity of an exact steady vortex (the curvature term of the ghost pressure, the image-point interpolation
+`ib_ip_interp` and `ib_slip_ccst`, the curvature-corrected symmetry technique of \cite DadoneGrossman2004), and records two
+cases of slip walls that do not work.
 
 ## Setup
 
@@ -28,9 +28,9 @@ curvature-corrected symmetry technique of \cite DadoneGrossman2004), and records
 
 ## Reference data
 
-- **Mass.** In a periodic box with no source the total gas mass is constant.
+- **Mass.** In a periodic box with no source, the total gas mass is constant.
 - **Exact vortex.** \f$u_\theta = M c_0 R/r\f$, \f$T/T_0 = 1 - \frac{\gamma-1}{2}(u_\theta/c_0)^2\f$, \f$\rho = \rho_0 (T/T_0)^{1/(\gamma-1)}\f$, \f$p = p_0 (T/T_0)^{\gamma/(\gamma-1)}\f$.
-  An exact steady Euler solution tangent to the wall, with \f$dp/dr = \rho u_\theta^2/r\f$ (the balance the curvature term of the ghost pressure imposes).
+  This vortex is an exact steady Euler solution tangent to the wall, with \f$dp/dr = \rho u_\theta^2/r\f$ (the balance that the curvature term of the ghost pressure imposes).
 
 ## Quantities
 
@@ -69,22 +69,22 @@ curvature-corrected symmetry technique of \cite DadoneGrossman2004), and records
 
 ## Assessment
 
-- With the default `ib_mass_relax` a fixed slip wall gains gas: 0.36 % of the box mass per flow-through at 16 cells per R. `ib_mass_relax = 1` holds the mass to round-off (1e-13), and 30 to 6e-5. The drift falls slowly with resolution (3.6e-3 at 16 cells per R, 2.1e-3 at 32: a factor 1.7 for doubling), so the option is the remedy.
-- The near-wall pressure error of the exact vortex falls at first order (1.1 to 1.5) with the default image point and the curvature term, and 1.9 to 2.3 with `ib_slip_ccst` and TSC weights. TSC alone lowers the pressure error 3 to 4 times at 40 cells per R; with `ib_slip_ccst` and TSC it is 27 times lower at M = 0.3 and 16 times lower at M = 0.6 than the default.
-- The tangential velocity error stays at first order or below (0.5 to 1.0) with the default ghost copy and with TSC alone, and TSC makes it larger (1.4e-2 against 1.1e-2 at 40 cells per R, M = 0.3); only `ib_slip_ccst` with TSC removes it (2.5e-4 at 40 cells per R, 43 times lower).
-- `ib_slip_ccst` with the default image point is worse in pressure than the curvature term alone on all three grids; use it with `ib_ip_interp = 2`.
-- The same vortex runs reproduce, to three digits, the first-band errors measured for these options before they were merged (pressure 3.28e-2 / 1.58e-2 / 6.38e-3 at M = 0.3 with the default options), so the merged code matches the study that motivated it.
-- Status is partially validated: only a fixed circle, steady inviscid flow and 2D were run; the options were not measured on a moving or accelerating slip body, on a sphere, or in the shock-curtain flow.
+- For the default `ib_mass_relax`, a fixed slip wall gains 0.36 % of the box mass per flow-through at 16 cells per R. `ib_mass_relax = 1` holds the mass to round-off (1e-13), and a value of 30 holds it to 6e-5. The drift decreases slowly with resolution (3.6e-3 at 16 cells per R, 2.1e-3 at 32: a factor 1.7 for doubling), which makes the option the remedy.
+- For the default image point and the curvature term, the near-wall pressure error of the exact vortex decreases at first order (1.1 to 1.5), compared with 1.9 to 2.3 for `ib_slip_ccst` and TSC weights. TSC alone lowers the pressure error 3 to 4 times at 40 cells per R. For the same grid, `ib_slip_ccst` with TSC gives an error 27 times lower than the default at M = 0.3 and 16 times lower at M = 0.6.
+- For the default ghost copy and for TSC alone, the tangential velocity error stays at first order or below (0.5 to 1.0). TSC makes this error larger (1.4e-2 compared with 1.1e-2 at 40 cells per R, M = 0.3). Only `ib_slip_ccst` with TSC removes it (2.5e-4 at 40 cells per R, 43 times lower).
+- `ib_slip_ccst` with the default image point is worse in pressure than the curvature term alone on all three grids. Use it with `ib_ip_interp = 2`.
+- To three digits, the same vortex runs reproduce the first-band errors that were measured for these options before they were merged (pressure 3.28e-2 / 1.58e-2 / 6.38e-3 at M = 0.3 with the default options). Thus, the merged code matches the study that motivated it.
+- Status is partially validated. Only a fixed circle, steady inviscid flow and 2D were run. The options were not measured on a moving or accelerating slip body, on a sphere, or in the shock-curtain flow.
 
 ## Known limitations
 
-- **Slip curtains are unsupported.** A shock through a 2D curtain of slip cylinders (about 115 um diameter, 16 cells per diameter, area fraction 0.21, Mach 1.66) fails shortly after the shock enters the curtain (two-way coupled moving particles); the same curtain with no-slip walls runs to the end. The likely cause is the inviscid slip model in 2D: the gas stays attached to each cylinder and expands at the shoulders toward vacuum, deeper as the grid is refined, where published inviscid slip-wall bed simulations \cite Mehta2019 are 3D (the flow can relieve sideways) and body fitted. This was not verified in MFC (an independent prototype of the 2D Euler problem keeps a positive minimum pressure, so it does not reproduce the failure itself). Use no-slip walls for curtains.
+- **Slip curtains are unsupported.** A shock through a 2D curtain of slip cylinders (about 115 um diameter, 16 cells per diameter, area fraction 0.21, Mach 1.66) fails shortly after the shock enters the curtain (two-way coupled moving particles). The same curtain with no-slip walls runs to the end. The likely cause is the inviscid slip model in 2D, in which the gas stays attached to each cylinder and expands toward vacuum at the shoulders. This expansion deepens as the grid is refined. By contrast, published inviscid slip-wall bed simulations \cite Mehta2019 are 3D (the flow can relieve sideways) and body fitted. This explanation was not verified in MFC (an independent prototype of the 2D Euler problem keeps a positive minimum pressure and thus does not reproduce the failure itself). Use no-slip walls for curtains.
 - **Slip particles in close approach.** A gap of under about two cells between two slip bodies (or a body and a wall) drains to vacuum (mechanism not isolated).
-- **Unsteady flow with `ib_slip_ccst`.** Conserving total enthalpy between the image point and the ghost holds only for steady flow. A version of the option failed in three of three runs of a 2D shock curtain of about 40 slip particles (NaN partway through the run) where the zero-gradient slip fill passed four of four; the merged option was not run in that curtain. A nearly stagnant image point is given a bounded tangential speed (0.5 to 2 times the image point's), and the option is refused with chemistry.
-- **Local conservation.** `ib_mass_relax` returns each body's net ghost-layer intake, so the body's total gas mass is conserved; the face fluxes that carry the intake are not corrected, and the correction is local to two cells of the body. A conservative face flux (cut cells) is not available. Count the mass of all fluid cells: the relaxation puts the returned mass in the two cells next to the body, so a count that leaves them out sees the drift as smaller than it is and the correction as incomplete.
-- **NVIDIA GPU.** On an A100 (NVHPC 25.11 and 25.5, OpenACC, with and without MPI, one rank) `ib_mass_relax = 1` had no effect on the CI-sized mass budget: the mass change equals the run without it to every printed digit (+1.6e-3 in 100 steps at 8 cells per R, where a CPU run gives -4e-15), also with extrapolation boundaries and at 16 cells per R. With `ib_state_wrt = T` added to the same case the A100 gives -3.7e-15, the CPU value, so the failure is specific to the relaxation-only path (the one taken when no body moves and neither `ib_state_wrt` nor `ib_heat_wrt` is set). The case documentation of `ib_mass_relax` records 2e-13 on an A100 and an MI300A; that was not reproduced. The cause was not traced. Reproducer: `./mfc.sh run examples/2D_ibm_slip_cylinder/case.py -t pre_process simulation post_process -n 1 --gpu acc -- --mass_relax 1` compared with `--mass_relax 0` (identical on an A100), then `check_slip.py`. The suite does not register the `--mass_relax 1` case for this reason; `IBM -> Fixed Circle -> Slip -> ib_mass_relax` passes on the A100 with and without the option and does not discriminate.
-- **Curvature.** The curvature term is exact for circles, spheres and the sides of cylinders; other shapes have none and keep the zero-gradient ghost pressure.
-- Not re-measured here: the pressure of an accelerating slip cylinder (added mass), the uniform-flow pressure coefficient of a slip circle and the trajectory of a free slip cylinder behind a shock, which in the earlier study did not separate the options; and the comparison with the code before the curvature term, which cannot be made on `master`.
+- **Unsteady flow with `ib_slip_ccst`.** Conservation of total enthalpy between the image point and the ghost holds only for steady flow. A version of the option failed in three of three runs of a 2D shock curtain of about 40 slip particles (NaN partway through the run). The zero-gradient slip fill passed four of four runs in the same curtain, in which the merged option was not run. A nearly stagnant image point is given a bounded tangential speed (0.5 to 2 times the image point's). The option is refused with chemistry.
+- **Local conservation.** `ib_mass_relax` returns each body's net ghost-layer intake, which conserves the body's total gas mass. The face fluxes that carry the intake are not corrected, and the correction is local to two cells of the body. A conservative face flux (cut cells) is not available. Count the mass of all fluid cells. Since the relaxation puts the returned mass in the two cells next to the body, a count that leaves them out underestimates the drift and shows the correction as incomplete.
+- **NVIDIA GPU.** `ib_mass_relax = 1` had no effect on the CI-sized mass budget on an A100 (NVHPC 25.11 and 25.5, OpenACC, with and without MPI, one rank). The mass change equals that of the run without it to every printed digit (+1.6e-3 in 100 steps at 8 cells per R, where a CPU run gives -4e-15). The equality also holds with extrapolation boundaries and at 16 cells per R. When `ib_state_wrt = T` is added to the same case, the A100 gives the CPU value of -3.7e-15. Thus, the failure is specific to the relaxation-only path (the one taken when no body moves and neither `ib_state_wrt` nor `ib_heat_wrt` is set). The case documentation of `ib_mass_relax` records 2e-13 on an A100 and an MI300A, which was not reproduced. The cause was not traced. Reproducer: `./mfc.sh run examples/2D_ibm_slip_cylinder/case.py -t pre_process simulation post_process -n 1 --gpu acc -- --mass_relax 1` compared with `--mass_relax 0` (identical on an A100), then `check_slip.py`. For this reason, the suite does not register the `--mass_relax 1` case. `IBM -> Fixed Circle -> Slip -> ib_mass_relax` passes on the A100 with and without the option and does not discriminate.
+- **Curvature.** The curvature term is exact for circles, spheres and the sides of cylinders. Other shapes have none and keep the zero-gradient ghost pressure.
+- Not re-measured here: the pressure of an accelerating slip cylinder (added mass), the uniform-flow pressure coefficient of a slip circle and the trajectory of a free slip cylinder behind a shock, which in the earlier study did not separate the options. The comparison with the code before the curvature term, which cannot be made on `master`, was also not re-measured.
 
 ## Reproduce
 

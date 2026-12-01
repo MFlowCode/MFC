@@ -56,13 +56,14 @@ module m_start_up
     use m_sim_helpers
     use m_igr
     use m_projection
-    use m_amr, only: amr_maxc_fit, s_initialize_amr_module, s_populate_amr_fine, s_finalize_amr_module, s_amr_setup_ib
+    use m_amr, only: amr_maxc_fit, s_initialize_amr_module, s_populate_amr_fine, s_finalize_amr_module, s_amr_setup_ib, &
+        & s_amr_ib_tcond_restart
     use m_amr_regrid, only: s_amr_regrid
     use m_amr_stage, only: s_amr_relax_fine, s_amr_apply_ic_patches
     use m_amr_restart, only: s_write_amr_restart, s_read_amr_restart
     use m_amr_registers, only: s_initialize_amr_registers, s_finalize_amr_registers
     use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, recon_type_weno, &
-        & recon_type_muscl, ib_state_nfields
+        & recon_type_muscl, ib_state_nfields, coupling_four_way
 
     implicit none
 
@@ -630,6 +631,7 @@ contains
         call s_phase_step_tic()
         if (t_step == t_step_start) then
             call s_amr_check_fixed_dt()
+            call s_check_fixed_dt_viscous()
             if (amr_regrid_int > 0) call s_amr_check_fixed_dt(reach=.true.)
         end if
         if (cfl_dt) then
@@ -701,12 +703,12 @@ contains
         end if
 
         ! Advance time after RK so source terms see current-step time. With a fixed dt, use the same t_step*dt a restart
-        ! starts from (p_main): a running sum drifts from it (1290 ulps by step 27000), so a restarted run would see the
+        ! starts from (p_main): a running sum drifts from it, so a restarted run would see the
         ! prescribed IB kinematics, inflow ramps and forcing at slightly different times than the run it continues
         if (cfl_dt) then
             mytime = mytime + dt
         else
-            mytime = (t_step + 1)*dt
+            mytime = real(t_step + 1, wp)*dt
         end if
 
         if (relax) then
@@ -769,7 +771,7 @@ contains
                 open (1, file='time_data.dat', position='append', status='old')
             else
                 open (1, file='time_data.dat', status='new')
-                ! time_final is the fastest single RK stage (one RHS evaluation), not a whole step; see s_tvd_rk
+                ! time_final: max over ranks of each rank's fastest RK stage (one RHS evaluation), not a whole step; see s_tvd_rk
                 write (1, '(A10, A15, A15)') "Ranks", "s/rhs", "ns/gp/eq/rhs"
             end if
 
@@ -782,7 +784,7 @@ contains
                 open (1, file='io_time_data.dat', position='append', status='old')
             else
                 open (1, file='io_time_data.dat', status='new')
-                ! io_time_final is the mean time of one s_save_data call
+                ! io_time_final is the max over ranks of each rank's mean s_save_data time
                 write (1, '(A10, A15)') "Ranks", "s/save"
             end if
 
@@ -866,6 +868,7 @@ contains
 
         ! Write IB kinematic state for restart
         if (ib) call s_write_ib_state_file(save_count)
+        if (ib .and. amr .and. chemistry .and. chem_params%diffusion) call s_amr_ib_tcond_restart(save_count, .true.)
         if (ib .and. ib_surface_wrt) call s_write_ib_surface(save_count)
         ! Fine-level AMR restart file (current box + intersection-local fine state) alongside the level-0 restart
         if (amr) call s_write_amr_restart(save_count)
@@ -929,6 +932,9 @@ contains
         if (bubbles_euler) call s_initialize_bubbles_EE_module()
         if (ib) then
             call s_initialize_ibm_module()
+        end if
+        if (collision_model > 0 .and. (ib .or. particle_params%coupling == coupling_four_way)) then
+            call s_initialize_collisions_module()
         end if
         if (qbmm) call s_initialize_qbmm_module()
 
@@ -1000,6 +1006,13 @@ contains
         if (n > 0) dy_min = minval(dy(-buff_size:n + buff_size))
         if (p > 0) dz_min = minval(dz(-buff_size:p + buff_size))
 
+        ! the initial blocks contain each body's box (s_amr_init_first_blocks): an STL box needs the model and its orientation
+        if (ib) then
+            call s_instantiate_STL_models()
+            do i = 1, num_ibs
+                call s_update_ib_rotation_matrix(i)
+            end do
+        end if
         call s_initialize_amr_module()
         call s_initialize_amr_registers(amr_maxc_fit)
         ! restarts restore the saved fine state; otherwise prolong from coarse
@@ -1009,7 +1022,6 @@ contains
 
         if (model_eqns == model_eqns_6eq) call s_initialize_internal_energy_equations(q_cons_ts(1)%vf)
         if (ib) then
-            call s_instantiate_STL_models()
             call s_initialize_ib_airfoils()
             call s_get_neighbor_bounds()
             if (cfl_dt .and. n_start > 0) then
@@ -1026,6 +1038,8 @@ contains
                 & cfl_dt) > 0) call s_read_ib_conduction_temperature(merge(n_start, t_step_start, cfl_dt))
             ! resolve the body on each fine block from the geometry
             if (amr) call s_amr_setup_ib()
+            if (amr .and. chemistry .and. chem_params%diffusion .and. merge(n_start, t_step_start, &
+                & cfl_dt) > 0) call s_amr_ib_tcond_restart(merge(n_start, t_step_start, cfl_dt), .false.)
             ! a CFL-mode run keeps t_step_start = 0, so only n_start tells a restart apart
             if (merge(n_start, t_step_start, cfl_dt) == 0) call s_write_ib_data_file(0)
         end if
@@ -1480,6 +1494,9 @@ contains
         if (surface_tension) call s_finalize_surface_tension_module()
         if (bodyForces .or. synthetic_turbulence) call s_finalize_body_forces_module()
         if (ib) call s_finalize_ibm_module()
+        if (collision_model > 0 .and. (ib .or. particle_params%coupling == coupling_four_way)) then
+            call s_finalize_collisions_module()
+        end if
 
         call s_mpi_finalize()
 
@@ -1501,7 +1518,7 @@ contains
             idx_in_cloud = idx_in_cloud - particle_cloud(cloud_idx)%num_particles
         end do
 
-        ib_patch%geometry = merge(2, 8, num_dims < 3)
+        ib_patch%geometry = merge(ib_circle, ib_sphere, num_dims < 3)
         ib_patch%step_x_centroid = 0._wp
         ib_patch%step_y_centroid = 0._wp
         ib_patch%step_z_centroid = 0._wp
@@ -1613,7 +1630,7 @@ contains
 
             num_ibs = num_ibs + 1
             @:PROHIBIT(num_ibs > num_local_ibs_max, &
-                       & "Too many IBs on a single processor rank. Modify case file or increase limit of num_local_ibs_max to resolve.")
+                       & "Too many IBs on a single processor rank. Modify case file or increase num_local_ibs_max to resolve.")
             if (gbl_id <= size(namelist_ibs)) then
                 patch_ib(num_ibs) = namelist_ibs(gbl_id)
             else
@@ -1895,8 +1912,9 @@ contains
 
     subroutine s_get_neighbor_bounds()
 
-        real(wp) :: beg_val, end_val, recv_val, bound, max_ib_bound, local_rank_width, min_rank_width
-        integer  :: k, send_neighbor, recv_neighbor, ierr, temporary_radius
+        real(wp)           :: beg_val, end_val, recv_val, bound, max_ib_bound, min_rank_width
+        integer            :: k, send_neighbor, recv_neighbor, ierr, hops_auto, hops_min
+        character(len=256) :: radius_msg
 
         ! Default: unbounded in all directions (covers single-rank and no-MPI cases)
 
@@ -1908,34 +1926,39 @@ contains
         neighbor_domain_z%end = huge(0._wp)
 
 #ifdef MFC_MPI
-        ! perform setup if we are doing automatic radius checking
+        ! Hops the largest body needs in each decomposed direction: its half-extent over that direction's thinnest rank (a
+        ! direction with one rank never hops). The radius is a count of rank hops, so the hop that needs the most is the one
+        ! across the thinnest rank. The automatic choice adds a 1.1 margin; a radius from the case file must reach the bare count,
+        ! or a rank the body covers drops it and silently runs without it.
+        max_ib_bound = -1._wp
+        do k = 1, num_ibs
+            call s_get_ib_bound(patch_ib(k), bound)
+            max_ib_bound = max(max_ib_bound, bound)
+        end do
+        do k = 1, num_particle_clouds
+            max_ib_bound = max(max_ib_bound, particle_cloud(k)%radius)
+        end do
+
+        hops_auto = 1
+        hops_min = 1
+        #:for X, ID, DIM in [('x', 1, 'm'), ('y', 2, 'n'), ('z', 3, 'p')]
+            if (num_dims >= ${ID}$) then
+                call s_mpi_allreduce_min(abs(${X}$_cb(${DIM}$) - ${X}$_cb(-1)), min_rank_width)
+                if (num_procs_${X}$ > 1 .and. max_ib_bound > 0._wp) then
+                    hops_auto = max(hops_auto, ceiling(1.1_wp*max_ib_bound/min_rank_width))
+                    hops_min = max(hops_min, ceiling(max_ib_bound/min_rank_width))
+                end if
+            end if
+        #:endfor
+
         if (ib_neighborhood_radius < 1) then
-            ib_neighborhood_radius = 0  ! ensure we are starting with 0 neighborhood radius
-
-            ! determine the maximum length of space that needs to be contained by the neighborhood
-            max_ib_bound = -1._wp
-            do k = 1, num_ibs
-                call s_get_ib_bound(patch_ib(k), bound)
-                max_ib_bound = max(max_ib_bound, bound)
-            end do
-            do k = 1, num_particle_clouds
-                max_ib_bound = max(max_ib_bound, particle_cloud(k)%radius)
-            end do
-
-            ! Narrowest rank extent, over every direction as well as every rank. The radius is a count of rank
-            ! hops, so the distance one hop covers is the extent of the rank it steps over, and the direction
-            ! needing the most hops to span the body is the one whose ranks are thinnest. Reducing over each
-            ! rank's widest extent first reports the wrong number whenever ranks are anisotropic, which is the
-            ! norm on a stretched grid or an elongated domain.
-            local_rank_width = huge(0._wp)
-            #:for X, ID, DIM in [('x', 1, 'm'), ('y', 2, 'n'), ('z', 3, 'p')]
-                if (num_dims >= ${ID}$) local_rank_width = min(local_rank_width, abs(${X}$_cb(${DIM}$) - ${X}$_cb(-1)))
-            #:endfor
-            call s_mpi_allreduce_min(local_rank_width, min_rank_width)
-
-            ! approximate the size of the neighborhood with a local 1.1x fudge factor for safety, lower bound of 1
-            ib_neighborhood_radius = max(1, ceiling(1.1_wp*max_ib_bound/(min_rank_width)))
+            ib_neighborhood_radius = hops_auto
             if (proc_rank == 0) print *, "Automatic choice of ib_neighborhood_radius selected: ", ib_neighborhood_radius
+        else if (ib_neighborhood_radius < hops_min) then
+            write (radius_msg, '(A,I0,A,I0,A)') 'ib_neighborhood_radius = ', ib_neighborhood_radius, &
+                   & ' is too small: the largest immersed body spans ', hops_min, &
+                   & ' rank hops in a decomposed direction. Raise it, or leave it at 0 to choose it automatically.'
+            call s_mpi_abort(trim(radius_msg))
         end if
 
         ! For each direction, propagate the left/right boundary edges outward ib_neighborhood_radius hops. After k rounds: beg_val =

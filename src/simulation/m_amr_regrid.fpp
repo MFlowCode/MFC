@@ -18,10 +18,11 @@ module m_amr_regrid
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max
     use m_amr_wave
-    use m_amr_state, only: amr_band_migrate
+    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
-    use m_amr_nest, only: s_amr_regrid_nest_children, s_amr_nest_window, f_amr_tag_val_sf, f_amr_tag_vort_sf, f_amr_tag_ind
+    use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, f_amr_tag_val_sf, f_amr_tag_vort_sf, &
+        & f_amr_tag_ind
     use m_amr_distribution, only: s_amr_sort_by_key
     use m_amr, only: amr_slots, amr_cons_st, amr_stor_st, amr_loc_of, amr_slot_live, amr_my_blk, amr_n_my, &
         & s_amr_refresh_my_blocks, amr_maxc_fit, amr_seam_pairs_dirty, amr_mesh_epoch, amr_cpat_mar, s_amr_alloc_slot, &
@@ -29,9 +30,9 @@ module m_amr_regrid
         & s_amr_exchange_coarse_cons_halo, s_amr_phys_to_cells, s_amr_body_bbox, s_amr_expand_box_over_bodies, s_amr_tile_box, &
         & f_amr_rank_tile, f_amr_seam_dim, f_amr_boxes_overlap, s_set_amr_fine_geometry, s_interpolate_coarse_to_fine, &
         & s_amr_setup_ib, s_amr_l1_fill_exchange, s_amr_l1_fill_consume, s_amr_parent_fill_exchange, s_amr_parent_fill_consume, &
-        & s_amr_fill_wave_done, amr_fw_dev
+        & s_amr_fill_wave_done, amr_fw_dev, amr_nest_seam, s_amr_refresh_lists
+    use m_amr_stage, only: s_amr_fill_levels
     use m_acoustic_src, only: acoustic_supp_lo, acoustic_supp_hi
-    use m_bubbles_EL, only: s_lag_cloud_bbox_local
 
     implicit none
 
@@ -180,15 +181,15 @@ contains
 
     end subroutine s_amr_clip_box_from_sources
 
-    !> Collectively recompute the global bubble-cloud exclusion bbox, padded by pad_cells; lag_supp_on = false when no rank holds a
-    !! bubble.
+    !> Collectively recompute the global bubble- or particle-cloud exclusion bbox, padded by pad_cells; lag_supp_on = false when no
+    !! rank holds one.
     impure subroutine s_amr_compute_lag_supp(pad_cells)
 
         integer, intent(in)    :: pad_cells
         real(wp), dimension(3) :: pmin_loc, pmax_loc, pmin_glb, pmax_glb
         integer                :: d
 
-        call s_lag_cloud_bbox_local(pmin_loc, pmax_loc)
+        call s_amr_lag_bbox_local(pmin_loc, pmax_loc)
         do d = 1, 3
             call s_mpi_allreduce_min(pmin_loc(d), pmin_glb(d))
             call s_mpi_allreduce_max(pmax_loc(d), pmax_glb(d))
@@ -243,7 +244,7 @@ contains
         integer, intent(inout) :: lo(3), hi(3)
 
         if (acoustic_source) call s_amr_clip_box_from_sources(lo, hi)
-        if (bubbles_lagrange .and. lag_supp_on) call s_amr_clip_box_from_supp(lo, hi, lag_supp_lo, lag_supp_hi)
+        if (euler_lagrange .and. lag_supp_on) call s_amr_clip_box_from_supp(lo, hi, lag_supp_lo, lag_supp_hi)
 
     end subroutine s_amr_clip_box_clear
 
@@ -306,7 +307,7 @@ contains
         call s_phase_toc(PH_RG_HALO)
 
         ! cloud pad: smearing (mapCells) + stencil (2) + drift (amr_buf)
-        if (bubbles_lagrange) call s_amr_compute_lag_supp(mapCells + 2 + amr_buf)
+        if (euler_lagrange) call s_amr_compute_lag_supp(mapCells + 2 + amr_buf)
 
         call s_phase_tic(PH_RG_TAG)
         call s_amr_regrid_tag_cells(q_cons_base, tag_grid, sidx)
@@ -390,7 +391,7 @@ contains
                         if (f_in_acoustic_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
                     end if
                     ! bubble cloud stays coarse (two-way coupling lives there)
-                    if (bubbles_lagrange .and. tag_grid(ci, cj, ck)) then
+                    if (euler_lagrange .and. tag_grid(ci, cj, ck)) then
                         if (f_in_lag_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
                     end if
                 end do
@@ -431,40 +432,14 @@ contains
 
     end subroutine s_amr_regrid_dormant_seed
 
-    !> True iff two same-level blocks can coexist: disjoint, and either >= 2 empty coarse cells apart or face-adjacent with an exact
-    !! transverse match. Mirrors s_amr_check_seam_topology.
-    pure logical function f_amr_boxes_compatible(alo, ahi, blo, bhi) result(ok)
-
-        integer, intent(in) :: alo(3), ahi(3), blo(3), bhi(3)
-        integer             :: d, t, gap
-        logical             :: tmatch, tover
-
-        ok = .true.
-        if (all(alo <= bhi .and. blo <= ahi)) then; ok = .false.; return; end if
-        do d = 1, 3
-            if (.not. amr_dim(d)) cycle
-            gap = max(blo(d) - ahi(d), alo(d) - bhi(d)) - 1  ! empty cells along d (< 0: overlap)
-            if (gap >= 2 .or. gap < 0) cycle
-            tover = .true.; tmatch = .true.
-            do t = 1, 3
-                if (t == d .or. .not. amr_dim(t)) cycle
-                tover = tover .and. alo(t) <= bhi(t) .and. blo(t) <= ahi(t)
-                tmatch = tmatch .and. alo(t) == blo(t) .and. ahi(t) == bhi(t)
-            end do
-            if (tover .and. .not. (gap == 0 .and. tmatch)) then; ok = .false.; return; end if
-        end do
-
-    end function f_amr_boxes_compatible
-
     !> Hysteresis (amr_snap > 0): a box within amr_snap cells per face of a live same-level block takes that block's box.
-    !! All-or-none: the snapped set must stay disjoint, compatible and singly nested (within amr_cpat_mar), else the fresh boxes
-    !! stand.
+    !! All-or-none: the snapped set must stay disjoint, compatible and properly nested (f_amr_nested), else the fresh boxes stand.
     impure subroutine s_amr_regrid_snap_boxes(boxes, nboxes, box_level)
 
         type(t_box), intent(inout) :: boxes(:)
         integer, intent(in)        :: nboxes, box_level(:)
         type(t_box), allocatable   :: snapped(:)
-        integer                    :: k, kk, ks, npar, nsnap, mlo(3), mhi(3)
+        integer                    :: k, kk, ks, nsnap
         logical                    :: ok
 
         allocate (snapped(nboxes)); snapped(1:nboxes) = boxes(1:nboxes)
@@ -497,19 +472,9 @@ contains
                 end if
             end do
         end do
-        ! a level >= 2 box lies inside exactly one parent box, inset by the nesting margin
         do k = 1, nboxes
             if (.not. ok) exit
-            if (box_level(k) < 2) cycle
-            npar = 0
-            do kk = 1, nboxes
-                if (box_level(kk) /= box_level(k) - 1) cycle
-                if (.not. all(snapped(k)%lo <= snapped(kk)%hi .and. snapped(kk)%lo <= snapped(k)%hi)) cycle
-                npar = npar + 1
-                call s_amr_nest_window(snapped(kk), mlo, mhi)
-                if (any(snapped(k)%lo < mlo) .or. any(snapped(k)%hi > mhi)) ok = .false.
-            end do
-            if (npar /= 1) ok = .false.
+            if (box_level(k) >= 2) ok = f_amr_nested(snapped, nboxes, box_level, k)
         end do
         if (ok) boxes(1:nboxes) = snapped(1:nboxes)
         deallocate (snapped)
@@ -780,7 +745,7 @@ contains
         if (ib) call s_amr_check_boxes_agree(boxes, nboxes)
 
         ! a body block cannot both contain the body and exclude a source/cloud: fail closed
-        if (ib .and. (acoustic_source .or. (bubbles_lagrange .and. lag_supp_on))) then
+        if (ib .and. (acoustic_source .or. (euler_lagrange .and. lag_supp_on))) then
             do k = 1, nboxes
                 lo = boxes(k)%lo; hi = boxes(k)%hi
                 call s_amr_clip_box_clear(lo, hi)
@@ -963,7 +928,7 @@ contains
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:)
-        integer                 :: k, kk, npar
+        integer                 :: k
 
         ! regions and owners first: the migration needs the new owners and s_set_amr_fine_geometry reads amr_block_owner
 
@@ -975,17 +940,12 @@ contains
         ! dirty the seam-pair and overlap-rank caches before the rebuild's gathers consume them
         amr_seam_pairs_dirty = .true.
         amr_mesh_epoch = amr_mesh_epoch + 1
-        ! proper nesting: a level >= 2 block must overlap exactly one parent-level block (f_amr_parent_block takes the first)
         do k = 1, nboxes
             if (box_level(k) < 2) cycle
-            npar = 0
-            do kk = 1, nboxes
-                if (box_level(kk) == box_level(k) - 1 .and. f_amr_boxes_overlap(boxes(k)%lo, boxes(k)%hi, boxes(kk)%lo, &
-                    & boxes(kk)%hi)) npar = npar + 1
-            end do
-            if (npar /= 1) call s_mpi_abort('amr multi-level: a level>=2 block overlaps more than one (or no) ' &
-                & // 'parent-level block - a fine tile straddling a parent-tile seam is unsupported (gather/reflux ' &
-                & // 'couple to a single parent); reduce max_grid_size or the refined feature extent')
+            if (.not. f_amr_nested(boxes, nboxes, box_level, &
+                & k)) call s_mpi_abort('amr multi-level: a level>=2 block is not ' &
+                & // 'properly nested: it must lie in one parent-level block, inside its nesting window or on its edge against ' &
+                & // 'a matching same-level block (gather/reflux couple to a single parent)')
         end do
         amr_num_levels = maxval(box_level(1:nboxes))
         call s_amr_assign_block_owners()
@@ -1171,6 +1131,9 @@ contains
             if (lev == 1) then
                 call s_amr_l1_fill_exchange(q_cons_base, .true.)
             else
+                ! a block on its parent's edge prolongs from the parent's ghosts
+                call s_amr_refresh_lists()
+                if (amr_nest_seam) call s_amr_fill_levels(q_cons_base, lev - 1, lev - 1)
                 call s_amr_parent_fill_exchange(lev, .true.)
             end if
             do i = 1, amr_n_my

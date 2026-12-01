@@ -168,6 +168,19 @@ _CONS_FILE = re.compile(r"D/cons\.(\d+)\.(\d+)\.(\d+)\.dat")
 _CLEANUP_REPORT = re.compile(r"Species cleanup at step (\d+)(?:, AMR level \d+)?: (\d+) cell cleanings, sum \|d rho\| =\s*(\S+)")
 
 
+_SURFACE_SOLVE_REPORT = re.compile(r"Immersed-boundary surface chemistry: .*")
+
+
+def _assert_surface_energy_solve(case: TestCase, stdout: str):
+    """A thermal_bc = 2 surface whose energy balance has a root must solve at every ghost point: the run-end report of
+    non-converged or ill-posed (zero-distance) surface solves, which fall back to an inert wall, fails the case."""
+    if not any(key.endswith("%thermal_bc") and int(val) == 2 for key, val in case.params.items()):
+        return
+    report = _SURFACE_SOLVE_REPORT.search(stdout)
+    if report:
+        raise MFCException(f"thermal_bc = 2 surface solve fell back to an inert wall: {report.group(0)}")
+
+
 def _assert_species_bounds(case: TestCase, pack, stdout: str, single: bool = False):
     """With chemistry, saved mass fractions lie in [0, 1] and the fallback clean-up (m_species_bounds) stays at roundoff scale.
 
@@ -295,6 +308,23 @@ def nvhpc_gpu_known_difference(uuid: str, gpu: str, fc_version: str) -> bool:
 def gpu_fc_version(fc_version: str, probe=lambda: _compiler_version("nvfortran")) -> str:
     """`fc_version` unless it names no known compiler (a wrapper such as mpifort or ftn that hides it): then `nvfortran --version`."""
     return fc_version if re.search(r"\b(nvfortran|gnu|cray|ifx|ifort|flang|clang)", fc_version, re.I) else probe()
+
+
+def cap_evenly(cases: list, cap: int, runs=lambda case: True, keep=lambda case: False) -> typing.Tuple[list, list]:
+    """Keep at most `cap` of the cases that will run, spread evenly over the list; return (kept, dropped).
+
+    The list is ordered by feature, so an even spread samples every area where the
+    first `cap` cases would sample one. Cases for which `runs` is false are left in
+    place and do not count: something later skips them anyway. Cases for which
+    `keep` is true are always kept, and the spread fills what is left of the cap.
+    """
+    pool = [c for c in cases if runs(c)]
+    if cap <= 0 or len(pool) <= cap:
+        return cases, []
+    rest = [c for c in pool if not keep(c)]
+    room = max(cap - (len(pool) - len(rest)), 0)
+    kept = {id(c) for c in pool if keep(c)} | {id(rest[i * len(rest) // room]) for i in range(min(room, len(rest)))}
+    return [c for c in cases if id(c) in kept or not runs(c)], [c for c in pool if id(c) not in kept]
 
 
 def __filter(cases_) -> typing.Tuple[typing.List[TestCase], typing.List[TestCase]]:
@@ -435,6 +465,7 @@ def __filter(cases_) -> typing.Tuple[typing.List[TestCase], typing.List[TestCase
         if not cases:
             raise MFCException(f"--shard {ARG('shard')} matched zero test cases. Total cases before sharding may be less than shard count.")
 
+    changed = None
     if ARG("only_changes") or ARG("select_enforce"):
         import datetime
 
@@ -453,6 +484,20 @@ def __filter(cases_) -> typing.Tuple[typing.List[TestCase], typing.List[TestCase
                 cases = to_run
             else:
                 cons.print("[dim](shadow mode: running full suite; pass --select-enforce to actually skip)[/dim]")
+
+    if ARG("max_tests") > 0:
+        # --no-chemistry drops chemistry cases later; keep them out of the cap's pool.
+        runs = (lambda c: c.to_case().params.get("chemistry", "F") != "T") if ARG("no_chemistry") else (lambda c: True)
+        # Kept whatever the cap: a test whose own files (its golden data) changed, whether or not the coverage
+        # map could be loaded, and the canaries, which selection never skips either.
+        if changed is None and (ARG("only_changes") or ARG("select_enforce")):
+            from .. import common
+            from .coverage import get_changed_files
+
+            changed = get_changed_files(common.MFC_ROOT_DIR, ARG("changes_branch"), explicit=ARG("changed_files"))
+        touched = {m.group(1) for f in changed or () if (m := re.match(r"tests/([0-9A-F]{8})/", f))}
+        cases, capped = cap_evenly(cases, ARG("max_tests"), runs, lambda c: c.get_uuid() in touched or getattr(c, "canary", False))
+        skipped_cases += capped
 
     if ARG("percent") == 100:
         return cases, skipped_cases
@@ -520,7 +565,9 @@ def test():
     global errors, failed_tests, test_start_time  # noqa: PLW0603
 
     test_start_time = time.time()  # Start timing
-    failed_uuids_path = os.path.join(common.MFC_TEST_DIR, "failed_uuids.txt")
+    # One file per shard: concurrent shards share a checkout in CI.
+    shard_tag = f"-{ARG('shard').replace('/', '-of-')}" if ARG("shard") else ""
+    failed_uuids_path = os.path.join(common.MFC_TEST_DIR, f"failed_uuids{shard_tag}.txt")
     cases = list_cases()
 
     # Delete UUIDs that are not in the list of cases from tests/
@@ -555,7 +602,7 @@ def test():
             if slug not in unique:
                 build(code, case.to_input_file())
                 unique.add(slug)
-        build_coverage_map(common.MFC_ROOT_DIR, all_cases, n_jobs=int(ARG("jobs")))
+        build_coverage_map(common.MFC_ROOT_DIR, all_cases, n_jobs=ARG("jobs") or 1)
         return
 
     builders, skipped_cases = __filter(cases)
@@ -615,7 +662,7 @@ def test():
     # because running a test case may cause it to rebuild, and thus
     # interfere with the other test cases. It is a niche feature so we won't
     # engineer around this issue (for now).
-    sched.sched([sched.Task(ppn=case.ppn, func=handle_case, args=[case], load=case.get_cell_count()) for case in cases], ARG("jobs"), ARG("gpus"))
+    sched.sched([sched.Task(ppn=case.ppn, func=handle_case, args=[case], load=case.get_cell_count()) for case in cases], ARG("jobs") or 1, ARG("gpus"))
 
     # Check if we aborted due to high failure rate
     if abort_tests.is_set():
@@ -889,6 +936,7 @@ def _handle_case(case: TestCase, devices: typing.Set[int]):
                 )
 
             _assert_species_bounds(case, pack, cmd.stdout, ARG("single"))
+            _assert_surface_energy_solve(case, cmd.stdout)
 
             golden_filepath = os.path.join(case.get_dirpath(), "golden.txt")
             if ARG("generate"):

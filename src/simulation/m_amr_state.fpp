@@ -13,11 +13,12 @@ module m_amr_state
     use m_derived_types  ! scalar_field, t_box, int_bounds_info
     use m_global_parameters
     use m_amr_restart_io, only: s_amr_subdivide_cb
-    use m_constants, only: mapCells
+    use m_constants, only: mapCells, eos_mie_gruneisen
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_array_max
     use m_amr_registers, only: s_amr_parent_foot
     use m_bubbles_EL, only: s_lag_cloud_bbox_local
+    use m_particles_EL, only: s_lag_particle_bbox_local
 
     implicit none
 
@@ -71,6 +72,9 @@ module m_amr_state
     type(scalar_field), allocatable :: amr_scr_prim(:), amr_scr_rhs(:)
     !> block-frame prim scratch for the batched per-member IB correction (ib only); the slab prim stacks members along amr_bat_sd
     type(scalar_field), allocatable :: amr_scr_prim_blk(:)
+    !> block-frame temperature scratch for the per-member mean_temp_wall source (the slab's are in q_T_sf)
+    type(scalar_field) :: amr_T_blk
+    $:GPU_DECLARE(create='[amr_T_blk]')
     !> Blocks per batched s_compute_rhs call (amr_bat_max once initialized); bounded to avoid exhausting device memory.
     integer :: amr_br_batch = 1
     integer :: amr_maxc(3)  !< max coarse block cells per dim: (m_glb+1)/2 etc.; 1 for collapsed dims
@@ -120,6 +124,8 @@ module m_amr_state
     integer              :: amr_n_own = 0
     !> cached f_amr_parent_block (0 for level <= 1), avoiding an O(global blocks) scan per block per stage
     integer, allocatable :: amr_parent_blk(:)
+    !> a level >= 2 block lies within amr_cpat_mar coarse cells of its parent's edge, so its parent patch reads the parent's ghosts
+    logical              :: amr_nest_seam = .false.
     integer, allocatable :: amr_child_ptr(:)   !< children of p = amr_child_idx(amr_child_ptr(p-1)+1 : amr_child_ptr(p)), ascending
     integer, allocatable :: amr_child_idx(:)   !< (amr_child_ptr(0) = 0)
     integer(8)           :: amr_l1r_epoch = -1_8
@@ -271,17 +277,21 @@ contains
 
     !> Fine cell coordinates of block k in dimension d, rebuilt from the global coarse boundaries gcb by replaying k's ancestor
     !! chain from replicated metadata, so any rank can reproduce them. Do not bisect amr_slots(parent)%x_cb instead: the parent's
-    !! slot exists only on its owner, which a level>=2 block's owner need not be.
-    impure subroutine s_amr_build_block_coords(k, gcb, glb, fcb, fcc, fdx, d)
+    !! slot exists only on its owner, which a level>=2 block's owner need not be. With pad, every level is widened by pad parent
+    !! cells per side, so the result holds k's boundaries over -1-pad*rr : nf+pad*rr, stored from fcb(-1).
+    impure subroutine s_amr_build_block_coords(k, gcb, glb, fcb, fcc, fdx, d, pad)
 
         integer, intent(in)                  :: k, d
         real(wp), intent(in)                 :: gcb(:)  !< global L0 cell boundaries
         integer, intent(in)                  :: glb     !< index of gcb's first element (-1, or -1 - buff_size for a padded build)
         real(wp), allocatable, intent(inout) :: fcb(:), fcc(:), fdx(:)
-        integer                              :: chain(0:amr_max_level), lev, j, a, lo, nf, span, rr, plo(3), phi(3), clb
+        integer, intent(in), optional        :: pad
+        integer                              :: chain(0:amr_max_level), lev, j, a, lo, nf, span, rr, plo(3), phi(3), clb, q
         real(wp), allocatable                :: cur(:), scb(:), scc(:), sdx(:)
 
         rr = amr_ref_ratio
+        q = 0
+        if (present(pad)) q = pad
         lev = amr_block_level(k)
         a = k
         do j = lev, 1, -1  ! chain(j) = k's ancestor at level j; chain(lev) = k
@@ -295,7 +305,7 @@ contains
         do j = 1, lev
             a = chain(j)
             span = amr_region_hi_all(d, a) - amr_region_lo_all(d, a) + 1  ! L0 cells the box covers
-            nf = rr**j*span - 1  ! its fine extent at level j
+            nf = rr**j*span - 1 + 2*q*rr  ! its fine extent at level j, padded
             if (j == 1) then
                 lo = amr_region_lo_all(d, a)  ! global L0 index of the box's low corner
             else
@@ -303,12 +313,12 @@ contains
                 lo = plo(d)
             end if
             if (j == lev) then
-                call s_build_level_coords(cur, clb, lo, nf, fcb, fcc, fdx)
+                call s_build_level_coords(cur, clb, lo - q, nf, fcb, fcc, fdx)
             else
                 if (allocated(scb)) deallocate (scb, scc, sdx)
                 allocate (scb(-1:nf), scc(0:nf), sdx(0:nf))
-                call s_build_level_coords(cur, clb, lo, nf, scb, scc, sdx)
-                cur = scb; clb = -1
+                call s_build_level_coords(cur, clb, lo - q, nf, scb, scc, sdx)
+                cur = scb; clb = -1 - q*rr
             end if
         end do
         if (allocated(scb)) deallocate (scb, scc, sdx)
@@ -430,20 +440,34 @@ contains
 
     end subroutine s_amr_phys_to_cells
 
-    !> Rank-local per-stage guard: the local bubbles' padded bbox must stay clear of the current block (initial overlap, or drift
-    !! beyond the regrid margin).
+    !> Rank-local bounding box of the Lagrangian bubbles or particles; pmin > pmax when the rank holds none.
+    impure subroutine s_amr_lag_bbox_local(pmin, pmax)
+
+        real(wp), dimension(3), intent(out) :: pmin, pmax
+
+        if (bubbles_lagrange) then
+            call s_lag_cloud_bbox_local(pmin, pmax)
+        else
+            call s_lag_particle_bbox_local(pmin, pmax)
+        end if
+
+    end subroutine s_amr_lag_bbox_local
+
+    !> Rank-local per-stage guard: the local bubbles' or particles' padded bbox must stay clear of the current block (initial
+    !! overlap, or drift beyond the regrid margin). The pad (mapCells + 2) covers the particles' kernel, interpolation and gradient
+    !! stencils too.
     impure subroutine s_amr_check_lag_clear()
 
         real(wp), dimension(3) :: pmin_loc, pmax_loc
         integer                :: blo(3), bhi(3)
 
-        if (.not. bubbles_lagrange) return
-        call s_lag_cloud_bbox_local(pmin_loc, pmax_loc)
-        if (pmin_loc(1) > pmax_loc(1)) return  ! no bubbles on this rank
+        if (.not. euler_lagrange) return
+        call s_amr_lag_bbox_local(pmin_loc, pmax_loc)
+        if (pmin_loc(1) > pmax_loc(1)) return  ! none on this rank
         call s_amr_phys_to_cells(pmin_loc, pmax_loc, mapCells + 2, blo, bhi)
         if (f_amr_boxes_overlap(blo, bhi, amr_slots(amr_cur)%region%lo, amr_slots(amr_cur)%region%hi)) then
-            call s_mpi_abort('amr with Lagrangian bubbles: the bubble cloud (positions + smearing support) ' &
-                             & // 'overlaps an active fine block, where two-way coupling would be lost. Keep the initial ' &
+            call s_mpi_abort('amr with Lagrangian bubbles or particles: the cloud (positions + smearing support) ' &
+                             & // 'overlaps an active fine block, where the coupling would be lost. Keep the initial ' &
                              & // 'block clear of the cloud; under dynamic regrid, reduce amr_regrid_int or increase ' &
                              & // 'amr_buf so the exclusion margin covers the cloud drift between regrids')
         end if
@@ -557,7 +581,11 @@ contains
             @:ACC_SETUP_SFs(amr_scr_prim(i))
             @:ACC_SETUP_SFs(amr_scr_rhs(i))
         end do
-        if (ib .or. synthetic_turbulence) then
+        if (mean_temp_wall > 0._wp) then
+            @:ALLOCATE(amr_T_blk%sf(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3)))
+            @:ACC_SETUP_SFs(amr_T_blk)
+        end if
+        if (ib .or. synthetic_turbulence .or. mean_temp_wall > 0._wp) then
             allocate (tmp_p(1:sys_size)); call move_alloc(tmp_p, amr_scr_prim_blk)
             $:GPU_ENTER_DATA(create='[amr_scr_prim_blk]')
             do i = 1, sys_size
@@ -641,5 +669,48 @@ contains
         end if
 
     end subroutine s_amr_size_real
+
+    !> Bytes of one block's column of the flat store (one field family): the mbuf extents (interior plus ghost layers) x sys_size at
+    !! the store's precision.
+    pure function f_amr_col_bytes() result(b)
+
+        integer(8) :: b
+
+        b = product(int(mbuf_hi - mbuf_lo + 1, 8))*int(sys_size, 8)*int(storage_size(0._stp)/8, 8)
+
+    end function f_amr_col_bytes
+
+    !> Largest Mie-Gruneisen compression over this rank's fine blocks, as a fraction of each phase's mu_max. Level 0 holds only the
+    !! restricted average, so a fine cell past the limit would otherwise go unreported (m_eos clamps mu silently).
+    impure function f_amr_mg_mu_frac_max() result(frac_max)
+
+        real(wp) :: frac_max
+        real(wp) :: frac
+        integer  :: k, loc, i, j, l, fl, fm, fn, fp
+
+        frac_max = 0._wp
+        do k = 1, amr_num_blocks
+            if (.not. amr_owns_all(k)) cycle
+            loc = amr_loc_of(k); fm = amr_slots(k)%m; fn = amr_slots(k)%n; fp = amr_slots(k)%p
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, l, fl, frac]', reduction='[[frac_max]]', reductionOp='[max]')
+            do l = 0, fp
+                do j = 0, fn
+                    do i = 0, fm
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do fl = 1, num_fluids
+                            if (eoss(fl) == eos_mie_gruneisen) then
+                                frac = (real(amr_cons_st(i, j, l, eqn_idx%cont%beg + fl - 1, loc), wp)/max(real(amr_cons_st(i, j, &
+                                        & l, eqn_idx%adv%beg + fl - 1, loc), wp), &
+                                        & sgm_eps)/eos_coeffs(fl)%rho0 - 1._wp)/eos_coeffs(fl)%mu_max
+                                frac_max = max(frac_max, frac)
+                            end if
+                        end do
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end do
+
+    end function f_amr_mg_mu_frac_max
 
 end module m_amr_state

@@ -591,7 +591,7 @@ contains
 
         accel = 0._wp
         if (bodyForces) then
-            call s_compute_acceleration(mytime)
+            call s_compute_acceleration(t_rhs)
             #:for D, XYZ in [(1, 'x'), (2, 'y'), (3, 'z')]
                 if (bf_${XYZ}$) accel(${D}$) = accel_bf(${D}$)
             #:endfor

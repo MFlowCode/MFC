@@ -206,8 +206,8 @@ class TestMeanPressureGradient(ConstraintTestCase):
     def test_accepts_ib(self):
         self.assertAccepts({**BASE, **CYLINDER, "mean_dpdx(1)": -1.0})
 
-    def test_rejects_amr(self):
-        self.assertRejects({**BASE, "amr": "T", "mean_dpdx(1)": -1.0}, "have not been validated with amr")
+    def test_allows_amr_with_ib(self):
+        self.assertNotIn("do not support ib", self.errors_for({**BASE, **CYLINDER, "amr": "T", "mean_dpdx(1)": -1.0}))
 
     def test_rejects_missing_gain(self):
         self.assertRejects({**BASE, "mean_mflux(1)": 1.0}, "mean_dpdx_gain must be set")
@@ -256,8 +256,11 @@ class TestMeanTemperatureSource(ConstraintTestCase):
     def test_accepts_ib(self):
         self.assertAccepts({**self.PERIODIC, **CYLINDER, "mean_qdot": 1.0e6})
 
-    def test_rejects_amr(self):
-        self.assertRejects({**self.PERIODIC, "amr": "T", "mean_qdot": 1.0e6}, "mean_qdot/mean_temp have not been validated with amr")
+    def test_allows_amr_with_ib(self):
+        self.assertNotIn("do not support ib", self.errors_for({**self.PERIODIC, **CYLINDER, "amr": "T", "mean_qdot": 1.0e6}))
+
+    def test_allows_amr_with_wall(self):
+        self.assertNotIn("mean_temp_wall does not support amr", self.errors_for({**self.WALL_CHANNEL, "amr": "T"}))
 
     def test_rejects_missing_gain(self):
         self.assertRejects({**self.PERIODIC, "mean_temp": 1500.0}, "mean_temp_gain must be set")
@@ -325,7 +328,10 @@ class TestChemistrySubstepping(ConstraintTestCase):
         self.assertAccepts(params)
 
     def test_accepts_igr_without_substepping(self):
-        self.assertAccepts({**CHEMISTRY, "igr": "T", "chem_params%reaction_substeps": 0})
+        self.assertAccepts({**CHEMISTRY, **BASE_2D, "igr": "T", "chem_params%reaction_substeps": 0})
+
+    def test_rejects_igr_in_1d(self):
+        self.assertRejects({**CHEMISTRY, "igr": "T", "chem_params%reaction_substeps": 0}, "igr requires a 2D or 3D case")
 
 
 class TestChemistryTransportDt(ConstraintTestCase):
@@ -490,6 +496,19 @@ class TestTimeStep(ConstraintTestCase):
         self.assertAccepts(BASE)
 
 
+class TestSurfaceTensionRiemannSolver(ConstraintTestCase):
+    """Only HLLC adds the capillary stress flux; another solver would drop the surface tension silently."""
+
+    MSG = "The surface tension model requires the HLLC Riemann solver"
+    CASE = {**BASE, "num_fluids": 2, "model_eqns": 3, "surface_tension": "T", "sigma": 1.0}
+
+    def test_rejects_hll(self):
+        self.assertRejects({**self.CASE, "riemann_solver": 1}, self.MSG)
+
+    def test_hllc_not_rejected_for_the_solver(self):
+        self.assertNotIn(self.MSG, self.errors_for({**self.CASE, "riemann_solver": 2}))
+
+
 class TestHllMethodTwoGeometry(ConstraintTestCase):
     MSG = "HLL Method 2 is not supported for 3D cylindrical geometry"
 
@@ -533,23 +552,66 @@ class TestAltSoundspeedHlld(ConstraintTestCase):
         self.assertNotIn(self.MSG, self.errors_for({**TWO_FLUID, "riemann_solver": 4}))
 
 
-class TestWenoReFluxWithoutAvg(unittest.TestCase):
-    """weno_Re_flux without weno_avg misses a jump between cells: a warning, not an error."""
+class TestWenoReFluxWithoutAvg(ConstraintTestCase):
+    """weno_Re_flux without weno_avg grows grid-scale noise (#2435) and misses jumps between cells (#2391): an error."""
 
-    MSG = "weno_Re_flux without weno_avg"
+    MSG = "weno_Re_flux requires weno_avg = T"
     VISCOUS = {**BASE, "viscous": "T", "fluid_pp(1)%Re(1)": 100.0, "weno_Re_flux": "T"}
 
-    def warnings_for(self, params):
-        return CaseValidator(dict(params)).validate("simulation")
+    def test_rejects_without_weno_avg(self):
+        self.assertRejects(self.VISCOUS, self.MSG)
 
-    def test_warns_without_weno_avg(self):
-        self.assertTrue(any(self.MSG in w for w in self.warnings_for(self.VISCOUS)))
+    def test_rejects_weno_avg_false(self):
+        self.assertRejects({**self.VISCOUS, "weno_avg": "F"}, self.MSG)
 
-    def test_silent_with_weno_avg(self):
-        self.assertFalse(any(self.MSG in w for w in self.warnings_for({**self.VISCOUS, "weno_avg": "T"})))
+    def test_accepts_with_weno_avg(self):
+        self.assertAccepts({**self.VISCOUS, "weno_avg": "T"})
 
-    def test_silent_without_weno_Re_flux(self):
-        self.assertFalse(any(self.MSG in w for w in self.warnings_for({**self.VISCOUS, "weno_Re_flux": "F"})))
+    def test_accepts_without_weno_Re_flux(self):
+        self.assertAccepts({**self.VISCOUS, "weno_Re_flux": "F"})
+
+
+class TestMppLimWarning(unittest.TestCase):
+    """mpp_lim breaks interface pressure equilibrium (#2476): a warning, except where AMR requires it or bubbles use it."""
+
+    MSG = "mpp_lim clips volume fractions"
+
+    def warned(self, params):
+        return any(self.MSG in w for w in CaseValidator(dict(params)).validate("simulation"))
+
+    def test_warns_when_on(self):
+        self.assertTrue(self.warned({**TWO_FLUID, "mpp_lim": "T"}))
+
+    def test_silent_when_off(self):
+        self.assertFalse(self.warned(TWO_FLUID))
+
+    def check_only(self, params):
+        """The rule alone: a full valid AMR or Euler-Euler bubble case needs many unrelated keys."""
+        validator = CaseValidator(dict(params))
+        validator.check_mpp_lim()
+        return any(self.MSG in w for w in validator.warnings)
+
+    def test_silent_with_two_fluid_amr(self):
+        self.assertTrue(self.check_only({**TWO_FLUID, "mpp_lim": "T"}))
+        self.assertFalse(self.check_only({**TWO_FLUID, "mpp_lim": "T", "amr": "T"}))
+
+    def test_silent_with_bubbles_euler(self):
+        self.assertFalse(self.check_only({**TWO_FLUID, "mpp_lim": "T", "bubbles_euler": "T"}))
+
+
+class TestNumLocalIbsMax(ConstraintTestCase):
+    """num_local_ibs_max sizes the per-rank IB arrays and must be positive."""
+
+    MSG = "num_local_ibs_max must be >= 1"
+
+    def test_default_accepted(self):
+        self.assertAccepts({**BASE_2D, **CYLINDER})
+
+    def test_positive_accepted(self):
+        self.assertAccepts({**BASE_2D, **CYLINDER, "num_local_ibs_max": 64})
+
+    def test_non_positive_rejected(self):
+        self.assertRejects({**BASE_2D, **CYLINDER, "num_local_ibs_max": 0}, self.MSG)
 
 
 class TestAmrDefaults(unittest.TestCase):
@@ -581,12 +643,60 @@ class TestAmrDefaults(unittest.TestCase):
         e = {**self.AMR, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 4, "amr_snap": 0}
         self.assertTrue(apply_amr_defaults(e))
         self.assertEqual(e["amr_snap"], 0)
+        # multi-level: a child's padding is clipped by the parent inset, so snapping could let a front leave its block
+        ml = {**self.AMR, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 4, "amr_max_level": 2, "amr_max_blocks": 8}
+        self.assertTrue(apply_amr_defaults(ml))
+        self.assertNotIn("amr_snap", ml)
         validate_case_constraints(p, "simulation")
+
+    def test_snap_needs_one_level_under_regrid(self):
+        dyn = {**self.AMR, "amr_regrid_int": 4, "amr_buf": 4, "amr_snap": 2}
+        validate_case_constraints(dyn, "simulation")
+        with self.assertRaises(CaseConstraintError):
+            validate_case_constraints({**dyn, "amr_max_level": 2}, "simulation")
+        validate_case_constraints({**dyn, "amr_max_level": 2, "amr_snap": 0}, "simulation")
 
     def test_unsupported_physics_is_prohibited_under_amr(self):
         for k in ("qbmm", "stretch_x", "cyl_coord", "relax"):
             with self.assertRaises(CaseConstraintError, msg=k):
                 validate_case_constraints({**self.AMR, k: "T"}, "simulation")
+
+    def test_bubbles_euler_under_amr(self):
+        """Single-fluid polytropic Euler bubbles (with adv_n or polydisperse) are allowed; adap_dt, QBMM, non-polytropic, more than
+        one fluid, the quartic prolongation and immersed bodies are not."""
+        bub = {**self.AMR, "bubbles_euler": "T", "nb": 1, "bubble_model": 2, "polytropic": "T", "thermal": 3}
+        bub.update({"bub_pp%R0ref": 1.0, "bub_pp%p0ref": 1.0, "bub_pp%rho0ref": 1.0, "bub_pp%ss": 0.07, "bub_pp%pv": 0.02, "bub_pp%mu_l": 0.01})
+        bub.update({"bub_pp%gam_g": 1.4, "fluid_pp(1)%eos": 1, "fluid_pp(1)%pi_inf": 3515.0, "patch_icpp(1)%r0": 1.0, "patch_icpp(1)%v0": 0.0})
+        validate_case_constraints(bub, "simulation")
+        validate_case_constraints({**bub, "adv_n": "T"}, "simulation")
+        validate_case_constraints({**bub, "nb": 3, "polydisperse": "T", "poly_sigma": 0.3}, "simulation")
+        for mods, msg in (
+            ({"adap_dt": "T"}, "does not support adap_dt"),
+            ({"polytropic": "F"}, "requires polytropic = T"),
+            ({"num_fluids": 2, "mpp_lim": "T"}, "requires num_fluids = 1"),
+            ({"amr_prolong": 2}, "requires amr_prolong = 1"),
+            ({"ib": "T", "num_ibs": 1}, "does not support ib"),
+            ({"nb": 3, "qbmm": "T"}, "incompatible with qbmm"),
+        ):
+            with self.assertRaises(CaseConstraintError, msg=str(mods)) as ctx:
+                validate_case_constraints({**bub, **mods}, "simulation")
+            self.assertIn(msg, str(ctx.exception))
+
+    def test_multilevel_block_pool(self):
+        """amr_max_level > 1 needs one pool slot per level, as the static builder's abort."""
+        ml = {**self.AMR, "amr_max_level": 3}
+        validate_case_constraints({**ml, "amr_max_blocks": 3}, "simulation")
+        with self.assertRaises(CaseConstraintError) as ctx:
+            validate_case_constraints({**ml, "amr_max_blocks": 2}, "simulation")
+        self.assertIn("needs amr_max_blocks >= amr_max_level", str(ctx.exception))
+
+    def test_surface_tension_on_one_level(self):
+        st = {**self.AMR, "num_fluids": 2, "model_eqns": 3, "mpp_lim": "T", "riemann_solver": 2, "surface_tension": "T", "sigma": 1.0}
+        validate_case_constraints(st, "simulation")
+        ml = {**st, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_max_level": 2, "amr_max_blocks": 8}
+        with self.assertRaises(CaseConstraintError) as ctx:
+            validate_case_constraints(ml, "simulation")
+        self.assertIn("amr with surface_tension supports one refined level", str(ctx.exception))
 
     def test_tag_var(self):
         validate_case_constraints({**self.AMR, "amr_tag_var": 2}, "simulation")
@@ -618,6 +728,14 @@ class TestAmrDefaults(unittest.TestCase):
             validate_case_constraints({**sub, "time_stepper": 1}, "simulation")
         self.assertIn("amr_subcycle requires time_stepper = 2 or 3", str(ctx.exception))
 
+    def test_subcycle_any_ratio_and_depth(self):
+        sub = {**self.AMR, "amr_subcycle": "T", "amr_max_blocks": 8, "amr_block_beg(1)": 30, "amr_block_end(1)": 33}
+        validate_case_constraints({**sub, "amr_ref_ratio": 4, "amr_max_level": 2}, "simulation")
+        validate_case_constraints({**sub, "amr_max_level": 3}, "simulation")
+        with self.assertRaises(CaseConstraintError) as ctx:
+            validate_case_constraints({**sub, "amr_ref_ratio": 4, "amr_prolong": 2}, "simulation")
+        self.assertIn("amr_prolong = 2 requires amr_ref_ratio = 2", str(ctx.exception))
+
     def test_every_logical_switch_is_vetted_or_rejected(self):
         """A LOG parameter AMR_VETTED_FLAGS does not cover must make check_amr reject the case."""
         for name in sorted(_logical_switch_names()):
@@ -629,23 +747,62 @@ class TestAmrDefaults(unittest.TestCase):
                 self.assertIn("amr", str(ctx.exception))
 
     def test_ib_gates_under_amr(self):
-        """STL (2D and 3D), reacting and lumped surfaces, ib_surface_wrt, ib_heat_wrt, and geometries the containment bbox cannot bound when moving or regridding."""
+        """The surface energy balance, the lumped wall, the flux wall, the thermal layer, ib_surface_wrt and ib_heat_wrt are rejected;
+        STL bodies (static, moving or regridded), an analytic non-box body that regrids and the isothermal wall, reacting or not, are
+        allowed."""
         ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 1, "fd_order": 2}
         ib.update({"patch_ib(1)%geometry": 2, "patch_ib(1)%x_centroid": 0.5, "patch_ib(1)%y_centroid": 0.5, "patch_ib(1)%radius": 0.1})
         validate_case_constraints(dict(ib), "simulation")
+        react = {"chemistry": "T", "cantera_file": "h2o2.yaml", "surface_cantera_file": "s.yaml", "surface_phase": "surf", "patch_ib(1)%surface_reaction": 1}
+        react.update({"patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0})
+        validate_case_constraints({**ib, **react}, "simulation")
         rejected = [
-            ({"patch_ib(1)%geometry": 5}, "STL-model geometry"),
-            ({"chemistry": "T", "cantera_file": "h2o2.yaml", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0}, "thermal_bc or surface_reaction"),
+            ({"chemistry": "T", "cantera_file": "h2o2.yaml", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0, "patch_ib(1)%thermal_layer": 1.0e-3}, "thermal_layer"),
+            ({**react, "patch_ib(1)%thermal_bc": 2}, "no thermal_bc = 2 or 3"),
+            ({**react, "ib_flux_wall": "T"}, "ib_flux_wall is not supported with amr (#2230)"),
             ({"chemistry": "T", "cantera_file": "h2o2.yaml", "ib_surface_wrt": "T"}, "ib_surface_wrt"),
             ({"chemistry": "T", "cantera_file": "h2o2.yaml", "ib_heat_wrt": "T"}, "ib_heat_wrt (not yet validated)"),
-            ({"patch_ib(1)%thermal_bc": 3, "patch_ib(1)%Twall": 600.0, "patch_ib(1)%rho_solid": 2000.0, "patch_ib(1)%cp_solid": 700.0}, "thermal_bc or surface_reaction"),
-            ({"patch_ib(1)%geometry": 4, "patch_ib(1)%moving_ibm": 1}, "containment bounding box"),
-            ({"patch_ib(1)%geometry": 6, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2}, "containment bounding box"),
+            ({"patch_ib(1)%thermal_bc": 3, "patch_ib(1)%Twall": 600.0, "patch_ib(1)%rho_solid": 2000.0, "patch_ib(1)%cp_solid": 700.0}, "no thermal_bc = 2 or 3"),
         ]
+        stl = {**ib, "patch_ib(1)%geometry": 5, "patch_ib(1)%model_id": 1, "num_stl_models": 1}
+        validate_case_constraints(stl, "simulation")
+        # STL bodies are bounded by the model's box, so they may move or regrid too
+        validate_case_constraints({**stl, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2}, "simulation")
+        validate_case_constraints({**stl, "patch_ib(1)%moving_ibm": 1}, "simulation")
+        validate_case_constraints({**ib, "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1.5, "fluid_pp(1)%k_therm": 1.0e-3, "fluid_pp(1)%cv": 1.0}, "simulation")
+        validate_case_constraints({**ib, "chemistry": "T", "cantera_file": "h2o2.yaml", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0}, "simulation")
+        # analytic non-box bodies are bounded by their marker-drawing radius, so they may move or regrid
+        validate_case_constraints({**ib, "patch_ib(1)%geometry": 6, "patch_ib(1)%length_x": 0.2, "patch_ib(1)%length_y": 0.1, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2}, "simulation")
         for mods, msg in rejected:
             with self.assertRaises(CaseConstraintError, msg=str(mods)) as ctx:
                 validate_case_constraints({**ib, **mods}, "simulation")
             self.assertIn(msg, str(ctx.exception))
+
+    def test_multilevel_moving_ib_under_amr(self):
+        """A moving body at amr_max_level = 2 needs dynamic regrid: the static level-2 block is blind to the body."""
+        ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 1, "fd_order": 2}
+        ib.update({"patch_ib(1)%geometry": 2, "patch_ib(1)%x_centroid": 0.5, "patch_ib(1)%y_centroid": 0.5, "patch_ib(1)%radius": 0.05})
+        ib.update({"patch_ib(1)%moving_ibm": 1, "amr_max_level": 2, "amr_max_blocks": 16})
+        validate_case_constraints({**ib, "amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2}, "simulation")
+        with self.assertRaises(CaseConstraintError) as ctx:
+            validate_case_constraints({**ib, "amr_regrid_int": 0}, "simulation")
+        self.assertIn("requires amr_regrid_int > 0", str(ctx.exception))
+
+    def test_subcycle_force_driven_ib(self):
+        """A force-driven body may subcycle: its step impulse takes the fine faces after the substeps."""
+        ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 1, "fd_order": 2}
+        ib.update({"patch_ib(1)%geometry": 2, "patch_ib(1)%x_centroid": 0.5, "patch_ib(1)%y_centroid": 0.5, "patch_ib(1)%radius": 0.05})
+        validate_case_constraints({**ib, "amr_subcycle": "T", "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 1.0}, "simulation")
+
+    def test_static_ib_nesting_depth(self):
+        """Static nesting with ib stops at level 2: deeper fixed insets do not track the body."""
+        ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 1, "fd_order": 2}
+        ib.update({"patch_ib(1)%geometry": 2, "patch_ib(1)%x_centroid": 0.5, "patch_ib(1)%y_centroid": 0.5, "patch_ib(1)%radius": 0.05})
+        ib.update({"amr_max_blocks": 16, "amr_regrid_int": 0})
+        validate_case_constraints({**ib, "amr_max_level": 2}, "simulation")
+        with self.assertRaises(CaseConstraintError) as ctx:
+            validate_case_constraints({**ib, "amr_max_level": 3}, "simulation")
+        self.assertIn("with ib supports up to amr_max_level = 2", str(ctx.exception))
 
     def test_non_amr_untouched(self):
         q = dict(BASE)
@@ -1137,6 +1294,10 @@ class TestSimData(ConstraintTestCase):
     def test_rejects_gamma_law(self):
         self.assertRejects({**self.GOOD, "model_eqns": 1}, "sim_data requires model_eqns = 2 or 3")
 
+    def test_accepts_amr(self):
+        """With amr both writers read level 0, the fine solution restricted into it."""
+        self.assertAccepts({**self.GOOD, "amr": "T"})
+
     def test_not_tripped_when_disabled(self):
         self.assertAccepts({**BASE_2D, "rho_wrt": "T", "sim_data": "F"})
 
@@ -1286,11 +1447,11 @@ class TestParticlesLagrange(ConstraintTestCase):
         self.assertRejects({**PARTICLES, "particle_params%suth(1)": 110.4}, "needs fluid_pp(1)%cv > 0")
         self.assertAccepts({**PARTICLES, "particle_params%suth(1)": 110.4, "fluid_pp(1)%cv": 717.5})
 
-    def test_no_periodic_boundaries(self):
-        self.assertRejects({**PARTICLES, "bc_y%beg": -1, "bc_y%end": -1}, "periodic and reflective boundaries are not yet supported")
+    def test_periodic_boundaries(self):
+        self.assertAccepts({**PARTICLES, "bc_y%beg": -1, "bc_y%end": -1})
 
-    def test_no_reflective_boundaries(self):
-        self.assertRejects({**PARTICLES, "bc_x%beg": -2}, "bc_x%beg = -2")
+    def test_reflective_boundaries(self):
+        self.assertAccepts({**PARTICLES, "bc_x%beg": -2})
 
     def test_mu_ref_not_needed_without_drag(self):
         params = {k: v for k, v in PARTICLES.items() if k != "particle_params%mu_ref(1)"}

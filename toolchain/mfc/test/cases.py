@@ -6,8 +6,20 @@ import typing
 from mfc import common
 
 from ..state import ARG
-from .case import BASE_CFG, PARTICLE_TEST_COUNT, PARTICLE_WALL_TEST_COUNT, CaseGeneratorStack, Nt, TestCaseBuilder, define_case_d, define_case_f, define_convergence_case
-from .convergence import ConvergenceSpec, run_amp_sweep, run_amr_check, run_dt_sweep, run_h_sweep, run_isentropic_release, run_mg_hugoniot, run_mg_wave_speed, run_sod_l1
+from .case import BASE_CFG, PARTICLE_COLLISION_TEST_COUNT, PARTICLE_TEST_COUNT, PARTICLE_WALL_TEST_COUNT, CaseGeneratorStack, Nt, TestCaseBuilder, define_case_d, define_case_f, define_convergence_case
+from .convergence import ConvergenceSpec, run_amp_sweep, run_amr_check, run_dt_sweep, run_h_sweep, run_isentropic_release, run_mg_hugoniot, run_mg_wave_speed, run_sod_l1, run_transpose_check
+
+# Fractions of a cell that move a body off the grid's faces, centre lines and mirror lines: a body placed on one makes
+# round-off pick a branch (stencil, upwind side, contact direction), so compilers differ by far more than round-off.
+_OFF_X, _OFF_Y = 0.1371, 0.2913
+
+
+def _ib_off_grid(case: dict) -> None:
+    """Shift patch_ib(1) by (_OFF_X, _OFF_Y) cells of the case's uniform grid."""
+    for d, frac, cells in (("x", _OFF_X, "m"), ("y", _OFF_Y, "n")):
+        width = (case[f"{d}_domain%end"] - case[f"{d}_domain%beg"]) / (case[cells] + 1)
+        case[f"patch_ib(1)%{d}_centroid"] += frac * width
+
 
 # Convergence test specs.
 # One TestCase per (problem, scheme) pair. Trace prefix "Convergence ->" is
@@ -36,6 +48,7 @@ _CONVERGENCE_1D_SCHEMES = [
     ("WENO1", ["--order", "1", "--cfl", "0.02"], 1, 0.2, [64, 128, 256]),
     ("MUSCL2", ["--muscl", "--muscl-lim", "0", "--cfl", "0.02"], 2, 0.3, [64, 128, 256]),
     ("TENO5", ["--order", "5", "--teno", "--teno-ct", "1e-6", "--cfl", "0.02"], 5, 0.3, [32, 64, 128]),
+    ("WENO5 -> face_bound 2", ["--order", "5", "--cfl", "0.02", "--face-bound", "2"], 5, 0.3, [32, 64, 128]),
 ]
 # WENO7/TENO7 in 1D: period mode (full period T=1.0, see 1D case.py).
 _CONVERGENCE_1D_PERIOD_SCHEMES = [
@@ -62,6 +75,7 @@ _CONVERGENCE_2D_SCHEMES = [
     ("WENO1", ["--order", "1", "--cfl", "0.02"], 1, 0.2, [32, 64, 128]),
     ("MUSCL2", ["--muscl", "--muscl-lim", "0", "--cfl", "0.02"], 2, 0.3, [32, 64, 128]),
     ("TENO5", ["--order", "5", "--teno", "--teno-ct", "1e-6", "--cfl", "0.02"], 5, 0.3, [32, 64, 96]),
+    ("WENO5 -> face_bound 2", ["--order", "5", "--cfl", "0.02", "--face-bound", "2"], 5, 0.3, [32, 64, 96]),
 ]
 _CONVERGENCE_2D_PERIOD_SCHEMES = [
     ("WENO7", ["--order", "7", "--cfl", "0.005"], 7, 0.5, [80, 96]),
@@ -77,6 +91,7 @@ _CONVERGENCE_3D_SCHEMES = [
     ("WENO1", ["--order", "1", "--cfl", "0.02"], 1, 0.2, [32, 64]),
     ("MUSCL2", ["--muscl", "--muscl-lim", "0", "--cfl", "0.02"], 2, 0.3, [32, 64]),
     ("TENO5", ["--order", "5", "--teno", "--teno-ct", "1e-6", "--cfl", "0.02"], 5, 0.3, [32, 64]),
+    ("WENO5 -> face_bound 2", ["--order", "5", "--cfl", "0.02", "--face-bound", "2"], 5, 0.3, [32, 64]),
 ]
 
 # Sod L1 self-convergence: any conservative monotone scheme converges at L1
@@ -250,6 +265,33 @@ def make_3d_box_patches(
         d[f"patch_icpp({pid})%z_centroid"] = z_centroids[pid - 1]
         d[f"patch_icpp({pid})%length_z"] = z_lengths[pid - 1]
     return d
+
+
+# Water-like liquid with 4 % air bubbles at equilibrium (R0 = 1, p0 = 1) in each of BASE_CFG's three patches
+BUBBLE_EE_MODS = {
+    "fluid_pp(1)%gamma": 0.16,
+    "fluid_pp(1)%eos": "stiffened_gas",
+    "fluid_pp(1)%pi_inf": 3515.0,
+    "bub_pp%R0ref": 1.0,
+    "bub_pp%p0ref": 1.0,
+    "bub_pp%rho0ref": 1.0,
+    "bub_pp%T0ref": 1.0,
+    "bub_pp%ss": 0.07179866765358993,
+    "bub_pp%pv": 0.02308216136195411,
+    "bub_pp%vd": 0.2404125083932959,
+    "bub_pp%mu_l": 0.009954269975623244,
+    "bub_pp%mu_v": 8.758168074360729e-05,
+    "bub_pp%mu_g": 0.00017881922111898042,
+    "bub_pp%gam_v": 1.33,
+    "bub_pp%gam_g": 1.4,
+    "bub_pp%M_v": 18.02,
+    "bub_pp%M_g": 28.97,
+    "bub_pp%k_v": 0.5583395141263873,
+    "bub_pp%k_g": 0.7346421281308791,
+    "bub_pp%R_v": 1334.8378710170155,
+    "bub_pp%R_g": 830.2995663005393,
+    **{f"patch_icpp({i})%{k}": v for i in (1, 2, 3) for k, v in (("alpha_rho(1)", 0.96), ("alpha(1)", 4e-02))},
+}
 
 
 def qbmm_mods(dimInfo):
@@ -632,6 +674,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 cases.append(define_case_d(stack, "", {}))
                 cases.append(define_case_d(stack, "dynamic regrid", {"amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}))
                 cases.append(define_case_d(stack, "igr_pres_lim", {"igr_pres_lim": "T"}))
+                # subcycled: the fine substeps seed from the coarse sigma blended between stage times 0 and 1
+                cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
                 stack.pop()
 
             stack.pop()
@@ -956,7 +1000,6 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     alter_igr()
 
                 cases.append(define_case_d(stack, "", {"weno_Re_flux": "F"}))
-                cases.append(define_case_d(stack, "weno_Re_flux", {"weno_Re_flux": "T"}))
                 cases.append(define_case_d(stack, "riemann_solver=5", {"riemann_solver": 5}))
 
                 for weno_Re_flux in ["T"]:
@@ -1024,7 +1067,6 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     alter_igr()
 
                 cases.append(define_case_d(stack, "", {"weno_Re_flux": "F"}))
-                cases.append(define_case_d(stack, "weno_Re_flux", {"weno_Re_flux": "T"}))
                 cases.append(define_case_d(stack, "riemann_solver=5", {"riemann_solver": 5}))
                 for weno_Re_flux in ["T"]:
                     stack.push("weno_Re_flux" if weno_Re_flux == "T" else "", {"weno_Re_flux": "T"})
@@ -1105,7 +1147,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("Viscous", {"fluid_pp(1)%Re(1)": 0.0001, "fluid_pp(1)%Re(2)": 0.0001, "fluid_pp(2)%Re(1)": 0.0001, "fluid_pp(2)%Re(2)": 0.0001, "dt": 1e-11, "viscous": "T"})
 
         cases.append(define_case_d(stack, "", {"weno_Re_flux": "F"}))
-        cases.append(define_case_d(stack, "weno_Re_flux", {"weno_Re_flux": "T"}))
+        # Axial and radial flow: u_r/r in div u and the hoop stress -tau_thth/r (#1910)
+        radial = {f"patch_icpp({i})%vel({d})": v for i, uv in enumerate([(0.03, 0.05), (-0.02, 0.1), (0.04, 0.08)], 1) for d, v in enumerate(uv, 1)}
+        cases.append(define_case_d(stack, "Radial", {**radial, "weno_Re_flux": "F"}))
         for weno_Re_flux in ["T"]:
             stack.push("weno_Re_flux" if weno_Re_flux == "T" else "", {"weno_Re_flux": "T"})
             cases.append(define_case_d(stack, "weno_avg", {"weno_avg": "T"}))
@@ -1113,6 +1157,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         stack.pop()
         stack.pop()
+
+    def alter_icpp_airfoil():
+        # NACA airfoil initial-condition patch (geometry 22) laid over the three base patches; its leading edge is off the cell
+        # centres and its camber breaks the mirror symmetry about the chord
+        airfoil = {"num_patches": 4, "patch_icpp(4)%geometry": 22, "patch_icpp(4)%airfoil_id": 1, "patch_icpp(4)%x_centroid": 0.2137}
+        airfoil.update({"patch_icpp(4)%y_centroid": 0.4912, "patch_icpp(4)%pres": 0.8, "patch_icpp(4)%alpha_rho(1)": 0.3, "patch_icpp(4)%alpha(1)": 1.0})
+        airfoil.update({"patch_icpp(4)%vel(1)": 0.05, "patch_icpp(4)%vel(2)": 0.0})
+        airfoil.update({"ib_airfoil(1)%c": 0.6, "ib_airfoil(1)%t": 0.15, "ib_airfoil(1)%p": 0.4, "ib_airfoil(1)%m": 0.02})
+        airfoil.update({f"patch_icpp(4)%alter_patch({i})": "T" for i in (1, 2, 3)})
+        cases.append(define_case_d(stack, "ICPP Airfoil", airfoil))
 
     def alter_3d():
         stack.push(
@@ -1206,6 +1260,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         # Uniform volume fractions isolate the azimuthal terms from each solver's mixture handling.
         uniform_mixture = {f"patch_icpp({i})%{q}({f})": v for i in range(1, 5) for f in (1, 2) for q, v in (("alpha", 0.5), ("alpha_rho", 0.25))}
+        # Capillary stress (#2513): the wedge's interface has theta faces and crosses the axis ring
+        capillary = {"model_eqns": 2, "riemann_solver": 2, "surface_tension": "T", "sigma": 1.0e-3, **{f"patch_icpp({i})%cf_val": int(i == 4) for i in range(1, 5)}}
+        cases.append(define_case_d(stack, "capillary=T", {**theta_wedge, **uniform_mixture, **capillary}))
         stack.push("Azimuthal", {**theta_wedge, **uniform_mixture, "patch_icpp(4)%pres": 1.0, **{f"patch_icpp({i})%vel(3)": 0.1 for i in range(1, 5)}})
         cases.append(define_case_d(stack, "HLL", {"riemann_solver": 1}))
         cases.append(define_case_d(stack, "HLLC", {"riemann_solver": 2}))
@@ -1237,7 +1294,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("Viscous", {"fluid_pp(1)%Re(1)": 0.0001, "fluid_pp(1)%Re(2)": 0.0001, "fluid_pp(2)%Re(1)": 0.0001, "fluid_pp(2)%Re(2)": 0.0001, "dt": 1e-10, "viscous": "T"})
 
         cases.append(define_case_d(stack, "", {"weno_Re_flux": "F"}))
-        cases.append(define_case_d(stack, "weno_Re_flux", {"weno_Re_flux": "T"}))
+        # Swirl with an off-centre theta wedge: covers the (1/r) theta divergence and the hoop stresses (#1910)
+        swirl = {f"patch_icpp({i})%vel(3)": 0.1 for i in range(1, 4)}
+        wedge = {**theta_wedge, **swirl, "patch_icpp(4)%z_centroid": 0.13, "patch_icpp(4)%vel(2)": 0.05}
+        cases.append(define_case_d(stack, "Azimuthal", {**wedge, "weno_Re_flux": "F"}))
         for weno_Re_flux in ["T"]:
             stack.push("weno_Re_flux" if weno_Re_flux == "T" else "", {"weno_Re_flux": "T"})
             cases.append(define_case_d(stack, "weno_avg", {"weno_avg": "T"}))
@@ -1419,27 +1479,42 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         )
                     )
 
+            if not slip and not viscous and num_fluids == 1 and len(dimInfo[0]) == 3:
+                # Ellipsoid (geometry 13): unequal axes, tilted about all three axes, centroid off the grid's symmetry planes
+                ellipsoid = {"patch_ib(1)%geometry": 13, "patch_ib(1)%x_centroid": 0.4987, "patch_ib(1)%y_centroid": 0.5031, "patch_ib(1)%z_centroid": 0.5012}
+                ellipsoid.update({"patch_ib(1)%length_x": 0.26, "patch_ib(1)%length_y": 0.18, "patch_ib(1)%length_z": 0.14})
+                ellipsoid.update({"patch_ib(1)%angles(1)": 0.31, "patch_ib(1)%angles(2)": -0.22, "patch_ib(1)%angles(3)": 0.47})
+                cases.append(define_case_d(stack, "Ellipsoid", ellipsoid))
+
             if not slip and not viscous and num_fluids == 1 and len(dimInfo[0]) >= 2:
-                # TSC image-point interpolation (ib_ip_interp = 2). Its stencil reads ghost cells, which the default inverse-distance
-                # weights mask out. The quiescent cases hold a uniform state at a realistic pressure, so the exact solution is the
-                # initial state and any change is an error; the other cases run at p = 1, where a solid cell reset to 1 Pa is invisible.
+                # The default TSC image points read ghost cells, which the inverse-distance weights (ib_ip_interp = 1, the opt-out)
+                # mask out. The quiescent cases hold a uniform state at a realistic pressure, so the exact solution is the initial
+                # state and any change is an error; the other cases run at p = 1, where a solid cell reset to 1 Pa is invisible.
                 shape, geom = ("Sphere", {"patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%geometry": 8}) if len(dimInfo[0]) == 3 else ("Circle", {"patch_ib(1)%geometry": 2, "n": 49})
                 quiescent = {"dt": 1.0e-6}  # the fixed step of the other cases would be a CFL of about 9 at this sound speed
                 for i in (1, 2, 3):
                     quiescent.update({f"patch_icpp({i})%pres": 1.0e5, f"patch_icpp({i})%alpha_rho(1)": 1.2, f"patch_icpp({i})%vel(1)": 0.0})
-                cases.append(define_case_d(stack, f"{shape} -> ib_ip_interp=2", {**geom, "ib_ip_interp": 2}))
+                cases.append(define_case_d(stack, f"{shape} -> ib_ip_interp=1", {**geom, "ib_ip_interp": 1}))
                 cases.append(define_case_d(stack, f"{shape} -> quiescent", {**geom, **quiescent}))
-                cases.append(define_case_d(stack, f"{shape} -> ib_ip_interp=2 quiescent", {**geom, "ib_ip_interp": 2, **quiescent}))
+                cases.append(define_case_d(stack, f"{shape} -> ib_ip_interp=1 quiescent", {**geom, "ib_ip_interp": 1, **quiescent}))
 
             if not slip and num_fluids == 1 and len(dimInfo[0]) >= 2:
-                # Two-probe quadratic wall-normal ghost velocity (ib_wall_order = 2) at a no-slip wall, inviscid and viscous
+                # The wall-value ghost velocity (ib_wall_order = 1, the opt-out of the default quadratic fill) at a no-slip wall,
+                # inviscid and viscous
                 shape, geom = ("Sphere", {"patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%geometry": 8}) if len(dimInfo[0]) == 3 else ("Circle", {"patch_ib(1)%geometry": 2, "n": 49})
-                cases.append(define_case_d(stack, f"{shape} -> ib_wall_order=2", {**geom, "ib_wall_order": 2}))
+                cases.append(define_case_d(stack, f"{shape} -> ib_wall_order=1", {**geom, "ib_wall_order": 1}))
 
             if viscous and not slip and len(dimInfo[0]) >= 2:
                 shape, geom = ("Sphere", {"patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%geometry": 8}) if len(dimInfo[0]) == 3 else ("Circle", {"patch_ib(1)%geometry": 2, "n": 49})
-                cases.append(define_case_d(stack, f"{shape} -> ib_smooth_contact", {**geom, "ib_smooth_contact": "T"}))
-                cases.append(define_case_d(stack, f"{shape} -> weno_Re_flux -> ib_visc_compact", {**geom, "weno_Re_flux": "T", "ib_visc_compact": "T"}))
+                cases.append(define_case_d(stack, f"{shape} -> weno_Re_flux -> ib_visc_compact", {**geom, "weno_Re_flux": "T", "weno_avg": "T", "ib_visc_compact": "T"}))
+                # the opt-out: the WENO viscous gradient next to the body, the path every weno_Re_flux IB run took before the default
+                cases.append(define_case_d(stack, f"{shape} -> weno_Re_flux -> ib_visc_compact=F", {**geom, "weno_Re_flux": "T", "weno_avg": "T", "ib_visc_compact": "F"}))
+                if len(dimInfo[0]) == 2:
+                    # without either compact gradient the WENO chain reads 2*weno_polyn + 2 solid layers, all filled (#2041):
+                    # both opted out, and axisymmetric (where neither applies), the body off the axis
+                    wide = {**geom, "weno_Re_flux": "T", "weno_avg": "T"}
+                    cases.append(define_case_d(stack, f"{shape} -> weno_Re_flux -> ib_visc_compact=F weno_Re_flux_compact=F", {**wide, "ib_visc_compact": "F", "weno_Re_flux_compact": "F"}))
+                    cases.append(define_case_d(stack, f"{shape} -> weno_Re_flux -> axisymmetric", {**wide, "cyl_coord": "T", "y_domain%beg": 0.0, "bc_y%beg": -2}))
 
             stack.pop()
 
@@ -1515,10 +1590,47 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 )
             )
 
+        if len(dimInfo[0]) == 3 and not viscous and num_fluids == 1:
+            # A two-way spinning cuboid split across the rank seam: its moment of inertia is summed over its cells, and every rank
+            # holding it must get the same whole-body value (#1994)
+            cases.append(
+                define_case_d(
+                    stack,
+                    "IBM -> Two-way Spinning Cuboid -> 2 MPI Ranks",
+                    {
+                        "m": 29,
+                        "n": 29,
+                        "p": 49,
+                        "ib": "T",
+                        "num_ibs": 1,
+                        "fd_order": 2,
+                        "ib_state_wrt": "T",
+                        "patch_ib(1)%geometry": 9,
+                        "patch_ib(1)%x_centroid": 0.5123,
+                        "patch_ib(1)%y_centroid": 0.4871,
+                        "patch_ib(1)%z_centroid": 0.5037,
+                        "patch_ib(1)%length_x": 0.3,
+                        "patch_ib(1)%length_y": 0.2,
+                        "patch_ib(1)%length_z": 0.25,
+                        "patch_ib(1)%slip": "F",
+                        "patch_ib(1)%moving_ibm": 2,
+                        "patch_ib(1)%mass": 1.0,
+                        "patch_ib(1)%angular_vel(1)": 0.3,
+                        "patch_ib(1)%angular_vel(2)": -0.2,
+                        "patch_ib(1)%angular_vel(3)": 1.0,
+                        "patch_icpp(1)%vel(1)": 0.001,
+                        "patch_icpp(2)%vel(1)": 0.001,
+                        "patch_icpp(3)%vel(1)": 0.001,
+                    },
+                    ppn=2,
+                )
+            )
+
         if len(dimInfo[0]) == 2 and not viscous and num_fluids == 1:
             # IB-interior cells must not set the adaptive dt. A body moving through gas at rest carries its velocity into
             # its interior, so there |u| + c exceeds anywhere in the fluid and dt shrinks ~8% if those cells are counted.
-            # The edges sit on cell faces and the body moves 0.2 dx, so no cell crosses the surface.
+            # The edges sit 0.137 dx (x) and 0.213 dx (y) past cell faces, not on them (a face-aligned body made the result
+            # round-off sensitive), and the body moves 0.2 dx, so no cell centre crosses the surface.
             cases.append(
                 define_case_d(
                     stack,
@@ -1535,8 +1647,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         "t_stop": 0.04,
                         **{f"patch_icpp({i})%{k}": v for i in range(1, 4) for k, v in [("pres", 1.0), ("alpha_rho(1)", 1.0), ("vel(1)", 0.0)]},
                         "patch_ib(1)%geometry": 3,
-                        "patch_ib(1)%x_centroid": 0.5,
-                        "patch_ib(1)%y_centroid": 0.5,
+                        "patch_ib(1)%x_centroid": 0.50274,
+                        "patch_ib(1)%y_centroid": 0.50426,
                         "patch_ib(1)%length_x": 0.2,
                         "patch_ib(1)%length_y": 0.2,
                         "patch_ib(1)%slip": "F",
@@ -1544,6 +1656,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         "patch_ib(1)%mass": 1.0e6,  # heavy: the body keeps its speed
                         "patch_ib(1)%vel(1)": 0.1,
                     },
+                    # Double keeps the IBM default; single and double differ by 1e-2 after these 5 steps (measured, #2514)
+                    override_tol=1e-10,
+                    override_tol_single=1e-1,
                 )
             )
             # A CFL-mode restart of a two-way-coupled body must continue the straight run: it resumes at the saved time (from the IB
@@ -1620,7 +1735,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     },
                 )
             )
-            # ib_mass_relax = 1 returns a fixed slip wall's ghost-layer intake in the step it occurs
+            # ib_mass_relax = 1 returns a fixed slip wall's ghost-layer intake in the step it occurs. A uniform stream past the
+            # body makes the intake large enough that the golden differs with the option off.
             cases.append(
                 define_case_d(
                     stack,
@@ -1631,6 +1747,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         "fd_order": 2,
                         "n": 49,
                         "ib_mass_relax": 1,
+                        **{f"patch_icpp({i})%{k}": v for i in range(1, 4) for k, v in [("pres", 1.0), ("alpha_rho(1)", 1.0), ("vel(1)", 0.5)]},
                         "patch_ib(1)%geometry": 2,
                         "patch_ib(1)%x_centroid": 0.5,
                         "patch_ib(1)%y_centroid": 0.5,
@@ -1729,7 +1846,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # The 2-rank variant puts the body on a rank seam and moves it across the seam in both directions: the moving-wall term
             # (proportional to the wall's normal velocity) reads the body cell's momentum from the neighbouring rank there.
             # The periodic-edge variant (1 rank) straddles x = 1: its halo cells are filled by the periodic BC of the primitives only.
-            periodic_x = {"bc_x%beg": -1, "bc_x%end": -1, "patch_ib(1)%x_centroid": 0.9}
+            # Its centre is off the grid lines, so no stage puts it on a cell-centre line (at x = 0.9 it reached x = 0.91 at step 20).
+            periodic_x = {"bc_x%beg": -1, "bc_x%end": -1, "patch_ib(1)%x_centroid": 0.9 + 0.02 * _OFF_X, "patch_ib(1)%y_centroid": 0.5 + 0.02 * _OFF_Y}
             for label, spin, ranks, vy, extra in (
                 ("Translating Circle", 0.0, 1, 0.0, {}),
                 ("Translating Spinning Circle", 3.0, 1, 0.0, {}),
@@ -1760,7 +1878,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                             **extra,
                         },
                         ppn=ranks,
-                        override_tol=1e-6 if extra else None,
+                        override_tol=1e-9 if extra else None,  # periodic edge: 1e-14 spread, 1e-10 nudge sensitivity
                     )
                 )
             # A centroid exactly on the periodic domain end is owned by no rank until it is wrapped, so with 2 ranks the body lost its
@@ -1845,12 +1963,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             cases.append(define_case_d(stack, "IBM -> Periodic Bodies -> many_ib_patch_parallelism", ibs))
 
         if len(dimInfo[0]) == 2 and not viscous:
-            # Soft-sphere friction across the x = 10 rank seam: two circles close head-on, so the slip is round-off. With
-            # ib_friction_slip_eps = 0 that round-off sets a full mu*|F_n| force whose direction depends on the rank layout (the
-            # y force of 1 and 2 ranks has opposite sign from step 80, 0.13 apart); with it both stay ~1e-4. A seam transient in the
-            # fluid force (0.056 at step 46, also with friction off) is a separate, unexplained rank dependence. override_tol: the golden is
-            # from Cray Fortran; the GNU/Intel/macOS CI lanes agree with each other to 1e-13 and differ from it by up to 3.2e-5
-            # (1 fluid) and 9.1e-6 (2 fluids), abs, in the energy; 3e-4 is ~10x that and far below the 0.13 sign flip it guards.
+            # Soft-sphere friction across the x = 10 rank seam: two circles close nearly head-on, so the slip is far below
+            # ib_friction_slip_eps. Without the regularisation a slip that small sets a full mu*|F_n| force whose direction depends on
+            # round-off and the rank layout (the y force of 1 and 2 ranks had opposite sign from step 80, 0.13 apart). The pair was
+            # mirrored about the seam with a slip of pure round-off; it is now generic (below). GNU 12.3, Intel 2024.2 (CPU), NVHPC
+            # 25.11 (CPU) and an A100 agree to 8.5e-12 and a 1e-12 nudge of a centroid moves the result by 5e-12, so override_tol =
+            # 1e-10. Single precision differs from the double golden by up to 1.1e-4 (GNU CI lane; 3.6e-5 with GNU 12.3), so
+            # override_tol_single = 1e-3. Golden: GNU 12.3.
+            fric_single = 1e-3
+
             def friction_box(box, bodies, steps, eps, mu, **extra):
                 # still uniform gas in a periodic box of side box (0.25 cells), soft-sphere circles (x, y, vx, vy), mass 1
                 cells = round(box / 0.25) - 1
@@ -1876,7 +1997,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     "collision_model": 1,
                     "coefficient_of_restitution": 0.9,
                     "collision_time": 0.8,
-                    "ib_coefficient_of_friction": mu,
+                    "coefficient_of_friction": mu,
                     "ib_friction_slip_eps": eps,
                     **{
                         f"patch_ib({i})%{k}": v
@@ -1886,12 +2007,37 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     **extra,
                 }
 
-            seam_pair = friction_box(20.0, [(9.35, 15.0, 0.3, 0.0), (10.65, 15.0, -0.3, 0.0)], 100, 0.003, 0.1)
-            cases.append(define_case_d(stack, "IBM -> Collision -> Friction slip regularisation across a rank seam", seam_pair, ppn=2, override_tol=3e-4))
+            # The pair is off the grid and the seam by (_OFF_X, _OFF_Y) cells, closes at unequal speeds, and slides by 1.37e-4 (well
+            # under ib_friction_slip_eps): a pair mirrored about the seam made the slip pure round-off.
+            ox, oy = 0.25 * _OFF_X, 0.25 * _OFF_Y
+            seam_bodies = [(9.35 + ox, 15.0 + oy, 0.3, 0.0), (10.65 + ox, 15.0 + oy, -0.2739, 1.37e-4)]
+            seam_pair = friction_box(20.0, seam_bodies, 100, 0.003, 0.1)
+            cases.append(define_case_d(stack, "IBM -> Collision -> Friction slip regularisation across a rank seam", seam_pair, ppn=2, override_tol=1e-10, override_tol_single=fric_single))
+            # Two bodies overlapping in the first cell of a rank (#2433): that cell took the last body in the rank's slot order, so 1
+            # and 2 ranks differed by O(1) from step 37. Generic placement: shifted by 0.37 cells, body 2 larger and slower.
+            if num_fluids == 1:
+                overlap = friction_box(20.0, [(9.4425, 15.0925, 0.3, 0.0), (10.7425, 15.0925, -0.2739, 0.0)], 100, 0.003, 0.1, **{"patch_ib(2)%radius": 0.52185})
+                cases.append(define_case_d(stack, "IBM -> Collision -> Overlap cell on a rank seam", overlap, ppn=2, override_tol=3e-4))
             # Wall site: a circle pressed into the slip wall y = 0 at 0.1 with a 1e-4 slide. Without ib_friction_slip_eps the friction
             # force flips sign every step with magnitude mu*|F_n|; with it the slide dies out.
-            wall_slide = friction_box(10.0, [(5.0, 0.45, 1.0e-4, -0.1)], 60, 3.0e-4, 0.3, **{"bc_y%beg": -15, "bc_y%end": -15})
-            cases.append(define_case_d(stack, "IBM -> Collision -> Friction slip regularisation at a wall", wall_slide, override_tol=3e-4))
+            wall_slide = friction_box(10.0, [(5.0 + ox, 0.45, 1.0e-4, -0.1)], 60, 3.0e-4, 0.3, **{"bc_y%beg": -15, "bc_y%end": -15})
+            cases.append(define_case_d(stack, "IBM -> Collision -> Friction slip regularisation at a wall", wall_slide, override_tol=1e-10, override_tol_single=fric_single))
+            if num_fluids == 1:
+                # A circle hitting the reflective face y = 0 at an angle meets its mirror image: a frictionless wall, so mu = 0.3 must
+                # not slow the slide. On 2 ranks the 7 x 14 box splits along y and only the lower rank holds the face.
+                mirror = friction_box(14.0, [(3.5 + ox, 0.6237, 0.05, -0.1)], 80, 0.0, 0.3, **{"x_domain%end": 7.0, "m": 27, "bc_y%beg": -2, "bc_y%end": -2, "ib_force_wrt": "T"})
+                for ppn in (1, 2):
+                    cases.append(define_case_d(stack, ["IBM -> Collision -> Reflective boundary", f"{ppn} MPI Ranks"], mirror, ppn=ppn))
+            if num_fluids == 1:
+                # The seam pair on 1 rank and transposed along y (#2432): ib_mass_relax gave a cell within reach of both shells to the
+                # first marker of the x-inner scan, so the two differed by 7.6e-3. The Convergence check asserts the transpose.
+                pair_y = friction_box(20.0, [(y, x, uy, ux) for x, y, ux, uy in seam_bodies], 100, 0.003, 0.1)
+                pairs = {
+                    a: define_case_d(stack, f"IBM -> Collision -> Contact pair along {a}", mods, override_tol=1e-10, override_tol_single=fric_single) for a, mods in (("x", seam_pair), ("y", pair_y))
+                }
+                cases.extend(pairs.values())
+                spec = ConvergenceSpec(runner=run_transpose_check, case_path="", expected_order=0.0, tol=1e-9, params={a: {**BASE_CFG, **c.mods} for a, c in pairs.items()})
+                cases.append(define_convergence_case("Convergence -> IBM -> contact pair transposition", spec=spec))
             cases.append(
                 define_case_d(
                     stack,
@@ -2193,33 +2339,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "",
                 {
                     "nb": 3,
-                    "fluid_pp(1)%gamma": 0.16,
-                    "fluid_pp(1)%eos": "stiffened_gas",
-                    "fluid_pp(1)%pi_inf": 3515.0,
-                    "bub_pp%R0ref": 1.0,
-                    "bub_pp%p0ref": 1.0,
-                    "bub_pp%rho0ref": 1.0,
-                    "bub_pp%T0ref": 1.0,
-                    "bub_pp%ss": 0.07179866765358993,
-                    "bub_pp%pv": 0.02308216136195411,
-                    "bub_pp%vd": 0.2404125083932959,
-                    "bub_pp%mu_l": 0.009954269975623244,
-                    "bub_pp%mu_v": 8.758168074360729e-05,
-                    "bub_pp%mu_g": 0.00017881922111898042,
-                    "bub_pp%gam_v": 1.33,
-                    "bub_pp%gam_g": 1.4,
-                    "bub_pp%M_v": 18.02,
-                    "bub_pp%M_g": 28.97,
-                    "bub_pp%k_v": 0.5583395141263873,
-                    "bub_pp%k_g": 0.7346421281308791,
-                    "bub_pp%R_v": 1334.8378710170155,
-                    "bub_pp%R_g": 830.2995663005393,
-                    "patch_icpp(1)%alpha_rho(1)": 0.96,
-                    "patch_icpp(1)%alpha(1)": 4e-02,
-                    "patch_icpp(2)%alpha_rho(1)": 0.96,
-                    "patch_icpp(2)%alpha(1)": 4e-02,
-                    "patch_icpp(3)%alpha_rho(1)": 0.96,
-                    "patch_icpp(3)%alpha(1)": 4e-02,
+                    **BUBBLE_EE_MODS,
                     "patch_icpp(1)%pres": 1.0,
                     "patch_icpp(2)%pres": 1.0,
                     "patch_icpp(3)%pres": 1.0,
@@ -2555,6 +2675,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 {"bc_x%beg": -1, "bc_x%end": -1, "bc_y%beg": -1, "bc_y%end": -1, "mean_dpdx(1)": -0.5, "mean_mflux(2)": 0.05, "mean_dpdx_gain": 0.5},
             )
             cases.append(define_case_d(stack, "", {}))
+            # the controller measures level 0 after the fold; every level gets the same uniform source
+            amr_mpg = {"amr": "T", **amr_block, "amr_regrid_int": 0, "amr_max_grid_size": 64}
+            cases.append(define_case_d(stack, "AMR", amr_mpg))
+            cases.append(define_case_d(stack, "AMR -> amr_subcycle", {**amr_mpg, "amr_subcycle": "T"}))
             stack.pop()
 
     def alter_synthetic_turbulence(dimInfo):
@@ -2841,33 +2965,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "",
                 {
                     "nb": 1,
-                    "fluid_pp(1)%gamma": 0.16,
-                    "fluid_pp(1)%eos": "stiffened_gas",
-                    "fluid_pp(1)%pi_inf": 3515.0,
-                    "bub_pp%R0ref": 1.0,
-                    "bub_pp%p0ref": 1.0,
-                    "bub_pp%rho0ref": 1.0,
-                    "bub_pp%T0ref": 1.0,
-                    "bub_pp%ss": 0.07179866765358993,
-                    "bub_pp%pv": 0.02308216136195411,
-                    "bub_pp%vd": 0.2404125083932959,
-                    "bub_pp%mu_l": 0.009954269975623244,
-                    "bub_pp%mu_v": 8.758168074360729e-05,
-                    "bub_pp%mu_g": 0.00017881922111898042,
-                    "bub_pp%gam_v": 1.33,
-                    "bub_pp%gam_g": 1.4,
-                    "bub_pp%M_v": 18.02,
-                    "bub_pp%M_g": 28.97,
-                    "bub_pp%k_v": 0.5583395141263873,
-                    "bub_pp%k_g": 0.7346421281308791,
-                    "bub_pp%R_v": 1334.8378710170155,
-                    "bub_pp%R_g": 830.2995663005393,
-                    "patch_icpp(1)%alpha_rho(1)": 0.96,
-                    "patch_icpp(1)%alpha(1)": 4e-02,
-                    "patch_icpp(2)%alpha_rho(1)": 0.96,
-                    "patch_icpp(2)%alpha(1)": 4e-02,
-                    "patch_icpp(3)%alpha_rho(1)": 0.96,
-                    "patch_icpp(3)%alpha(1)": 4e-02,
+                    **BUBBLE_EE_MODS,
                     "patch_icpp(1)%pres": 1.0,
                     "patch_icpp(2)%pres": 1.0,
                     "patch_icpp(3)%pres": 1.0,
@@ -2951,7 +3049,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     }.items()
                 },
             }
-            cases.append(define_case_d(stack, "Viscous Channel -> weno_Re_flux -> weno_Re_flux_compact", channel, override_tol=1e-6))
+            # GNU 12.3, Intel 2024.2, NVHPC 25.11 (CPU) and an A100 agree to 4e-14: the default tolerance
+            cases.append(define_case_d(stack, "Viscous Channel -> weno_Re_flux -> weno_Re_flux_compact", channel))
 
     def alter_particles(dimInfo):
         # Lagrangian solid particles; input/particles.dat is written by create_input_particles
@@ -3000,6 +3099,13 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         interp6 = {"particle_params%interpolation_order": 6, **mpi_grid}
         cases.append(define_case_d(stack, ["Two-way Coupling", "interpolation_order=6", "2 MPI Ranks"], interp6, ppn=2))
         if ndims == 2:
+            # a static block clear of the particles (they stay on level 0), across the y = 0.8 pressure jump
+            blk = {"amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 64}
+            blk.update({"amr_block_beg(1)": 37, "amr_block_end(1)": 43, "amr_block_beg(2)": 24, "amr_block_end(2)": 33})
+            cases.append(define_case_d(stack, ["One-way Coupling", "AMR"], {**one_way, **blk}))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "AMR"], blk))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "2 MPI Ranks"], blk, ppn=2))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "subcycle"], {**blk, "amr_subcycle": "T"}))
             for qs_force in [1, 2]:
                 cases.append(define_case_d(stack, ["Two-way Coupling", f"qs_force={qs_force}"], {"particle_params%qs_force": qs_force}))
             # Restart roundtrip (serial I/O) with the saved seed and fluctuation state; added mass is off because its fluid
@@ -3015,6 +3121,21 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # Particles pressed against two walls: wall ghost-cell deposits, the wall clamp, and cells at the void limit
             wall_layer = {"particle_params%nparticles_glb": PARTICLE_WALL_TEST_COUNT, "particle_params%valmaxvoid": 0.1}
             cases.append(define_case_d(stack, ["Two-way Coupling", "Closed Box", "Wall Layer"], {**uniform, **walls, **wall_layer}))
+            # Contacts with periodic x and a reflective y wall: a head-on pair on the rank face, a pair across the periodic
+            # seam and a wall bounce, with the halo, periodic images and mirror images each on one or two ranks
+            four_way = {
+                "particle_params%coupling": "four_way",
+                "particle_params%nparticles_glb": PARTICLE_COLLISION_TEST_COUNT,
+                "collision_model": 1,
+                "coefficient_of_restitution": 0.8,
+                "collision_time": 0.01,
+                "bc_x%beg": -1,
+                "bc_x%end": -1,
+                "bc_y%beg": -2,
+                "bc_y%end": -2,
+            }
+            cases.append(define_case_d(stack, "Four-way Coupling", four_way))
+            cases.append(define_case_d(stack, ["Four-way Coupling", "2 MPI Ranks"], four_way, ppn=2))
 
         stack.pop()
 
@@ -3131,6 +3252,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                             cases.append(define_case_d(stack, "dynamic regrid", regrid))
                             # the one bubble lives on one rank; the other writes header-only Lagrangian files
                             cases.append(define_case_d(stack, "dynamic regrid -> 2 MPI Ranks", regrid, ppn=2))
+                        # the cloud advances with level 0's stages; the subcycled fine substeps never touch it
+                        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
                         stack.pop()
 
                     # Regression guard for issue #1706: the Lagrange bubble initial gas
@@ -3483,12 +3606,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     if base_trace == "2D -> Axisymmetric -> Hypoelasticity" and solver_trace == "HLL -> Interface RHS" and alt_soundspeed == "T":
                         continue
 
-                    # The shear-stress rows of this case stay near zero, so the absolute
-                    # tolerance is the binding comparison there and compiler/backend roundoff
-                    # can exceed the suite default. This holds for both alt_soundspeed
-                    # variants -- nvhpc 25.5 drifts the alt_soundspeed=T rows to ~1.4e-6, past
-                    # the 1e-6 band. override_tol is case-wide.
+                    # Axisymmetric HLLD: the second patch ends at r = 0.7137 and its x-face is moved off the centre of cell 12,
+                    # so the shear stress is a solution, not round-off (the r-uniform state left tau_xr at 1e-7 on a 1e8 scale).
                     is_axisym_hlld = base_trace == "2D -> Axisymmetric -> Hypoelasticity" and solver_trace in {"HLLD", "HLLD -> ADC"}
+                    cfg = {**base_cfg, "patch_icpp(2)%x_centroid": 0.75 + 0.04 * _OFF_X, "patch_icpp(2)%y_centroid": 0.35685, "patch_icpp(2)%length_y": 0.7137} if is_axisym_hlld else base_cfg
                     tol = 1e-5 if is_axisym_hlld else None
 
                     trace = f"{base_trace} -> {solver_trace} -> alt_soundspeed={alt_soundspeed}"
@@ -3498,7 +3619,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                             "",
                             mods={},
                             override_tol=tol,
-                            functor=lambda case, bc=base_cfg, sm=solver_mods, alt_ss=alt_soundspeed: apply_solver(case, bc, sm, alt_ss),
+                            functor=lambda case, bc=cfg, sm=solver_mods, alt_ss=alt_soundspeed: apply_solver(case, bc, sm, alt_ss),
                         )
                     )
 
@@ -3920,7 +4041,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         for label, mods, tol in [
             ("2D -> Hypoelasticity -> HLLD -> IBM -> Fixed Circle -> Force", ib_cfg, 1e-5),
             ("2D -> Hypoelasticity -> HLLD -> IBM -> Two-way Circle", {**ib_cfg, "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 0.1}, 1e-5),
-            ("3D -> Hypoelasticity -> HLLD -> IBM -> Fixed Sphere -> Force", ib_3d_cfg, None),
+            # with the default TSC and quadratic wall fill, Cray CCE (Frontier, OpenACC) differs from GNU by 1.1e-6 (abs) in a stress
+            ("3D -> Hypoelasticity -> HLLD -> IBM -> Fixed Sphere -> Force", ib_3d_cfg, 1e-5),
         ]:
             cases.append(define_case_f(label, "", mods=mods, override_tol=tol))
 
@@ -3980,6 +4102,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             alter_num_fluids(dimInfo)
             if len(dimInfo[0]) == 2:
                 alter_2d()
+                alter_icpp_airfoil()
             if len(dimInfo[0]) == 3:
                 alter_3d()
             alter_lag_bubbles(dimInfo)
@@ -4021,6 +4144,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "2D_laplace_pressure_jump",
                 "2D_bubbly_steady_shock",
                 "2D_advection",
+                # Order-of-accuracy study run by hand (check_smooth.py); its file IC (hcid = 170) is written per grid
+                "1D_smooth_wave_order",
                 "2D_hardcoded_ic",
                 # Analytic initial conditions need their own build; the suite covers the projection's gravity
                 "2D_rising_bubble_projection",
@@ -4074,7 +4199,11 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 # whose patches are all numeric.
                 "1D_conduction_convergence",
                 "2D_axisym_conduction_convergence",
+                "2D_jet_in_crossflow",  # analytic tanh inflow profile
                 "3D_cyl_azimuthal_conduction_convergence",
+                # Its initial state is written by run_mms.py between pre_process and simulation. Regression cover: 3D -> Cylindrical ->
+                # Viscous -> Azimuthal (3D), 2D -> Axisymmetric -> Viscous -> Radial (2D), and the Cylindrical Species Diffusion cases
+                "3D_cyl_viscous_mms",
                 "3D_IGR_TaylorGreenVortex_nvidia",
                 "2D_backward_facing_step",
                 "2D_forward_facing_step",
@@ -4094,6 +4223,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "2D_axisym_hypo_hlld",  # acoustic demo case, not a regression test
                 "2D_lagrange_rising_bubble",
                 "2D_lagrange_in_crossflow",
+                "2D_particle_periodic_collision",  # contact starts at step ~507; verified by its analyze.py instead
                 # Non-Newtonian validation cases whose cfl_adap_dt run is viscous-CFL limited
                 # by a large mu_max: even on the downsized grid the step count to reach t_stop
                 # is too large for the CI smoke suite. The faster NN examples remain tested.
@@ -4104,6 +4234,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 # is platform-marginal (CPU goldens fail on most GPU lanes). The fast
                 # "Non-Newtonian -> IBM" suite case covers IBM+NN portably at 1e-12.
                 "2D_ibm_poiseuille_nn",
+                # Registered in the Face Bound cases at a size that reaches the collapse
+                "2D_vacuum_collapse",
                 # Synthetic turbulence now uses a deterministic (compiler-independent) PRNG,
                 # but the 50-step forced run with a moving airfoil IB is FP-sensitive enough
                 # that Intel's aggressive FP model (FMA/fast trig) diverges from the golden on
@@ -4127,6 +4259,13 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "2D_amr_blast_multilevel",
                 "2D_amr_ibm_cylinder",
                 "3D_amr_blast",
+                "1D_amr_sod",
+                "2D_amr_conservation",
+                # Registered in amr_golden_tests at their own sizes (validation examples)
+                "2D_amr_isentropic_vortex",
+                "3D_amr_sedov",
+                # A long validation run (Cd and St over many shedding periods); the same AMR+IB path is in amr_golden_tests.
+                "2D_amr_cylinder_wake",
                 # Finite-rate propellant flame: the flame-front position after 50 steps is set by
                 # accumulated stiff-kinetics roundoff, so it drifts past the 1e-3 Example tolerance
                 # across compilers (nvhpc 25.11 golden vs 24.3/GNU/Intel/CCE/AMD disagree by ~1-5e-3).
@@ -4185,6 +4324,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "2D_ibm_plane_poiseuille",
                 # Registered below at 12 cells per radius: at the 25-cell cap the gap holds about 4 cells
                 "2D_ibm_conduction_annulus",
+                # The annulus deck again, for its order study (order_study.py); the annulus registration covers it
+                "2D_ibm_accuracy_limits",
                 # Registered below at 16 cells per diameter, where the body is resolved
                 "2D_ibm_cylinder_drag_nu",
                 # Registered below at their own sizes: the 25-cell cap would leave the bodies unresolved (12 cylinders need about 96 cells)
@@ -4265,6 +4406,19 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 mods={**common_mods, "chem_params%reaction_substeps": 10},
             )
         )
+        # The same reactor with a static block (np=2: across the rank seam): the state is uniform, so level 0 must match the run above
+        # to round-off, which holds only if each block reacts before the fold (s_amr_split_fine)
+        amr_reactor = {"amr": "T", "amr_block_beg(1)": 8, "amr_block_end(1)": 17, "amr_regrid_int": 0}
+        for ppn, label, sub in ((1, "AMR", {}), (2, "AMR -> 2 MPI Ranks", {}), (1, "AMR -> amr_subcycle", {"amr_subcycle": "T"})):
+            cases.append(
+                define_case_f(
+                    f"1D -> Chemistry -> Perfect Reactor -> Sub-stepped Reactions -> {label}",
+                    "examples/nD_perfect_reactor/case.py",
+                    ["--ndim", "1"],
+                    ppn=ppn,
+                    mods={**common_mods, "chem_params%reaction_substeps": 10, **amr_reactor, **sub, **({"amr_max_grid_size": 64} if ppn == 1 else {})},
+                )
+            )
 
         # Constant-volume H2/air ignition (T0 = 1200 K) through the ignition and into the burnt state with the split integrator; the
         # uniform box has no fluxes, so the run is smooth and does not amplify cross-compiler round-off. compare_cantera.py checks the
@@ -4297,8 +4451,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         )
 
         # Burning carbon cylinder in quiescent hot air (ib_flux_wall, isothermal wall, CO flame) at 12 cells per diameter, 5e-7 s: the
-        # 1D radial reference of compare_burn_rate.py checks the burn rate on long runs. GNU 13 golden; the largest relative differences
-        # are 4e-7 (NVHPC 25.11, A100), 3e-7 (NVHPC 25.5, A100) and 6e-7 (NVHPC 25.11, CPU).
+        # 1D radial reference of compare_burn_rate.py checks the burn rate on long runs. GNU 12.3 golden (per-species ghost mirror
+        # weight); an A100 (NVHPC 25.11) agrees to 8e-9. The earlier golden spread 4e-7 (NVHPC 25.11, A100) and 6e-7 (NVHPC 25.11, CPU).
         cases.append(
             define_case_f(
                 "2D -> Chemistry -> IBM Carbon Cylinder -> Burn Rate",
@@ -4323,6 +4477,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # Mean gas temperature source in the periodic reactor: a constant heat source, and the controller that holds a bulk T.
         for name, thermo in (("Heat Source", {"mean_qdot": 1.0e9}), ("Temperature Controller", {"mean_temp": 1250.0, "mean_temp_gain": 0.5})):
             cases.append(define_case_f(f"1D -> Chemistry -> Perfect Reactor -> Thermostat -> {name}", "examples/nD_perfect_reactor/case.py", ["--ndim", "1"], mods={**common_mods, **thermo}))
+        # A static block over the uniform reactor: level 0 must match the run above to round-off
+        cases.append(
+            define_case_f(
+                "1D -> Chemistry -> Perfect Reactor -> Thermostat -> Temperature Controller -> AMR",
+                "examples/nD_perfect_reactor/case.py",
+                ["--ndim", "1"],
+                mods={**common_mods, "mean_temp": 1250.0, "mean_temp_gain": 0.5, "amr": "T", "amr_block_beg(1)": 8, "amr_block_end(1)": 17, "amr_regrid_int": 0, "amr_max_grid_size": 64},
+            )
+        )
 
         # Chemistry AMR: reactive H2/O2/AR shocktube, static 2:1 block; ppn=2 puts the block across the rank seam,
         # which needs the temperature-ghost exchange for the fine cons->prim Newton guess.
@@ -4349,6 +4512,17 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     override_tol=10 ** (-8),
                 )
             )
+
+        # Subcycled: the blocks substep the reacting front at dt/2 between time-blended coarse ghosts
+        cases.append(
+            define_case_f(
+                "1D -> Chemistry -> Reactive Shocktube AMR -> amr_subcycle",
+                "examples/1D_reactive_shocktube/case.py",
+                [],
+                mods={**amr_chem_mods, "amr_max_grid_size": 64, "amr_subcycle": "T"},
+                override_tol=10 ** (-8),
+            )
+        )
 
         # amr_tag_var = 6: the block starts away from the diaphragm (cell 24) and regrids onto its temperature jump.
         cases.append(
@@ -4651,6 +4825,96 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         stack.pop()
 
+        # Cylindrical species diffusion (#1910): the radial geometric term and the axis cell (2D axisymmetric), the theta face gradient
+        # and divergence (3D), both transport models. An H2-rich block off the axis, at rest; in 3D the cuboid (Cartesian test
+        # coordinates) covers an off-centre (r, theta) wedge.
+        cyl_chem = {
+            "num_patches": 2,
+            "num_fluids": 1,
+            "dt": 2.0e-9,
+            "t_step_start": 0,
+            "t_step_stop": 20,
+            "t_step_save": 20,
+            "cyl_coord": "T",
+            "x_domain%beg": 0.0,
+            "x_domain%end": 1.0e-3,
+            "y_domain%beg": 0.0,
+            "y_domain%end": 1.0e-3,
+            "bc_x%beg": -3,
+            "bc_x%end": -3,
+            "bc_y%end": -3,
+            "weno_order": 5,
+            "weno_eps": 1e-16,
+            "mapped_weno": "T",
+            "riemann_solver": 2,
+            "wave_speeds": 1,
+            "avg_state": 2,
+            "time_stepper": 3,
+            "chemistry": "T",
+            "chem_params%diffusion": "T",
+            "chem_params%reactions": "F",
+            "cantera_file": "h2o2.yaml",
+            "fluid_pp(1)%gamma": 1.0e00 / (1.4e00 - 1.0e00),
+            "fluid_pp(1)%eos": "ideal_gas",
+            **{f"patch_icpp({i})%{q}": v for i in (1, 2) for q, v in (("pres", 101325.0), ("alpha(1)", 1.0), ("vel(1)", 0.0), ("vel(2)", 0.0))},
+            "patch_icpp(1)%alpha_rho(1)": 1.0,
+            "patch_icpp(1)%Y(1)": 0.02,
+            "patch_icpp(1)%Y(4)": 0.22,
+            "patch_icpp(1)%Y(10)": 0.76,
+            "patch_icpp(2)%alter_patch(1)": "T",
+            "patch_icpp(2)%alpha_rho(1)": 0.9,
+            "patch_icpp(2)%Y(1)": 0.05,
+            "patch_icpp(2)%Y(4)": 0.22,
+            "patch_icpp(2)%Y(10)": 0.73,
+            "patch_icpp(2)%x_centroid": 0.47e-3,
+            "patch_icpp(2)%length_x": 0.5e-3,
+            "patch_icpp(2)%y_centroid": 0.37e-3,
+            "patch_icpp(2)%length_y": 0.4e-3,
+        }
+        cyl_2d = {
+            "m": 24,
+            "n": 24,
+            "p": 0,
+            "bc_y%beg": -2,
+            "patch_icpp(1)%geometry": 3,
+            "patch_icpp(1)%x_centroid": 0.5e-3,
+            "patch_icpp(1)%y_centroid": 0.5e-3,
+            "patch_icpp(1)%length_x": 1.0e-3,
+            "patch_icpp(1)%length_y": 1.0e-3,
+            "patch_icpp(2)%geometry": 3,
+        }
+        cyl_3d = {
+            "m": 25,
+            "n": 25,
+            "p": 25,
+            "bc_y%beg": -14,
+            "bc_z%beg": -1,
+            "bc_z%end": -1,
+            "z_domain%beg": 0.0,
+            "z_domain%end": 2.0 * 3.141592653589793,
+            "patch_icpp(1)%geometry": 10,
+            "patch_icpp(1)%x_centroid": 0.5e-3,
+            "patch_icpp(1)%y_centroid": 0.0,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%length_x": 1.0e-3,
+            "patch_icpp(1)%radius": 2.0e-3,
+            "patch_icpp(1)%vel(3)": 0.0,
+            "patch_icpp(2)%vel(3)": 0.0,
+            "patch_icpp(2)%geometry": 9,
+            "patch_icpp(2)%z_centroid": 0.13e-3,
+            "patch_icpp(2)%length_z": 0.5e-3,
+        }
+        stack.push("Cylindrical Species Diffusion", cyl_chem)
+        cases.append(define_case_d(stack, "2D Axisymmetric", cyl_2d, override_tol=10 ** (-10)))
+        cases.append(define_case_d(stack, "3D Cylindrical", cyl_3d, override_tol=10 ** (-10)))
+        cases.append(define_case_d(stack, "3D Cylindrical -> Unity Lewis", {**cyl_3d, "chem_params%transport_model": 2}, override_tol=10 ** (-10)))
+        # With viscosity the axis cell's energy takes the species-diffusion face flux beside the cell-centred stress (#2513); the
+        # H2-rich block fills the axis ring only
+        visc = {"viscous": "T", "fluid_pp(1)%Re(1)": 5.0e4, "patch_icpp(2)%y_centroid": 0.0, "patch_icpp(2)%length_y": 0.06e-3}
+        cases.append(define_case_d(stack, "2D Axisymmetric -> Viscous", {**cyl_2d, **visc, "m": 25, "n": 25}, override_tol=10 ** (-10)))
+        cases.append(define_case_d(stack, "3D Cylindrical -> Viscous", {**cyl_3d, **visc, "patch_icpp(2)%z_centroid": 0.0, "patch_icpp(2)%length_z": 0.06e-3}, override_tol=10 ** (-10)))
+        stack.pop()
+
     foreach_dimension()
 
     mhd_cases()
@@ -4764,6 +5028,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # rank 1 sub-stepping a garbage count, which a single-rank golden cannot see.
         stack.push("substeps", {"rburn%substeps": 10})
         cases.append(define_case_d(stack, "", {}, ppn=2))
+        # the fine block takes the split burn too, before the fold (the field is uniform: level 0 matches the run without a block)
+        burn_amr = {"amr": "T", "amr_block_beg(1)": 30, "amr_block_end(1)": 69, "amr_regrid_int": 0, "amr_max_grid_size": 64, "mpp_lim": "T"}
+        cases.append(define_case_d(stack, "AMR", burn_amr))
+        cases.append(define_case_d(stack, "AMR -> amr_subcycle", {**burn_amr, "amr_subcycle": "T"}))
         stack.pop()
         # Same burn on 2 MPI ranks: the rburn parameters must be broadcast to non-root ranks, or
         # rank 1's half of the domain burns with the sentinel default and diverges. The single-rank
@@ -4789,11 +5057,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "examples/2D_ibm_burning_grain/case.py",
                 ["--burn_exp", "0.5"],
                 mods={"m": 25, "n": 25, "t_step_stop": 50, "t_step_save": 50, "parallel_io": "F"},
-                # Same 1e-3 as the ibm_burning_grain Example golden this mirrors: a 50-step IBM +
-                # finite-rate-chemistry run accumulates cross-compiler roundoff well past the 1e-10
-                # the ib branch of compute_tolerance would otherwise pick. Turning the coupling on
-                # moves the solution by ~5e-3 relative, so the burn-rate path stays covered at 1e-3.
-                override_tol=1e-3,
+                functor=_ib_off_grid,
+                # The grain is off the grid's mirror lines by (_OFF_X, _OFF_Y) cells. GNU 12.3, Intel 2024.2, NVHPC 25.11 (CPU) and an
+                # A100 agree to 5e-13 and a 1e-12 nudge of the centre moves it by 2e-11, so 1e-9 (the 1e-3 hid a stale golden, 2e-7 off).
+                # Single precision differs from it by up to 3.2e-4 in the force history (GNU 12.3), so 3e-3 there.
+                override_tol=1e-9,
+                override_tol_single=3e-3,
             )
         )
 
@@ -4804,7 +5073,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "2D -> IBM -> Injecting Body -> ib_ip_interp=2",
                 "examples/2D_ibm_burning_grain/case.py",
                 mods={"m": 25, "n": 25, "t_step_stop": 50, "t_step_save": 50, "parallel_io": "F", "ib_ip_interp": 2},
-                override_tol=1e-3,
+                functor=_ib_off_grid,
+                override_tol=1e-8,  # spread 5e-13, nudge sensitivity 6e-10
+                override_tol_single=3e-3,  # single precision: 2.6e-4 in the force history (GNU 12.3)
             )
         )
 
@@ -4818,11 +5089,25 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "examples/2D_ibm_burning_grain/case.py",
                 ["--res", "0.2", "--T0", "1500"],
                 mods={"dt": 3.84e-7, "t_step_stop": 60, "t_step_save": 60, "parallel_io": "F"},
-                override_tol=1e-3,
+                functor=_ib_off_grid,
+                # Off the grid: centred on a cell-centre line a 1e-12 nudge moved the result by 0.34; now by 1e-9 (spread 4e-11)
+                override_tol=1e-8,
             )
         )
 
     ibm_burn_rate_cases()
+
+    # Near-vacuum collapse (#2469): unlimited WENO5 goes NaN when the converging gas reaches the disc centre; face_bound = 2 carries
+    # it through. Each runs past the collapse on a 40^2 grid.
+    for fluids, model in [(1, "5eq"), (2, "5eq"), (2, "6eq")]:
+        cases.append(
+            define_case_f(
+                f"2D -> Face Bound -> Vacuum Collapse -> {fluids} fluid(s) -> {model}",
+                "examples/2D_vacuum_collapse/case.py",
+                args=["-N", "40", "--fluids", str(fluids), "--model", model, "--t-end", "0.09", "--saves", "1"],
+                mods={"parallel_io": "F"},
+            )
+        )
 
     # A hot-wall finite cylinder goes NaN near its caps from step ~245 without face_bound (WENO face temperature past T_surface_max).
     # Run only 6 steps of a 4500 K wall in a tilted stream: face_bound already limits faces there (the state differs from face_bound = 0
@@ -4864,26 +5149,27 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
     # Cold cylinder in quiescent 1500 K air with the sub-grid wall conduction column (12 cells per R, to 0.03 R^2/alpha, 99 steps): the heat
     # the body takes (ib_heat.dat) is in the golden; check_heat.py compares it with a body-fitted 1D reference. Golden: GNU 13 double on the
-    # AMD host CPU of an MI300A node; an A100 (NVHPC 25.11 and 25.5 identical) agrees to 1.4e-8 (min of absolute and relative error). A GNU 13
-    # build on an Intel Ice Lake CPU differs from both by 2.0e-2 (density 1e-3, momentum 1.6e-2 relative, ib_heat 7e-4): the transient starts
-    # from a near-step layer and amplifies the architecture's round-off, as the withdrawn cold-wall case of issue 1892 did across
-    # compilers; the cause is not identified. 5e-2 is 2.5 times that gap, so the test catches a broken column or time-step limit, not
-    # round-off; tighten it when CI shows whether the Intel lanes follow the AMD or the Ice Lake result.
-    cases.append(define_case_f("2D -> Chemistry -> IBM -> Cold Wall Transient -> Wall Column", "examples/2D_ibm_cold_wall_transient/case.py", override_tol=5e-2))
+    # AMD host CPU of an MI300A node. The CPU builds that once differed by 2e-2 (Intel Ice Lake GNU, NVHPC CPU) picked the column-top
+    # probe's interpolant on round-off (issue 2443, fixed in s_tsc_weights); an NVHPC 25.11 CPU build now agrees to 2e-8 and an A100 to
+    # 1.4e-8, so 1e-6 keeps a factor 50.
+    cases.append(define_case_f("2D -> Chemistry -> IBM -> Cold Wall Transient -> Wall Column", "examples/2D_ibm_cold_wall_transient/case.py", override_tol=1e-6))
     # Moving circle in a closed periodic box (examples/2D_ibm_moving_mass_budget): the gas mass it creates with the solver-default
     # ib_mass_relax (30 for a moving body), and its viscous isothermal twin (cold wall, Re 40). 24 cells per diameter, 100 steps (a
-    # quarter of a diameter of travel), TSC image points: with the default inverse-distance points an A100 (NVHPC 25.11) differs from
-    # GNU 13 on a CPU by 1e-4 (4e-4 with ib_mass_relax = 0) in the energy of this case, TSC agrees to 4e-12 (the cold-wall twin: 2e-11, the
-    # stand-off case below: 2e-12; an NVHPC CPU build agrees with GNU to 3e-11). The checker script holds the physics; the goldens are
-    # regression guards, so 1e-6 is several orders above the observed spread. Skipped in the single-precision lane (see test.py).
-    cases.append(define_case_f("2D -> IBM -> Moving Circle -> Mass Budget", "examples/2D_ibm_moving_mass_budget/case.py", args=["--ip_interp", "2"], mods={"parallel_io": "F"}, override_tol=1e-6))
+    # quarter of a diameter of travel), TSC image points. GNU 12.3, Intel 2024.2, NVHPC 25.11 (CPU) and an A100 agree to 5e-12 on the
+    # inviscid case and a 1e-12 nudge of the centre moves it by 4e-12, so 1e-9. The example's start offset used to put the centre on a
+    # cell-centre line at some Runge-Kutta stages, where the inverse-distance stencil is chosen by round-off (#2419). The checker
+    # script holds the physics. Skipped in the single-precision lane (see test.py).
+    # The cold-wall twin is viscous: the HLLC viscous work takes the central tangential velocity at its wall faces (#2453), so an A100
+    # and GNU 13 agree on it to 2e-11.
+    cases.append(define_case_f("2D -> IBM -> Moving Circle -> Mass Budget", "examples/2D_ibm_moving_mass_budget/case.py", args=["--ip_interp", "2"], mods={"parallel_io": "F"}, override_tol=1e-9))
     cases.append(
         define_case_f(
             "2D -> IBM -> Moving Circle -> Mass Budget -> Cold Wall",
             "examples/2D_ibm_moving_mass_budget/case.py",
             args=["--Re", "40", "--Twall", "0.9", "--ip_interp", "2"],
             mods={"parallel_io": "F"},
-            override_tol=1e-6,
+            # GNU 12.3 and NVHPC 25.11 (Quadro RTX 6000) agreed to 2e-11 with the default TSC and quadratic wall fill
+            override_tol=1e-9,
         )
     )
 
@@ -4913,18 +5199,20 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     # on round-off. Against goldens generated on the current master, the CI lanes agree to 1e-14 absolute on the fields and 5e-9
     # relative on the contact force (1e-9 on tiny entries), so 1e-6 leaves two orders of margin and still fails a one-step shift of the
     # contact (order 1e-2). Regenerate the goldens whenever a default in the moving-body numerics changes.
-    for label, args in (("Normal", []), ("Sliding Friction", ["--angle", "50", "--e", "0.98", "--mu", "0.092"])):
+    # Reflective: the 50 degree impact against a symmetry face, which is frictionless, so mu = 0.092 leaves v_t unchanged.
+    for label, args in (("Normal", []), ("Sliding Friction", ["--angle", "50", "--e", "0.98", "--mu", "0.092"]), ("Reflective", ["--wall-bc", "-2", "--angle", "50", "--e", "0.98", "--mu", "0.092"])):
         cases.append(define_case_f(f"3D -> IBM -> Wall Collision -> {label}", "examples/3D_mibm_wall_collision/case.py", args=args, mods={"parallel_io": "F"}, override_tol=1e-6))
 
     # Wall-normal ghost velocity (ib_wall_order = 2) at viscous no-slip walls whose exact solutions are known: a rotating inner circle with
     # an STL outer ring (Taylor-Couette, 100 steps: the reldebug lanes take minutes per 100 steps) and two flat rectangle walls (plane
     # Poiseuille, 300 steps). Both run at their CI size, far from steady state, and save only the last step, so the golden is a regression
     # guard on the cons fields and the ib_forces.dat history; the accuracy against the exact solutions is measured by check_couette.py and
-    # check_poiseuille.py (see the Validation page). The default order 1 is covered by the viscous IBM tests above. The annulus has a
+    # check_poiseuille.py (see the Validation page). Order 1 is covered by the ib_wall_order=1 variants above. The annulus has a
     # rotating inner wall: its golden changes with the wall-point velocity fix (#2383, merged: a rotating body's ghost-cell wall velocity
     # evaluated at the wall point, not the ghost point; this golden has it); the channel golden does not. Against double-precision
     # goldens (GNU, CPU), the GNU, Intel, NVHPC and macOS CI lanes differ by at most 1e-13 absolute and an A100 (NVHPC 25.11) by 1e-14,
-    # so override_tol = 1e-10. The earlier 1e-4 covered an annulus golden generated in single precision, not a CPU/GPU gap.
+    # so override_tol = 1e-10. The earlier 1e-4 covered an annulus golden generated in single precision, not a CPU/GPU gap. The annulus runs
+    # inverse-distance image points (--ip_interp 1) with the solver-default compact viscous gradient.
     cases.append(define_case_f("2D -> IBM -> Taylor-Couette -> ib_wall_order=2", "examples/2D_ibm_taylor_couette/case.py", args=["--steps", "100"], mods={"t_step_save": 100}, override_tol=1e-10))
     cases.append(define_case_f("2D -> IBM -> Plane Poiseuille -> ib_wall_order=2", "examples/2D_ibm_plane_poiseuille/case.py", mods={"t_step_save": 300}, override_tol=1e-10))
 
@@ -4945,6 +5233,17 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "2D -> Chemistry -> IBM Reacting Surface -> Surface Output",
             "examples/2D_ibm_reacting_surface/case.py",
             mods={"m": 24, "n": 24, "parallel_io": "F", "t_stop": 2.0e-5, "t_save": 2.0e-5, "ib_surface_wrt": "T"},
+        )
+    )
+    # The same wall inside a static AMR block (extrapolated inflow: AMR does not take the characteristic one), the body centred so
+    # the block stays buff_size = 10 cells inside the domain
+    react_amr = {"amr": "T", "amr_regrid_int": 0, "patch_ib(1)%x_centroid": 7.0e-3, **{f"amr_block_{e}({d})": v for d in (1, 2) for e, v in (("beg", 17), ("end", 32))}}
+    cases.append(
+        define_case_f(
+            "2D -> Chemistry -> IBM Reacting Surface -> AMR",
+            "examples/2D_ibm_reacting_surface/case.py",
+            mods={"m": 48, "n": 48, "parallel_io": "F", "t_stop": 1.0e-5, "t_save": 1.0e-5, "bc_x%beg": -3, "bc_x%grcbc_in": "F", **react_amr},
+            override_tol=1e-6,
         )
     )
 
@@ -5007,12 +5306,13 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     )
 
     # ib_flux_wall (with its surface records) on the same example and mechanism: the wall faces carry the surface solve's species,
-    # mass and energy fluxes.
+    # mass and energy fluxes. 1e-7: the GitHub ubuntu GNU lane differs from the Phoenix GNU 12.3 golden by 4e-9 relative.
     cases.append(
         define_case_f(
             "2D -> Chemistry -> IBM Reacting Surface -> Flux Wall",
             "examples/2D_ibm_reacting_surface/case.py",
             mods={"m": 24, "n": 24, "parallel_io": "F", "t_stop": 2.0e-5, "t_save": 2.0e-5, "ib_flux_wall": "T", "ib_surface_wrt": "T"},
+            override_tol=1e-7,
         )
     )
 
@@ -5093,6 +5393,28 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             )
         )
 
+    # thermal_bc = 2 (surface energy balance) on the same example and mechanism, in 1500 K air (rho at 1 atm), so every ghost
+    # point starts past ignition: its only root is the diffusion-limited one ~1400 K above the gas, which the walk from T_IP has
+    # to reach (#1892). The harness fails the case if the run reports a non-converged or ill-posed surface solve.
+    cases.append(
+        define_case_f(
+            "2D -> Chemistry -> IBM Reacting Surface -> Energy Balance",
+            "examples/2D_ibm_reacting_surface/case.py",
+            mods={
+                "m": 24,
+                "n": 24,
+                "parallel_io": "F",
+                "t_stop": 2.0e-5,
+                "t_save": 2.0e-5,
+                "ib_surface_wrt": "T",
+                "patch_ib(1)%thermal_bc": 2,
+                "patch_icpp(1)%alpha_rho(1)": 0.2336783034007213,
+                "bc_x%alpha_rho_in(1)": 0.2336783034007213,
+            },
+            override_tol=1e-6,
+        )
+    )
+
     # thermal_bc = 3 on the same example and mechanism, at the Example grid cap (~16 steps to 2e-5 s). rho*c = 1e4 J/m^3/K,
     # far below graphite's, so the wall temperature moves by a few K within the test; ib_surface_wrt and ib_heat_wrt exercise the
     # writers.
@@ -5156,7 +5478,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "patch_ib(1)%heat_power": 100.0,
                 "ib_heat_wrt": "T",
             },
-            override_tol=1e-6,
+            # with TSC and the quadratic wall fill (the defaults) Intel oneAPI (CI) differs from GNU by 1.24e-6 in the heat record
+            override_tol=1e-5,
         )
     )
 
@@ -5192,9 +5515,27 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     # example's mapped WENO5 and weno_eps = 1e-16, round-off in the weights moves the wall-row transverse momentum by 2-3 % between GNU
     # -O3 and debug builds within 20 steps. With these settings GNU 13 double -O3, reldebug and debug agree to 5e-8 (-O3 repeats
     # bitwise) and an AMD MI250X (Cray Fortran, OpenMP offload) run and an AMD CPU build (amdflang) differ from the GNU golden by 8e-8 and 6e-8, so 1e-6 leaves a factor 12.
-    # Single precision differs from double by 4e-4: skipped there (label "Chemistry", test.py).
-    channel_mods = {"weno_order": 3, "mapped_weno": "F", "weno_eps": 1e-6, "weno_avg": "F", "t_step_stop": 100, "t_step_save": 100}
+    # Single precision differs from double by 4e-4: skipped there (label "Chemistry", test.py). Those spreads were measured with
+    # weno_avg = F; with weno_avg = T (and HLLC, whose viscous work takes the central tangential velocity at the walls, #2453) GNU 13,
+    # an NVHPC CPU build and an A100 agree to 2e-12.
+    channel_mods = {"weno_order": 3, "mapped_weno": "F", "weno_eps": 1e-6, "t_step_stop": 100, "t_step_save": 100}
     cases.append(define_case_f("2D -> Chemistry -> Thermal Channel -> Wall Temperature", "examples/2D_thermal_channel/case.py", mods=channel_mods, override_tol=1e-6))
+    # Under AMR (subcycled: the fine level needs half the step) on a 48 x 48 grid, a block a buff_size from the lower isothermal wall,
+    # alone and with an isothermal body in it: each block's source reads its own temperatures, the dissipation removal its own markers.
+    channel_amr = {**channel_mods, "t_step_stop": 20, "t_step_save": 20, "amr": "T", "amr_subcycle": "T", "amr_regrid_int": 0}
+    channel_amr.update({"amr_block_beg(1)": 12, "amr_block_end(1)": 35, "amr_block_beg(2)": 10, "amr_block_end(2)": 33})
+    cases.append(
+        define_case_f("2D -> Chemistry -> Thermal Channel -> Wall Temperature -> AMR", "examples/2D_thermal_channel/case.py", args=["--nx", "48", "--ny", "48"], mods=channel_amr, override_tol=1e-6)
+    )
+    cases.append(
+        define_case_f(
+            "2D -> Chemistry -> Thermal Channel -> Wall Temperature -> AMR -> IBM",
+            "examples/2D_thermal_channel/case.py",
+            args=["--nx", "48", "--ny", "48", "--body"],
+            mods=channel_amr,
+            override_tol=1e-6,
+        )
+    )
 
     def direction_symmetry_tests():
         """3D tests with shock propagating in x and y directions.
@@ -5279,33 +5620,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "nb": 1,
                 "polytropic": "T",
                 "bubble_model": 2,
-                "fluid_pp(1)%gamma": 0.16,
-                "fluid_pp(1)%eos": "stiffened_gas",
-                "fluid_pp(1)%pi_inf": 3515.0,
-                "bub_pp%R0ref": 1.0,
-                "bub_pp%p0ref": 1.0,
-                "bub_pp%rho0ref": 1.0,
-                "bub_pp%T0ref": 1.0,
-                "bub_pp%ss": 0.07179866765358993,
-                "bub_pp%pv": 0.02308216136195411,
-                "bub_pp%vd": 0.2404125083932959,
-                "bub_pp%mu_l": 0.009954269975623244,
-                "bub_pp%mu_v": 8.758168074360729e-05,
-                "bub_pp%mu_g": 0.00017881922111898042,
-                "bub_pp%gam_v": 1.33,
-                "bub_pp%gam_g": 1.4,
-                "bub_pp%M_v": 18.02,
-                "bub_pp%M_g": 28.97,
-                "bub_pp%k_v": 0.5583395141263873,
-                "bub_pp%k_g": 0.7346421281308791,
-                "bub_pp%R_v": 1334.8378710170155,
-                "bub_pp%R_g": 830.2995663005393,
-                "patch_icpp(1)%alpha_rho(1)": 0.96,
-                "patch_icpp(1)%alpha(1)": 4e-02,
-                "patch_icpp(2)%alpha_rho(1)": 0.96,
-                "patch_icpp(2)%alpha(1)": 4e-02,
-                "patch_icpp(3)%alpha_rho(1)": 0.96,
-                "patch_icpp(3)%alpha(1)": 4e-02,
+                **BUBBLE_EE_MODS,
                 "patch_icpp(1)%pres": 1.0,
                 "patch_icpp(2)%pres": 1.0,
                 "patch_icpp(3)%pres": 1.0,
@@ -5407,6 +5722,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             },
         )
         cases.append(define_case_d(stack, "", {}, restart_check=True))
+        # Serial I/O restart through pre_process old_ic, which read past the end of the interior-only record (#2494)
+        cases.append(define_case_d(stack, "pre_process old_ic", {"parallel_io": "F"}, restart_check="old_ic"))
         # CFL mode: restarts from save indices 1-4 must not rewrite their own checkpoint. t_save = 2^-8 keeps
         # n_start*t_save exact, so the first-step save check sees mytime - n_start*t_save within an ulp of dt.
         cases.append(define_case_d(stack, "cfl_adap_dt=T", {"cfl_adap_dt": "T", "cfl_target": 0.45, "n_start": 0, "t_save": 2.0**-8, "t_stop": 5 * 2.0**-8}, restart_check=True))
@@ -5618,6 +5935,11 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "amr_block_beg(1)": 16,
             "amr_block_end(1)": 47,
         }
+        # Euler-Euler bubbles out of equilibrium at the patches' pressures and with a wall speed (a bubble field at rest for one step
+        # would read its roundoff relative to a near-zero amr_check scale): the bubble source acts in every block cell. The fine
+        # cells' liquid sound speed limits dt to 5e-5.
+        bub_amr = {**BUBBLE_EE_MODS, "bubbles_euler": "T", "nb": 1, "bubble_model": 2, "dt": 2.5e-5, **{f"patch_icpp({i})%v0": 0.1 for i in (1, 2, 3)}}
+        bub_gold = {**bub_amr, "t_step_stop": 40, "t_step_save": 40}
 
         # static block
         stack.push("AMR -> 1D -> static block", {**amr_1d_base, "amr_regrid_int": 0})
@@ -5651,6 +5973,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         )
         # restart_check on the regridded layout: a regridded block set cannot be rebuilt from the ICs
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, restart_check=True))
+        # 1e-9: bubble round-off grows through the regrids; NVHPC against the amdflang golden differs by up to 2.5e-10
+        cases.append(define_case_d(stack, "bubbles_euler", {"amr_max_grid_size": 32, **bub_gold}, restart_check=True, override_tol=1e-9, override_tol_single=1e-2))
         # quartic prolongation (amr_prolong = 2) through regrids of a moving shock
         cases.append(define_case_d(stack, "quartic prolongation", {"amr_prolong": 2}))
         # SSP-RK1 and RK2: the reflux weights and stage times come from the scheme's coefficients (s_amr_set_rk_table)
@@ -5763,7 +6087,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}, ppn=2, honor_io_keys=True))
         stack.pop()
 
-        # body forces: accel is evaluated at the coarse-step-frozen time on the fine blocks, as in the coarse RK3 stages
+        # body forces: accel is evaluated at the coarse stage time t_rhs on the fine blocks, as in the coarse RK3 stages
         stack.push(
             "AMR -> 1D -> bodyforces",
             {**amr_1d_base, "amr_regrid_int": 0, "bf_x": "T", "k_x": 1, "w_x": 1, "p_x": 1, "g_x": 10},
@@ -5798,11 +6122,40 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             ("viscous", {"viscous": "T", "fluid_pp(1)%Re(1)": 100.0}),
             ("subcycle", {"amr_subcycle": "T"}),
             ("two fluids", chk_two_fluid),
+            ("bubbles_euler", bub_amr),
+            ("bubbles_euler -> adv_n", {**bub_amr, "adv_n": "T"}),
+            ("bubbles_euler -> polydisperse", {**bub_amr, "nb": 3, "polydisperse": "T", "poly_sigma": 0.3}),
         ):
             spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**amr_chk, **chk_mods})
             cases.append(define_convergence_case(f"Convergence -> amr_check -> 1D -> {label}", spec))
+        # 2D bubbles: a 0.25-wide square at half the pressure inside the block, which splits into four members (seams through the core)
+        bub_2d = {k: v for k, v in {**BASE_CFG, **bub_amr}.items() if not k.startswith("patch_icpp(3)")}
+        bub_2d.update({"m": 63, "n": 63, "num_patches": 2, "amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 32, "patch_icpp(2)%alter_patch(1)": "T"})
+        bub_2d.update({f"{d}_domain%{e}": v for d in "xy" for e, v in (("beg", 0.0), ("end", 1.0))})
+        bub_2d.update({f"bc_{d}%{e}": -3 for d in "xy" for e in ("beg", "end")})
+        bub_2d.update({f"amr_block_{e}({d})": v for d in (1, 2) for e, v in (("beg", 16), ("end", 47))})
+        for i, w in ((1, 1.0), (2, 0.25)):
+            bub_2d.update({f"patch_icpp({i})%{k}": v for k, v in (("geometry", 3), ("x_centroid", 0.5), ("y_centroid", 0.5), ("length_x", w), ("length_y", w))})
+            bub_2d.update({f"patch_icpp({i})%vel(1)": 0.0, f"patch_icpp({i})%vel(2)": 0.0})
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params=bub_2d)
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> bubbles_euler", spec))
 
         stack.push("AMR -> 1D -> static block", {**amr_1d_base, "amr_regrid_int": 0, "amr_max_grid_size": 64})
+        # the bubbly patches meet inside the block, as in the amr_check above
+        bub_blk = {**bub_gold, **{k: v for k, v in amr_chk.items() if k.endswith(("x_centroid", "length_x"))}}
+        # 1e-9 for these bubble goldens: NVHPC against the amdflang golden differs by up to 1.3e-10; 5e-2 single: GNU single
+        # differs from the double golden by up to 2.3e-2 in the bubble variables
+        bub_tol = {"override_tol": 1e-9, "override_tol_single": 5e-2}
+        cases.append(define_case_d(stack, "bubbles_euler", bub_blk, **bub_tol))
+        # the bubble-number transport and a 3-bin polydisperse cloud through the same block, as in the amr_checks above
+        cases.append(define_case_d(stack, "bubbles_euler -> adv_n", {**bub_blk, "adv_n": "T"}, **bub_tol))
+        cases.append(define_case_d(stack, "bubbles_euler -> polydisperse", {**bub_blk, "nb": 3, "polydisperse": "T", "poly_sigma": 0.3}, **bub_tol))
+        # non-reflecting subsonic buffer at both ends: the coarse grid applies it, the block's edges are coarse/fine faces
+        cases.append(define_case_d(stack, "CBC", {"bc_x%beg": -6, "bc_x%end": -6}))
+        # GRCBC subsonic inflow and outflow relaxing toward a state the initial one is not
+        grcbc = {"bc_x%beg": -7, "bc_x%end": -8, "bc_x%pres_in": 1.2, "bc_x%alpha_rho_in(1)": 1.0, "bc_x%alpha_in(1)": 1.0, "bc_x%pres_out": 0.2}
+        grcbc.update({f"bc_x%vel_{s}({d})": 0.5 * (d == 1) for s in ("in", "out") for d in (1, 2, 3)})
+        cases.append(define_case_d(stack, "grcbc", {**grcbc, **{f"bc_x%grcbc_{k}": "T" for k in ("in", "out", "vel_out")}}))
         cases.append(define_case_d(stack, "teno", {"teno": "T", "teno_CT": 1.0e-6}))
         cases.append(define_case_d(stack, "wenoz", {"wenoz": "T"}))
         cases.append(define_case_d(stack, "null_weights", {"null_weights": "T"}))
@@ -5933,6 +6286,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # with a body force: the fine hooks must apply it before relaxing, in the coarse stage's order
         cases.append(define_case_d(stack, "body force", {"bf_x": "T", "k_x": 1, "w_x": 1, "p_x": 1, "g_x": 10}))
         stack.pop()
+        # a stiffened-gas / ideal-gas interface crossing a static block's low face at uniform p and u (#2503): the volume fractions'
+        # reflux must correct their alpha*div(u) source with the flux, or the interface loses p/u equilibrium at the face
+        stiff = {"amr_regrid_int": 0, "fluid_pp(1)%eos": "stiffened_gas", "fluid_pp(1)%gamma": 1.0 / 3.4, "fluid_pp(1)%pi_inf": 4.4 * 10.0 / 3.4}
+        # the interface starts one coarse cell upstream of the face (x = 15/64), so it crosses the outside cell and the face
+        stiff.update({"patch_icpp(2)%x_centroid": 0.1671875, "patch_icpp(2)%length_x": 0.134375, "patch_icpp(3)%x_centroid": 0.6171875, "patch_icpp(3)%length_x": 0.765625})
+        cases.append(define_case_d(stack, "stiffened gas at a static block face", stiff))
+        # the subcycled state reflux takes alpha from the step-start state
+        cases.append(define_case_d(stack, "stiffened gas at a static block face -> subcycle", {**stiff, "amr_subcycle": "T"}))
+        # HLL Method 1: the source is u*(alpha*_l - alpha*_r)/dx with the interface alphas, which the registers carry per fluid
+        cases.append(define_case_d(stack, "stiffened gas at a static block face -> HLL", {**stiff, "riemann_solver": 1}))
         stack.pop()
 
         # hypoelasticity: 1D hypoelastic shock config on a static 2:1 block; the fine swap recomputes the
@@ -6016,6 +6379,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "amr_buf": 2,
                 "viscous": "T",
                 "weno_Re_flux": "T",
+                "weno_Re_flux_compact": "T",
                 "weno_avg": "T",
                 "fluid_pp(1)%Re(1)": 100.0,
             },
@@ -6105,6 +6469,74 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
+        # surface tension: a static capillary droplet (6-equation model, HLLC) in a periodic box. The block cuts the interface,
+        # so the capillary flux crosses its faces (refluxed without viscous) and the fine gradient reads the block's ghosts.
+        st_drop = {
+            "m": 47,
+            "n": 47,
+            "p": 0,
+            "dt": 3.0e-4,
+            "t_step_stop": 20,
+            "t_step_save": 20,
+            "num_patches": 2,
+            "num_fluids": 2,
+            "model_eqns": 3,
+            "mpp_lim": "T",
+            "mixture_err": "T",
+            "mapped_weno": "T",
+            "x_domain%beg": 0.0,
+            "x_domain%end": 1.0,
+            "y_domain%beg": 0.0,
+            "y_domain%end": 1.0,
+            **{f"bc_{d}%{e}": -1 for d in "xy" for e in ("beg", "end")},
+            "surface_tension": "T",
+            "sigma": 0.05,
+            "fluid_pp(1)%eos": "stiffened_gas",
+            "fluid_pp(1)%gamma": 1.0 / 1.1,
+            "fluid_pp(1)%pi_inf": 21.0 / 1.1,
+            "fluid_pp(2)%eos": "ideal_gas",
+            "fluid_pp(2)%gamma": 2.5,
+            "patch_icpp(1)%geometry": 3,
+            "patch_icpp(1)%x_centroid": 0.5,
+            "patch_icpp(1)%y_centroid": 0.5,
+            "patch_icpp(1)%length_x": 1.0,
+            "patch_icpp(1)%length_y": 1.0,
+            "patch_icpp(1)%alpha_rho(1)": 1.0e-6,
+            "patch_icpp(1)%alpha_rho(2)": 0.1,
+            "patch_icpp(1)%alpha(1)": 1.0e-6,
+            "patch_icpp(1)%alpha(2)": 1.0 - 1.0e-6,
+            "patch_icpp(1)%cf_val": 0,
+            "patch_icpp(2)%geometry": 2,
+            "patch_icpp(2)%x_centroid": 0.5,
+            "patch_icpp(2)%y_centroid": 0.5,
+            "patch_icpp(2)%radius": 0.2,
+            "patch_icpp(2)%alter_patch(1)": "T",
+            "patch_icpp(2)%smoothen": "T",
+            "patch_icpp(2)%smooth_patch_id": 1,
+            "patch_icpp(2)%smooth_coeff": 0.95,
+            "patch_icpp(2)%pres": 1.0,
+            "patch_icpp(2)%alpha_rho(1)": 1.0,
+            "patch_icpp(2)%alpha_rho(2)": 1.0e-7,
+            "patch_icpp(2)%alpha(1)": 1.0 - 1.0e-6,
+            "patch_icpp(2)%alpha(2)": 1.0e-6,
+            "patch_icpp(2)%cf_val": 1,
+            **{f"patch_icpp({i})%vel({d})": 0.0 for i in (1, 2) for d in (1, 2)},
+        }
+        st_blk = {"amr": "T", "amr_block_beg(1)": 24, "amr_block_end(1)": 41, "amr_block_beg(2)": 12, "amr_block_end(2)": 35}
+        stack.push("AMR -> 2D -> surface tension droplet", {**st_drop, **st_blk, "amr_regrid_int": 0})
+        cases.append(define_case_d(stack, "", {}))
+        # pre_process rejects the 48-cell grid on two ranks; on 64 the block spans the rank seam (cell 32 either way)
+        cases.append(define_case_d(stack, "2 MPI Ranks", {"m": 63, "n": 63}, ppn=2))
+        cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.1, "amr_max_blocks": 16}))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        stack.pop()
+        # the block core's first step must match the fine grid's: a square drop with its edges on base-grid faces (so both
+        # start from the same state) inside the core of the default block (central half)
+        chk_st = {k: v for k, v in {**BASE_CFG, **st_drop}.items() if "smooth" not in k and k != "patch_icpp(2)%radius"}
+        chk_st.update({"m": 63, "n": 63, "patch_icpp(2)%geometry": 3, "patch_icpp(2)%length_x": 0.25, "patch_icpp(2)%length_y": 0.25})
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params=chk_st)
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> surface tension", spec))
+
         # static immersed boundary: a fixed circular body on a static fine block. Each fine block builds its own IB
         # markers/ghost points and applies the IB state correction. buff_size is floored to 10 by ib, so the 64x64 base
         # and the 24-cell block (20..43) satisfy the block guards.
@@ -6166,28 +6598,101 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             chk_ib.update(mod)
         spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params=chk_ib)
         cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body", spec))
+        # ib_visc_compact (default T with weno_Re_flux) on the fine block reads the fine markers, so the compact faces match
+        visc_ib = {"viscous": "T", "fluid_pp(1)%Re(1)": 1000.0, "weno_Re_flux": "T", "weno_avg": "T", "ib_visc_compact": "T"}
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chk_ib, **visc_ib})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> ib_visc_compact", spec))
+        # weno_Re_flux_compact on every face (no ib_visc_compact override): the face difference uses the fine block's own spacing
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chk_ib, **visc_ib, "ib_visc_compact": "F", "weno_Re_flux_compact": "T"})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> weno_Re_flux_compact", spec))
+        # Isothermal wall without chemistry (gas T = 2.5, Twall = 1.5): the fine ghost state carries Twall into the Fourier flux
+        isothermal = {"patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1.5, "fluid_pp(1)%k_therm": 1.0e-3, "fluid_pp(1)%cv": 1.0}
+        cases.append(define_case_d(stack, "isothermal", {"amr_max_grid_size": 32, **isothermal}))
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chk_ib, **isothermal})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> isothermal", spec))
+        # Inert H2/air species and heat diffusion across x = L/2 (300 K air | 500 K H2/N2, same pressure) past the body: the fine
+        # frames read the fine markers and the blocks' own ghost conduction temperatures (the coarse ones gave 6e-6 in the core)
+        chem_ib = {k: v for k, v in chk_ib.items() if not k.startswith("patch_icpp")}
+        chem_ib.update({"x_domain%end": 1.0e-2, "y_domain%end": 1.0e-2, "dt": 1.0e-8, "num_patches": 2, "patch_ib(1)%x_centroid": 5.0e-3})
+        chem_ib.update({"patch_ib(1)%y_centroid": 5.0e-3, "patch_ib(1)%radius": 1.0e-3, "chemistry": "T", "cantera_file": "h2o2.yaml"})
+        chem_ib.update({"chem_params%diffusion": "T", "chem_params%reactions": "F", "chem_params%transport_model": 1})
+        for i, (xc, lx, rho, ys) in enumerate(((5.0e-3, 1.0e-2, 1.17197, {4: 0.232909, 10: 0.767091}), (2.5e-3, 5.0e-3, 0.492694, {1: 0.029919, 10: 0.970081})), 1):
+            chem_ib.update({f"patch_icpp({i})%{k}": v for k, v in (("geometry", 3), ("x_centroid", xc), ("y_centroid", 5.0e-3), ("length_x", lx), ("length_y", 1.0e-2))})
+            chem_ib.update({f"patch_icpp({i})%{k}": v for k, v in (("vel(1)", 0.0), ("vel(2)", 0.0), ("pres", 101325.0), ("alpha_rho(1)", rho), ("alpha(1)", 1.0))})
+            chem_ib.update({f"patch_icpp({i})%Y({s})": y for s, y in ys.items()})
+        chem_ib["patch_icpp(2)%alter_patch(1)"] = "T"
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params=chem_ib)
+        spec.extra_args = ["--", "-j", "4"]
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> chemistry diffusion", spec))
+        # The fine ghosts' T_cond survives a restart (ib_tcond_<step>_L1.dat beside the coarse file); at an isothermal wall it is the
+        # mirror temperature, not the ghost's own
+        tc_rst = {**chem_ib, "amr_max_grid_size": 32, "t_step_stop": 4, "t_step_save": 4, "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 400.0}
+        cases.append(define_case_d(stack, "chemistry diffusion -> isothermal", tc_rst, restart_check=True))
+        # Isothermal wall with chemistry: the fine ghosts' T_cond carries Twall into the diffusion flux; inert at 400 K, and at 1200 K
+        # with the gas reactions on
+        for tag, tw, rx in (("isothermal", 400.0, "F"), ("isothermal -> reactions", 1200.0, "T")):
+            iso = {"patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": tw, "chem_params%reactions": rx}
+            spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chem_ib, **iso})
+            spec.extra_args = ["--", "-j", "4"]
+            cases.append(define_convergence_case(f"Convergence -> amr_check -> 2D -> immersed body -> chemistry diffusion -> {tag}", spec))
+        # Mean pressure gradient and heat source past the body: the fine body-force hook zeroes them in the block's own solid cells
+        # (the periodic body case alone leaves 9e-9 next to the body, hence tol 1e-7 for mean_dpdx)
+        periodic = {f"bc_{d}%{e}": -1 for d in "xy" for e in ("beg", "end")}
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-7, params={**chk_ib, **periodic, "mean_dpdx(1)": -5.0})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> mean_dpdx", spec))
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chem_ib, **periodic, "mean_qdot": 1.0e11})
+        spec.extra_args = ["--", "-j", "4"]
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> chemistry diffusion -> mean_qdot", spec))
+        # STL body on the static block: Circle_IBM.stl (0.1 across) scaled to the same radius-0.1 disc, drawn on the fine cells
+        stl = {"patch_ib(1)%geometry": 5, "patch_ib(1)%model_id": 1, "num_stl_models": 1, "stl_models(1)%model_threshold": 0.95}
+        stl["stl_models(1)%model_filepath"] = os.path.join(common.MFC_EXAMPLE_DIRPATH, "2D_ibm_stl_test", "Circle_IBM.stl")
+        stl.update({f"stl_models(1)%model_scale({i})": 2.0 for i in (1, 2, 3)})
+        stl.update({f"stl_models(1)%model_translate({i})": -0.05 for i in (1, 2)})
+        cases.append(define_case_d(stack, "stl", {"amr_max_grid_size": 32, **stl}))
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chk_ib, **stl})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> stl", spec))
+        # The reacting carbon cylinder of examples/2D_ibm_reacting_surface (1200 K wall, gas reactions) in a closed 4D box, the body
+        # in the block's core: each block solves the surface balance at its own ghost points. Each absent species is seeded at 1e-4
+        # (from N2): amr_check scales a variable by its own largest value, so a trace radical would read its roundoff as O(1).
+        L = 8.0e-3
+        react = {"x_domain%end": L, "y_domain%end": L, "m": 63, "n": 63, "dt": 5.0e-8, "t_step_start": 0, "cfl_adap_dt": "F", "bc_x%grcbc_in": "F"}
+        react.update({f"bc_{d}%{e}": -3 for d in "xy" for e in ("beg", "end")})
+        react.update({f"patch_icpp(1)%{k}": v for k, v in (("x_centroid", L / 2), ("y_centroid", L / 2), ("length_x", L), ("length_y", L))})
+        react.update({"patch_ib(1)%x_centroid": L / 2, "patch_ib(1)%y_centroid": L / 2, "parallel_io": "F", "format": 1, "precision": 2})
+        react.update({f"patch_icpp(1)%Y({k})": 1.0e-4 for k in (1, 3, 7, 8, 9, 10, 11)})
+        react["patch_icpp(1)%Y(6)"] = 0.760557 - 7.0e-4
+        react.update({"amr": "T", "amr_regrid_int": 0, "amr_max_grid_size": 32, **{f"amr_block_{e}({d})": v for d in (1, 2) for e, v in (("beg", 16), ("end", 47))}})
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="examples/2D_ibm_reacting_surface/case.py", expected_order=0.0, tol=1.0e-8, params=react)
+        spec.extra_args = ["--", "-j", "4"]
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> reacting surface", spec))
         # Body force and torque from the face fluxes: taken on the fine block, which covers the body, so D/ib_forces.dat is the
         # fine-grid force (the coarse faces under the block are skipped)
         cases.append(define_case_d(stack, "ib forces", {"amr_max_grid_size": 32, "ib_state_wrt": "T", "ib_force_wrt": "T"}))
-        # TSC image points (ib_ip_interp = 2): the 3x3 stencil reads solid ghost cells and the fine block's halo. Quiescent at a
-        # realistic pressure, the exact solution is the initial state.
-        cases.append(define_case_d(stack, "ib_ip_interp=2", {"amr_max_grid_size": 32, "ib_ip_interp": 2}))
+        # The default TSC image points read solid ghost cells and the fine block's halo; these run the inverse-distance opt-out
+        # (ib_ip_interp = 1). Quiescent at a realistic pressure, the exact solution is the initial state.
+        cases.append(define_case_d(stack, "ib_ip_interp=1", {"amr_max_grid_size": 32, "ib_ip_interp": 1}))
         tsc_rest = {"dt": 1.0e-6, "patch_icpp(1)%pres": 1.0e5, "patch_icpp(1)%alpha_rho(1)": 1.2, "patch_icpp(1)%vel(1)": 0.0}
-        cases.append(define_case_d(stack, "ib_ip_interp=2 quiescent", {"amr_max_grid_size": 32, "ib_ip_interp": 2, **tsc_rest}))
+        cases.append(define_case_d(stack, "ib_ip_interp=1 quiescent", {"amr_max_grid_size": 32, "ib_ip_interp": 1, **tsc_rest}))
         # A circle spinning in gas at rest: the fine block's ghost pressure carries the centripetal term of the wall point
         cases.append(define_case_d(stack, "spinning", {"amr_max_grid_size": 32, "patch_ib(1)%moving_ibm": 1, "patch_ib(1)%angular_vel(3)": 300.0, **tsc_rest}))
-        # Quadratic wall-normal ghost velocity (ib_wall_order = 2): two TSC probes up to two fine cells off the no-slip wall
-        cases.append(define_case_d(stack, "ib_wall_order=2", {"amr_max_grid_size": 32, "ib_wall_order": 2}))
+        # The wall-value ghost velocity (ib_wall_order = 1, the opt-out of the default quadratic fill, whose two TSC probes reach
+        # up to two fine cells off the no-slip wall)
+        cases.append(define_case_d(stack, "ib_wall_order=1", {"amr_max_grid_size": 32, "ib_wall_order": 1}))
         # body options that act through the ghost-point update shared by the fine blocks
         cases.append(define_case_d(stack, "slip", {"amr_max_grid_size": 32, "patch_ib(1)%slip": "T"}))
         # ghost-state options of the slip and viscous walls, both checked with ./mfc.sh amr_check
         cases.append(define_case_d(stack, "slip -> ib_slip_ccst", {"amr_max_grid_size": 32, "patch_ib(1)%slip": "T", "ib_slip_ccst": "T"}))
-        cases.append(define_case_d(stack, "ib_smooth_contact", {"amr_max_grid_size": 32, "ib_smooth_contact": "T", "viscous": "T", "fluid_pp(1)%Re(1)": 1000.0}))
+        cases.append(define_case_d(stack, "viscous", {"amr_max_grid_size": 32, "viscous": "T", "fluid_pp(1)%Re(1)": 1000.0}))
+        cases.append(define_case_d(stack, "viscous -> ib_visc_compact", {"amr_max_grid_size": 32, **visc_ib}))
         cases.append(define_case_d(stack, "ib_second_order_vel", {"amr_max_grid_size": 32, "ib_second_order_vel": "T", "ib_ip_min_dist": 1.5}))
         cases.append(define_case_d(stack, "many_ib_patch_parallelism", {"amr_max_grid_size": 32, "many_ib_patch_parallelism": "T"}))
         # dynamic regrid with a static body: boxes expand to contain the body + margin and the fine IB state rebuilds each regrid
         stack.push("dynamic regrid", {"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "t_step_stop": 20, "t_step_save": 20})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}))
+        # a non-box body: the containment box is the bounding radius the marker drawing uses (#2241)
+        cases.append(define_case_d(stack, "ellipse", {"amr_max_grid_size": 32, "patch_ib(1)%geometry": 6, "patch_ib(1)%length_x": 0.26, "patch_ib(1)%length_y": 0.14}))
+        # an STL body: the containment box is the model's rotated box
+        cases.append(define_case_d(stack, "stl", {"amr_max_grid_size": 32, **stl}))
         # quartic prolongation next to a body: the admissibility fallback to limited linear guards the fills
         cases.append(define_case_d(stack, "quartic prolongation", {"amr_prolong": 2}))
         # The only distributed AMR+IB coverage: at ppn=1 the level-1 tag path and per-level (index, parent) gather are skipped.
@@ -6419,11 +6924,23 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # Force-driven (moving_ibm = 2): the body decelerates on that force, so its velocity in D/ib_forces.dat guards the same path
         force_driven = {"patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 0.0628, "ib_state_wrt": "T", "ib_force_wrt": "T"}
         cases.append(define_case_d(stack, "force-driven", force_driven))
+        # subcycled: each fine stage moves the body to its own time before the fine IB rebuild
+        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
         # The same on two ranks: the block is owned whole by one rank and spans the rank boundary, so it has to fit in half a
         # subdomain (hence the finer grid and smaller body)
         two_rank = {"m": 127, "n": 127, "patch_ib(1)%radius": 0.05, "patch_ib(1)%mass": 0.0157}
         two_rank.update({"amr_block_beg(1)": 50, "amr_block_end(1)": 73, "amr_block_beg(2)": 53, "amr_block_end(2)": 76})
         cases.append(define_case_d(stack, "force-driven -> 2 MPI Ranks", {**force_driven, **two_rank}, ppn=2))
+        # subcycled force-driven: the step impulse takes the fine substeps' faces (reduced across ranks on two)
+        cases.append(define_case_d(stack, "force-driven -> subcycle", {**force_driven, "amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "force-driven -> subcycle -> 2 MPI Ranks", {**force_driven, **two_rank, "amr_subcycle": "T"}, ppn=2))
+        # Two levels under dynamic regrid (lock-step, np=1): each level's blocks nest over the body and rebuild its markers per stage
+        ml_regrid = {"patch_ib(1)%radius": 0.05, "amr_max_grid_size": 32, "amr_max_level": 2, "amr_max_blocks": 16}
+        ml_regrid.update({"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2})
+        cases.append(define_case_d(stack, "multi-level dynamic regrid", ml_regrid, restart_check=True))
+        # A translating STL body under dynamic regrid: the blocks follow the model's box (centroid_offset from the coarse markers)
+        stl_regrid = {"amr_max_grid_size": 32, "amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2}
+        cases.append(define_case_d(stack, "stl -> dynamic regrid", {**stl, **stl_regrid}))
         # Two prescribed-motion bodies: exercises the multi-body fine-IB rebuild for moving bodies
         stack.push(
             "two bodies",
@@ -6523,6 +7040,20 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}, ppn=2, restart_check=True))
         stack.pop()
 
+        # derived block cap at np=2 with amr_maxc_fit = 32 > the 16-cell floor (m = 127): one Riemann problem at x = 0.8 (patch 1
+        # takes patch 2's state) spreads into a single tagged region of about 25 coarse cells by step 120, so at the starting size
+        # there is one tile for two ranks and f_amr_rank_tile shrinks it until the region splits over both (#2496)
+        one_jump = {"patch_icpp(1)%pres": 0.5, "patch_icpp(1)%alpha_rho(1)": 0.5, "t_step_stop": 120, "t_step_save": 120}
+        stack.push(
+            "AMR -> 1D -> dynamic regrid np=2 -> derived tiles",
+            {**amr_1d_base, **one_jump, "m": 127, "amr_block_beg(1)": 92, "amr_block_end(1)": 111, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2},
+        )
+        cases.append(define_case_d(stack, "", {}, ppn=2))
+        # a one-slot block pool: the unguarded rule splits into two tiles and the tiler drops the second, leaving half the region
+        # coarse; the pool guard keeps one 28-cell tile
+        cases.append(define_case_d(stack, "pool of one", {"amr_max_blocks": 1}, ppn=2))
+        stack.pop()
+
         # multi-level + dynamic regrid at np=2: children are placed by distributed sensor-on-fine nesting (tags OR-reduced
         # across ranks; each child stays co-located with its parent). Same eps=0.1/amr_buf=6 as the np=1 case.
         stack.push(
@@ -6583,11 +7114,37 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "amr_block_beg(2)": 8,
             "amr_block_end(2)": 23,
         }
+        # a two-fluid shear layer (u = +0.5 below y = 0.5, -0.5 above; uniform alpha and p) across the static block's x-faces, so
+        # the face velocity varies along them: the reflux corrects the alt_soundspeed K*div(u) term and the 6-equation internal
+        # energies' alpha_k*p*div(u) with the volume fractions' alpha*div(u)
+        shear = {k: v for k, v in amr_2d_base.items() if not k.startswith("patch_icpp(3)")}
+        shear.update({"num_patches": 2, "num_fluids": 2, "mpp_lim": "T", "amr_regrid_int": 0})
+        shear.update({"fluid_pp(2)%gamma": 1.0 / 3.4, "fluid_pp(2)%pi_inf": 4.4 * 2.0 / 3.4, "fluid_pp(2)%cv": 0.0, "fluid_pp(2)%qv": 0.0, "fluid_pp(2)%qvp": 0.0})
+        # the jump at y = 0.51 sits inside coarse cell 16, whose center takes the upper value while its two fine cells take one
+        # each, so the fine faces' velocity average differs from the coarse face's from the first step (an aligned jump stays
+        # steady with no difference at all)
+        for i, (yc, ly, u) in enumerate(((0.255, 0.51, 0.5), (0.755, 0.49, -0.5)), start=1):
+            shear.update({f"patch_icpp({i})%x_centroid": 0.5, f"patch_icpp({i})%length_x": 1.0, f"patch_icpp({i})%y_centroid": yc, f"patch_icpp({i})%length_y": ly})
+            shear.update({f"patch_icpp({i})%vel(1)": u, f"patch_icpp({i})%vel(2)": 0.0, f"patch_icpp({i})%pres": 1.0})
+            shear.update({f"patch_icpp({i})%alpha_rho(1)": 0.5, f"patch_icpp({i})%alpha_rho(2)": 0.25, f"patch_icpp({i})%alpha(1)": 0.5, f"patch_icpp({i})%alpha(2)": 0.5})
+        stack.push("AMR -> 2D -> two-fluid shear layer", shear)
+        cases.append(define_case_d(stack, "alt_soundspeed", {"alt_soundspeed": "T"}))
+        cases.append(define_case_d(stack, "6eq", {"model_eqns": 3}))
+        stack.pop()
+
         stack.push(
             "AMR -> 2D -> multi-level static np=2",
             {**amr_2d_base, "amr_regrid_int": 0, "amr_max_level": 2, "amr_max_blocks": 16},
         )
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 16}, ppn=2))
+        # the per-level memory table (rank_time_wrt): a static multi-level layout is recorded without a regrid
+        cases.append(define_case_d(stack, "rank_time_wrt", {"amr_max_grid_size": 16, "rank_time_wrt": "T"}, ppn=2))
+        stack.pop()
+        # More blocks than the registers' initial 64 slots (12 x 12 tiles of a static block), so the first stage grows them
+        # through the device staging path (#2467: NVHPC aborted there with "rc(2:) not present")
+        reg_grow = {"m": 127, "n": 127, "amr_block_beg(1)": 8, "amr_block_end(1)": 55, "amr_block_beg(2)": 8, "amr_block_end(2)": 55}
+        stack.push("AMR -> 2D -> register growth", {**amr_2d_base, **reg_grow, "amr_regrid_int": 0})
+        cases.append(define_case_d(stack, "", {"amr_max_grid_size": 4}))
         stack.pop()
 
         # 2D dynamic regrid at np=2: a level-1 block whose owner holds none of its covered coarse cells, so the fold-back
@@ -6605,6 +7162,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             ("subcycle -> quartic prolongation", {"amr_subcycle": "T", "amr_prolong": 2}),
             # viscous fluxes reflux across the seam too; the 1D viscous tests cannot split
             ("viscous", {"viscous": "T", "fluid_pp(1)%Re(1)": 100.0}),
+            # amr_buf = 4 derives amr_snap = 2 (one level): the regrid snap's only golden in 2D
+            ("derived snap", {"amr_buf": 4}),
         )
         for label, mods in np2_variants:
             cases.append(define_case_d(stack, label, {"amr_max_grid_size": 16, **mods}, ppn=2))
@@ -6831,7 +7390,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # amr_max_level = 3: the only golden with a third level, guarding the level-general slot cap
         # amr_maxc_fit/amr_ref_ratio**(lev - 1) (a regression to /2 passes every 2-level case) and the box-cap invariant.
         # m = 255, amr_buf = 48 and depth 3 are all required for a box between the two caps. Dynamic regrid is required
-        # (static nesting places one level-2 child). np=1; eps = 0.1 on the sharp Sod keeps tags cross-compiler stable.
+        # (the static builder's fixed inset never lands there). np=1; eps = 0.1 on the sharp Sod keeps tags cross-compiler stable.
         stack.push(
             "AMR -> 1D -> three levels",
             {
@@ -6848,6 +7407,33 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             },
         )
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 128}))
+        stack.pop()
+
+        # static nesting to level 3: one block per level, each inset in its parent, with the patch 2/3 jump moved to x = 0.5 so
+        # it crosses all three. np=2 puts the level-1 block (and its co-located children) across the rank seam.
+        jump_mid = {"patch_icpp(2)%x_centroid": 0.3, "patch_icpp(2)%length_x": 0.4, "patch_icpp(3)%x_centroid": 0.75, "patch_icpp(3)%length_x": 0.5}
+        stack.push("AMR -> 1D -> three levels static", {**amr_1d_base, **jump_mid, "amr_regrid_int": 0, "amr_max_level": 3, "amr_max_blocks": 8})
+        cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}, restart_check=True))
+        cases.append(define_case_d(stack, "np=2", {"amr_max_grid_size": 32}, ppn=2))
+        # the recursive subcycle driver three levels deep: 8 finest substeps per coarse step
+        cases.append(define_case_d(stack, "subcycle", {"amr_max_grid_size": 32, "amr_subcycle": "T"}))
+        stack.pop()
+
+        # amr_ref_ratio = 4 on two levels (16 level-2 cells per coarse cell): static at np=1 (restart) and 2, dynamic with every
+        # jump on a coarse face so the fine initial data restricts exactly, and a uniform flow that must stay uniform
+        r4 = {**amr_1d_base, **jump_mid, "m": 255, "dt": 1.0e-4, "amr_ref_ratio": 4, "amr_max_level": 2, "amr_max_blocks": 16, "amr_block_beg(1)": 112, "amr_block_end(1)": 143}
+        stack.push("AMR -> 1D -> ref_ratio 4 two levels", r4)
+        cases.append(define_case_d(stack, "static", {"amr_regrid_int": 0}, restart_check=True))
+        cases.append(define_case_d(stack, "static np=2", {"amr_regrid_int": 0, "amr_max_grid_size": 64}, ppn=2))
+        dyn = {"patch_icpp(1)%x_centroid": 0.0625, "patch_icpp(1)%length_x": 0.125, "patch_icpp(2)%x_centroid": 0.3125, "patch_icpp(2)%length_x": 0.375}
+        dyn.update({"amr_regrid_int": 2, "amr_tag_eps": 0.1, "amr_buf": 6, "t_step_stop": 12, "t_step_save": 12})
+        cases.append(define_case_d(stack, "dynamic", dyn))
+        cases.append(define_case_d(stack, "dynamic np=2", {**dyn, "amr_max_grid_size": 64}, ppn=2))
+        uni = {f"patch_icpp({i})%{k}": v for i in (1, 2, 3) for k, v in (("pres", 1.0), ("alpha_rho(1)", 1.0), ("vel(1)", 0.3))}
+        cases.append(define_case_d(stack, "free stream", {"amr_regrid_int": 0, **uni}))
+        # subcycled: four substeps per parent step on each level
+        cases.append(define_case_d(stack, "static subcycle", {"amr_regrid_int": 0, "amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "dynamic subcycle", {**dyn, "amr_subcycle": "T"}))
         stack.pop()
 
         # amr_tag_var: features with no density jump, which the default density tagger cannot see. Uniform density and
@@ -6906,11 +7492,52 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         # Three levels in 2D (the 1D test above is the only other one): 128x64 with amr_buf = 8 leaves level-2 boxes wide
         # enough to nest a third level; the 64x32 base stops at level 2. dt: the level-3 cells are 8x finer than level 0.
+        # The level-3 boxes facing each other across a level-2 seam are too wide to extend, so thin blocks of their own join them.
         three_2d = {"m": 127, "n": 63, "dt": 2.5e-5, "amr_block_beg(1)": 32, "amr_block_end(1)": 95, "amr_block_beg(2)": 16, "amr_block_end(2)": 47}
         three_2d.update({"amr_regrid_int": 2, "amr_tag_eps": 0.1, "amr_buf": 8, "amr_max_level": 3, "amr_max_blocks": 64})
         stack.push("AMR -> 2D -> three levels", {**amr_2d_base, **three_2d})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}))
         stack.pop()
+        # Two levels with the level-2 region crossing a level-1 seam. The features at x = 0.1 and 0.8 run the whole height and the
+        # level-1 tiles meet at y = 31|32: the level-2 boxes on the two sides are joined across that seam, so their parent
+        # patches read the parents' seam ghosts and their reflux skips the shared face. Subcycling blends those ghosts in time.
+        seam_2d = {**amr_2d_base, **three_2d, "dt": 5.0e-5, "amr_max_level": 2, "amr_max_grid_size": 32}
+        stack.push("AMR -> 2D -> multi-level seam", seam_2d)
+        cases.append(define_case_d(stack, "", {}, restart_check=True))
+        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
+        # np=2 with the features turned to run along x (y = 0.3 and 0.7): the joined boxes then sit on the level-1 seam
+        # x = 63|64, which is the rank boundary, and their parents are owned by different ranks (at np=2 the case above keeps
+        # each joined pair's parents on one rank)
+        turned = {f"patch_icpp({i})%{k}": v for i, yc, ly in ((1, 0.15, 0.3), (2, 0.5, 0.4), (3, 0.85, 0.3)) for k, v in (("x_centroid", 0.5), ("length_x", 1.0), ("y_centroid", yc), ("length_y", ly))}
+        cases.append(define_case_d(stack, "features along x -> 2 MPI Ranks", turned, ppn=2))
+        stack.pop()
+        # A disc crossing the level-1 seam y = 28|29 near its top: the level-2 boxes on the two sides join across it, so level 2
+        # covers y = 13..44 without the unrefined strip of 2*amr_cpat_mar coarse cells (#2312)
+        disc = {k: v for k, v in seam_2d.items() if not (k.startswith("patch_icpp(3)") or k.startswith("patch_icpp(2)%length"))}
+        disc.update({"num_patches": 2, "patch_icpp(1)%x_centroid": 0.5, "patch_icpp(1)%length_x": 1.0})
+        disc.update({"patch_icpp(2)%geometry": 2, "patch_icpp(2)%x_centroid": 0.5, "patch_icpp(2)%y_centroid": 0.45, "patch_icpp(2)%radius": 0.15, "patch_icpp(2)%alter_patch(1)": "T"})
+        stack.push("AMR -> 2D -> multi-level seam -> oblique disc", disc)
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+        # Validation examples at small sizes (docs/documentation/validation_amr.md): Sod with two levels following the shock and the
+        # contact to t = 0.2 on a 32-cell base (check_sod.py), and the 2D periodic square of dense gas, two levels subcycled, on
+        # a 32^2 base (check_conservation.py)
+        cases.append(define_case_f("AMR -> 1D -> Example -> Sod two levels", "examples/1D_amr_sod/case.py", ["-N", "32"]))
+        cases.append(define_case_f("AMR -> 2D -> Example -> conservation subcycle", "examples/2D_amr_conservation/case.py", ["-N", "32", "--subcycle", "--steps", "40", "--saves", "2"]))
+        # Validation examples (check_vortex.py, check_sedov.py validate the physics on long runs; these are regression guards).
+        # Isentropic vortex, 64^2 base, 40 steps: a static block it enters (lock-step, linear) and blocks that follow it
+        # (subcycled, linear; quartic differed by 2e-3 between the Cray and AMD CPU builds). The IC is hcid 283, a different
+        # Gauss-averaged vortex of about the same strength, so the default build runs it.
+        vortex = "examples/2D_amr_isentropic_vortex/case.py"
+        io = {"parallel_io": "F", "t_step_stop": 40, "t_step_save": 40, "patch_icpp(1)%hcid": 283, "patch_icpp(1)%epsilon": 3.5}
+        io.update({"patch_icpp(1)%x_centroid": -3.0, "patch_icpp(1)%length_x": 26.0, "patch_icpp(1)%alpha_rho(1)": 1.0})
+        io.update({"patch_icpp(1)%vel(1)": 1.0, "patch_icpp(1)%vel(2)": 0.0, "patch_icpp(1)%pres": 1.0})
+        cases.append(define_case_f("AMR -> 2D -> Example -> isentropic vortex static block", vortex, ["--N", "64", "--mode", "static"], mods=io))
+        cases.append(define_case_f("AMR -> 2D -> Example -> isentropic vortex regrid subcycle", vortex, ["--N", "64", "--mode", "regrid", "--subcycle"], mods=io))
+        # Sedov blast, 32^3 base, whole sphere, blocks regridded onto the shock, subcycled, to t = 0.005
+        sedov_io = {"parallel_io": "F", "t_stop": 0.005, "t_save": 0.005, **{k: None for k in ("weno_order", "weno_eps", "wenoz_q", "teno_CT")}}
+        cases.append(define_case_f("AMR -> 3D -> Example -> Sedov regrid subcycle", "examples/3D_amr_sedov/case.py", ["--N", "32", "--mode", "amr", "--subcycle"], mods=sedov_io))
 
     amr_golden_tests()
 

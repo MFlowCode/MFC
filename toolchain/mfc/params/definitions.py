@@ -1,7 +1,7 @@
 """
 MFC Parameter Definitions (Compact).
 
-Single file containing all ~3,300 parameter definitions using loops.
+Single file containing all parameter definitions using loops.
 """
 
 import re
@@ -12,9 +12,9 @@ from .namelist_parser import get_fortran_constants
 from .registry import REGISTRY, IndexedFamily
 from .schema import ParamDef, ParamType
 
-# Index limits — sourced from Fortran compile-time constants (m_constants.fpp).
+# Index limits - sourced from Fortran compile-time constants (m_constants.fpp).
 # Falls back to the inline default when src/ is unavailable (e.g. Homebrew).
-# Default must match src/common/m_constants.fpp — enforced by test_definitions.py.
+# Default must match src/common/m_constants.fpp - enforced by test_definitions.py.
 _FC = get_fortran_constants()
 
 
@@ -120,7 +120,7 @@ HINTS = {
     },
 }
 
-# Tag → display name for docs. Dict order = priority when a param has multiple tags.
+# Tag -> display name for docs. Dict order = priority when a param has multiple tags.
 TAG_DISPLAY_NAMES = {
     "bubbles": "Bubble model",
     "mhd": "MHD",
@@ -143,7 +143,7 @@ TAG_DISPLAY_NAMES = {
     "particles": "Lagrangian particle model",
 }
 
-# Prefix → hint for untagged simple params
+# Prefix -> hint for untagged simple params
 PREFIX_HINTS = {
     "mixlayer_": "Mixing layer parameter",
     "nv_uvm_": "GPU memory management",
@@ -161,15 +161,15 @@ def _lookup_hint(name):
         return ""
     # Compound name: extract family and attribute
     prefix, attr_full = name.split("%", 1)
-    # Normalize family: "bc_x" → "bc", "patch_bc(1)" → "patch"
+    # Normalize family: "bc_x" -> "bc", "patch_bc(1)" -> "patch"
     family = re.sub(r"[_(].*", "", prefix)
     if family not in HINTS:
-        # Fallback: keep underscores — "patch_bc" → "patch_bc", "simplex_params" → "simplex_params"
+        # Fallback: keep underscores - "patch_bc" -> "patch_bc", "simplex_params" -> "simplex_params"
         m = re.match(r"^[a-zA-Z_]+", prefix)
         family = m.group(0) if m else ""
     if family not in HINTS:
         return ""
-    # Strip index from attr: "vel_in(1)" → "vel_in"
+    # Strip index from attr: "vel_in(1)" -> "vel_in"
     m = re.match(r"^[a-zA-Z_0-9]+", attr_full)
     if not m:
         return ""
@@ -287,7 +287,7 @@ def get_value_label(param_name: str, value: int) -> str:
     """Look up the human-readable label for a parameter's integer code.
 
     Returns the label string, or ``str(value)`` when no label is defined.
-    This is the single source of truth for value ↔ label mappings.
+    This is the single source of truth for value <-> label mappings.
     """
     constraint = CONSTRAINTS.get(param_name)
     if constraint is None:
@@ -375,12 +375,13 @@ CONSTRAINTS = {
         "value_labels": {1: "single", 2: "double"},
         "names": {"single": 1, "double": 2},
     },
-    # Euler-Lagrange coupling (emitted once as coupling_one_way, coupling_two_way)
+    # Euler-Lagrange coupling (emitted once as coupling_one_way, coupling_two_way, coupling_four_way); four-way is two-way plus
+    # particle collisions
     **{
         f"{pp}%coupling": {
-            "choices": [1, 2],
-            "value_labels": {1: "one-way", 2: "two-way"},
-            "names": {"one_way": 1, "two_way": 2},
+            "choices": [1, 2, 4],
+            "value_labels": {1: "one-way", 2: "two-way", 4: "four-way"},
+            "names": {"one_way": 1, "two_way": 2, "four_way": 4},
             "fortran_prefix": "coupling",
         }
         for pp in ("lag_params", "particle_params")
@@ -416,10 +417,11 @@ CONSTRAINTS = {
     "num_patches": {"min": 0, "max": NUM_PATCHES_MAX},
     "num_ibs": {"min": 0},
     "ib_neighborhood_radius": {"min": 0},
-    "face_bound": {"choices": [0, 1], "value_labels": {0: "off", 1: "positivity bound on face states"}},
-    "ib_wall_order": {"choices": [1, 2], "value_labels": {1: "default ghost treatment", 2: "two-probe quadratic wall-normal ghost velocity at no-slip walls"}},
+    "num_local_ibs_max": {"min": 1},
+    "face_bound": {"choices": [0, 1, 2], "value_labels": {0: "off", 1: "positivity bound on face states", 2: "Zhang-Shu positivity bound on face states, 5- and 6-equation models"}},
+    "ib_wall_order": {"choices": [1, 2], "value_labels": {1: "wall-value ghost fill", 2: "two-probe quadratic wall-normal ghost velocity at no-slip walls (default)"}},
     "ib_mass_relax": {"min": -1},
-    "ib_ip_interp": {"choices": [1, 2], "value_labels": {1: "inverse-distance weights, 2x2(x2) cells", 2: "triangular-shaped-cloud weights, 3x3(x3) cells"}},
+    "ib_ip_interp": {"choices": [1, 2], "value_labels": {1: "inverse-distance weights, 2x2(x2) cells", 2: "triangular-shaped-cloud weights, 3x3(x3) cells (default)"}},
     "num_source": {"min": 1},
     "num_probes": {"min": 1},
     "nb": {"min": 1},
@@ -472,7 +474,7 @@ DEPENDENCIES = {
     },
     "collision_model": {
         "when_set": {
-            "requires": ["ib", "coefficient_of_restitution", "collision_time"],
+            "requires": ["coefficient_of_restitution", "collision_time"],
         }
     },
     "collision_temporal_resolution": {
@@ -722,12 +724,13 @@ def _load():
     _r("num_stl_models", INT, {"ib"})
     _r("num_particle_clouds", INT, {"ib"})
     _r("ib_neighborhood_radius", INT, {"ib"})
+    _r("num_local_ibs_max", INT, {"ib"})
     _r("ib", LOG, {"ib"})
-    _r("collision_model", INT, {"ib"})
-    _r("collision_temporal_resolution", INT, {"ib"})
-    _r("coefficient_of_restitution", REAL, {"ib"})
-    _r("collision_time", REAL, {"ib"})
-    _r("ib_coefficient_of_friction", REAL, {"ib"})
+    _r("collision_model", INT, {"ib", "particles"})
+    _r("collision_temporal_resolution", INT, {"ib", "particles"})
+    _r("coefficient_of_restitution", REAL, {"ib", "particles"})
+    _r("collision_time", REAL, {"ib", "particles"})
+    _r("coefficient_of_friction", REAL, {"ib", "particles"})
     _r("ib_friction_slip_eps", REAL, {"ib"})
     _r("many_ib_patch_parallelism", LOG, {"ib"})
     _r("ib_second_order_vel", LOG, {"ib"})
@@ -738,7 +741,6 @@ def _load():
     _r("ib_wall_order", INT, {"ib"})
     _r("ib_mass_relax", INT, {"ib"})
     _r("wall_column_dt_frac", REAL, {"ib"})
-    _r("ib_smooth_contact", LOG, {"ib", "viscosity"})
     _r("ib_visc_compact", LOG, {"ib", "viscosity"})
     _r("ib_uncover_fill", LOG, {"ib"})
 
@@ -973,7 +975,7 @@ def _load():
     # patch_icpp (10 patches)
     for i in range(1, NP + 1):
         px = f"patch_icpp({i})%"
-        for a in ["geometry", "smooth_patch_id", "hcid", "model_id"]:
+        for a in ["geometry", "smooth_patch_id", "hcid", "model_id", "airfoil_id"]:
             _r(f"{px}{a}", INT)
         for a in ["smoothen", "alter_patch"] if i >= 2 else ["smoothen"]:
             _r(f"{px}{a}", LOG)
@@ -1030,7 +1032,7 @@ def _load():
     # fluid_pp (10 fluids)
     # Members present in physical_parameters: gamma, pi_inf, Re, cv, qv, qvp, G.
     # mul0/ss/pv/gamma_v/M_v/mu_v/k_v/cp_v/D_v were removed from the Fortran type
-    # by upstream #1085/#1093 — they must NOT be registered (namelist read would crash).
+    # by upstream #1085/#1093 - they must NOT be registered (namelist read would crash).
     for f in range(1, NF + 1):
         px = f"fluid_pp({f})%"
         CONSTRAINTS[f"fluid_pp({f})%eos"] = {"choices": _EOS_CHOICES, "value_labels": _EOS_VALUE_LABELS, "names": _EOS_NAMES, "fortran_prefix": "eos"}
@@ -1046,14 +1048,14 @@ def _load():
         _r(f"{px}Re(1)", REAL, {"viscosity"}, math=r"\f$\mathrm{Re}_k\f$ (shear)")
         _r(f"{px}Re(2)", REAL, {"viscosity"}, math=r"\f$\mathrm{Re}_k\f$ (bulk)")
         _r(f"{px}k_therm", REAL, {"heat_conduction"}, math=r"\f$k_k\f$")
-        _r(f"{px}non_newtonian", LOG, {"viscosity"}, math=r"\mathrm{non\text{-}Newtonian}_k")
-        _r(f"{px}K", REAL, {"viscosity"}, math=r"K_k")
-        _r(f"{px}nn", REAL, {"viscosity"}, math=r"n_k")
-        _r(f"{px}tau0", REAL, {"viscosity"}, math=r"\tau_{0,k}")
-        _r(f"{px}hb_m", REAL, {"viscosity"}, math=r"m_k")
-        _r(f"{px}mu_min", REAL, {"viscosity"}, math=r"\mu_{\min,k}")
-        _r(f"{px}mu_max", REAL, {"viscosity"}, math=r"\mu_{\max,k}")
-        _r(f"{px}mu_bulk", REAL, {"viscosity"}, math=r"\mu_{\mathrm{bulk},k}")
+        _r(f"{px}non_newtonian", LOG, {"viscosity"}, math=r"\f$\mathrm{non\text{-}Newtonian}_k\f$")
+        _r(f"{px}K", REAL, {"viscosity"}, math=r"\f$K_k\f$")
+        _r(f"{px}nn", REAL, {"viscosity"}, math=r"\f$n_k\f$")
+        _r(f"{px}tau0", REAL, {"viscosity"}, math=r"\f$\tau_{0,k}\f$")
+        _r(f"{px}hb_m", REAL, {"viscosity"}, math=r"\f$m_k\f$")
+        _r(f"{px}mu_min", REAL, {"viscosity"}, math=r"\f$\mu_{\min,k}\f$")
+        _r(f"{px}mu_max", REAL, {"viscosity"}, math=r"\f$\mu_{\max,k}\f$")
+        _r(f"{px}mu_bulk", REAL, {"viscosity"}, math=r"\f$\mu_{\mathrm{bulk},k}\f$")
 
     # bub_pp (bubble properties)
     for a, sym in [
@@ -1094,7 +1096,7 @@ def _load():
             _r(f"particle_params%{a}({f})", REAL, {"particles"})
     _r("particle_params%input_path", STR, {"particles"})
 
-    # patch_ib (immersed boundaries) — registered as indexed family for O(1) lookup.
+    # patch_ib (immersed boundaries) - registered as indexed family for O(1) lookup.
     # max_index=NIB enforces the namelist limit (num_ib_patches_max_namelist); particle beds can
     # grow patch_ib beyond this at runtime, but those entries are never in the namelist.
     _ib_tags = {"ib"}
@@ -1143,7 +1145,7 @@ def _load():
         )
     )
 
-    # ib_airfoil — NACA 4-digit airfoil parameters, referenced by patch_ib(i)%airfoil_id
+    # ib_airfoil - NACA 4-digit airfoil parameters, referenced by patch_ib(i)%airfoil_id
     _af_tags = {"ib"}
     _af_attrs: Dict[str, tuple] = {}
     for a in ["c", "p", "t", "m"]:
@@ -1157,7 +1159,7 @@ def _load():
         )
     )
 
-    # stl_models — STL/OBJ model parameters, referenced by patch_ib(i)%model_id
+    # stl_models - STL/OBJ model parameters, referenced by patch_ib(i)%model_id
     _sm_attrs: Dict[str, tuple] = {}
     _sm_attrs["model_filepath"] = (STR, set())
     _sm_attrs["model_threshold"] = (REAL, set())
@@ -1173,7 +1175,7 @@ def _load():
         )
     )
 
-    # particle_cloud — compact bed specification that expands into individual patch_ib spheres/circles at startup
+    # particle_cloud - compact bed specification that expands into individual patch_ib spheres/circles at startup
     _pb_tags = {"ib"}
     _pb_attrs: Dict[str, tuple] = {}
     for _d in ["x", "y", "z"]:
@@ -1282,7 +1284,7 @@ def _load():
     # pressure_corrector, smooth_type, heatTransfer_model, massTransfer_model,
     # write_bubbles, write_bubbles_stats, write_void_evol, pressure_force,
     # gravity_force, nBubs_glb, epsilonb, charwidth, valmaxvoid. T0/Thost/c0/rho0/x0
-    # were removed from the Fortran type by upstream #1085/#1093 — they must NOT be
+    # were removed from the Fortran type by upstream #1085/#1093 - they must NOT be
     # registered (namelist read would crash).
     for a in ["heatTransfer_model", "massTransfer_model", "pressure_corrector", "write_bubbles", "write_bubbles_stats", "pressure_force", "gravity_force", "write_void_evol", "kahan_summation"]:
         _r(f"lag_params%{a}", LOG, {"bubbles"})
@@ -1343,9 +1345,9 @@ _init_registry()
 # namelist it appears in. Used by fortran_gen.py to generate per-target .fpp files.
 #
 # When adding a new parameter:
-#   1. Add to definitions.py (type, constraints, etc.) — you are here
+#   1. Add to definitions.py (type, constraints, etc.) - you are here
 #   2. Add the namelist root variable to NAMELIST_VARS with its target set
-#   3. Re-run cmake to regenerate the .fpp files (cmake reconfigure)
+#   3. Rebuild: the .fpp files are regenerated at build time (cmake/ParamsCodegen.cmake)
 
 NAMELIST_VARS: dict[str, set[str]] = {}
 
@@ -1610,9 +1612,10 @@ _nv(
     "ramp_ratio",
     "coefficient_of_restitution",
     "collision_time",
-    "ib_coefficient_of_friction",
+    "coefficient_of_friction",
     "ib_friction_slip_eps",
     "ib_neighborhood_radius",
+    "num_local_ibs_max",
     "many_ib_patch_parallelism",
     "ib_second_order_vel",
     "ib_ip_min_dist",
@@ -1622,7 +1625,6 @@ _nv(
     "ib_wall_order",
     "ib_mass_relax",
     "wall_column_dt_frac",
-    "ib_smooth_contact",
     "ib_visc_compact",
     "ib_uncover_fill",
     "tau_star",

@@ -1,10 +1,8 @@
 @page ibm Immersed Boundaries
 
-# Immersed Boundaries
-
 This page is a map of the immersed-boundary (IB) options.
-The parameters and their constraints are in [Immersed Boundary Patches](@ref sec-immersed-boundary-patches) of the case-file documentation; this page only says which option does what and where it is checked.
-Enable the model with `ib = T` and `num_ibs`; each body is a `patch_ib(i)` entry whose geometry is listed in [Immersed Boundary Patch Types](@ref immersed-boundary-patch-types).
+The parameters and their constraints are in [Immersed Boundary Patches](@ref sec-immersed-boundary-patches) of the case-file documentation. This page only says which option does what and where it is checked.
+Enable the model with `ib = T` and `num_ibs`. Each body is a `patch_ib(i)` entry whose geometry is listed in [Immersed Boundary Patch Types](@ref immersed-boundary-patch-types).
 
 ## Motion
 
@@ -13,24 +11,24 @@ Enable the model with `ib = T` and `num_ibs`; each body is a `patch_ib(i)` entry
 | `moving_ibm = 0` | fixed body |
 | `moving_ibm = 1` | one-way coupling: the body moves at its prescribed rate and acts on the fluid, which does not act back |
 | `moving_ibm = 2` | two-way coupling: the body moves under pressure, viscous and body forces (`bf_x`, `bf_y`, `bf_z`) |
-| `collision_model = 1` | soft-sphere collisions between circles or spheres and with walls; `coefficient_of_restitution`, `collision_time`, `collision_temporal_resolution`, `ib_coefficient_of_friction` |
+| `collision_model = 1` | soft-sphere collisions between circles or spheres and with walls (slip, no-slip, and reflective faces, which are frictionless mirror planes); `coefficient_of_restitution`, `collision_time`, `collision_temporal_resolution`, `coefficient_of_friction` |
 | `ib_friction_slip_eps` | regularises the friction direction at small slip speed, so contacts split across MPI ranks agree with a single rank |
 
-Moving-body kinematics and the restitution of a wall collision are checked in [Validation](@ref sec-validation-moving-kinematics).
+Moving-body kinematics and the restitution of a wall collision are checked in @ref validation_moving_kinematics.
 
 ## Wall treatment
 
 | Option | Effect |
 | :--- | :--- |
 | `ib_second_order_vel`, `ib_ip_min_dist` | linear ghost-velocity extrapolation; minimum image-point distance |
-| `ib_ip_interp = 2` | triangular-shaped-cloud image-point interpolation instead of inverse-distance weights |
-| `ib_wall_order = 2` | two-probe quadratic wall-normal ghost velocity at no-slip walls |
-| `ib_slip_ccst`, `ib_smooth_contact`, `ib_uncover_fill` | slip-wall ghost state, HLLC contact blending in the viscous work, fill of cells a moving body uncovers |
-| `weno_Re_flux`, `ib_visc_compact` | compact velocity gradient on the viscous faces within two cells of a body |
+| `ib_ip_interp` | 2 (default): triangular-shaped-cloud image-point weights; 1: inverse-distance weights |
+| `ib_wall_order` | 2 (default): two-probe quadratic wall-normal ghost velocity at no-slip walls; 1: the wall value |
+| `ib_slip_ccst`, `ib_uncover_fill` | slip-wall ghost state, fill of cells a moving body uncovers |
+| `weno_Re_flux`, `weno_Re_flux_compact`, `ib_visc_compact` | the face-normal viscous gradient as a face difference and the compact velocity gradient on the viscous faces within two cells of a body (both on by default) |
 | `ib_mass_relax` | returns the spurious gas mass of a body over about N steps; the default resolves at start-up (see the parameter entry) |
 
-Each option has a default that leaves existing results unchanged, except `ib_mass_relax`, whose default depends on whether a body moves.
-Drag and Nusselt number of a cylinder: @ref validation_cyl_drag_nu. Interpolation against an exact conduction solution: @ref validation_tsc_annulus. Slip walls (mass budget, exact vortex, known failures): @ref validation_slip_walls. Lumped cooling and the wall conduction column: @ref validation_wall_thermal.
+`ib_ip_interp = 2` and `ib_wall_order = 2` are the defaults (both resolve to 1 with `ib_second_order_vel`). Set them to 1 for the earlier behaviour. `weno_Re_flux_compact` is on by default, as is `ib_visc_compact` with `weno_Re_flux` (set it to F for the earlier gradient). `ib_mass_relax` resolves at start-up from whether a body moves. The other options default to off.
+Drag and Nusselt number of a cylinder: @ref validation_cyl_drag_nu. Interpolation compared with an exact conduction solution: @ref validation_tsc_annulus. Slip walls (mass budget, exact vortex, known failures): @ref validation_slip_walls. Lumped cooling and the wall conduction column: @ref validation_wall_thermal.
 
 ## Heat transfer and chemistry
 
@@ -40,6 +38,6 @@ Examples: `examples/2D_ibm_lumped_wall`, `examples/2D_ibm_wall_mass_budget`, `ex
 
 ## Output and restart
 
-- `ib_force_wrt` writes `ib_forces.dat` ([force history](@ref sec-ib-force-history)); `ib_heat_wrt` writes `ib_heat.dat` ([heat history](@ref sec-ib-heat-history)); `ib_surface_wrt` writes surface-point records for a chemistry run.
+- `ib_force_wrt` writes `ib_forces.dat` ([force history](@ref sec-ib-force-history)), `ib_heat_wrt` writes `ib_heat.dat` ([heat history](@ref sec-ib-heat-history)) and `ib_surface_wrt` writes surface-point records for a chemistry run.
 - `ib_state_wrt` writes the IB state as a point mesh in post-processing.
 - The IB state is saved under `restart_data/` (`ib_state_*.dat`; the conduction temperature of ghost points in `ib_tcond_<step>.dat`).
