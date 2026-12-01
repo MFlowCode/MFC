@@ -489,8 +489,6 @@ class MFCTarget:
 
         if not self.isDependency:
             flags.append(f"-DMFC_MPI={'ON' if ARG('mpi') else 'OFF'}")
-            # flags.append(f"-DMFC_OpenACC={'ON' if ARG('acc') else 'OFF'}")
-            # flags.append(f"-DMFC_OpenMP={'ON' if ARG('mp') else 'OFF'}")
             flags.append(f"-DMFC_OpenACC={'ON' if (ARG('gpu') == gpuConfigOptions.ACC.value) else 'OFF'}")
             flags.append(f"-DMFC_OpenMP={'ON' if (ARG('gpu') == gpuConfigOptions.MP.value) else 'OFF'}")
             flags.append(f"-DMFC_GCov={'ON' if ARG('gcov') else 'OFF'}")
