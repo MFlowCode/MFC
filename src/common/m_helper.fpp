@@ -10,7 +10,7 @@ module m_helper
 
     use m_derived_types
     use m_global_parameters
-    use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields
+    use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields, down_sample_factor
     use m_helper_basic, only: f_is_finite_gpu
     use ieee_arithmetic  !< For checking NaN
 
@@ -101,11 +101,10 @@ contains
             ! Compute quadrature weights and nodes for polydisperse simulations
             if (nb > 1) then
                 call s_simpson(weight, R0)
-            else if (nb == 1) then
+            else
+                ! nb == 1 (nb < 1 is rejected by case_validator.py)
                 R0 = 1._wp
                 weight = 1._wp
-            else
-                stop 'Invalid value of nb'
             end if
             R0 = R0*bub_pp%R0ref
         end if
@@ -634,7 +633,7 @@ contains
     elemental function double_factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 
@@ -646,7 +645,7 @@ contains
     elemental function factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 
@@ -700,13 +699,13 @@ contains
         integer                :: ix, iy, iz, x_id, y_id, z_id
         integer, intent(inout) :: m_ds, n_ds, p_ds, m_glb_ds, n_glb_ds, p_glb_ds
 
-        m_ds = int((m + 1)/3) - 1
-        n_ds = int((n + 1)/3) - 1
-        p_ds = int((p + 1)/3) - 1
+        m_ds = int((m + 1)/down_sample_factor) - 1
+        n_ds = int((n + 1)/down_sample_factor) - 1
+        p_ds = int((p + 1)/down_sample_factor) - 1
 
-        m_glb_ds = int((m_glb + 1)/3) - 1
-        n_glb_ds = int((n_glb + 1)/3) - 1
-        p_glb_ds = int((p_glb + 1)/3) - 1
+        m_glb_ds = int((m_glb + 1)/down_sample_factor) - 1
+        n_glb_ds = int((n_glb + 1)/down_sample_factor) - 1
+        p_glb_ds = int((p_glb + 1)/down_sample_factor) - 1
 
         do l = -1, p_ds + 1
             do k = -1, n_ds + 1

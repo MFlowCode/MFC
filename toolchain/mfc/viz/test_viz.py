@@ -946,5 +946,57 @@ class TestAssembleSiloVarFilter(unittest.TestCase):
             self.assertNotIn(other_vars[0], filtered.variables)
 
 
+# Tests: interactive.py pure helpers
+
+
+class TestInteractiveHelpers(unittest.TestCase):
+    """Test the pure helpers behind the interactive viewer."""
+
+    def test_log_transform_masks_nonpositive(self):
+        import numpy as np
+
+        from .interactive import _log_transform
+
+        out = _log_transform(np.array([100.0, 0.0, -1.0]))
+        self.assertAlmostEqual(out[0], 2.0)
+        self.assertTrue(np.isnan(out[1]) and np.isnan(out[2]))
+
+    def test_color_transform_linear_is_identity(self):
+        import numpy as np
+
+        from .interactive import _color_transform
+
+        tf, cmin, cmax = _color_transform(False, 0.5, 2.0)
+        arr = np.array([1.0, 2.0])
+        self.assertIs(tf(arr), arr)
+        self.assertEqual((cmin, cmax), (0.5, 2.0))
+
+    def test_color_transform_log_range(self):
+        from .interactive import _LOG_FLOOR, _color_transform
+
+        _, cmin, cmax = _color_transform(True, 10.0, 1000.0)
+        self.assertAlmostEqual(cmin, 1.0)
+        self.assertAlmostEqual(cmax, 3.0)
+        _, floor_min, _ = _color_transform(True, 0.0, 1.0)
+        self.assertAlmostEqual(floor_min, -300.0)
+        self.assertEqual(_LOG_FLOOR, 1e-300)
+
+    def test_mesh3_key_is_deterministic_and_field_sensitive(self):
+        from .interactive import _mesh3_key
+
+        args = (3, "pres", "isosurface", False, None, None, 0.2, 0.8, 3, 0.0, 1.0)
+        self.assertEqual(_mesh3_key(*args), _mesh3_key(*args))
+        self.assertEqual(len(_mesh3_key(*args)), 11)
+        self.assertNotEqual(_mesh3_key(*args), _mesh3_key(*(args[:8] + (4,) + args[9:])))
+        self.assertNotEqual(_mesh3_key(*args), _mesh3_key(4, *args[1:]))
+
+    def test_status_div_reports_step_shape_and_range(self):
+        from .interactive import _status_div
+
+        text = " ".join(str(getattr(c, "children", "")) for c in _status_div(7, (4, 5), 0.125, 2.5).children)
+        for expected in ("step 7", "(4, 5)", "0.125", "2.5"):
+            self.assertIn(expected, text)
+
+
 if __name__ == "__main__":
     unittest.main()

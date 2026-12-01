@@ -612,6 +612,34 @@ def check_identifier_refs(repo_root: Path) -> list[str]:
     return errors
 
 
+_CASE_TABLE_ROW_RE = re.compile(r"^\|\s*`([^`]+)`\s*\|[^|]*\|(.*)\|\s*$")
+_BRACKETED_INT_RE = re.compile(r"\[(-?\d+)\]")
+
+
+def check_documented_enum_values(repo_root: Path) -> list[str]:
+    """Check that integer values documented as '[n]' in case.md rows are accepted by the parameter's choices."""
+    doc_path = repo_root / "docs" / "documentation" / "case.md"
+    toolchain_dir = str(repo_root / "toolchain")
+    if toolchain_dir not in sys.path:
+        sys.path.insert(0, toolchain_dir)
+    try:
+        from mfc.params import REGISTRY, definitions  # noqa: F401  (definitions registers the parameters)
+    except ImportError:
+        print("  Warning: could not import REGISTRY, skipping enum value check")
+        return []
+
+    errors = []
+    for line in doc_path.read_text(encoding="utf-8").splitlines():
+        row = _CASE_TABLE_ROW_RE.match(line)
+        param = REGISTRY.all_params.get(row.group(1)) if row else None
+        choices = (param.constraints or {}).get("choices") if param else None
+        if not choices:
+            continue
+        for value in sorted({int(v) for v in _BRACKETED_INT_RE.findall(row.group(2))} - set(choices)):
+            errors.append(f"  case.md documents {param.name} = {value}, but definitions.py only accepts {sorted(choices)}. Fix: update the table row")
+    return errors
+
+
 # Match ./mfc.sh <command> patterns (the subcommand name)
 _CLI_CMD_RE = re.compile(r"\./mfc\.sh\s+([a-z][a-z_-]*)")
 
@@ -1367,6 +1395,7 @@ def main():
     all_errors.extend(check_docs(repo_root))
     all_errors.extend(check_cite_keys(repo_root))
     all_errors.extend(check_param_refs(repo_root))
+    all_errors.extend(check_documented_enum_values(repo_root))
     all_errors.extend(check_page_refs(repo_root))
     all_errors.extend(check_validation_tree(repo_root))
     all_errors.extend(check_math_syntax(repo_root))

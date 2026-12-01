@@ -104,16 +104,6 @@
     $:deviceptr_val
 #:enddef
 
-#! #:def OMP_ATTACH_STR(attach)
-#! #:set attach_val = OMP_MAP_STR('always,to', attach)
-#! $:attach_val
-#! #:enddef
-
-#! #:def OMP_DETACH_STR(detach)
-#! #:set detach_val = OMP_MAP_STR('always,from', detach)
-#! $:detach_val
-#! #:enddef
-
 #:def OMP_TO_STR(to)
     #:set to_val = GEN_PARENTHESES_CLAUSE('to', to)
     $:to_val

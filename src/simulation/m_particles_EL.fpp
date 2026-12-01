@@ -347,9 +347,9 @@ contains
         real(wp), dimension(2)                                     :: Re
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: vel        !< Cell-avg. velocity
-            real(wp), dimension(3) :: alpha      !< Cell-avg. volume fraction
-            real(wp), dimension(3) :: alpha_rho  !< Cell-avg. partial density
+            real(wp), dimension(num_dims_max)       :: vel        !< Cell-avg. velocity
+            real(wp), dimension(amd_num_fluids_max) :: alpha      !< Cell-avg. volume fraction
+            real(wp), dimension(amd_num_fluids_max) :: alpha_rho  !< Cell-avg. partial density
         #:else
             real(wp), dimension(num_vels)   :: vel        !< Cell-avg. velocity
             real(wp), dimension(num_fluids) :: alpha      !< Cell-avg. volume fraction

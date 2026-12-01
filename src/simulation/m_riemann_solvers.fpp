@@ -28,10 +28,10 @@ contains
 
     !> Dispatch to the subroutines that are utilized to compute the Riemann problem solution. For additional information please
     !! reference: 1) s_hll_riemann_solver 2) s_hllc_riemann_solver 3) s_lf_riemann_solver 4) s_hlld_riemann_solver
-    subroutine s_riemann_solver(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rsx_vf, &
+    subroutine s_riemann_solver(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rs_vf, &
                                 & dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, q_prim_vf, norm_dir, ix, iy, iz)
 
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rs_vf, qR_prim_rs_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: qL_prim_vf, qR_prim_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: dqL_prim_dx_vf, dqR_prim_dx_vf, dqL_prim_dy_vf, &
@@ -52,8 +52,8 @@ contains
         #:for NAME, NUM in [('hll', 1), ('hllc', 2), ('hlld', 4), ('lf', 5)]
             #:if not MFC_CASE_OPTIMIZATION or riemann_solver in (-1, NUM)
                 if (riemann_solver == ${NUM}$) then
-                    call s_${NAME}$_riemann_solver(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, &
-                                                   & qR_prim_rsx_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, &
+                    call s_${NAME}$_riemann_solver(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, &
+                                                   & qR_prim_rs_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, &
                                                    & q_prim_vf, norm_dir, ix, iy, iz)
                 end if
             #:endif
@@ -98,9 +98,9 @@ contains
         is1%beg = -1; is2%beg = 0; is3%beg = 0
         is1%end = m; is2%end = n; is3%end = p
 
-        @:ALLOCATE(flux_rsx_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
+        @:ALLOCATE(flux_rs_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
         ! +1 padding: the viscous source flux touches one cell past the face range
-        @:ALLOCATE(vel_src_rsx_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, 1:num_vels))
+        @:ALLOCATE(vel_src_rs_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, 1:num_vels))
 
         ! Source-flux band starts at 1 for chemistry diffusion (m_chemistry's flat dummy needs lower bound 1), at mom%beg for
         ! viscous/surface tension/heat conduction (conduction writes E, below adv%beg), else at adv%beg.
@@ -111,7 +111,7 @@ contains
         else
             src_lo = eqn_idx%adv%beg
         end if
-        @:ALLOCATE(flux_src_rsx_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, src_lo:sys_size))
+        @:ALLOCATE(flux_src_rs_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, src_lo:sys_size))
 
         axis_face_split = cyl_coord .and. ((surface_tension .and. p > 0) .or. (chem_params%diffusion .and. viscous))
         if (axis_face_split) then
@@ -130,13 +130,13 @@ contains
         ! Geometric source flux exists only on cyl_coord paths (grid_geometry == 3 implies cyl_coord);
         ! zeroed because solvers write only the components they touch while m_rhs reads the whole band.
         if (cyl_coord) then
-            @:ALLOCATE(flux_gsrc_rsx_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
+            @:ALLOCATE(flux_gsrc_rs_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
             $:GPU_PARALLEL_LOOP(collapse=4)
             do i = 1, sys_size
                 do l = -1, p_alloc
                     do k = -1, n_alloc
                         do j = -1, m_alloc
-                            flux_gsrc_rsx_vf(j, k, l, i) = 0._wp
+                            flux_gsrc_rs_vf(j, k, l, i) = 0._wp
                         end do
                     end do
                 end do
@@ -145,44 +145,44 @@ contains
         else
             ! degenerate placeholders (here and below): HLLC kernels name these in untaken branches and amdflang aborts on
             ! unallocated arrays
-            @:ALLOCATE(flux_gsrc_rsx_vf(-1:-1, -1:-1, -1:-1, 1:1))
+            @:ALLOCATE(flux_gsrc_rs_vf(-1:-1, -1:-1, -1:-1, 1:1))
         end if
 
         ! HLLC bubble kernels read mom_sp at the right cell (face + 1)
         if (qbmm) then
-            @:ALLOCATE(mom_sp_rsx_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, 1:4))
+            @:ALLOCATE(mom_sp_rs_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, 1:4))
         else
-            @:ALLOCATE(mom_sp_rsx_vf(-1:-1, -1:-1, -1:-1, 1:1))
+            @:ALLOCATE(mom_sp_rs_vf(-1:-1, -1:-1, -1:-1, 1:1))
         end if
 
         if (viscous) then
-            @:ALLOCATE(Re_avg_rsx_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, 1:2))
+            @:ALLOCATE(Re_avg_rs_vf(-1:m_alloc+1, -1:n_alloc+1, -1:p_alloc+1, 1:2))
         else
-            @:ALLOCATE(Re_avg_rsx_vf(-1:-1, -1:-1, -1:-1, 1:1))
+            @:ALLOCATE(Re_avg_rs_vf(-1:-1, -1:-1, -1:-1, 1:1))
         end if
 
         ! _alloc bounds: the AMR fine advance swaps m/n/p to fine-block extents that can exceed the coarse subdomain
         if (use_nc_iface_vel) then
-            @:ALLOCATE(nc_iface_vel_rsx_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:num_dims))
+            @:ALLOCATE(nc_iface_vel_rs_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:num_dims))
         end if
 
         if (hypo_nc_mode /= hypo_nc_mode_dual_pass) then
             ! degenerate placeholder: m_ibm names it in an untaken branch
-            @:ALLOCATE(flux_hatR_rsx_vf(-1:-1, -1:-1, -1:-1, 1:1))
+            @:ALLOCATE(flux_hatR_rs_vf(-1:-1, -1:-1, -1:-1, 1:1))
         else
-            @:ALLOCATE(flux_hatR_rsx_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
+            @:ALLOCATE(flux_hatR_rs_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
             if (use_nc_iface_vel) then
-                @:ALLOCATE(nc_iface_vel_hatR_rsx_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:num_dims))
+                @:ALLOCATE(nc_iface_vel_hatR_rs_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:num_dims))
             end if
             if (cyl_coord) then
-                @:ALLOCATE(flux_gsrc_hatR_rsx_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
-                ! zeroed as flux_gsrc_rsx_vf: s_finalize_riemann_solver_hatR copies it into flux_gsrc_n(id), which m_rhs uses
+                @:ALLOCATE(flux_gsrc_hatR_rs_vf(-1:m_alloc, -1:n_alloc, -1:p_alloc, 1:sys_size))
+                ! zeroed as flux_gsrc_rs_vf: s_finalize_riemann_solver_hatR copies it into flux_gsrc_n(id), which m_rhs uses
                 $:GPU_PARALLEL_LOOP(collapse=4)
                 do i = 1, sys_size
                     do l = -1, p_alloc
                         do k = -1, n_alloc
                             do j = -1, m_alloc
-                                flux_gsrc_hatR_rsx_vf(j, k, l, i) = 0._wp
+                                flux_gsrc_hatR_rs_vf(j, k, l, i) = 0._wp
                             end do
                         end do
                     end do
@@ -196,27 +196,27 @@ contains
     !> Module deallocation and/or disassociation procedures
     impure subroutine s_finalize_riemann_solvers_module
 
-        @:DEALLOCATE(Re_avg_rsx_vf)
+        @:DEALLOCATE(Re_avg_rs_vf)
         @:DEALLOCATE(Res_gs)
-        @:DEALLOCATE(vel_src_rsx_vf)
-        @:DEALLOCATE(flux_rsx_vf)
-        @:DEALLOCATE(flux_src_rsx_vf)
-        @:DEALLOCATE(flux_gsrc_rsx_vf)
+        @:DEALLOCATE(vel_src_rs_vf)
+        @:DEALLOCATE(flux_rs_vf)
+        @:DEALLOCATE(flux_src_rs_vf)
+        @:DEALLOCATE(flux_gsrc_rs_vf)
         if (axis_face_split) then
             @:DEALLOCATE(flux_axis_vf)
         end if
         @:DEALLOCATE(Gs_rs)
         if (use_nc_iface_vel) then
-            @:DEALLOCATE(nc_iface_vel_rsx_vf)
+            @:DEALLOCATE(nc_iface_vel_rs_vf)
         end if
-        @:DEALLOCATE(mom_sp_rsx_vf)
-        @:DEALLOCATE(flux_hatR_rsx_vf)
+        @:DEALLOCATE(mom_sp_rs_vf)
+        @:DEALLOCATE(flux_hatR_rs_vf)
         if (hypo_nc_mode == hypo_nc_mode_dual_pass) then
             if (use_nc_iface_vel) then
-                @:DEALLOCATE(nc_iface_vel_hatR_rsx_vf)
+                @:DEALLOCATE(nc_iface_vel_hatR_rs_vf)
             end if
             if (cyl_coord) then
-                @:DEALLOCATE(flux_gsrc_hatR_rsx_vf)
+                @:DEALLOCATE(flux_gsrc_hatR_rs_vf)
             end if
         end if
 

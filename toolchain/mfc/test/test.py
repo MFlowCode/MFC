@@ -251,24 +251,33 @@ def case_filter_labels(case, include_chemistry: bool = False) -> typing.Set[str]
     return check
 
 
+def _is_uuid(term):
+    return len(term) == 8 and all(c in "0123456789abcdefABCDEF" for c in term)
+
+
+def _truncate(trace: str, width: int = 50) -> str:
+    return trace if len(trace) <= width else trace[: width - 3] + "..."
+
+
 def _filter_only(cases, skipped_cases):
     """Filter cases by --only terms using AND for labels, OR for UUIDs.
 
+    Matching is case-insensitive.
     Labels (non-UUID terms): case must match ALL labels (AND logic); a label written "!L" must not match.
     UUIDs (8-char hex terms): case must match ANY UUID (OR logic).
     Mixed: keep case if all labels match OR any UUID matches.
     """
 
-    def is_uuid(term):
-        return len(term) == 8 and all(c in "0123456789abcdefABCDEF" for c in term)
+    uuids = [t for t in ARG("only") if _is_uuid(t)]
+    labels = [t for t in ARG("only") if not _is_uuid(t)]
 
-    uuids = [t for t in ARG("only") if is_uuid(t)]
-    labels = [t for t in ARG("only") if not is_uuid(t)]
+    labels = [t.lower() for t in labels]
+    uuids = [u.lower() for u in uuids]
 
-    include_chemistry = "Chemistry" in labels
+    include_chemistry = "chemistry" in labels
 
     for case in cases[:]:
-        check = case_filter_labels(case, include_chemistry)
+        check = {c.lower() for c in case_filter_labels(case, include_chemistry)}
 
         label_ok = all((label[1:] not in check) if label.startswith("!") else (label in check) for label in labels) if labels else True
         uuid_ok = any(u in check for u in uuids) if uuids else True
@@ -333,20 +342,20 @@ def __filter(cases_) -> typing.Tuple[typing.List[TestCase], typing.List[TestCase
     skipped_cases = []
 
     # Check "--from" and "--to" exist and are in the right order
-    bFoundFrom, bFoundTo = (False, False)
+    found_from, found_to = (False, False)
     from_i = -1
     for i, case in enumerate(cases):
         if case.get_uuid() == ARG("from"):
             from_i = i
-            bFoundFrom = True
+            found_from = True
             # Do not "continue" because "--to" might be the same as "--from"
-        if bFoundFrom and case.get_uuid() == ARG("to"):
+        if found_from and case.get_uuid() == ARG("to"):
             cases = cases[from_i : i + 1]
             skipped_cases = [case for case in cases_ if case not in cases]
-            bFoundTo = True
+            found_to = True
             break
 
-    if not bFoundTo:
+    if not found_to:
         raise MFCException("Testing: Your specified range [--from,--to] is incorrect. Please ensure both IDs exist and are in the correct order.")
 
     if len(ARG("only")) > 0:
@@ -356,20 +365,16 @@ def __filter(cases_) -> typing.Tuple[typing.List[TestCase], typing.List[TestCase
             raise MFCException(f"--only filter matched zero test cases. Specified: {ARG('only')}. Check that UUIDs/names are valid.")
 
     # Convergence cases are slow (multiple resolutions × MPI ranks). Skip
-    # unless the user explicitly opted in via --only "Convergence" or a
+    # unless the user explicitly opted in via --only "Convergence" (any case) or a
     # specific convergence UUID. A label like --only "2D" must not
     # accidentally pull in "Convergence -> 2D -> ..." cases.
     if not ARG("list"):
-
-        def is_uuid(term):
-            return len(term) == 8 and all(c in "0123456789abcdefABCDEF" for c in term)
-
         only_terms = ARG("only")
-        only_labels = [t for t in only_terms if not is_uuid(t)]
-        only_uuids = [t for t in only_terms if is_uuid(t)]
+        only_labels = [t for t in only_terms if not _is_uuid(t)]
+        only_uuids = [t for t in only_terms if _is_uuid(t)]
 
         convergence_uuids = {c.get_uuid() for c in cases if getattr(c, "kind", "golden") == "convergence"}
-        user_wants_convergence = "Convergence" in only_labels or any(u in convergence_uuids for u in only_uuids)
+        user_wants_convergence = "convergence" in {t.lower() for t in only_labels} or any(u.upper() in convergence_uuids for u in only_uuids)
 
         if not user_wants_convergence:
             convergence_cases = [c for c in cases if getattr(c, "kind", "golden") == "convergence"]
@@ -823,7 +828,7 @@ def _handle_convergence_case(case: TestCase, start_time: float):
     from .convergence import run_case
 
     if ARG("dry_run"):
-        trace_display = case.trace if len(case.trace) <= 50 else case.trace[:47] + "..."
+        trace_display = _truncate(case.trace)
         cons.print(f"  (dry-run)     {trace_display:50s}   SKIP    [magenta]{case.get_uuid()}[/magenta]")
         return
 
@@ -837,7 +842,7 @@ def _handle_convergence_case(case: TestCase, start_time: float):
     global current_test_number  # noqa: PLW0603
     current_test_number += 1
     progress_str = f"({current_test_number:3d}/{total_test_count:3d})"
-    trace_display = case.trace if len(case.trace) <= 50 else case.trace[:47] + "..."
+    trace_display = _truncate(case.trace)
     cons.print(f"  {progress_str}    {trace_display:50s}  {duration:6.2f}    [magenta]{case.get_uuid()}[/magenta]")
 
     if not passed:
@@ -866,7 +871,7 @@ def _handle_case(case: TestCase, devices: typing.Set[int]):
 
     if ARG("dry_run"):
         # Truncate long traces for readability
-        trace_display = case.trace if len(case.trace) <= 50 else case.trace[:47] + "..."
+        trace_display = _truncate(case.trace)
         cons.print(f"  (dry-run)     {trace_display:50s}   SKIP    [magenta]{case.get_uuid()}[/magenta]")
         timeout_timer.cancel()
         return
@@ -1030,7 +1035,7 @@ def _handle_case(case: TestCase, devices: typing.Set[int]):
         current_test_number += 1
         progress_str = f"({current_test_number:3d}/{total_test_count:3d})"
         # Truncate long traces for readability, showing test name prominently
-        trace_display = case.trace if len(case.trace) <= 50 else case.trace[:47] + "..."
+        trace_display = _truncate(case.trace)
         cons.print(f"  {progress_str}    {trace_display:50s}  {duration:6.2f}    [magenta]{case.get_uuid()}[/magenta]")
 
     except TestTimeoutError as exc:
@@ -1071,7 +1076,18 @@ def classify_error(exc: Exception) -> str:
     return ""
 
 
-def should_retry(attempt: int, max_attempts: int, aborting: bool) -> bool:
+_DETERMINISTIC_ERRORS = {"tolerance mismatch"}
+
+_ERROR_HINTS = {
+    "tolerance mismatch": "Consider --generate to update golden files or check tolerances",
+    "timeout": "Test may be hanging - check case configuration",
+    "NaN detected": "NaN detected - check numerical stability of the case",
+    "execution failed": "Check build logs and case parameters",
+    "GPU memory fault": "Check build logs and case parameters",
+}
+
+
+def should_retry(attempt: int, max_attempts: int, aborting: bool, exc: typing.Optional[Exception] = None) -> bool:
     """Whether a failed case gets another attempt.
 
     Retries here are expensive and, as far as can be measured, rarely help:
@@ -1082,8 +1098,11 @@ def should_retry(attempt: int, max_attempts: int, aborting: bool) -> bool:
     failure rate says the environment itself is broken -- a dead GPU, a bad node
     -- and in that state every remaining attempt is guaranteed to fail. Retrying
     through an abort turns the fail-fast into a slow one.
+
+    Tolerance/golden mismatches are deterministic: the same binary on the same
+    input reaches the same comparison, so they are never retried.
     """
-    if aborting:
+    if aborting or (exc is not None and classify_error(exc) in _DETERMINISTIC_ERRORS):
         return False
 
     return attempt < max_attempts
@@ -1097,7 +1116,7 @@ def handle_case(case: TestCase, devices: typing.Set[int]):
     if abort_tests.is_set():
         return  # Exit gracefully if abort was requested
 
-    nAttempts = 0
+    n_attempts = 0
     last_error = None
     if ARG("single"):
         max_attempts = max(ARG("max_attempts"), 3)
@@ -1105,7 +1124,7 @@ def handle_case(case: TestCase, devices: typing.Set[int]):
         max_attempts = ARG("max_attempts")
 
     while True:
-        nAttempts += 1
+        n_attempts += 1
 
         try:
             _handle_case(case, devices)
@@ -1113,7 +1132,7 @@ def handle_case(case: TestCase, devices: typing.Set[int]):
                 nSKIP += 1
             else:
                 nPASS += 1
-                if nAttempts > 1:
+                if n_attempts > 1:
                     # A rescue: the case failed and a retry recovered it. Nothing
                     # recorded this before, so a pass on attempt 3 was
                     # indistinguishable from a pass on attempt 1 -- which is why
@@ -1122,41 +1141,32 @@ def handle_case(case: TestCase, devices: typing.Set[int]):
                     # very different things for a tolerance mismatch than for an
                     # execution failure.
                     nRESCUED += 1
-                    cons.print(f"    [yellow]recovered on attempt {nAttempts}[/yellow] ({classify_error(last_error) or 'unclassified'}): {case.trace}")
+                    cons.print(f"    [yellow]recovered on attempt {n_attempts}[/yellow] ({classify_error(last_error) or 'unclassified'}): {case.trace}")
         except Exception as exc:
             last_error = exc
-            if should_retry(nAttempts, max_attempts, abort_tests.is_set()):
+            if should_retry(n_attempts, max_attempts, abort_tests.is_set(), exc):
                 continue
             nFAIL += 1
 
             # Enhanced real-time failure feedback
-            trace_display = case.trace if len(case.trace) <= 50 else case.trace[:47] + "..."
+            trace_display = _truncate(case.trace)
             cons.print()
             cons.print(f"  [bold red]✗ FAILED:[/bold red] {trace_display}")
             cons.print(f"    UUID: [magenta]{case.get_uuid()}[/magenta]")
-            cons.print(f"    Attempts: {nAttempts}")
+            cons.print(f"    Attempts: {n_attempts}")
 
             cons.print(f"    Error: {exc}")
 
-            # Provide helpful hints based on error type
-            exc_lower = str(exc).lower()
-            if "tolerance" in exc_lower or "golden" in exc_lower or "mismatch" in exc_lower:
-                cons.print("    [dim]Hint: Consider --generate to update golden files or check tolerances[/dim]")
-            elif "timeout" in exc_lower:
-                cons.print("    [dim]Hint: Test may be hanging - check case configuration[/dim]")
-            elif "nan" in exc_lower:
-                cons.print("    [dim]Hint: NaN detected - check numerical stability of the case[/dim]")
-            elif "failed to execute" in exc_lower:
-                cons.print("    [dim]Hint: Check build logs and case parameters[/dim]")
+            error_type = classify_error(exc)
+            if error_type in _ERROR_HINTS:
+                cons.print(f"    [dim]Hint: {_ERROR_HINTS[error_type]}[/dim]")
             cons.print()
 
             # Track failed test details for summary
-            error_type = classify_error(exc)
-
-            failed_tests.append({"trace": case.trace, "uuid": case.get_uuid(), "error_type": error_type, "attempts": nAttempts})
+            failed_tests.append({"trace": case.trace, "uuid": case.get_uuid(), "error_type": error_type, "attempts": n_attempts})
 
             # Still collect for final summary
-            errors.append(f"[bold red]Failed test {case} after {nAttempts} attempt(s).[/bold red]")
+            errors.append(f"[bold red]Failed test {case} after {n_attempts} attempt(s).[/bold red]")
             errors.append(f"{exc}")
 
         # Check if we should abort early due to high failure rate

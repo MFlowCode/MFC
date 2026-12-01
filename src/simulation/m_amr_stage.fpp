@@ -583,12 +583,7 @@ contains
         type(ic_grid)                                          :: g
         integer                                                :: i
         real(wp)                                               :: rl
-
-#ifdef MFC_MIXED_PRECISION
-        integer(kind=1), allocatable, dimension(:,:,:) :: patch_id_fp
-#else
-        integer, allocatable, dimension(:,:,:) :: patch_id_fp
-#endif
+        integer(pid_kind), allocatable, dimension(:,:,:)       :: patch_id_fp
 
         g%m = m; g%n = n; g%p = p
         rl = real(amr_ref_ratio, wp)**lev

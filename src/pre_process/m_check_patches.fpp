@@ -5,9 +5,6 @@
 #:include 'macros.fpp'
 
 !> @brief Validates geometry parameters and constraints for initial condition patches
-
-#:include 'macros.fpp'
-
 module m_check_patches
 
     ! Dependencies
@@ -590,9 +587,6 @@ contains
                        & "Patch " // trim(iStr) // ": alpha(i) must not be set for i > num_fluids")
             @:PROHIBIT(f_is_default(patch_icpp(patch_id)%alpha(num_fluids)), &
                        & "Patch " // trim(iStr) // ": alpha(num_fluids) must be set")
-        end if
-
-        if (chemistry) then
         end if
 
     end subroutine s_check_active_patch_primitive_variables

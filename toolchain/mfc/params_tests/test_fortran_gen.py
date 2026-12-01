@@ -376,7 +376,7 @@ def test_hypo_riemann_controls_own_gpu_declarations():
         assert generated.count(f"$:GPU_DECLARE(create='[{name}]')") == 1
 
 
-# ── generate_bcast_fpp tests ──────────────────────────────────────────────────
+# generate_bcast_fpp tests
 
 
 def test_generate_bcast_fpp_header_and_case_dir():

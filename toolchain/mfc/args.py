@@ -116,8 +116,6 @@ def parse(config: MFCConfig):
             # Commands with required positional input need a dummy value
             if name in ["run", "validate", "viz"]:
                 vals, _ = subparser.parse_known_args(["dummy_dir/"])
-            elif name == "build":
-                vals, _ = subparser.parse_known_args([])
             else:
                 vals, _ = subparser.parse_known_args([])
         except SystemExit:

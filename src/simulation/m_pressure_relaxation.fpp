@@ -33,7 +33,7 @@ contains
         integer                                                :: i, j, k, l
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: alpha_rho, alpha
+            real(wp), dimension(amd_num_fluids_max) :: alpha_rho, alpha
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, alpha
         #:endif
@@ -177,7 +177,7 @@ contains
         real(wp), intent(out)                                  :: resid
         real(wp)                                               :: pres_relax, f_pres, df_pres
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: pres_K_init, rho_K_init, rho_K_s
+            real(wp), dimension(amd_num_fluids_max) :: pres_K_init, rho_K_init, rho_K_s
         #:else
             real(wp), dimension(num_fluids) :: pres_K_init, rho_K_init, rho_K_s
         #:endif

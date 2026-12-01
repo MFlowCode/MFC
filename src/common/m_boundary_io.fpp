@@ -19,8 +19,8 @@ module m_boundary_io
     implicit none
 
 #ifdef MFC_MPI
-    integer, dimension(1:3,1:2) :: MPI_BC_TYPE_TYPE
-    integer, dimension(1:3,1:2) :: MPI_BC_BUFFER_TYPE
+    integer, dimension(1:3,1:2) :: mpi_bc_type_dtype
+    integer, dimension(1:3,1:2) :: mpi_bc_buffer_dtype
 #endif
 
 contains
@@ -41,8 +41,8 @@ contains
                 sf_extents_loc = shape(bc_type(dir, loc)%sf)
 
                 call MPI_TYPE_CREATE_SUBARRAY(num_dims, sf_extents_loc, sf_extents_loc, sf_start_idx, MPI_ORDER_FORTRAN, &
-                                              & MPI_INTEGER, MPI_BC_TYPE_TYPE(dir, loc), ierr)
-                call MPI_TYPE_COMMIT(MPI_BC_TYPE_TYPE(dir, loc), ierr)
+                                              & MPI_INTEGER, mpi_bc_type_dtype(dir, loc), ierr)
+                call MPI_TYPE_COMMIT(mpi_bc_type_dtype(dir, loc), ierr)
             end do
         end do
 
@@ -52,8 +52,8 @@ contains
                 sf_extents_loc = shape(bc_buffers(dir, loc)%sf)
 
                 call MPI_TYPE_CREATE_SUBARRAY(num_dims, sf_extents_loc*mpi_io_type, sf_extents_loc*mpi_io_type, sf_start_idx, &
-                                              & MPI_ORDER_FORTRAN, mpi_io_p, MPI_BC_BUFFER_TYPE(dir, loc), ierr)
-                call MPI_TYPE_COMMIT(MPI_BC_BUFFER_TYPE(dir, loc), ierr)
+                                              & MPI_ORDER_FORTRAN, mpi_io_p, mpi_bc_buffer_dtype(dir, loc), ierr)
+                call MPI_TYPE_COMMIT(mpi_bc_buffer_dtype(dir, loc), ierr)
             end do
         end do
 #endif
@@ -66,25 +66,26 @@ contains
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         character(LEN=*), intent(in)                               :: step_dirpath
         integer                                                    :: dir, loc
+        integer                                                    :: bc_unit  !< File unit of the bc restart file
         character(len=path_len)                                    :: file_path
 
         file_path = trim(step_dirpath) // '/bc_type.dat'
-        open (1, FILE=trim(file_path), form='unformatted', STATUS='replace')
+        open (newunit=bc_unit, FILE=trim(file_path), form='unformatted', STATUS='replace')
         do dir = 1, num_dims
             do loc = 1, 2
-                write (1) bc_type(dir, loc)%sf
+                write (bc_unit) bc_type(dir, loc)%sf
             end do
         end do
-        close (1)
+        close (bc_unit)
 
         file_path = trim(step_dirpath) // '/bc_buffers.dat'
-        open (1, FILE=trim(file_path), form='unformatted', STATUS='replace')
+        open (newunit=bc_unit, FILE=trim(file_path), form='unformatted', STATUS='replace')
         do dir = 1, num_dims
             do loc = 1, 2
-                write (1) bc_buffers(dir, loc)%sf
+                write (bc_unit) bc_buffers(dir, loc)%sf
             end do
         end do
-        close (1)
+        close (bc_unit)
 
     end subroutine s_write_serial_boundary_condition_files
 
@@ -163,6 +164,7 @@ contains
         type(integer_field), dimension(1:num_dims,1:2), intent(inout) :: bc_type
         integer                                                       :: dir, loc
         logical                                                       :: file_exist
+        integer                                                       :: bc_unit  !< File unit of the bc restart file
         character(len=path_len)                                       :: file_path
 
         ! Read bc_types
@@ -173,14 +175,14 @@ contains
             call s_mpi_abort(trim(file_path) // ' is missing. Exiting.')
         end if
 
-        open (1, FILE=trim(file_path), form='unformatted', STATUS='unknown')
+        open (newunit=bc_unit, FILE=trim(file_path), form='unformatted', STATUS='unknown')
         do dir = 1, num_dims
             do loc = 1, 2
-                read (1) bc_type(dir, loc)%sf
+                read (bc_unit) bc_type(dir, loc)%sf
                 $:GPU_UPDATE(device='[bc_type(dir, loc)%sf]')
             end do
         end do
-        close (1)
+        close (bc_unit)
 
         ! Read bc_buffers
         file_path = trim(step_dirpath) // '/bc_buffers.dat'
@@ -189,14 +191,14 @@ contains
             call s_mpi_abort(trim(file_path) // ' is missing. Exiting.')
         end if
 
-        open (1, FILE=trim(file_path), form='unformatted', STATUS='unknown')
+        open (newunit=bc_unit, FILE=trim(file_path), form='unformatted', STATUS='unknown')
         do dir = 1, num_dims
             do loc = 1, 2
-                read (1) bc_buffers(dir, loc)%sf
+                read (bc_unit) bc_buffers(dir, loc)%sf
                 $:GPU_UPDATE(device='[bc_buffers(dir, loc)%sf]')
             end do
         end do
-        close (1)
+        close (bc_unit)
 
     end subroutine s_read_serial_boundary_condition_files
 
