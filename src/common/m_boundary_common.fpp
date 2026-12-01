@@ -103,31 +103,36 @@ contains
         if (amr_in_fine_advance) return  ! AMR fine block: ghosts pre-filled from the coarse level
 
         skip = .false.; if (present(skip_mpi)) skip = skip_mpi
-        call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-        call s_populate_bc_direction(1, 1, bc_x, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+        call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf)
+        if (.not. skip .and. max(bc_x%beg, bc_x%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 1, 0, sys_size, &
+            & pb_in, mv_in, q_T_sf)
+        call s_populate_bc_direction(1, 1, bc_x, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf)
 
         if (n == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-            call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-            call s_populate_bc_direction(2, 1, bc_y, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+            call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf)
+            if (.not. skip .and. max(bc_y%beg, bc_y%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 2, 0, sys_size, &
+                & pb_in, mv_in, q_T_sf)
+            call s_populate_bc_direction(2, 1, bc_y, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf)
         #:endif
 
         if (p == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
-            call s_populate_bc_direction(3, -1, bc_z, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-            call s_populate_bc_direction(3, 1, bc_z, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+            call s_populate_bc_direction(3, -1, bc_z, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf)
+            if (.not. skip .and. max(bc_z%beg, bc_z%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 3, 0, sys_size, &
+                & pb_in, mv_in, q_T_sf)
+            call s_populate_bc_direction(3, 1, bc_z, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf)
         #:endif
 
     end subroutine s_populate_variables_buffers
 
-    !> Populate the variable buffers along one direction and location, via MPI exchange for processor boundaries or by dispatching
-    !! the per-cell BC routines over the boundary face.
-    impure subroutine s_populate_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_prim_vf, pb_in, mv_in, q_T_sf, skip_mpi)
+    !> Populate the variable buffers along one direction and location by dispatching the per-cell BC routines over a physical
+    !! boundary face; processor boundaries are left to the MPI exchange in s_populate_variables_buffers.
+    impure subroutine s_populate_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_prim_vf, pb_in, mv_in, q_T_sf)
 
         integer, intent(in) :: bc_dir, bc_loc
-        logical, intent(in) :: skip_mpi
         type(int_bounds_info), intent(in) :: bc_bounds
         type(integer_field), intent(in) :: bc_type_edge
         type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf
@@ -143,10 +148,7 @@ contains
         end if
 
         ! BC type codes defined in m_constants.fpp; non-negative values are MPI boundaries
-        if (bc_edge >= 0) then
-            if (.not. skip_mpi) call s_mpi_sendrecv_variables_buffers(q_prim_vf, bc_dir, bc_loc, sys_size, pb_in, mv_in, q_T_sf)
-            return
-        end if
+        if (bc_edge >= 0) return
 
         if (bc_dir == 1) then
             k_beg = 0; k_end = n; l_beg = 0; l_end = p
