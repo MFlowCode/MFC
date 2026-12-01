@@ -151,7 +151,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: myalpha, myalpha_rho
+            real(wp), dimension(amd_num_fluids_max) :: myalpha, myalpha_rho
         #:else
             real(wp), dimension(num_fluids) :: myalpha, myalpha_rho
         #:endif

@@ -16,7 +16,7 @@ module m_surface_tension
     use m_muscl
     use m_helper
     use m_boundary_common
-    use m_riemann_state, only: flux_src_rsx_vf, s_split_axis_flux
+    use m_riemann_state, only: flux_src_rs_vf, s_split_axis_flux
 
     implicit none
 
@@ -69,7 +69,7 @@ contains
 
         real(wp), intent(in) :: sigma_c, w1, w2, w3, normW
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3, 3), intent(inout) :: Omega
+            real(wp), dimension(num_dims_max, num_dims_max), intent(inout) :: Omega
         #:else
             real(wp), dimension(num_dims, num_dims), intent(inout) :: Omega
         #:endif
@@ -98,8 +98,8 @@ contains
 
     !> Capillary momentum flux (component i) on face (j, k, l) normal to id, as s_compute_capillary_source_flux adds it: entry (id,
     !! i) of s_compute_capillary_stress_tensor from the averaged face gradient, in the same operation order. The AMR registers
-    !! capture it apart from the viscous flux that shares flux_src_rsx_vf. (Calling a shared face-gradient routine from those
-    !! kernels instead of their inline copy crashes NVHPC 25.5 -mp: fort2 signal 11.)
+    !! capture it apart from the viscous flux that shares flux_src_rs_vf. (Calling a shared face-gradient routine from those kernels
+    !! instead of their inline copy crashes NVHPC 25.5 -mp: fort2 signal 11.)
     function f_capillary_face_mom(id, j, k, l, i) result(om)
 
         $:GPU_ROUTINE(function_name='f_capillary_face_mom', parallelism='[seq]', cray_inline=True)
@@ -133,14 +133,14 @@ contains
 
     end function f_capillary_face_mom
 
-    subroutine s_compute_capillary_source_flux(vSrc_rsx_vf, id, isx, isy, isz)
+    subroutine s_compute_capillary_source_flux(vSrc_rs_vf, id, isx, isy, isz)
 
-        real(wp), dimension(-1:,-1:,-1:,1:), intent(in) :: vSrc_rsx_vf
+        real(wp), dimension(-1:,-1:,-1:,1:), intent(in) :: vSrc_rs_vf
         integer, intent(in)                             :: id
         type(int_bounds_info), intent(in)               :: isx, isy, isz
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3, 3) :: Omega
+            real(wp), dimension(num_dims_max, num_dims_max) :: Omega
         #:else
             real(wp), dimension(num_dims, num_dims) :: Omega
         #:endif
@@ -175,16 +175,16 @@ contains
                             call s_compute_capillary_stress_tensor(sigma, w1, w2, w3, normW, Omega)
 
                             do i = 1, num_dims
-                                flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rsx_vf(j, k, l, &
-                                                & eqn_idx%mom%beg + i - 1) + Omega(1, i)
+                                flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rs_vf(j, k, l, &
+                                               & eqn_idx%mom%beg + i - 1) + Omega(1, i)
 
-                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, eqn_idx%E) + Omega(1, &
-                                                & i)*vSrc_rsx_vf(j, k, l, i)
+                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, eqn_idx%E) + Omega(1, &
+                                               & i)*vSrc_rs_vf(j, k, l, i)
                             end do
 
                             ! Continuum surface force capillary stress, Schmidmayer et al. JCP (2017)
-                            flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                            & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rsx_vf(j, k, l, 1)
+                            flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                           & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rs_vf(j, k, l, 1)
                         end if
                     end do
                 end do
@@ -220,15 +220,15 @@ contains
                                 call s_compute_capillary_stress_tensor(sigma, w1, w2, w3, normW, Omega)
 
                                 do i = 1, num_dims
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%mom%beg + i - 1) + Omega(2, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%mom%beg + i - 1) + Omega(2, i)
 
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, eqn_idx%E) + Omega(2, &
-                                                    & i)*vSrc_rsx_vf(j, k, l, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, eqn_idx%E) + Omega(2, &
+                                                   & i)*vSrc_rs_vf(j, k, l, i)
                                 end do
 
-                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rsx_vf(j, k, l, 2)
+                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                               & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rs_vf(j, k, l, 2)
                             end if
                         end do
                     end do
@@ -264,15 +264,15 @@ contains
                                 call s_compute_capillary_stress_tensor(sigma, w1, w2, w3, normW, Omega)
 
                                 do i = 1, num_dims
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%mom%beg + i - 1) + Omega(3, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%mom%beg + i - 1) + Omega(3, i)
 
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, eqn_idx%E) + Omega(3, &
-                                                    & i)*vSrc_rsx_vf(j, k, l, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, eqn_idx%E) + Omega(3, &
+                                                   & i)*vSrc_rs_vf(j, k, l, i)
                                 end do
 
-                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rsx_vf(j, k, l, 3)
+                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                               & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rs_vf(j, k, l, 3)
                             end if
                         end do
                     end do

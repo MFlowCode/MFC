@@ -888,7 +888,7 @@ contains
             real(wp)            :: Ys(num_species)
             integer             :: f
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(3) :: ar, al, gs
+                real(wp), dimension(amd_num_fluids_max) :: ar, al, gs
             #:else
                 real(wp), dimension(num_fluids) :: ar, al, gs
             #:endif

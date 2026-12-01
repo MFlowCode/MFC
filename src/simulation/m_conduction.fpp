@@ -11,7 +11,7 @@ module m_conduction
 
     use m_global_parameters
     !> Conduction flux accumulates in the reshaped m_riemann_state buffer (flux_src_n exists only for hypo_nc_mode_dual_pass).
-    use m_riemann_state, only: flux_src_rsx_vf
+    use m_riemann_state, only: flux_src_rs_vf
 
     implicit none
 
@@ -74,7 +74,7 @@ contains
 
                     dT_dxi = (q_T_sf%sf(x + offsets_c(1), y + offsets_c(2), z + offsets_c(3)) - q_T_sf%sf(x, y, z))/grid_spacing
 
-                    flux_src_rsx_vf(x, y, z, eqn_idx%E) = flux_src_rsx_vf(x, y, z, eqn_idx%E) - k_face*dT_dxi
+                    flux_src_rs_vf(x, y, z, eqn_idx%E) = flux_src_rs_vf(x, y, z, eqn_idx%E) - k_face*dT_dxi
                 end do
             end do
         end do

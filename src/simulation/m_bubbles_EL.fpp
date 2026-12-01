@@ -360,7 +360,7 @@ contains
         real(wp)                                                   :: gamma, pi_inf, qv, f_b, myRe
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: myalpha_rho, myalpha
+            real(wp), dimension(amd_num_fluids_max) :: myalpha_rho, myalpha
         #:else
             real(wp), dimension(num_fluids) :: myalpha_rho, myalpha
         #:endif
