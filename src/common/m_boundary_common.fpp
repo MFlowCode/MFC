@@ -103,21 +103,27 @@ contains
         if (amr_in_fine_advance) return  ! AMR fine block: ghosts pre-filled from the coarse level
 
         skip = .false.; if (present(skip_mpi)) skip = skip_mpi
-        call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-        call s_populate_bc_direction(1, 1, bc_x, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+        if (.not. skip .and. max(bc_x%beg, bc_x%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 1, 0, sys_size, &
+            & pb_in, mv_in, q_T_sf)
+        call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf, .true.)
+        call s_populate_bc_direction(1, 1, bc_x, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf, .true.)
 
         if (n == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-            call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-            call s_populate_bc_direction(2, 1, bc_y, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+            if (.not. skip .and. max(bc_y%beg, bc_y%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 2, 0, sys_size, &
+                & pb_in, mv_in, q_T_sf)
+            call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, .true.)
+            call s_populate_bc_direction(2, 1, bc_y, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf, .true.)
         #:endif
 
         if (p == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
-            call s_populate_bc_direction(3, -1, bc_z, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-            call s_populate_bc_direction(3, 1, bc_z, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+            if (.not. skip .and. max(bc_z%beg, bc_z%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 3, 0, sys_size, &
+                & pb_in, mv_in, q_T_sf)
+            call s_populate_bc_direction(3, -1, bc_z, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, .true.)
+            call s_populate_bc_direction(3, 1, bc_z, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, .true.)
         #:endif
 
     end subroutine s_populate_variables_buffers
