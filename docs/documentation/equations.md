@@ -1049,7 +1049,7 @@ Finite differences are used for viscous fluxes and velocity gradients.
 
 **Source:** `src/simulation/m_projection.fpp`, `src/simulation/m_projection_helpers.fpp` (projection); `src/simulation/m_multigrid.fpp`, `src/simulation/m_multigrid_levels.fpp`, `src/simulation/m_multigrid_exchange.fpp`, `src/simulation/m_multigrid_bottom.fpp` (multigrid pressure solve)
 
-Following \cite Fuster18, the five-equation model is advanced with the pressure implicit, so the time step is limited by the flow speed rather than the sound speed. Each Runge-Kutta stage, of effective step \f$\tau\f$, has four parts.
+Following \cite Fuster18, the five-equation (`model_eqns = 2`) or six-equation (`model_eqns = 3`) model is advanced with the pressure implicit, so the time step is limited by the flow speed rather than the sound speed. Each Runge-Kutta stage, of effective step \f$\tau\f$, has four parts.
 
 **Advection.** Partial densities, volume fractions and momentum are transported by a face velocity \f$u_f\f$ kept between stages and upwinded on its sign; the momentum flux is the summed mass flux times the upwind velocity. The pressure is advected, \f$\partial_t p = -\mathbf{u}_f\cdot\nabla p\f$, giving \f$p_\text{adv}\f$. Energy is not transported.
 
@@ -1071,11 +1071,21 @@ discretized as a symmetric positive-definite seven-point system with face conduc
 
 so \f$\nabla\cdot u_f\f$ matches the solved pressure exactly. Each cell's momentum gains \f$\rho\f$ times the mean of its faces' net acceleration (body force and capillary force less the pressure gradient, zero on walls), so a hydrostatic balance on the faces leaves the cells at rest. The energy is rebuilt from the solved pressure, \f$\rho E = \Gamma p + \Pi_\infty + \rho q_v + \frac{1}{2}\rho|\mathbf{u}|^2\f$. With `proj_lag_corr` the transported variables are then moved by \f$u_f - u^\text{old}_f\f$, the change of the face velocity they were transported with.
 
-Viscous stresses, capillary stresses and heat conduction are explicit; conduction enters the pressure equation as \f$\partial_t p \mathrel{+}= -\nabla\cdot\mathbf{q}/\Gamma\f$.
+Viscous stresses, capillary stresses and heat conduction are explicit; conduction enters the pressure equation as \f$\partial_t p \mathrel{+}= -\nabla\cdot\mathbf{q}/\Gamma\f$. Viscous heating does not: the kinetic energy that viscosity removes is not returned to the pressure as heat.
+
+**Six-equation model.** The same four parts apply, with \f$\rho c^2\f$ in the pressure equation replaced by a mixture modulus built from the phase moduli \f$K_k = \rho_k c_k^2\f$ at the stage's starting pressure: the frozen modulus by default, or Wood's with `proj_woods_modulus`,
+
+\f[K_\text{frozen} = \sum_k \alpha_k K_k, \qquad \frac{1}{K_\text{Wood}} = \sum_k \frac{\alpha_k}{K_k}\f]
+
+The phase internal energies are not transported. Each is rebuilt from the equation of state of its phase at the phase pressure
+
+\f[p_k = p + (K - K_k)\,\tau\,\nabla\cdot u_f\f]
+
+the solved pressure plus that phase's share of the stage's compression, and the total energy is their sum plus the kinetic energy. With the frozen modulus the phase pressures average back to the solved one, \f$\sum_k \alpha_k p_k = p\f$. The stage then ends with the usual pressure relaxation of the six-equation model. Interface compression (`int_comp`) is allowed here, because no phase energy is transported.
 
 **Time step.** `ICFL` becomes the advective \f$\Delta t\max_d |u_d|/\Delta x_d\f$ (reported as `AdvCFL`), and `proj_max_acfl` optionally caps the acoustic CFL (`AcCFL`); the viscous, capillary and thermal limits are unchanged.
 
-**Limitations:** `model_eqns = 2`, stiffened- or ideal-gas fluids, Cartesian coordinates. A mixed interface cell compresses with the advected mixture's modulus rather than Wood's, so gas bubbles barely expand or contract with pressure.
+**Limitations:** `model_eqns = 2` or `3`, stiffened- or ideal-gas fluids, Cartesian coordinates; no AMR, immersed boundaries, chemistry, bubbles, elasticity or MHD. With the five-equation model a mixed interface cell compresses with the advected mixture's modulus, so gas bubbles barely expand or contract with pressure; the six-equation model captures that volume change.
 
 ---
 

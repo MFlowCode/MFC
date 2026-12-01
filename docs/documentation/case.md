@@ -676,7 +676,7 @@ See @ref equations "Equations" for the mathematical models these parameters cont
 | `igr_iter_solver`          | Integer | Solution method for IGR elliptic solve [1] Jacobi [2] Gauss-Seidel |
 | `num_igr_iters`            | Integer | Number of iterations for for the IGR elliptic solve (default 2) |
 | `num_igr_warm_start_iters` | Integer | Number of iterations for the IGR elliptic solve at the first time step (default 50) |
-| `proj_method` †            | Logical | All-Mach pressure projection (default F) |
+| `proj_method`\f$^\dagger\f$ | Logical | All-Mach pressure projection (default F) |
 | `proj_tol`                 | Real    | Projection solve tolerance, relative to the initial residual (default 1e-6) |
 | `proj_max_iters`           | Integer | Maximum iterations of the projection pressure solve (default 100) |
 | `proj_mg_omega`            | Real    | Multigrid coarse-grid correction scale for Poisson-like (low-Mach) levels, in (0, 2) (default 1.8) |
@@ -1937,7 +1937,7 @@ A solve that is not truncated (low Mach number, long time steps) chooses by rank
 | Ranks                    | Cycle             | Bottom solve |
 | ------------------------ | ----------------- | ------------ |
 | below `proj_mg_k_ranks`  | V-cycle           | exact        |
-| `proj_mg_k_ranks`          | Integer | Rank count at and above which `proj_mg_kcycle = -1` uses K-cycles (default 1024) |
+| `proj_mg_k_ranks` and up | K-cycle (every 2) | V-cycle      |
 
 A K-cycle reaches the bottom several times per cycle, so an exact bottom solve, which costs more the more ranks there are, is chosen only with V-cycles; `proj_mg_cg_ranks` then caps it for runs that force `proj_mg_kcycle = 0` on many ranks.
 
