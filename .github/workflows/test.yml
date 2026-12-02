@@ -366,9 +366,10 @@ jobs:
             /bin/bash mfc.sh test -v --dry-run -j $(nproc) $MFC_NVHPC_TEST_FLAGS
           '
 
-      # Compile-only: these lanes never run the suite, so build the two variants whose
-      # source differs rather than every binary the suite runs (`test --dry-run --test-all`
-      # built 4-5 simulation variants per job, ~25-30 min each at -j 2). The base build and a
+      # Compile-only: these lanes never run the suite, so build two variants rather than every
+      # binary it runs (plain `test --dry-run --test-all` built 4-5 simulation variants per job,
+      # ~25-30 min each at -j 2). `mfc.sh build -i` requires --case-optimization, so the two
+      # variants are picked as test cases. The base build and a
       # chemistry build with a surface mechanism (generated m_thermochem/m_surface_thermochem)
       # compile every source file. The other variants differ only in a Fypp constant
       # (any_state_dependent_eos, whose code the base build parses but eliminates) or in the
@@ -379,10 +380,10 @@ jobs:
           docker exec nvhpc bash -c '
             set -e
             source /etc/nvhpc-env.sh
-            gpu=${{ matrix.target == 'gpu-acc' && 'acc' || 'mp' }}
-            /bin/bash mfc.sh build -v -j 2 --gpu $gpu -t pre_process simulation post_process
-            /bin/bash mfc.sh build -v -j 2 --gpu $gpu -t pre_process simulation post_process \
-              -i examples/2D_ibm_reacting_surface/case.py
+            # 8EAC3DA7: 1D -> 1 Fluid(s) -> Viscous (base build)
+            # F52F0D4C: 2D -> Example -> ibm_reacting_surface (gas + surface mechanism)
+            /bin/bash mfc.sh test -v --dry-run -j 2 --test-all --gpu ${{ matrix.target == 'gpu-acc' && 'acc' || 'mp' }} \
+              --only 8EAC3DA7 F52F0D4C
           '
 
       # Case-optimized build guard.
