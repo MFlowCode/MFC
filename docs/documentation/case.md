@@ -813,6 +813,7 @@ The validator rejects `weno_Re_flux = T` with `weno_avg = F`. Without the averag
 - `proj_method` advances the five-equation (`model_eqns = 2`) or six-equation (`model_eqns = 3`) model with the pressure solved implicitly, so the time step is limited by the flow speed rather than the sound speed (see @ref equations "Equations").
 The pressure solve replaces the Riemann solver: `riemann_solver`, `wave_speeds` and `avg_state` are optional and ignored, and `low_Mach` is not allowed.
 The `proj_mg_*` parameters set the multigrid preconditioner of the pressure solve; the defaults suit most cases, and [Projection method iterative solve tuning](#sec-projection-solve-tuning) explains how to choose them.
+A restart rebuilds the face velocity from the cell velocities, as it is not saved, so a restarted run agrees with an uninterrupted one to about 1e-4 in relative terms, not bit for bit. With `cfl_adap_dt` it takes its first step from the limits of the state it resumes, without the acoustic-limited step or ramp of a fresh start (see `proj_max_acfl`).
 
 - `proj_mg_omega` scales the coarse-grid correction on Poisson-like (low-Mach) levels; each level eases it toward 1 as compressibility dominates.
 It must lie in (0, 2) for the preconditioner to stay symmetric positive definite.

@@ -25,7 +25,7 @@ module m_projection
     implicit none
 
     private; public :: s_initialize_projection_module, s_projection_rhs, s_projection_face_props, s_projection_heat, &
-        & s_projection_apply, s_finalize_projection_module
+        & s_projection_apply, s_projection_dt_begin, s_finalize_projection_module
 
     real(wp), allocatable, dimension(:,:,:,:) :: u_face             !< face velocity; index j is the face between cells j and j+1
     real(wp), allocatable, dimension(:,:,:,:) :: u0_face            !< the face velocity that transported the current stage
@@ -134,7 +134,40 @@ contains
             @:ALLOCATE(curv(0:0, 0:0, 0:0, 1:2), grad_alpha(0:0, 0:0, 0:0, 0:3))
         end if
 
+        ! The adaptive step starts acoustic-limited, so it always ramps up to its advective size
+        if (cfl_adap_dt .and. ramp_ratio <= 0._wp) ramp_ratio = proj_ramp_default
+
     end subroutine s_initialize_projection_module
+
+    !> Before the cell loop of s_compute_dt: the sound-speed divisor (the acoustics are implicit, so only the flow limits dt, up to
+    !! an optional cap of proj_max_acfl times the acoustic step; 0 drops the sound speed), whether this is the acoustic seeding
+    !! step, and the body-force bound on the inviscid candidate
+    impure subroutine s_projection_dt_begin(c_div, seeding, icfl_dt)
+
+        real(wp), intent(out)   :: c_div
+        real(wp), intent(inout) :: icfl_dt
+        logical, intent(out)    :: seeding
+        real(wp)                :: amax, hmin
+
+        ! The first adaptive step of a fresh start is acoustic-limited: from rest nothing bounds the pressure-driven accelerations.
+        ! A restart resumes at mytime > 0 and takes its first step from its state
+        seeding = cfl_adap_dt .and. mytime <= 0._wp
+        c_div = merge(1._wp, max(proj_max_acfl, 0._wp), seeding)
+
+        ! A body force, not the sound speed, bounds dt for fluid starting from rest: a parcel accelerated from rest over one step
+        ! then moves at most cfl_target**2/2 cells
+        if (bodyForces) then
+            amax = 0._wp
+            #:for XYZ in ['x', 'y', 'z']
+                if (bf_${XYZ}$) amax = amax + (abs(g_${XYZ}$) + abs(k_${XYZ}$))**2
+            #:endfor
+            hmin = minval(dx(0:m))
+            if (n > 0) hmin = min(hmin, minval(dy(0:n)))
+            if (p > 0) hmin = min(hmin, minval(dz(0:p)))
+            if (amax > 0._wp) icfl_dt = min(icfl_dt, cfl_target*sqrt(hmin/sqrt(amax)))
+        end if
+
+    end subroutine s_projection_dt_begin
 
     !> Copy the boundary code of each domain face from bc_type, on the host where pre-process left it
     impure subroutine s_projection_face_codes(bc_type)
