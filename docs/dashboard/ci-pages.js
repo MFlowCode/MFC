@@ -17,7 +17,7 @@ const MFCCI = (() => {
     // The lanes are whatever the records name (ci-record.py: "<cluster>-<device>-<offload>"). The clusters
     // known here get their names and their order; any other shows as its record spells it.
     const CLUSTERS = { frontier: ["Frontier", "CCE"], frontier_amd: ["Frontier", "AMD"], phoenix: ["Phoenix", "NVIDIA"] };
-    const OFFLOAD = { acc: "OpenACC", omp: "OpenMP", none: "CPU" }, MODULES = { frontier: "f", frontier_amd: "famd", phoenix: "p" };
+    const OFFLOAD = { acc: "OpenACC", omp: "OpenMP", none: "CPU" }, MODULES = { frontier: "fcce", frontier_amd: "f", phoenix: "p" };
     function describe(key) {
         const [cluster, device, offload] = key.split("-"), words = cluster.split("_").map(w => w[0].toUpperCase() + w.slice(1));
         const [machine, compiler] = CLUSTERS[cluster] || [words[0], (words[1] || "").toUpperCase()];

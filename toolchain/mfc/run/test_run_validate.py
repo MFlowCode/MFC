@@ -15,6 +15,8 @@ def test_invalid_job_options_abort_before_job_script_is_written(monkeypatch):
     monkeypatch.setattr(run_mod, "build", MagicMock())
     monkeypatch.setattr(run_mod.queues, "get_system", MagicMock())
     monkeypatch.setattr(run_mod, "__generate_job_script", generate)
+    monkeypatch.setattr(run_mod, "__get_template", MagicMock())
+    monkeypatch.setattr(run_mod, "__apply_template_defaults", MagicMock())
     with pytest.raises(MFCException, match="At least one node"):
         run_mod.run(targets=[], case=MagicMock(params={}))
     generate.assert_not_called()

@@ -7,8 +7,8 @@ trap '' HUP
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cluster_name="$(basename "$SCRIPT_DIR")"
 case "$cluster_name" in
-    frontier)     compiler_flag="f" ;;
-    frontier_amd) compiler_flag="famd" ;;
+    frontier)     compiler_flag="fcce" ;;
+    frontier_amd) compiler_flag="f" ;;
     *) echo "ERROR: Unknown cluster '$cluster_name'"; exit 1 ;;
 esac
 

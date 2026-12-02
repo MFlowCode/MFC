@@ -86,7 +86,8 @@ def covers(compare_path: str) -> list:
     return out
 
 
-SLUGS = {"frontier": "f", "frontier_amd": "famd", "phoenix": "p"}  # each cluster's `mfc.sh load -c` slug
+SLUGS = {"frontier": "fcce", "frontier_amd": "f", "phoenix": "p"}  # fallback when a template has no `mfc.sh load -c` line
+LOAD = re.compile(r"mfc\.sh load\s+-c\s+([\w-]+)")  # the slug a template loads (it changed meaning at #2574)
 TEMPLATES = {"phoenix": "phoenix-bench"}  # the batch template a lane runs with (`-c`), when not named after the cluster
 
 TEST = re.compile(r"""\$\{?u_c\}?"?\s+['"]?(==|=|!=)['"]?\s+['"]?([\w-]+)""")  # modules.sh's test of the slug
@@ -97,7 +98,7 @@ def loader_lines(text: str, slug: str) -> list:
     """The commands toolchain/bootstrap/modules.sh runs only for some computers, and runs for `slug`.
 
     A line counts when every `if`/`elif`/`else` arm around it holds for the slug and at least one
-    of them tests the slug (`"$u_c" == 'famd'`, `!= 'c'`, ...): so AFAR's path counts for famd
+    of them tests the slug (`"$u_c" == 'f'`, `!= 'c'`, ...): so AFAR's path counts for f
     alone, and the loader's code for every computer counts for none. A test of anything else
     (the mode, a file) may hold. Comments, messages and the if/fi lines themselves are left out,
     so moving a command into a new branch changes nothing while it still runs.
@@ -156,10 +157,11 @@ def environment(cluster: str, read=None) -> str:
         except (OSError, ValueError):
             return ""
 
-    slug = SLUGS.get(cluster, cluster)
+    template = text(f"toolchain/templates/{TEMPLATES.get(cluster, cluster)}.mako")
+    load = LOAD.search(template)
+    slug = load.group(1) if load else SLUGS.get(cluster, cluster)
     modules = [line.strip() for line in text("toolchain/modules").splitlines() if re.match(rf"^{slug}(-|\s)", line)]
     loader = loader_lines(text("toolchain/bootstrap/modules.sh"), slug)
-    template = text(f"toolchain/templates/{TEMPLATES.get(cluster, cluster)}.mako")
     return hashlib.sha1(json.dumps([modules, loader, template]).encode()).hexdigest()[:10]
 
 

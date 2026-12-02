@@ -116,6 +116,7 @@ is equivalent to `"riemann_solver": 2`). Defined names appear in each parameter'
 - `run_time_info` generates a text file that includes run-time information including the CFL number(s) at each time-step.
 - `rdma_mpi` optimizes data transfers between GPUs using Remote Direct Memory Access (RDMA).
 The underlying MPI implementation and communication infrastructure must support this feature, detecting GPU pointers and performing RDMA accordingly.
+It defaults to `F`, except for GPU runs with the Frontier templates (`./mfc.sh run -c frontier` or `-c frontier_amd`), which default to `T`; setting `rdma_mpi` in the case overrides either (see @ref running).
 
 ### 2. Computational Domain {#sec-computational-domain}
 

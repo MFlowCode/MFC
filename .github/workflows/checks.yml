@@ -51,7 +51,7 @@ jobs:
           rm -f checks*.out
           # --stepmgr: the suite's srun steps otherwise congest the Frontier controller (see submit-slurm-job.sh).
           job() { sbatch --wait -J MFC-checks -A CFD154 -N 1 -t 01:30:00 -q normal --stepmgr -o "$1" \
-            --wrap ". ./mfc.sh load -c famd -m c && ./mfc.sh test -v -a -j 32 --no-gpu --reldebug $2 -- -c frontier_amd"; }
+            --wrap ". ./mfc.sh load -c f -m c && ./mfc.sh test -v -a -j 32 --no-gpu --reldebug $2 -- -c frontier_amd"; }
           # The -O0 build runs the suite in about 2 h: build every variant once, then two shards side by side.
           job checks-build.out --dry-run || { cat checks-build.out > checks.out; exit 1; }
           job checks-1.out '--no-build --shard 1/2' & p1=$!

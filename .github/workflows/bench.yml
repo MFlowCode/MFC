@@ -94,7 +94,7 @@ jobs:
             name: Oak Ridge | Frontier (CCE)
             group: phoenix
             labels: frontier
-            flag: f
+            flag: fcce
             device: gpu
             interface: acc
             build_script: "bash .github/workflows/frontier/build.sh gpu acc"
@@ -102,7 +102,7 @@ jobs:
             name: Oak Ridge | Frontier (CCE)
             group: phoenix
             labels: frontier
-            flag: f
+            flag: fcce
             device: gpu
             interface: omp
             build_script: "bash .github/workflows/frontier/build.sh gpu omp"
@@ -110,7 +110,7 @@ jobs:
             name: Oak Ridge | Frontier (AMD)
             group: phoenix
             labels: frontier
-            flag: famd
+            flag: f
             device: gpu
             interface: omp
             build_script: "bash .github/workflows/frontier_amd/build.sh gpu omp"
