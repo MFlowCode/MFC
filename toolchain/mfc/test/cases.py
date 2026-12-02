@@ -4238,6 +4238,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "2D_rising_bubble_projection",
                 "2D_rising_bubble_expansion",
                 "2D_rayleigh_benard_projection",
+                # Analytic initial conditions need their own build, and the 25-cell cap leaves the orifice patch under two cells
+                "2D_gas_injection_projection",
+                # The 25-cell cap leaves the inflow patch under one cell, so the suite would run a box of gas at rest
+                "2D_jet_projection",
                 # File-based IC (hcid=273/274/371) sized to the full grid; the Example
                 # suite's m/n/p cap breaks it. Covered by the Chemistry golden tests.
                 "2D_reacting_mixing_layer",

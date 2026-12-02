@@ -2179,6 +2179,10 @@ class CaseValidator:
             for e in ["beg", "end"]:
                 bc = self.get(f"bc_{d}%{e}")
                 self.prohibit(bc is not None and bc not in [-1, -2, -3, -15, -16, -17], f"proj_method does not support bc_{d}%{e} = {bc}")
+        # The solve reads every face's code from bc_type, which boundary patches overwrite
+        for i in range(1, (self.get("num_bc_patches", 0) or 0) + 1):
+            bc = self.get(f"patch_bc({i})%type")
+            self.prohibit(bc is not None and bc not in [-2, -3, -15, -16, -17], f"proj_method does not support patch_bc({i})%type = {bc}")
 
     def check_igr_simulation(self):
         """Checks IGR constraints specific to simulation"""
