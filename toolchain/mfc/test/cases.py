@@ -993,6 +993,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     conduction[f"fluid_pp({fluid})%cv"] = 1.0
                 stack.push("Conduction", conduction)
                 cases.append(define_case_d(stack, "", {}))
+                if len(dim_info[0]) == 1 and num_fluids == 1:
+                    # Dirichlet (-17) ghost cells read the boundary temperature that pre_process writes with the BC buffers; without
+                    # chemistry that slot was never filled (issue #2086), so the conduction flux at the wall used garbage.
+                    cases.append(define_case_d(stack, "bc=-17", get_bc_mods(-17, dim_info)))
                 stack.pop()
 
             if num_fluids == 1:

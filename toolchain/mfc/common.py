@@ -297,7 +297,7 @@ def find(predicate, arr: list):
     return None, None
 
 
-def quit(sig):
+def kill_self(sig):
     os.kill(os.getpid(), sig)
 
 

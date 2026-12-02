@@ -210,8 +210,8 @@ def run(targets=None, case=None):
 
     template = __get_template()
     __apply_template_defaults(template, case)
-    __generate_job_script(targets, case, template)
     __validate_job_options()
+    __generate_job_script(targets, case, template)
     __generate_input_files(targets, case)
 
     if verbosity >= 2:
