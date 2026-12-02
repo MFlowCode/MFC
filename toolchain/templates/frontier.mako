@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 <%namespace name="helpers" file="helpers.mako"/>
+<%! rdma_mpi_default = True %>
 
 % if engine == 'batch':
 #SBATCH --nodes=${nodes}
@@ -34,7 +35,7 @@ ${helpers.template_prologue()}
 ok ":) Loading modules:\n"
 cd "${MFC_ROOT_DIR}"
 % if engine == 'batch':
-. ./mfc.sh load -c f -m ${'g' if gpu_enabled else 'c'}
+. ./mfc.sh load -c fcce -m ${'g' if gpu_enabled else 'c'}
 % endif
 cd - > /dev/null
 echo

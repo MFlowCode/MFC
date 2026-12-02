@@ -17,8 +17,8 @@ job_interface="${3:-$job_interface}"
 # Derive module flag from cluster name
 case "$cluster" in
     phoenix)      flag="p" ;;
-    frontier)     flag="f" ;;
-    frontier_amd) flag="famd" ;;
+    frontier)     flag="fcce" ;;
+    frontier_amd) flag="f" ;;
     *) echo "ERROR: Unknown cluster '$cluster'"; exit 1 ;;
 esac
 

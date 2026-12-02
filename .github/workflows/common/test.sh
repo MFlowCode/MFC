@@ -57,8 +57,8 @@ if [ "$job_device" = "gpu" ]; then
             ;;
     esac
 
-    # RDMA for Frontier CCE (not frontier_amd)
-    if [ "$job_cluster" = "frontier" ]; then
+    # RDMA tests on Frontier, where the templates default GPU runs to rdma_mpi = T
+    if [ "$job_cluster" = "frontier" ] || [ "$job_cluster" = "frontier_amd" ]; then
         rdma_opts="--rdma-mpi"
     fi
 else
