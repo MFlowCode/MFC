@@ -13,12 +13,12 @@ module m_projection_helpers
 
     implicit none
 
-    private; public :: s_set_bounds, f_wall_face, f_cond, f_face_dvel_p, f_capillary_accel, f_normal
+    private; public :: s_proj_set_bounds, f_wall_face, f_cond, f_face_dvel_p, f_capillary_accel, f_normal
 
 contains
 
     !> Loop bounds over the cells (0 to m, n, p), but from lo to hi along direction d
-    pure subroutine s_set_bounds(d, lo, hi, bounds)
+    pure subroutine s_proj_set_bounds(d, lo, hi, bounds)
 
         integer, intent(in)                              :: d, lo, hi
         type(int_bounds_info), dimension(3), intent(out) :: bounds
@@ -30,7 +30,7 @@ contains
         bounds(d)%beg = lo
         bounds(d)%end = hi
 
-    end subroutine s_set_bounds
+    end subroutine s_proj_set_bounds
 
     !> A wall face: its normal velocity vanishes
     pure function f_wall_face(code) result(is_wall)

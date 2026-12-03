@@ -788,7 +788,8 @@ contains
         real(wp), dimension(2) :: Re_chem            !< Transport-limited Reynolds numbers, for chem_params%transport_dt
         real(wp) :: T_cell                           !< Cell temperature, passed as a scalar (array elements are misaddressed)
         logical :: proj_ac                           !< The projection's seeding step: keep the acoustic limit
-        real(wp) :: proj_c_div                       !< Divisor of the sound speed in the projection's dt, 0 to drop it
+        real(wp) :: c_dt                             !< Sound speed that limits dt
+        real(wp) :: proj_c_div                       !< Its divisor of c: 1, or the projection's, 0 to drop it
         logical :: is_fluid_cell                     !< Cell lies outside every immersed boundary
         integer :: bad_cell                          !< 1 + linear index of a fluid cell with no valid dt, 0 if none
         integer :: j, k, l                           !< Generic loop iterators
@@ -800,6 +801,7 @@ contains
 
         dt_prev = dt
         proj_ac = .false.
+        proj_c_div = 1._wp
         icfl_dt_local = huge(1.0_wp)
         if (proj_method) call s_projection_dt_begin(proj_c_div, proj_ac, icfl_dt_local)
         vcfl_dt_local = huge(1.0_wp)
@@ -813,7 +815,7 @@ contains
             if (amr .eqv. ${'.true.' if ON_AMR else '.false.'}$) then
                 $:GPU_PARALLEL_LOOP(collapse=3, firstprivate=('[pw1, pw2, pw3]' if ON_AMR else None), private='[vel, alpha, &
                                     & alpha_rho, Re, Dth, rho, vel_sum, pres, gamma, pi_inf, c, qv, fl, max_dt, is_fluid_cell, &
-                                    & Ys, Re_chem, T_cell' + (', rf' if ON_AMR else '') + ']', reduction='[[icfl_dt_local, &
+                                    & c_dt, Ys, Re_chem, T_cell' + (', rf' if ON_AMR else '') + ']', reduction='[[icfl_dt_local, &
                                     & vcfl_dt_local, ccfl_dt_local, tcfl_dt_local], [bad_cell]]', reductionOp='[min, max]')
                 do l = 0, p
                     do k = 0, n
@@ -832,14 +834,14 @@ contains
                                                               & vel_sum, qv, j, k, l)
                                 end if
 
-                                ! Compute mixture sound speed; the projection solves the acoustics implicitly and scales it
+                                ! Compute mixture sound speed; the projection solves the acoustics implicitly and scales it.
+                                ! Scaled into c_dt, not in place: NVHPC reads c = c/x as a product reduction on c, private or
+                                ! not, and then drops the min reductions on the inviscid and capillary candidates
                                 call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
-                                if (proj_method) then
-                                    if (proj_c_div > 0._wp) then
-                                        c = c/proj_c_div
-                                    else
-                                        c = 0._wp
-                                    end if
+                                if (proj_c_div > 0._wp) then
+                                    c_dt = c/proj_c_div
+                                else
+                                    c_dt = 0._wp
                                 end if
 
                                 if (any_non_newtonian) then
@@ -871,7 +873,7 @@ contains
                                 end if
 
                                 call s_compute_cell_diffusivity(alpha, alpha_rho, Dth)
-                                call s_compute_dt_from_cfl(vel, c, max_dt, rho, Re, alpha, alpha_rho, Dth, j, k, l)
+                                call s_compute_dt_from_cfl(vel, c_dt, max_dt, rho, Re, alpha, alpha_rho, Dth, j, k, l)
                                 #:if ON_AMR
                                     rf = amr_cfl_rf(j, k, l)
                                     max_dt(1) = max_dt(1)/rf**pw1

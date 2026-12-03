@@ -184,10 +184,10 @@ module m_constants
     integer, parameter :: mg_side_unpack = 2  !< Unpack from another rank (a packed side, on unpack)
     integer, parameter :: mg_side_self = 3    !< Periodic seam this rank owns alone, copied in place
     ! Planes normal to a direction in the projection's plane_bounds
-    integer, parameter :: plane_ghost_lo = -1  !< Ghost before the first cell
-    integer, parameter :: plane_first = 0      !< First cell
-    integer, parameter :: plane_last = 1       !< Last cell
-    integer, parameter :: plane_ghost_hi = 2   !< Ghost past the last cell
+    integer, parameter :: proj_plane_ghost_lo = -1  !< Ghost before the first cell
+    integer, parameter :: proj_plane_first = 0      !< First cell
+    integer, parameter :: proj_plane_last = 1       !< Last cell
+    integer, parameter :: proj_plane_ghost_hi = 2   !< Ghost past the last cell
 
     ! Synthetic turbulence array size limits
     integer, parameter :: num_synth_shells_max = 50  !< Max energy shells for synthetic turbulence

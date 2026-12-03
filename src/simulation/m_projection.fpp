@@ -63,7 +63,7 @@ module m_projection
     !> Loop bounds by direction d: face_bounds(:, d) spans the d faces (-1 to m, n, p along d); plane_bounds(:, d, plane_*) one
     !! plane normal to d (m_constants)
     type(int_bounds_info), dimension(3, 3)                               :: face_bounds
-    type(int_bounds_info), dimension(3, 3,plane_ghost_lo:plane_ghost_hi) :: plane_bounds
+    type(int_bounds_info), dimension(3, 3,proj_plane_ghost_lo:proj_plane_ghost_hi) :: plane_bounds
     !> The cells and g ghost layers (g = 1, 2) in each active direction: ghost_bounds(:, g)
     type(int_bounds_info), dimension(3, 2) :: ghost_bounds
     $:GPU_DECLARE(create='[face_bounds, plane_bounds, ghost_bounds]')
@@ -112,11 +112,11 @@ contains
         end do
         #:for NORM_DIR, LAST in [(1, 'm'), (2, 'n'), (3, 'p')]
             if (num_dims >= ${NORM_DIR}$) then
-                call s_set_bounds(${NORM_DIR}$, -1, ${LAST}$, face_bounds(:,${NORM_DIR}$))
-                call s_set_bounds(${NORM_DIR}$, -1, -1, plane_bounds(:,${NORM_DIR}$, plane_ghost_lo))
-                call s_set_bounds(${NORM_DIR}$, 0, 0, plane_bounds(:,${NORM_DIR}$, plane_first))
-                call s_set_bounds(${NORM_DIR}$, ${LAST}$, ${LAST}$, plane_bounds(:,${NORM_DIR}$, plane_last))
-                call s_set_bounds(${NORM_DIR}$, ${LAST}$ + 1, ${LAST}$ + 1, plane_bounds(:,${NORM_DIR}$, plane_ghost_hi))
+                call s_proj_set_bounds(${NORM_DIR}$, -1, ${LAST}$, face_bounds(:,${NORM_DIR}$))
+                call s_proj_set_bounds(${NORM_DIR}$, -1, -1, plane_bounds(:,${NORM_DIR}$, proj_plane_ghost_lo))
+                call s_proj_set_bounds(${NORM_DIR}$, 0, 0, plane_bounds(:,${NORM_DIR}$, proj_plane_first))
+                call s_proj_set_bounds(${NORM_DIR}$, ${LAST}$, ${LAST}$, plane_bounds(:,${NORM_DIR}$, proj_plane_last))
+                call s_proj_set_bounds(${NORM_DIR}$, ${LAST}$ + 1, ${LAST}$ + 1, plane_bounds(:,${NORM_DIR}$, proj_plane_ghost_hi))
                 do n_ghost = 1, 2
                     ghost_bounds(${NORM_DIR}$, n_ghost)%beg = -n_ghost
                     ghost_bounds(${NORM_DIR}$, n_ghost)%end = ${LAST}$ + n_ghost
@@ -229,7 +229,7 @@ contains
             #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
             if (num_dims >= ${NORM_DIR}$) then
                 mom_idx = eqn_idx%mom%beg + ${NORM_DIR - 1}$
-                #:for S, IP, GHOST in [(1, 'plane_ghost_lo', ''), (2, 'plane_last', ' + 1')]
+                #:for S, IP, GHOST in [(1, 'proj_plane_ghost_lo', ''), (2, 'proj_plane_last', ' + 1')]
                     $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
                     do l = plane_bounds(3, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(3, ${NORM_DIR}$, ${IP}$)%end
                         do k = plane_bounds(2, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(2, ${NORM_DIR}$, ${IP}$)%end
@@ -247,7 +247,8 @@ contains
 
     end subroutine s_dirichlet_faces
 
-    !> Boundary code of the face between cell (j, k, l) and the next one in direction dir: 0 inside the domain and on rank seams
+    !> Boundary code of the face between cell (j, k, l) and the next one in direction dir: negative on a physical boundary,
+    !! non-negative inside the domain (0) and on rank seams (the neighbouring rank)
     pure function f_face_bc(dir, j, k, l) result(code)
 
         $:GPU_ROUTINE(function_name='f_face_bc', parallelism='[seq]', cray_inline=True)
@@ -845,7 +846,7 @@ contains
         integer :: i, j, k, l
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, rho, gamma, pi_inf, qv, dyn_pres, alpha_rho, alpha, ps, kmix, k_ph, &
-                            & tdiv, p_ph, e_ph, e_tot, a1, r1]', firstprivate='[tau]')
+                            & tdiv, p_ph, e_ph, e_tot, a1, r1]')
         do l = 0, p
             do k = 0, n
                 do j = 0, m
@@ -903,7 +904,7 @@ contains
             else
                 q_idx = eqn_idx%mom%beg + lag_var - num_fluids - n_alpha - 1
             end if
-            $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, lag_div_q, lag_div_u, du_face, u_f]', firstprivate='[q_idx]')
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, lag_div_q, lag_div_u, du_face, u_f]')
             do l = 0, p
                 do k = 0, n
                     do j = 0, m
@@ -949,7 +950,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
 
-            $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]', firstprivate='[q_idx]')
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
             do l = 0, p
                 do k = 0, n
                     do j = 0, m
@@ -1052,7 +1053,7 @@ contains
             #:set SV = STENCIL_VAR
             #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
             if (has_pres_out(${NORM_DIR}$)) then
-                #:for S, IP, FACE in [(1, 'plane_first', ' - 1'), (2, 'plane_last', '')]
+                #:for S, IP, FACE in [(1, 'proj_plane_first', ' - 1'), (2, 'proj_plane_last', '')]
                     $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
                     do l = plane_bounds(3, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(3, ${NORM_DIR}$, ${IP}$)%end
                         do k = plane_bounds(2, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(2, ${NORM_DIR}$, ${IP}$)%end
@@ -1077,7 +1078,7 @@ contains
 
         #:for NORM_DIR, XYZ, BC_COORDS in [(1, 'x', 'k, l'), (2, 'y', 'j, l'), (3, 'z', 'j, k')]
             if (has_pres_out(${NORM_DIR}$)) then
-                #:for S, IP in [(1, 'plane_ghost_lo'), (2, 'plane_ghost_hi')]
+                #:for S, IP in [(1, 'proj_plane_ghost_lo'), (2, 'proj_plane_ghost_hi')]
                     $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
                     do l = plane_bounds(3, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(3, ${NORM_DIR}$, ${IP}$)%end
                         do k = plane_bounds(2, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(2, ${NORM_DIR}$, ${IP}$)%end
