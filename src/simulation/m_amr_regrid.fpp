@@ -273,16 +273,18 @@ contains
         call s_amr_regrid_cluster_tags(tag_grid, sidx, boxes, nboxes)
         call s_phase_toc(PH_RG_CLUS)
         if (nboxes == 0) call s_amr_regrid_dormant_seed(boxes, nboxes)  ! nothing tagged: retract to one small block
+        call s_phase_tic(PH_RG_SHP)
         call s_amr_regrid_shape_boxes(boxes, nboxes)
+        call s_phase_toc(PH_RG_SHP)
         if (nboxes == 0) return  ! every box was confined to the domain margin; keep the current blocks
-        call s_phase_tic(PH_RG_CLUS)
+        call s_phase_tic(PH_RG_CHK)
         call s_amr_regrid_nest_children(boxes, nboxes, box_level)
         if (amr_snap > 0) call s_amr_regrid_snap_boxes(boxes, nboxes, box_level)
         call s_amr_check_box_caps(boxes, nboxes, box_level)  ! invariant: no box may exceed its level's slot cap
         call s_amr_check_box_disjoint(boxes, nboxes, box_level)  ! invariant: same-level boxes are pairwise disjoint
         call s_amr_report_coverage(boxes, nboxes, box_level)
         call s_amr_regrid_boxes_unchanged(boxes, nboxes, box_level, same)
-        call s_phase_toc(PH_RG_CLUS)
+        call s_phase_toc(PH_RG_CHK)
         if (same) return  ! identical box set and levels: keep the live slots
         call s_amr_regrid_stash_migrate(boxes, nboxes, box_level, old_np, old_ilo, old_ext, old_level, old_owns)
         call s_amr_regrid_rebuild_slots(q_cons_base, boxes, nboxes, old_np, old_ilo, old_ext, old_level)
@@ -875,32 +877,41 @@ contains
 
     !> Cross-rank migration as one wave: each old owner ships the bounding box of its overlaps to every other rank owning an
     !! overlapping new block of the same level. Both sides enumerate old blocks ascending, so the transfers line up; received
-    !! windows stay in amr_mig_rq. No-op at np=1.
+    !! windows stay in amr_mig_rq. An owner scans all new blocks, every other rank only its own: O(global blocks) per rank, not
+    !! their square. No-op at np=1.
     impure subroutine s_amr_migrate_old_blocks(boxes, nboxes, box_level, old_np, old_ilo, old_chi, old_owner, old_level, old_owns)
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:), old_np, old_ilo(:,:), old_chi(:,:), old_owner(:), old_level(:)
         logical, intent(in)     :: old_owns(:)
         integer                 :: h_loc               !< plain scalar for device routines (NVHPC -Minline)
-        integer                 :: k2, kk, rr, cnt, ix, lo, hi, flo(3), fhi(3)
+        integer                 :: k2, kk, rr, cnt, ix, lo, hi, flo(3), fhi(3), nm, nh, j
         integer, allocatable    :: wlo(:,:), whi(:,:)  !< per-rank overlap window of the current old block
+        integer, allocatable    :: mine(:), hit(:)     !< my new blocks; ranks the current old block reaches
 
         allocate (amr_mig_win(7, old_np)); amr_mig_win = 0
         if (num_procs > 1) then
-            allocate (wlo(3,0:num_procs - 1), whi(3,0:num_procs - 1))
+            allocate (wlo(3,0:num_procs - 1), whi(3,0:num_procs - 1), mine(max(nboxes, 1)), hit(num_procs))
             wlo = huge(0); whi = -huge(0)
+            nm = 0
+            do k2 = 1, nboxes
+                if (amr_block_owner(k2) == proc_rank) then; nm = nm + 1; mine(nm) = k2; end if
+            end do
             call s_amr_wave_open(amr_wave, amr_band_migrate)
             call s_amr_wave_reset(amr_wsend); call s_amr_wave_reset(amr_wrecv)
             do kk = 1, old_np
-                do k2 = 1, nboxes
-                    rr = amr_block_owner(k2)
-                    if (box_level(k2) /= old_level(kk) .or. rr == old_owner(kk)) cycle
-                    if (.not. f_amr_boxes_overlap(boxes(k2)%lo, boxes(k2)%hi, old_ilo(:,kk), old_chi(:,kk))) cycle
-                    wlo(:,rr) = min(wlo(:,rr), max(boxes(k2)%lo, old_ilo(:,kk)))
-                    whi(:,rr) = max(whi(:,rr), min(boxes(k2)%hi, old_chi(:,kk)))
-                end do
-                do rr = 0, num_procs - 1
-                    if (whi(1, rr) < wlo(1, rr)) cycle
+                nh = 0
+                if (old_owns(kk)) then
+                    do k2 = 1, nboxes
+                        call s_grow(k2)
+                    end do
+                else
+                    do j = 1, nm
+                        call s_grow(mine(j))
+                    end do
+                end if
+                do j = 1, nh
+                    rr = hit(j)
                     call s_amr_mig_window(wlo(:,rr), whi(:,rr), old_ilo(:,kk), old_level(kk), flo, fhi)
                     cnt = amr_nst*product(fhi - flo + 1)
                     if (rr == proc_rank) then
@@ -911,7 +922,7 @@ contains
                     wlo(:,rr) = huge(0); whi(:,rr) = -huge(0)
                 end do
             end do
-            deallocate (wlo, whi)
+            deallocate (wlo, whi, mine, hit)
             call s_amr_wave_close(amr_wsend, amr_mig_sq, amr_fw_dev)
             call s_amr_wave_close(amr_wrecv, amr_mig_rq, amr_fw_dev)
             call s_amr_wave_post(amr_wave, amr_wrecv, amr_mig_rq, amr_fw_dev)
@@ -931,6 +942,23 @@ contains
                 amr_mig_win(:,kk) = [lo, flo, fhi]
             end do
         end if
+
+    contains
+
+        !> Widen the window of new block k2's owner by its overlap with old block kk (same level, other rank).
+        subroutine s_grow(k2)
+
+            integer, intent(in) :: k2
+            integer             :: r
+
+            r = amr_block_owner(k2)
+            if (box_level(k2) /= old_level(kk) .or. r == old_owner(kk)) return
+            if (.not. f_amr_boxes_overlap(boxes(k2)%lo, boxes(k2)%hi, old_ilo(:,kk), old_chi(:,kk))) return
+            if (whi(1, r) < wlo(1, r)) then; nh = nh + 1; hit(nh) = r; end if
+            wlo(:,r) = min(wlo(:,r), max(boxes(k2)%lo, old_ilo(:,kk)))
+            whi(:,r) = max(whi(:,r), min(boxes(k2)%hi, old_chi(:,kk)))
+
+        end subroutine s_grow
 
     end subroutine s_amr_migrate_old_blocks
 
