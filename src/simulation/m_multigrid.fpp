@@ -90,6 +90,8 @@ contains
         rnorm = sqrt(f_dot(pcg_res, pcg_res))
         rtol = max(proj_tol*rnorm, mg_res_floor*bnorm)
         r0 = rnorm
+        ! A NaN fails every comparison, so it would skip the solve below and return as converged
+        if (.not. rnorm >= 0._wp) call s_mpi_abort('Pressure solve: the system or its right-hand side holds a NaN.')
 
         if (rnorm > rtol) then
             call nvtxStartRange("PROJ-VCYCLE")
@@ -102,6 +104,9 @@ contains
                 iters = iters + 1
                 call s_apply_operator()
                 dq = f_dot_dir(pcg_Ad)
+                ! d.A d > 0 for the positive definite operator; otherwise iterating on would return a NaN field as the solution
+                if (.not. dq > 0._wp) call s_mpi_abort('Pressure solve broke down: d.A d is not positive. The operator ' &
+                    & // 'or the multigrid correction holds a NaN or a negative conductance.')
                 alpha = rz/dq
                 $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
                 do l = 0, p
@@ -136,6 +141,9 @@ contains
             end do
             ! Inside the branch: a solve already below its floor takes no iterations and reports none
             res = rnorm/r0
+            if (rnorm > rtol .and. proc_rank == 0) print '(A,I0,A,ES10.3,A,ES10.3)', &
+                & ' WARNING: pressure solve stopped at proj_max_iters = ', proj_max_iters, ' with relative residual ', res, &
+                & ', above its target ', rtol/r0
         end if
 
     end subroutine s_mg_solve
@@ -620,6 +628,8 @@ contains
         call nvtxStartRange("PROJ-ALLREDUCE")
         call s_mpi_allreduce_vectors_sum(dots, dots, 5, 1)
         call nvtxEndRange
+        ! c1.A c1 = 0: c1 is zero, as for a zero right-hand side, and is already the correction
+        if (.not. dots(1, 1) > 0._wp) return
         alpha1 = dots(2, 1)/dots(1, 1)
         coef_c1 = alpha1
         coef_d = 0._wp

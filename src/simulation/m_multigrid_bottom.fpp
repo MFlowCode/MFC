@@ -197,7 +197,10 @@ contains
 
         ! In-place Cholesky, lower triangle
         do col = 1, n
-            bot_chol(col, col) = sqrt(bot_chol(col, col) - sum(bot_chol(col,1:col - 1)**2))
+            bot_chol(col, col) = bot_chol(col, col) - sum(bot_chol(col,1:col - 1)**2)
+            if (.not. bot_chol(col, col) > 0._wp) call s_mpi_abort('multigrid: the bottom operator is not positive ' &
+                & // 'definite. A conductance or the diagonal is NaN or negative.')
+            bot_chol(col, col) = sqrt(bot_chol(col, col))
             do i = col + 1, n
                 bot_chol(i, col) = (bot_chol(i, col) - sum(bot_chol(i,1:col - 1)*bot_chol(col,1:col - 1)))/bot_chol(col, col)
             end do
@@ -266,7 +269,7 @@ contains
     subroutine s_bot_cg()
 
         real(wp), dimension(bot_lev(1)%ncells) :: r, z, d, Ad
-        real(wp)                               :: rz, rz_new, alpha, bnorm
+        real(wp)                               :: rz, rz_new, alpha, bnorm, dAd
         integer                                :: it, i, q
 
         bot_lev(1)%x = 0._wp
@@ -283,7 +286,10 @@ contains
                     if (bot_lev(1)%nbr(q, i) > 0) Ad(i) = Ad(i) - bot_lev(1)%cond(q, i)*d(bot_lev(1)%nbr(q, i))
                 end do
             end do
-            alpha = rz/sum(d*Ad)
+            ! Not positive only for a NaN or a broken operator: keep x, and the outer solve reports it
+            dAd = sum(d*Ad)
+            if (.not. dAd > 0._wp) exit
+            alpha = rz/dAd
             bot_lev(1)%x = bot_lev(1)%x + alpha*d
             r = r - alpha*Ad
             if (sqrt(sum(r*r)) <= mg_bottom_cg_tol*bnorm) exit
