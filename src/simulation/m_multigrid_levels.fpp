@@ -100,6 +100,7 @@ contains
 
     end function f_seam_rank
 
+    !> Free the levels' storage
     impure subroutine s_finalize_multigrid_levels()
 
         integer :: lv

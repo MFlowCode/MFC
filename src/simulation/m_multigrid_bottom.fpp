@@ -39,7 +39,10 @@ contains
         logical, intent(in)              :: exact
         integer, dimension(3, num_procs) :: crd, crd_c  !< rank-grid coordinates of level lv's cells, and of level lv + 1's
         integer, dimension(3)            :: coords
-        integer                          :: r, lv, i, n, ierr
+        integer                          :: r, lv, i, nc
+#ifdef MFC_MPI
+        integer :: ierr
+#endif
 
         bot_exact = exact
         allocate (bot_rank_ncells(num_procs), bot_rank_disp(num_procs), bot_rank_dims(3, num_procs))
@@ -62,9 +65,9 @@ contains
             bot_nlev = bot_nlev + 1
         end do
         do lv = 1, bot_nlev
-            n = bot_lev(lv)%ncells
-            allocate (bot_lev(lv)%diag(n), bot_lev(lv)%cond(6, n), bot_lev(lv)%nbr(6, n), bot_lev(lv)%parent(n), &
-                      & bot_lev(lv)%x(n), bot_lev(lv)%rhs(n))
+            nc = bot_lev(lv)%ncells
+            allocate (bot_lev(lv)%diag(nc), bot_lev(lv)%cond(6, nc), bot_lev(lv)%nbr(6, nc), bot_lev(lv)%parent(nc), &
+                      & bot_lev(lv)%x(nc), bot_lev(lv)%rhs(nc))
         end do
         bot_cg = bot_lev(bot_nlev)%ncells > mg_bottom_max
         if (.not. bot_cg) allocate (bot_chol(bot_lev(bot_nlev)%ncells, bot_lev(bot_nlev)%ncells))
@@ -129,7 +132,10 @@ contains
         !> Row 1 is the diagonal sum; row 2q the neighbor across side q, and 2q + 1 its conductance
         real(wp), dimension(13, bot_rank_ncells(proc_rank + 1)) :: rows_loc
         real(wp), dimension(13, bot_lev(1)%ncells)              :: rows_glb
-        integer                                                 :: i, j, k, c, q, g, n, col, ierr, lv, parent_i, parent_j
+        integer                                                 :: i, j, k, c, q, g, nc, col, lv, parent_i, parent_j
+#ifdef MFC_MPI
+        integer :: ierr
+#endif
 
         c = 0
         do k = 0, bot_rank_dims(3, proc_rank + 1) - 1
@@ -155,7 +161,7 @@ contains
             bot_lev(1)%diag(i) = rows_glb(1, i)
             do q = 1, 6
                 g = nint(rows_glb(2*q, i))
-                ! No neighbour: a domain face, whose conductance (a pressure outlet's; zero on a wall) couples to a fixed ghost
+                ! No neighbor: a domain face, whose conductance (a pressure outlet's; zero on a wall) couples to a fixed ghost
                 if (g == 0) bot_lev(1)%diag(i) = bot_lev(1)%diag(i) + rows_glb(2*q + 1, i)
                 if (g == i) g = 0
                 bot_lev(1)%nbr(q, i) = max(g, 0)
@@ -185,9 +191,9 @@ contains
         end do
 
         if (bot_cg) return
-        n = bot_lev(bot_nlev)%ncells
+        nc = bot_lev(bot_nlev)%ncells
         bot_chol = 0._wp
-        do i = 1, n
+        do i = 1, nc
             bot_chol(i, i) = bot_lev(bot_nlev)%diag(i)
             do q = 1, 6
                 j = bot_lev(bot_nlev)%nbr(q, i)
@@ -196,13 +202,13 @@ contains
         end do
 
         ! In-place Cholesky, lower triangle
-        do col = 1, n
+        do col = 1, nc
             bot_chol(col, col) = bot_chol(col, col) - sum(bot_chol(col,1:col - 1)**2)
             if (.not. bot_chol(col, &
                 & col) > 0._wp) call s_mpi_abort('multigrid: the bottom operator is not positive ' &
                 & // 'definite. A conductance or the diagonal is NaN or negative.')
             bot_chol(col, col) = sqrt(bot_chol(col, col))
-            do i = col + 1, n
+            do i = col + 1, nc
                 bot_chol(i, col) = (bot_chol(i, col) - sum(bot_chol(i,1:col - 1)*bot_chol(col,1:col - 1)))/bot_chol(col, col)
             end do
         end do
@@ -214,7 +220,10 @@ contains
     impure subroutine s_mg_bottom_solve(v)
 
         real(wp), dimension(bot_rank_ncells(proc_rank + 1)), intent(inout) :: v
-        integer                                                            :: c, ierr
+        integer                                                            :: c
+#ifdef MFC_MPI
+        integer :: ierr
+#endif
 
         c = size(v)
         bot_lev(1)%rhs(1:c) = v
@@ -231,18 +240,18 @@ contains
     end subroutine s_mg_bottom_solve
 
     !> Symmetric Gauss-Seidel V-cycle on bottom level lv, rhs into x; kept linear (no K-cycle), which the outer flexible CG needs
-    recursive subroutine s_bot_cycle(lv)
+    recursive impure subroutine s_bot_cycle(lv)
 
         integer, intent(in) :: lv
-        integer             :: i, s, n, parent_i
+        integer             :: i, s, nc, parent_i
 
-        n = bot_lev(lv)%ncells
+        nc = bot_lev(lv)%ncells
         if (lv == bot_nlev) then
-            do i = 1, n
+            do i = 1, nc
                 bot_lev(lv)%x(i) = (bot_lev(lv)%rhs(i) - sum(bot_chol(i,1:i - 1)*bot_lev(lv)%x(1:i - 1)))/bot_chol(i, i)
             end do
-            do i = n, 1, -1
-                bot_lev(lv)%x(i) = (bot_lev(lv)%x(i) - sum(bot_chol(i + 1:n,i)*bot_lev(lv)%x(i + 1:n)))/bot_chol(i, i)
+            do i = nc, 1, -1
+                bot_lev(lv)%x(i) = (bot_lev(lv)%x(i) - sum(bot_chol(i + 1:nc,i)*bot_lev(lv)%x(i + 1:nc)))/bot_chol(i, i)
             end do
             return
         end if
@@ -251,12 +260,12 @@ contains
         do s = 1, proj_mg_sweeps
             call s_bot_gs(lv, 1)
         end do
-        do i = 1, n
+        do i = 1, nc
             parent_i = bot_lev(lv)%parent(i)
             bot_lev(lv + 1)%rhs(parent_i) = bot_lev(lv + 1)%rhs(parent_i) + bot_lev(lv)%rhs(i) - f_bot_ax(lv, i)
         end do
         call s_bot_cycle(lv + 1)
-        do i = 1, n
+        do i = 1, nc
             bot_lev(lv)%x(i) = bot_lev(lv)%x(i) + bot_lev(lv + 1)%x(bot_lev(lv)%parent(i))
         end do
         do s = 1, proj_mg_sweeps
@@ -267,7 +276,7 @@ contains
 
     !> Exact bottom solve past mg_bottom_max cells, too many to factor densely: Jacobi-preconditioned CG on the level-1 stencil, its
     !! rhs into its x, from zero to mg_bottom_cg_tol relative to the rhs. Every rank runs it on the same data, so all agree
-    subroutine s_bot_cg()
+    impure subroutine s_bot_cg()
 
         real(wp), dimension(bot_lev(1)%ncells) :: r, z, d, Ad
         real(wp)                               :: rz, rz_new, alpha, bnorm, dAd
@@ -317,7 +326,7 @@ contains
     end function f_bot_ax
 
     !> One Gauss-Seidel sweep of x on bottom level lv, in cell order (dir = 1) or reversed (dir = -1)
-    subroutine s_bot_gs(lv, dir)
+    impure subroutine s_bot_gs(lv, dir)
 
         integer, intent(in) :: lv, dir
         integer             :: i, q, i0, i1
@@ -339,6 +348,7 @@ contains
 
     end subroutine s_bot_gs
 
+    !> Free the bottom hierarchy
     impure subroutine s_finalize_multigrid_bottom()
 
         integer :: lv

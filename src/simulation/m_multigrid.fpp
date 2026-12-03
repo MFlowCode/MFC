@@ -10,7 +10,6 @@
 !! (m_multigrid_bottom)
 module m_multigrid
 
-    use m_derived_types
     use m_global_parameters
     use m_mpi_proxy
     use m_nvtx
@@ -26,8 +25,8 @@ module m_multigrid
     real(wp), allocatable, dimension(:,:,:) :: pcg_res, pcg_prec, pcg_Ad
     $:GPU_DECLARE(create='[pcg_res, pcg_prec, pcg_Ad]')
     !> PCG search direction, with level 1's ghost layer
-    real(wp), allocatable, dimension(:,:,:) :: mg_dir
-    $:GPU_DECLARE(create='[mg_dir]')
+    real(wp), allocatable, dimension(:,:,:) :: pcg_dir
+    $:GPU_DECLARE(create='[pcg_dir]')
     integer :: mg_k_spacing_dflt  !< levels between K-cycle steps when a solve reaches the bottom
     !> levels between K-cycle steps in this solve: mg_k_spacing_dflt, or V-cycles once truncated (s_mg_omega)
     integer                        :: mg_k_spacing
@@ -36,6 +35,7 @@ module m_multigrid
 
 contains
 
+    !> Cycle type by rank count, the PCG vectors, and the levels, exchange and bottom solver
     impure subroutine s_initialize_multigrid_module()
 
         ! Automatic choices by rank count; the thresholds are machine-dependent (docs: "Projection method iterative solve tuning")
@@ -52,7 +52,7 @@ contains
         call s_mg_zero(1, mg_lev(1)%cond_y)
         call s_mg_zero(1, mg_lev(1)%cond_z)
 
-        @:ALLOCATE(mg_dir(-mg_ghost_x:m + mg_ghost_x, -mg_ghost_y:n + mg_ghost_y, -mg_ghost_z:p + mg_ghost_z))
+        @:ALLOCATE(pcg_dir(-mg_ghost_x:m + mg_ghost_x, -mg_ghost_y:n + mg_ghost_y, -mg_ghost_z:p + mg_ghost_z))
         call s_initialize_multigrid_exchange()
         ! A K-cycle reaches the bottom several times per cycle, which multiplies the cost of an exact solve there
         call s_initialize_multigrid_bottom(proj_mg_bottom == 1 .or. (proj_mg_bottom == -1 .and. mg_k_spacing_dflt == 0 &
@@ -76,7 +76,7 @@ contains
         res = 0._wp
 
         ! The search direction's wall ghosts stay zero: those faces carry no conductance, and the ghosts must not hold garbage
-        call s_mg_zero(1, mg_dir)
+        call s_mg_zero(1, pcg_dir)
         call s_set_dir(x)
         call s_apply_operator()
 
@@ -118,7 +118,7 @@ contains
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
-                            x(j, k, l) = x(j, k, l) + alpha*mg_dir(j, k, l)
+                            x(j, k, l) = x(j, k, l) + alpha*pcg_dir(j, k, l)
                             pcg_res(j, k, l) = pcg_res(j, k, l) - alpha*pcg_Ad(j, k, l)
                         end do
                     end do
@@ -139,7 +139,7 @@ contains
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
-                            mg_dir(j, k, l) = pcg_prec(j, k, l) + beta*mg_dir(j, k, l)
+                            pcg_dir(j, k, l) = pcg_prec(j, k, l) + beta*pcg_dir(j, k, l)
                         end do
                     end do
                 end do
@@ -155,7 +155,7 @@ contains
     end subroutine s_mg_solve
 
     !> Search direction (interior) = v
-    subroutine s_set_dir(v)
+    impure subroutine s_set_dir(v)
 
         real(wp), dimension(0:m,0:n,0:p), intent(in) :: v
         integer                                      :: j, k, l
@@ -164,7 +164,7 @@ contains
         do l = 0, p
             do k = 0, n
                 do j = 0, m
-                    mg_dir(j, k, l) = v(j, k, l)
+                    pcg_dir(j, k, l) = v(j, k, l)
                 end do
             end do
         end do
@@ -180,14 +180,14 @@ contains
         real(wp) :: diag, nb_sum
 
         call nvtxStartRange("PROJ-DIR-EXCHANGE")
-        call s_mg_exchange(1, mg_dir)
+        call s_mg_exchange(1, pcg_dir)
         call nvtxEndRange
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, diag, nb_sum]')
         do l = 0, p
             do k = 0, n
                 do j = 0, m
                     call s_mg_row_dir(1, j, k, l, diag, nb_sum)
-                    pcg_Ad(j, k, l) = diag*mg_dir(j, k, l) - nb_sum
+                    pcg_Ad(j, k, l) = diag*pcg_dir(j, k, l) - nb_sum
                 end do
             end do
         end do
@@ -259,7 +259,7 @@ contains
         do l = 0, p
             do k = 0, n
                 do j = 0, m
-                    loc = loc + mg_dir(j, k, l)*a(j, k, l)
+                    loc = loc + pcg_dir(j, k, l)*a(j, k, l)
                 end do
             end do
         end do
@@ -270,7 +270,7 @@ contains
 
     end function f_dot_dir
 
-    #:for NAME, VEC, WHAT in [('s_mg_row', 'mg_lev(lv)%corr', 'the correction'), ('s_mg_row_dir', 'mg_dir', 'the PCG direction')]
+    #:for NAME, VEC, WHAT in [('s_mg_row', 'mg_lev(lv)%corr', 'the correction'), ('s_mg_row_dir', 'pcg_dir', 'the PCG direction')]
         !> Row of level lv's operator at cell (j, k, l): diagonal diag and conductance-weighted neighbor sum nb_sum of ${WHAT}$.
         !! Each cell stores the conductance of its low faces; boundary faces carry zero unless they are rank or periodic seams,
         !! whose neighbor values sit in the ghost layer
@@ -825,9 +825,10 @@ contains
 
     end subroutine s_mg_prolong
 
+    !> Free the PCG vectors and the levels, exchange and bottom solver
     impure subroutine s_finalize_multigrid_module()
 
-        @:DEALLOCATE(pcg_res, pcg_prec, pcg_Ad, mg_dir)
+        @:DEALLOCATE(pcg_res, pcg_prec, pcg_Ad, pcg_dir)
         call s_finalize_multigrid_bottom()
         call s_finalize_multigrid_exchange()
         call s_finalize_multigrid_levels()

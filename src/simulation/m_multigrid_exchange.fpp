@@ -12,7 +12,6 @@ module m_multigrid_exchange
 #ifdef MFC_MPI
     use mpi
 #endif
-    use m_derived_types
     use m_global_parameters
     use m_mpi_proxy
     use m_multigrid_levels
@@ -88,7 +87,9 @@ contains
 
         real(wp), dimension(-mg_ghost_x:mg_nx(lv) - 1 + mg_ghost_x,-mg_ghost_y:mg_ny(lv) - 1 + mg_ghost_y, &
              & -mg_ghost_z:mg_nz(lv) - 1 + mg_ghost_z), intent(inout) :: v
+#ifdef MFC_MPI
         integer :: nt
+#endif
 
         call s_mg_sides(lv, v, unpack=.false.)
         if (mg_num_msg == 0) return
@@ -110,26 +111,27 @@ contains
 
     end subroutine s_mg_exchange
 
+#ifdef MFC_MPI
     !> Post level lv's messages between send_buf and recv_buf (device addresses under rdma_mpi) and wait for them
     impure subroutine s_mg_sendrecv(lv, send_buf, recv_buf)
 
         integer, intent(in)                   :: lv
         real(wp), dimension(*), intent(in)    :: send_buf
         real(wp), dimension(*), intent(inout) :: recv_buf
+        integer, parameter                    :: tag = 7101
         integer, dimension(12)                :: req
         integer                               :: i, ierr
 
-#ifdef MFC_MPI
         do i = 1, mg_num_msg
-            call MPI_IRECV(recv_buf(mg_recv_beg(i, lv) + 1), mg_recv_len(i, lv), mpi_p, mg_msg_rank(i), 7101, MPI_COMM_WORLD, &
+            call MPI_IRECV(recv_buf(mg_recv_beg(i, lv) + 1), mg_recv_len(i, lv), mpi_p, mg_msg_rank(i), tag, MPI_COMM_WORLD, &
                            & req(i), ierr)
-            call MPI_ISEND(send_buf(mg_send_beg(i, lv) + 1), mg_send_len(i, lv), mpi_p, mg_msg_rank(i), 7101, MPI_COMM_WORLD, &
+            call MPI_ISEND(send_buf(mg_send_beg(i, lv) + 1), mg_send_len(i, lv), mpi_p, mg_msg_rank(i), tag, MPI_COMM_WORLD, &
                            & req(mg_num_msg + i), ierr)
         end do
         call MPI_WAITALL(2*mg_num_msg, req, MPI_STATUSES_IGNORE, ierr)
-#endif
 
     end subroutine s_mg_sendrecv
+#endif
 
     !> The side at the opposite end of the same direction
     pure function f_opposite(side) result(side_opp)
@@ -243,6 +245,7 @@ contains
 
     end subroutine s_mg_sides
 
+    !> Free the exchange buffers
     impure subroutine s_finalize_multigrid_exchange()
 
         @:DEALLOCATE(mg_send_buf, mg_recv_buf)

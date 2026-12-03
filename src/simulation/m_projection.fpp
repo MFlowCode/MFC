@@ -249,7 +249,7 @@ contains
     end subroutine s_dirichlet_faces
 
     !> Boundary code of the face between cell (j, k, l) and the next one in direction dir: negative on a physical boundary,
-    !! non-negative inside the domain (0) and on rank seams (the neighbouring rank)
+    !! non-negative inside the domain (0) and on rank seams (the neighboring rank)
     pure function f_face_bc(dir, j, k, l) result(code)
 
         $:GPU_ROUTINE(function_name='f_face_bc', parallelism='[seq]', cray_inline=True)
