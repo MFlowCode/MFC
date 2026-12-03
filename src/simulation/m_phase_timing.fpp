@@ -35,7 +35,7 @@ module m_phase_timing
     integer, parameter          :: PH_NTOP = 12      !< the disjoint brackets above; the regrid sub-phases below nest in PH_REGRID
     integer, parameter          :: PH_RG_HALO = 13   !< coarse halo + host copy for tagging
     integer, parameter          :: PH_RG_TAG = 14    !< tagging
-    integer, parameter          :: PH_RG_CLUS = 15   !< clustering, shaping, nesting and box checks
+    integer, parameter          :: PH_RG_CLUS = 15   !< clustering (tags to boxes)
     integer, parameter          :: PH_RG_OWN = 16    !< stash and owner assignment
     integer, parameter          :: PH_RG_MIG = 17    !< fine-state migration
     integer, parameter          :: PH_RG_BUILD = 18  !< new-block build (fills, prolongation, overlap copy)

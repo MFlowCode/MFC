@@ -236,6 +236,34 @@ comparable (forces on coarse faces only).
   from the first step and start from the patches evaluated at the fine resolution. For an integral quantity, check the
   coarse grid first. In the wake, the coarse grid already has the drag to 0.1%. Refinement buys the 1.6% in St.
 
+## Scaling to many GPUs {#amr-scaling}
+
+`examples/3D_amr_blast_lattice` is a weak-scaling benchmark. The domain is a periodic box of unit cubes, one per rank,
+each with 200^3 coarse cells and a pressure pulse at its center. One refined level follows the spherical shocks with a
+regrid every 20 steps, so each rank holds the same work at every rank count. `--gpus` sets the box and `--mode` picks
+subcycled, lock-step or uniform (no AMR):
+
+```shell
+./mfc.sh run examples/3D_amr_blast_lattice/case.py -t pre_process simulation -N 64 -n 8 --case-optimization -- --gpus 512 --mode sub
+```
+
+The table gives the step-loop time of 240 coarse steps on Frontier (MI250X GCDs, one rank each, amdflang, OpenMP
+offload), and the time of the restart save after it. The level-1 block count is that of the subcycled run.
+
+| GCDs | Level-1 blocks | Subcycled | Lock-step | Uniform (no AMR) | Subcycled save |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 13,824 | 122 s | 42 s | 23 s | 23 s |
+| 2048 | 55,296 | 143 s | 49 s | 23 s | 30 s |
+| 4096 | 110,592 | 197 s | 61 s | 23 s | 36 s |
+| 8192 | 221,184 | 305 s | 84 s | 23 s | 57 s |
+
+The uniform grid scales flat. From 512 to 8192 GCDs, the subcycled step loop grows 2.5 times and the lock-step one 2.0
+times. Most of this growth is in the fine-level right-hand side, whose work per rank is the same at every rank count
+(subcycled: 82 s to 238 s). Regrid grows from 4.5 s to 20 s. Its metadata (the global box list, owners and migration
+plan) is replicated on every rank, and each regrid step costs O(blocks) per rank. With `parallel_io`, the solver asks
+MPI-IO to stripe each new file over all Lustre OSTs (`striping_factor = -1`). Without this hint, a site's default
+layout may put a whole restart file on one OST.
+
 ## Limitations {#amr-limitations}
 
 - **Block size.** A block spans at most about half a rank's subdomain per dimension unless `amr_max_grid_size` is set.

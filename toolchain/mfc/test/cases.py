@@ -4289,6 +4289,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "3D_amr_sedov",
                 # A long validation run (Cd and St over many shedding periods); the same AMR+IB path is in amr_golden_tests.
                 "2D_amr_cylinder_wake",
+                # A weak-scaling benchmark sized at 200^3 coarse cells per rank.
+                "3D_amr_blast_lattice",
                 # Finite-rate propellant flame: the flame-front position after 50 steps is set by
                 # accumulated stiff-kinetics roundoff, so it drifts past the 1e-3 Example tolerance
                 # across compilers (nvhpc 25.11 golden vs 24.3/GNU/Intel/CCE/AMD disagree by ~1-5e-3).
