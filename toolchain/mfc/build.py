@@ -34,6 +34,26 @@ _NINJA_PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\]\s+(.*)$")
 _MAKE_PROGRESS_RE = re.compile(r"^\[\s*(\d+)%\]\s+(.*)$")
 
 
+def _parse_progress(line: str) -> typing.Optional[typing.Tuple[str, typing.Optional[str], str]]:
+    """Parse a ninja/make progress line into (completed, total, action); total is None for make, where completed is a percent."""
+    ninja = _NINJA_PROGRESS_RE.match(line)
+    if ninja:
+        return ninja.group(1), ninja.group(2), ninja.group(3)
+    make = _MAKE_PROGRESS_RE.match(line)
+    if make:
+        return make.group(1), None, make.group(2)
+    return None
+
+
+def _progress_filename(action: str, max_len: int) -> typing.Optional[str]:
+    """Object name (no extension) from a progress action such as 'Building Fortran object path/x.o', or None."""
+    parts = action.split()
+    if len(parts) < 3:
+        return None
+    name = os.path.basename(parts[-1]).replace(".o", "").replace(".obj", "")
+    return name[: max_len - 3] + "..." if len(name) > max_len else name
+
+
 def _run_build_with_progress(command: typing.List[str], target_name: str, streaming: bool = False) -> subprocess.CompletedProcess:
     """
     Run a build command with a progress bar that parses ninja output.
@@ -77,35 +97,13 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
             all_stdout.append(line)
             stripped = line.strip()
 
-            # Try ninja format first: [42/156] Action
-            ninja_match = _NINJA_PROGRESS_RE.match(stripped)
-            if ninja_match:
-                completed = ninja_match.group(1)
-                total = ninja_match.group(2)
-                action = ninja_match.group(3)
-                # Extract filename from action
-                parts = action.split()
-                if len(parts) >= 3:
-                    filename = os.path.basename(parts[-1]).replace(".o", "").replace(".obj", "")
-                    if len(filename) > 40:
-                        filename = filename[:37] + "..."
-                    cons.print(f"  [dim][{completed}/{total}][/dim] {filename}")
-                continue
-
-            # Try make format: [ 16%] Action
-            make_match = _MAKE_PROGRESS_RE.match(stripped)
-            if make_match:
-                percent = make_match.group(1)
-                action = make_match.group(2)
-                # Extract filename from action
-                parts = action.split()
-                if len(parts) >= 3:
-                    # Get the last part which is usually the file path
-                    obj_path = parts[-1]
-                    filename = os.path.basename(obj_path).replace(".o", "").replace(".obj", "")
-                    if len(filename) > 40:
-                        filename = filename[:37] + "..."
-                    cons.print(f"  [dim][{percent:>3}%][/dim] {filename}")
+            progress = _parse_progress(stripped)
+            if progress:
+                completed, total, action = progress
+                filename = _progress_filename(action, 40)
+                if filename is not None:
+                    label = f"{completed}/{total}" if total is not None else f"{completed:>3}%"
+                    cons.print(f"  [dim][{label}][/dim] {filename}")
 
         process.wait()
 
@@ -188,49 +186,21 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
                     all_stdout.append(line)
                     stripped = line.strip()
 
-                    # Try ninja format first: [42/156] Action
-                    ninja_match = _NINJA_PROGRESS_RE.match(stripped)
-                    if ninja_match:
-                        completed_files = int(ninja_match.group(1))
-                        total_files = int(ninja_match.group(2))
-                        action = ninja_match.group(3)
-
-                        # Extract just the filename from the action
-                        if action:
-                            parts = action.split()
-                            if len(parts) >= 3:
-                                obj_path = parts[-1]
-                                current_file = os.path.basename(obj_path).replace(".o", "").replace(".obj", "")
-                                if len(current_file) > 30:
-                                    current_file = current_file[:27] + "..."
+                    progress_line = _parse_progress(stripped)
+                    if progress_line:
+                        completed, total, action = progress_line
+                        # Ninja reports file counts; make reports percent, so use total=100
+                        completed_files = int(completed)
+                        total_files = int(total) if total is not None else 100
+                        name = _progress_filename(action, 30)
+                        if name is not None:
+                            current_file = name
 
                         if not progress_detected:
                             progress_detected = True
                             progress.update(task, total=total_files)
 
                         progress.update(task, completed=completed_files, current_file=current_file)
-                    else:
-                        # Try make format: [ 16%] Action
-                        make_match = _MAKE_PROGRESS_RE.match(stripped)
-                        if make_match:
-                            percent = int(make_match.group(1))
-                            action = make_match.group(2)
-
-                            # Extract filename from action
-                            if action:
-                                parts = action.split()
-                                if len(parts) >= 3:
-                                    obj_path = parts[-1]
-                                    current_file = os.path.basename(obj_path).replace(".o", "").replace(".obj", "")
-                                    if len(current_file) > 30:
-                                        current_file = current_file[:27] + "..."
-
-                            if not progress_detected:
-                                progress_detected = True
-                                # Make uses percentage, so set total to 100
-                                progress.update(task, total=100)
-
-                            progress.update(task, completed=percent, current_file=current_file)
             except queue.Empty:
                 pass
 
@@ -489,8 +459,6 @@ class MFCTarget:
 
         if not self.isDependency:
             flags.append(f"-DMFC_MPI={'ON' if ARG('mpi') else 'OFF'}")
-            # flags.append(f"-DMFC_OpenACC={'ON' if ARG('acc') else 'OFF'}")
-            # flags.append(f"-DMFC_OpenMP={'ON' if ARG('mp') else 'OFF'}")
             flags.append(f"-DMFC_OpenACC={'ON' if (ARG('gpu') == gpuConfigOptions.ACC.value) else 'OFF'}")
             flags.append(f"-DMFC_OpenMP={'ON' if (ARG('gpu') == gpuConfigOptions.MP.value) else 'OFF'}")
             flags.append(f"-DMFC_GCov={'ON' if ARG('gcov') else 'OFF'}")

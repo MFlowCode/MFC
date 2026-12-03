@@ -21,18 +21,11 @@ module m_icpp_patches
     use m_helper
     use m_mpi_common
     use m_assign_variables
-    use m_mpi_common
     use m_variables_conversion
 
     implicit none
 
     private; public :: s_apply_icpp_patches
-
-#ifdef MFC_MIXED_PRECISION
-    integer, parameter :: pid_kind = 1  !< Kind of patch_id_fp: one byte per cell in mixed precision
-#else
-    integer, parameter :: pid_kind = kind(0)
-#endif
 
     real(wp)          :: x_centroid, y_centroid, z_centroid
     real(wp)          :: length_x, length_y, length_z
@@ -41,7 +34,7 @@ module m_icpp_patches
     real(wp)          :: eta                                 !< Pseudo volume fraction for patch boundary smoothing
     real(wp)          :: cart_y, cart_z
     type(bounds_info) :: x_boundary, y_boundary, z_boundary  !< Patch boundary locations in x, y, z
-    character(len=5)  :: istr                                !< string to store int to string result for error checking
+    character(len=5)  :: istr                                !< used by the @:Hardcoded*D() macro expansions
 
 contains
 

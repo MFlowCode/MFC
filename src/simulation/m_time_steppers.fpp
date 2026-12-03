@@ -766,8 +766,8 @@ contains
         real(wp)                                      :: rho  !< Cell-avg. density
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: vel               !< Cell-avg. velocity
-            real(wp), dimension(3) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
+            real(wp), dimension(num_dims_max)       :: vel               !< Cell-avg. velocity
+            real(wp), dimension(amd_num_fluids_max) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
         #:else
             real(wp), dimension(num_vels)   :: vel               !< Cell-avg. velocity
             real(wp), dimension(num_fluids) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density

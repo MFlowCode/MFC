@@ -483,7 +483,7 @@ jobs:
         # (gpuParallelization.md). Scans the built binaries' device code on the login node: no GPU, under a minute.
         if:   ${{ !cancelled() && matrix.cluster == 'frontier_amd' && steps.build.outcome == 'success' }}
         run:  |
-          . ./mfc.sh load -c famd -m g
+          . ./mfc.sh load -c f -m g
           python3 .github/scripts/check-device-allocs.py --allowlist .github/scripts/device-alloc-allowlist.txt build/install
 
       - name: Cancel SLURM Jobs
@@ -608,7 +608,7 @@ jobs:
         # As in the self job, for the case-optimized builds.
         if:   ${{ !cancelled() && matrix.cluster == 'frontier_amd' && steps.prebuild.outcome == 'success' }}
         run:  |
-          . ./mfc.sh load -c famd -m g
+          . ./mfc.sh load -c f -m g
           python3 .github/scripts/check-device-allocs.py --allowlist .github/scripts/device-alloc-allowlist.txt build/install
 
       - name: Cancel SLURM Jobs

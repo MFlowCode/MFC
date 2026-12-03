@@ -137,14 +137,15 @@ Each of these fails quietly.
   When the test job then runs `--no-build`, `srun` reports
   `execve(): .../pre_process: No such file or directory`, which reads like a filesystem
   fault an hour and a half into the run. Prefer geometric variation to analytic (cuboid
-  bounds are plain numbers), or skip the example via `casesToSkip`.
+  bounds are plain numbers), or skip the example via `cases_to_skip`.
   `toolchain/mfc/lint_test_suite.py` enforces this in the lint gate, before any cluster job
   is queued.
 - **Identify the newest binary by the binary's own mtime**, not by its install directory's.
   A stale configuration's directory can be newer than a fresh build's.
-- **The pre-commit hook lives in the main repository's `.git/hooks/`.** Since git exports
-  `GIT_DIR` there during a commit, the toolchain lint run from a worktree enumerates the
-  other checkout and fails. Run `./mfc.sh precheck` by hand and commit with `--no-verify`.
+- **The pre-commit hook is shared by all worktrees.** `./mfc.sh` installs it into the
+  repository's common hooks directory (`git rev-parse --git-path hooks`, which honors
+  `core.hooksPath`), as a symlink to the `.githooks/pre-commit` of whichever checkout ran
+  `./mfc.sh` first. Remove or re-link it if that checkout is deleted.
 - **`/tmp` is node-local.** Scratch does not survive a compute-node change, and its absence
   is silence rather than an error. Keep patches and resource baselines on a shared filesystem.
 - **An unexplained golden-file difference is a bug report, not noise to be regenerated

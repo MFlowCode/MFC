@@ -29,7 +29,7 @@ The finest grid (184 x 184 cells, 8648 steps) takes about 3 minutes on one MI300
 
 Without options after `--` each run uses `-n 1`. A single run:
 `./mfc.sh run examples/2D_ibm_accuracy_limits/case.py -n 1 -- --cells_per_R 20 --interp 2`. The study is not a
-registered test (it is in `casesToSkip`). The suite registers the same deck as
+registered test (it is in `cases_to_skip`). The suite registers the same deck as
 `2D -> IBM -> Conduction Annulus -> Inverse Distance` and `-> TSC` at 12 cells/R.
 
 ## Limits

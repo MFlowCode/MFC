@@ -22,7 +22,7 @@ config="--gpu mp --mpi --no-debug --no-reldebug"
 # First: the checkout is kept between runs, and a failed build must not leave the last run's logs to be recorded.
 rm -rf "$logs" scaling-run; mkdir -p "$logs" scaling-run
 
-. ./mfc.sh load -c famd -m g
+. ./mfc.sh load -c f -m g
 if [ -z "${SCALING_NO_BUILD:-}" ]; then
     ./mfc.sh build -j 8 $config -t pre_process simulation --case-optimization \
         -i examples/scaling/benchmark.py -- --scaling weak --memory "$weak_gb" || exit 1
@@ -42,7 +42,7 @@ for N in "${nodes[@]}"; do
 #SBATCH --output=$logs/job-$N.out
 
 cd "\$SLURM_SUBMIT_DIR"
-. ./mfc.sh load -c famd -m g
+. ./mfc.sh load -c f -m g
 
 for kind in weak strong; do
     mem=\$([ \$kind = weak ] && echo $weak_gb || echo $strong_gb)

@@ -160,7 +160,6 @@ MFC is an SPEChpc benchmark candidate, part of the JSC JUPITER Early Access Prog
 	* Opt-in compact face-normal velocity gradient for the viscous flux (`weno_Re_flux_compact`)
 * Solid-like material models
 	* Hypoelastic
- 	* Hyperelastic
 * Ideal and stiffened gas equations of state
 * Body forces
 * Sound wave generation (one- and two-way sources)

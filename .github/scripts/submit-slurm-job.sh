@@ -37,6 +37,8 @@ sbatch_script_contents=$(cat "$script_path")
 # committed, after one of them alone had eaten 25 jobs.
 node_exclude=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The slug this tree's template loads: a bench run submits master's job from master's tree, whose slugs may predate the PR's
+template_slug() { sed -n 's/.*mfc\.sh load -c \([a-z0-9_-]*\) .*/\1/p' "toolchain/templates/$1.mako" | head -1; }
 
 # Detect job type from submitted script basename
 script_basename="$(basename "$script_path" .sh)"
@@ -63,7 +65,7 @@ case "$cluster" in
         gpu_partition_dynamic=true
         ;;
     frontier)
-        compiler_flag="f"
+        compiler_flag="$(template_slug frontier)"
         account="CFD154"
         job_prefix="MFC"
         # The hackathon QOS was a temporary grant and is no longer held by
@@ -84,7 +86,7 @@ case "$cluster" in
         gpu_partition_dynamic=false
         ;;
     frontier_amd)
-        compiler_flag="famd"
+        compiler_flag="$(template_slug frontier_amd)"
         account="CFD154"
         job_prefix="MFC"
         qos="normal"

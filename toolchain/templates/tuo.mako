@@ -24,7 +24,7 @@ ${helpers.template_prologue()}
 ok ":) Loading modules:\n"
 cd "${MFC_ROOT_DIR}"
 % if engine == 'batch':
-. ./mfc.sh load -c tuo -m ${'g' if gpu_enabled else 'c'}
+. ./mfc.sh load -c tcce -m ${'g' if gpu_enabled else 'c'}
 % endif
 cd - > /dev/null
 echo

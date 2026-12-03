@@ -21,8 +21,10 @@ gamma_l, pi_inf_l = 6.12, 3.43e8
 gamma_g, R_air, T, mu_g = 1.4, 287.0, 293.0, 1.8e-5
 g, p_top = 98.1, 101325.0
 
+
 def num(v):
     return f"{v:.7g}"
+
 
 eps = 1.0e-8
 p_l = f"({num(p_top)} + {num(rho_l * g)}*({num(Hl)} - y))"  # hydrostatic pressure of the liquid

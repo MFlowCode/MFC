@@ -295,7 +295,7 @@ contains
         integer, dimension(MPI_STATUS_SIZE)  :: status
         integer(KIND=MPI_OFFSET_KIND)        :: disp
         integer(KIND=MPI_OFFSET_KIND)        :: m_MOK, n_MOK, p_MOK
-        integer(KIND=MPI_OFFSET_KIND)        :: WP_MOK, var_MOK
+        integer(KIND=MPI_OFFSET_KIND)        :: STP_MOK, var_MOK
         integer(KIND=MPI_OFFSET_KIND)        :: MOK
         character(LEN=path_len + 2*name_len) :: file_loc
         logical                              :: file_exist
@@ -306,7 +306,6 @@ contains
         ! Downsampled data variables
         integer :: m_ds, n_ds, p_ds
         integer :: m_glb_ds, n_glb_ds, p_glb_ds
-        integer :: m_glb_read, n_glb_read, p_glb_read  !< data size of read
 
         allocate (x_cb_glb(-1:m_glb))
         allocate (y_cb_glb(-1:n_glb))
@@ -316,13 +315,13 @@ contains
         inquire (FILE=trim(file_loc), EXIST=file_exist)
 
         if (down_sample) then
-            m_ds = int((m + 1)/3) - 1
-            n_ds = int((n + 1)/3) - 1
-            p_ds = int((p + 1)/3) - 1
+            m_ds = int((m + 1)/down_sample_factor) - 1
+            n_ds = int((n + 1)/down_sample_factor) - 1
+            p_ds = int((p + 1)/down_sample_factor) - 1
 
-            m_glb_ds = int((m_glb + 1)/3) - 1
-            n_glb_ds = int((n_glb + 1)/3) - 1
-            p_glb_ds = int((p_glb + 1)/3) - 1
+            m_glb_ds = int((m_glb + 1)/down_sample_factor) - 1
+            n_glb_ds = int((n_glb + 1)/down_sample_factor) - 1
+            p_glb_ds = int((p_glb + 1)/down_sample_factor) - 1
         end if
 
         if (file_exist) then
@@ -405,49 +404,29 @@ contains
 
                 if (down_sample) then
                     data_size = (m_ds + 3)*(n_ds + 3)*(p_ds + 3)
-                    m_glb_read = m_glb_ds + 1
-                    n_glb_read = n_glb_ds + 1
-                    p_glb_read = p_glb_ds + 1
                 else
                     data_size = (m + 1)*(n + 1)*(p + 1)
-                    m_glb_read = m_glb + 1
-                    n_glb_read = n_glb + 1
-                    p_glb_read = p_glb + 1
                 end if
                 call s_check_restart_file_size(ifile, file_loc, int(data_size, MPI_OFFSET_KIND)*int(storage_size(0._stp)/8, &
                                                & MPI_OFFSET_KIND)*nvars_MOK)
 
-                m_MOK = int(m_glb_read + 1, MPI_OFFSET_KIND)
-                n_MOK = int(m_glb_read + 1, MPI_OFFSET_KIND)
-                p_MOK = int(m_glb_read + 1, MPI_OFFSET_KIND)
-                WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
-                MOK = int(1._wp, MPI_OFFSET_KIND)
-
                 if (bubbles_euler .or. hypoelasticity) then
                     do i = 1, sys_size
-                        var_MOK = int(i, MPI_OFFSET_KIND)
-
                         call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                     end do
                     ! Read pb and mv for non-polytropic qbmm
                     if (qbmm .and. .not. polytropic) then
                         do i = sys_size + 1, sys_size + 2*nb*nnode
-                            var_MOK = int(i, MPI_OFFSET_KIND)
-
                             call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                         end do
                     end if
                 else
                     if (down_sample) then
                         do i = 1, sys_size
-                            var_MOK = int(i, MPI_OFFSET_KIND)
-
                             call MPI_FILE_READ(ifile, q_cons_temp(i)%sf, data_size*mpi_io_type, mpi_io_p, status, ierr)
                         end do
                     else
                         do i = 1, sys_size
-                            var_MOK = int(i, MPI_OFFSET_KIND)
-
                             call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                         end do
                     end if
@@ -484,14 +463,14 @@ contains
                 m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
                 n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
                 p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-                WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+                STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
                 MOK = int(1._wp, MPI_OFFSET_KIND)
-                call s_check_restart_file_size(ifile, file_loc, m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*nvars_MOK)
+                call s_check_restart_file_size(ifile, file_loc, m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*nvars_MOK)
 
                 if (bubbles_euler .or. hypoelasticity) then
                     do i = 1, sys_size
                         var_MOK = int(i, MPI_OFFSET_KIND)
-                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                         call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                         call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -500,7 +479,7 @@ contains
                     if (qbmm .and. .not. polytropic) then
                         do i = sys_size + 1, sys_size + 2*nb*nnode
                             var_MOK = int(i, MPI_OFFSET_KIND)
-                            disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                            disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                             call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                             call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -510,7 +489,7 @@ contains
                     do i = 1, sys_size
                         var_MOK = int(i, MPI_OFFSET_KIND)
 
-                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                         call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                         call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -748,9 +727,9 @@ contains
         call s_mpi_barrier()
 
         if (num_procs > 1) then
-            call mpi_bcast_time_step_values(proc_time, time_avg)
+            call s_mpi_gather_time_step_values(proc_time, time_avg)
 
-            call mpi_bcast_time_step_values(io_proc_time, io_time_avg)
+            call s_mpi_gather_time_step_values(io_proc_time, io_time_avg)
         end if
 
         if (proc_rank == 0) then
@@ -961,9 +940,9 @@ contains
         call s_initialize_boundary_common_module(use_dirichlet_buffers=.true.)
 
         if (down_sample) then
-            m_ds = int((m + 1)/3) - 1
-            n_ds = int((n + 1)/3) - 1
-            p_ds = int((p + 1)/3) - 1
+            m_ds = int((m + 1)/down_sample_factor) - 1
+            n_ds = int((n + 1)/down_sample_factor) - 1
+            p_ds = int((p + 1)/down_sample_factor) - 1
 
             allocate (q_cons_temp(1:sys_size))
             do i = 1, sys_size

@@ -30,11 +30,7 @@ module m_derived_types
 
     !> Derived type annexing an integer scalar field (SF)
     type integer_field
-#ifdef MFC_MIXED_PRECISION
-        integer(kind=1), pointer, dimension(:,:,:) :: sf => null()
-#else
-        integer, pointer, dimension(:,:,:) :: sf => null()
-#endif
+        integer(pid_kind), pointer, dimension(:,:,:) :: sf => null()
     end type integer_field
 
     !> Derived type for one multigrid level's storage, 3-D arrays over its cells and ghosts
@@ -219,15 +215,11 @@ module m_derived_types
     !> conservative fields, temperature, boundary-condition types, and the
     !> patch-identity bookkeeping array.
     type ic_context
-        type(scalar_field), allocatable, dimension(:)    :: q_prim_vf  !< Primitive variables
-        type(scalar_field), allocatable, dimension(:)    :: q_cons_vf  !< Conservative variables
-        type(scalar_field)                               :: q_T_sf     !< Temperature field
-        type(integer_field), allocatable, dimension(:,:) :: bc_type    !< Boundary-condition type fields
-#ifdef MFC_MIXED_PRECISION
-        integer(kind=1), allocatable, dimension(:,:,:) :: patch_id_fp  !< Patch identities bookkeeping
-#else
-        integer, allocatable, dimension(:,:,:) :: patch_id_fp  !< Patch identities bookkeeping
-#endif
+        type(scalar_field), allocatable, dimension(:)    :: q_prim_vf    !< Primitive variables
+        type(scalar_field), allocatable, dimension(:)    :: q_cons_vf    !< Conservative variables
+        type(scalar_field)                               :: q_T_sf       !< Temperature field
+        type(integer_field), allocatable, dimension(:,:) :: bc_type      !< Boundary-condition type fields
+        integer(pid_kind), allocatable, dimension(:,:,:) :: patch_id_fp  !< Patch identities bookkeeping
     end type ic_context
 
     !> Finite-difference state for post_process: density gradient magnitude for
@@ -373,8 +365,8 @@ module m_derived_types
         real(wp), dimension(6) :: tau_e  !< Elastic stresses added to primitive variables if hypoelasticity = True
         real(wp) :: R0  !< Bubble size
         real(wp) :: V0  !< Bubble velocity
-        real(wp) :: p0  !< Bubble size
-        real(wp) :: m0  !< Bubble velocity
+        real(wp) :: p0  !< Bubble pressure
+        real(wp) :: m0  !< Bubble mass
         integer :: hcid  !< Hardcoded initial condition ID
         real(wp) :: cf_val  !< Color function value
         real(wp) :: Y(1:num_species)  !< Species mass fractions

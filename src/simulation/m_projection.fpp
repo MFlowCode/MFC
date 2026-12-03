@@ -62,7 +62,7 @@ module m_projection
     $:GPU_DECLARE(create='[well_balanced_st]')
     !> Loop bounds by direction d: face_bounds(:, d) spans the d faces (-1 to m, n, p along d); plane_bounds(:, d, plane_*) one
     !! plane normal to d (m_constants)
-    type(int_bounds_info), dimension(3, 3)                               :: face_bounds
+    type(int_bounds_info), dimension(3, 3)                                         :: face_bounds
     type(int_bounds_info), dimension(3, 3,proj_plane_ghost_lo:proj_plane_ghost_hi) :: plane_bounds
     !> The cells and g ghost layers (g = 1, 2) in each active direction: ghost_bounds(:, g)
     type(int_bounds_info), dimension(3, 2) :: ghost_bounds
@@ -151,6 +151,7 @@ contains
 
         ! The first adaptive step of a fresh start is acoustic-limited: from rest nothing bounds the pressure-driven accelerations.
         ! A restart resumes at mytime > 0 and takes its first step from its state
+
         seeding = cfl_adap_dt .and. mytime <= 0._wp
         c_div = merge(1._wp, max(proj_max_acfl, 0._wp), seeding)
 
@@ -272,10 +273,10 @@ contains
     end function f_face_bc
 
     !> Advective RHS of one direction sweep, upwinded on the face velocity; energy is rebuilt from p after the pressure solve
-    subroutine s_projection_rhs(id, qL_prim_rsx_vf, qR_prim_rsx_vf, q_prim_vf, rhs_vf, bc_type)
+    subroutine s_projection_rhs(id, qL_prim_rs_vf, qR_prim_rs_vf, q_prim_vf, rhs_vf, bc_type)
 
         integer, intent(in) :: id
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(in) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(in) :: qL_prim_rs_vf, qR_prim_rs_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
@@ -332,38 +333,38 @@ contains
                                 ! Upwind the partial densities directly: alpha_rho/alpha is a ratio of round-off where a phase
                                 ! vanishes, and injects mass
                                 if (upwind_l) then
-                                    alpha_up = qL_prim_rsx_vf(j, k, l, eqn_idx%adv%beg + i - 1)
-                                    alpha_rho_up = qL_prim_rsx_vf(j, k, l, i)
+                                    alpha_up = qL_prim_rs_vf(j, k, l, eqn_idx%adv%beg + i - 1)
+                                    alpha_rho_up = qL_prim_rs_vf(j, k, l, i)
                                 else
-                                    alpha_up = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%adv%beg + i - 1)
-                                    alpha_rho_up = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                    alpha_up = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%adv%beg + i - 1)
+                                    alpha_rho_up = qR_prim_rs_vf(${SF(' + 1')}$, i)
                                 end if
-                                flux_rsx_vf(j, k, l, eqn_idx%adv%beg + i - 1) = alpha_up*u_f
-                                flux_rsx_vf(j, k, l, i) = alpha_rho_up*u_f
+                                flux_rs_vf(j, k, l, eqn_idx%adv%beg + i - 1) = alpha_up*u_f
+                                flux_rs_vf(j, k, l, i) = alpha_rho_up*u_f
                                 mass_flux = mass_flux + alpha_rho_up*u_f
                             end do
                             ! Momentum rides on the summed mass flux, so mass and momentum move with one operator
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, num_dims
                                 if (upwind_l) then
-                                    flux_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = mass_flux*qL_prim_rsx_vf(j, k, l, &
-                                                & eqn_idx%mom%beg + i - 1)
+                                    flux_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = mass_flux*qL_prim_rs_vf(j, k, l, &
+                                               & eqn_idx%mom%beg + i - 1)
                                 else
-                                    flux_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = mass_flux*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                & eqn_idx%mom%beg + i - 1)
+                                    flux_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = mass_flux*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                               & eqn_idx%mom%beg + i - 1)
                                 end if
                             end do
                             if (upwind_l) then
-                                face_flux(j, k, l) = u_f*qL_prim_rsx_vf(j, k, l, eqn_idx%E)
+                                face_flux(j, k, l) = u_f*qL_prim_rs_vf(j, k, l, eqn_idx%E)
                             else
-                                face_flux(j, k, l) = u_f*qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E)
+                                face_flux(j, k, l) = u_f*qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
                             end if
                             ! The color function is not reconstructed; upwind its cell value
                             if (surface_tension) then
                                 if (upwind_l) then
-                                    flux_rsx_vf(j, k, l, eqn_idx%c) = u_f*real(q_prim_vf(eqn_idx%c)%sf(j, k, l), wp)
+                                    flux_rs_vf(j, k, l, eqn_idx%c) = u_f*real(q_prim_vf(eqn_idx%c)%sf(j, k, l), wp)
                                 else
-                                    flux_rsx_vf(j, k, l, eqn_idx%c) = u_f*real(q_prim_vf(eqn_idx%c)%sf(${SF(' + 1')}$), wp)
+                                    flux_rs_vf(j, k, l, eqn_idx%c) = u_f*real(q_prim_vf(eqn_idx%c)%sf(${SF(' + 1')}$), wp)
                                 end if
                             end if
                         end do
@@ -380,8 +381,8 @@ contains
                                 ! Energy is rebuilt from the solved pressure, not transported
                                 if (i /= eqn_idx%E .and. .not. (model_eqns == model_eqns_6eq .and. i >= eqn_idx%int_en%beg &
                                     & .and. i <= eqn_idx%int_en%end)) then
-                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + real((flux_rsx_vf(${SF(' - 1')}$, &
-                                           & i) - flux_rsx_vf(j, k, l, i))/d${XYZ}$(${SV}$), stp)
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + real((flux_rs_vf(${SF(' - 1')}$, &
+                                           & i) - flux_rs_vf(j, k, l, i))/d${XYZ}$(${SV}$), stp)
                                 end if
                             end do
                             p_rate(j, k, l) = p_rate(j, k, l) + (face_flux(${SF(' - 1')}$) - face_flux(j, k, l))/d${XYZ}$(${SV}$)
@@ -396,10 +397,10 @@ contains
 
     !> Face data that the viscous and capillary source fluxes otherwise take from a Riemann solve: interface Reynolds numbers, the
     !! mean face velocity, and for surface tension the face velocity whose divergence makes the color function advect
-    subroutine s_projection_face_props(id, qL_prim_rsx_vf, qR_prim_rsx_vf)
+    subroutine s_projection_face_props(id, qL_prim_rs_vf, qR_prim_rs_vf)
 
         integer, intent(in)                                                                 :: id
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(in) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(in) :: qL_prim_rs_vf, qR_prim_rs_vf
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
             real(wp), dimension(3) :: alpha_L, alpha_R
@@ -423,22 +424,22 @@ contains
                             if (viscous) then
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_fluids
-                                    alpha_L(i) = qL_prim_rsx_vf(j, k, l, eqn_idx%adv%beg + i - 1)
-                                    alpha_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%adv%beg + i - 1)
+                                    alpha_L(i) = qL_prim_rs_vf(j, k, l, eqn_idx%adv%beg + i - 1)
+                                    alpha_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%adv%beg + i - 1)
                                 end do
                                 call s_compute_interface_reynolds(alpha_L, Re_L)
                                 call s_compute_interface_reynolds(alpha_R, Re_R)
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, 2
-                                    Re_avg_rsx_vf(j, k, l, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
+                                    Re_avg_rs_vf(j, k, l, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
                                 end do
                             end if
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, num_vels
-                                vel_src_rsx_vf(j, k, l, i) = 0.5_wp*(qL_prim_rsx_vf(j, k, l, &
-                                               & eqn_idx%mom%beg + i - 1) + qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%mom%beg + i - 1))
+                                vel_src_rs_vf(j, k, l, i) = 0.5_wp*(qL_prim_rs_vf(j, k, l, &
+                                              & eqn_idx%mom%beg + i - 1) + qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%mom%beg + i - 1))
                             end do
-                            if (surface_tension) flux_src_rsx_vf(j, k, l, eqn_idx%adv%beg) = u_face(j, k, l, ${NORM_DIR}$)
+                            if (surface_tension) flux_src_rs_vf(j, k, l, eqn_idx%adv%beg) = u_face(j, k, l, ${NORM_DIR}$)
                         end do
                     end do
                 end do
@@ -448,7 +449,7 @@ contains
 
     end subroutine s_projection_face_props
 
-    !> Conduction heating of one sweep: p_rate gains -div(flux_src_rsx_vf(E))/Gamma, since d(rho e) = Gamma dp at fixed alpha and
+    !> Conduction heating of one sweep: p_rate gains -div(flux_src_rs_vf(E))/Gamma, since d(rho e) = Gamma dp at fixed alpha and
     !! densities
     subroutine s_projection_heat(id, q_prim_vf)
 
@@ -476,8 +477,8 @@ contains
                         do j = 0, m
                             call s_compute_species_fraction(q_prim_vf, j, k, l, alpha_rho, alpha)
                             call s_compute_mixture_coefficients(alpha_rho, alpha, rho, gamma, pi_inf, qv)
-                            p_rate(j, k, l) = p_rate(j, k, l) + (flux_src_rsx_vf(${SF(' - 1')}$, eqn_idx%E) - flux_src_rsx_vf(j, &
-                                   & k, l, eqn_idx%E))/(d${XYZ}$(${SV}$)*gamma)
+                            p_rate(j, k, l) = p_rate(j, k, l) + (flux_src_rs_vf(${SF(' - 1')}$, eqn_idx%E) - flux_src_rs_vf(j, k, &
+                                   & l, eqn_idx%E))/(d${XYZ}$(${SV}$)*gamma)
                         end do
                     end do
                 end do

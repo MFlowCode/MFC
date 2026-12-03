@@ -116,6 +116,7 @@ is equivalent to `"riemann_solver": 2`). Defined names appear in each parameter'
 - `run_time_info` generates a text file that includes run-time information including the CFL number(s) at each time-step.
 - `rdma_mpi` optimizes data transfers between GPUs using Remote Direct Memory Access (RDMA).
 The underlying MPI implementation and communication infrastructure must support this feature, detecting GPU pointers and performing RDMA accordingly.
+It defaults to `F`, except for GPU runs with the Frontier templates (`./mfc.sh run -c frontier` or `-c frontier_amd`), which default to `T`; setting `rdma_mpi` in the case overrides either (see @ref running).
 
 ### 2. Computational Domain {#sec-computational-domain}
 
@@ -641,7 +642,7 @@ See @ref equations "Equations" for the mathematical models these parameters cont
 | `flux_lim`                 | Integer | Flux limiter for post-process: [1] minmod; [2] MUSCL; [3] OSPRE; [4] SUPERBEE |
 | `ic_eps`                   | Real    | Interface compression threshold (default: 1e-4) |
 | `ic_beta`                  | Real    | Interface compression sharpness parameter (default: 1.6) |
-| `riemann_solver`           | Integer | Riemann solver algorithm: [1] HLL*; [2] HLLC; [3] Exact*; [4] HLLD (MHD or hypoelasticity) |
+| `riemann_solver`           | Integer | Riemann solver algorithm: [1] HLL; [2] HLLC; [4] HLLD (MHD or hypoelasticity); [5] Lax-Friedrichs |
 | `hll_u_interface`          | Logical | HLL Method 2 (u-interface) for volume fraction advection (default F) |
 | `low_Mach`                 | Integer | Low Mach number correction for HLLC Riemann solver: [0] None; [1] Pressure (\cite Chen22); [2] Velocity (\cite Thornber08)	 |
 | `avg_state`	               | Integer | Averaged state evaluation method: [1] Roe average*; [2] Arithmetic mean  |
@@ -768,8 +769,8 @@ Setting `muscl_eps = 0` gives textbook limiter behavior where limiters activate 
 `face_bound = 2` is the Zhang-Shu bound for stiffened-gas fluids in the 5- and 6-equation models, single- or multi-fluid. This bound keeps face density and \f$p + p_\infty\f$ positive and caps the face \f$(p + p_\infty)/\rho\f$ at 1000 times its largest value over the cell and its two neighbours. This cap prevents a face scaled down to a near-zero density from setting an unbounded wave speed. The bound also keeps volume fractions in \f$[0, 1]\f$ and keeps the conservative interior point \f$(\bar U - w(U_L + U_R))/(1 - 2w)\f$ admissible, with \f$w\f$ the Gauss-Lobatto end weight: 1/12 for WENO5, 1/6 for WENO3. Under these bounds, the cell averages provably stay positive when \f$\Delta t \sum_d \max(|u_d| + c)/\Delta x_d \le w\f$ (forward Euler, hence each SSP-RK stage). The runs in @ref validation_positivity use larger steps and stay positive.
 Use it when a shock collapses onto a near-vacuum region (blast and implosion centres, cavitation), where unlimited WENO faces go negative and the sound speed becomes NaN.
 
-- `riemann_solver` specifies the choice of the Riemann solver that is used in simulation by an integer from 1 through 4.
-`riemann_solver = 1`, `2`, and `3` correspond to HLL, HLLC, and Exact Riemann solver, respectively (\cite Toro09).
+- `riemann_solver` specifies the choice of the Riemann solver that is used in simulation by an integer: 1, 2, 4, or 5 (3 is not accepted).
+`riemann_solver = 1`, `2`, and `5` correspond to the HLL, HLLC, and Lax-Friedrichs Riemann solvers, respectively (\cite Toro09).
 When `viscous` is on, the HLLC viscous work \f$\mathbf{u}\cdot\boldsymbol\tau\f$ at a face takes the tangential velocity as the central average of the left and right states, not the contact-upwinded state. At a no-slip wall face (domain `bc = -16` or an immersed-boundary ghost), the upwinded choice depended on the compiler and device because the contact speed is round-off while the two tangential velocities differ by order one across the mirror. Away from walls, the two choices differ by the reconstruction error.
 `riemann_solver = 4` is the HLLD solver for MHD or hypoelasticity simulations. For MHD it resolves 5 of the full seven-wave structure of the MHD equations (\cite Miyoshi05).
 

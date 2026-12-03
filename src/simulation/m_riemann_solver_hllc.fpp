@@ -13,7 +13,7 @@
 #:def VISC_TAN_VEL_SRC()
     $:GPU_LOOP(parallelism='[seq]')
     do i = 2, num_dims
-        vel_src_rsx_vf(${SF('')}$, dir_idx(i)) = 5.e-1_wp*(vel_L(dir_idx(i)) + vel_R(dir_idx(i)))
+        vel_src_rs_vf(${SF('')}$, dir_idx(i)) = 5.e-1_wp*(vel_L(dir_idx(i)) + vel_R(dir_idx(i)))
     end do
 #:enddef
 
@@ -39,10 +39,10 @@ module m_riemann_solver_hllc
 contains
 
     !> HLLC Riemann solver with contact restoration, Toro et al. Shock Waves (1994)
-    subroutine s_hllc_riemann_solver(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rsx_vf, &
+    subroutine s_hllc_riemann_solver(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rs_vf, &
                                      & dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, q_prim_vf, norm_dir, ix, iy, iz)
 
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rs_vf, qR_prim_rs_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: qL_prim_vf, qR_prim_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: dqL_prim_dx_vf, dqR_prim_dx_vf, dqL_prim_dy_vf, &
@@ -56,10 +56,10 @@ contains
 
         #:if not MFC_CASE_OPTIMIZATION or riemann_solver in (-1, 2)
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(3) :: alpha_rho_L, alpha_rho_R
-                real(wp), dimension(3) :: alpha_L, alpha_R
-                real(wp), dimension(3) :: alpha_lim_L, alpha_lim_R
-                real(wp), dimension(3) :: vel_L, vel_R
+                real(wp), dimension(amd_num_fluids_max) :: alpha_rho_L, alpha_rho_R
+                real(wp), dimension(amd_num_fluids_max) :: alpha_L, alpha_R
+                real(wp), dimension(amd_num_fluids_max) :: alpha_lim_L, alpha_lim_R
+                real(wp), dimension(num_dims_max)       :: vel_L, vel_R
             #:else
                 real(wp), dimension(num_fluids) :: alpha_rho_L, alpha_rho_R
                 real(wp), dimension(num_fluids) :: alpha_L, alpha_R
@@ -97,10 +97,10 @@ contains
             real(wp)                             :: xi_M, xi_P
             real(wp)                             :: xi_MP, xi_PP
             #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(3) :: R0_L, R0_R
-                real(wp), dimension(3) :: V0_L, V0_R
-                real(wp), dimension(3) :: P0_L, P0_R
-                real(wp), dimension(3) :: pbw_L, pbw_R
+                real(wp), dimension(amd_nb_max) :: R0_L, R0_R
+                real(wp), dimension(amd_nb_max) :: V0_L, V0_R
+                real(wp), dimension(amd_nb_max) :: P0_L, P0_R
+                real(wp), dimension(amd_nb_max) :: pbw_L, pbw_R
             #:else
                 real(wp), dimension(nb) :: R0_L, R0_R
                 real(wp), dimension(nb) :: V0_L, V0_R
@@ -162,8 +162,8 @@ contains
             ! Populating the buffers of the left and right Riemann problem states variables, based on the choice of boundary
             ! conditions
 
-            call s_populate_riemann_states_variables_buffers(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
-                & qR_prim_rsx_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
+            call s_populate_riemann_states_variables_buffers(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
+                & qR_prim_rs_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
 
             ! Reshaping inputted data based on dimensional splitting direction
 
@@ -176,7 +176,7 @@ contains
                 #:set SV = STENCIL_VAR
                 #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
                 if (norm_dir == ${NORM_DIR}$) then
-                    ! 6-EQUATION MODEL WITH HLLC HLLC star-state flux with contact wave speed s_S
+                    ! 6-EQUATION MODEL WITH HLLC star-state flux with contact wave speed s_S
                     if (model_eqns == model_eqns_6eq) then
                         ! 6-equation model (model_eqns=3): separate phasic internal energies
                         $:GPU_PARALLEL_LOOP(collapse=3, privateArrays='[vel_L, vel_R, Re_L, Re_R, alpha_L, alpha_R, alpha_rho_L, &
@@ -201,60 +201,47 @@ contains
 
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_dims
-                                        vel_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%cont%end + i)
-                                        vel_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
+                                        vel_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%cont%end + i)
+                                        vel_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
                                         vel_L_rms = vel_L_rms + vel_L(i)**2._wp
                                         vel_R_rms = vel_R_rms + vel_R(i)**2._wp
                                     end do
 
-                                    pres_L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E)
-                                    pres_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E)
-
-                                    rho_L = 0._wp
-                                    gamma_L = 0._wp
-                                    pi_inf_L = 0._wp
-                                    qv_L = 0._wp
-
-                                    rho_R = 0._wp
-                                    gamma_R = 0._wp
-                                    pi_inf_R = 0._wp
-                                    qv_R = 0._wp
-
-                                    alpha_L_sum = 0._wp
-                                    alpha_R_sum = 0._wp
+                                    pres_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
+                                    pres_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
 
                                     if (mpp_lim) then
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, num_fluids
-                                            qL_prim_rsx_vf(${SF('')}$, i) = max(0._wp, qL_prim_rsx_vf(${SF('')}$, i))
-                                            qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i) = min(max(0._wp, qL_prim_rsx_vf(${SF('')}$, &
-                                                           & eqn_idx%E + i)), 1._wp)
-                                            alpha_L_sum = alpha_L_sum + qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
+                                            qL_prim_rs_vf(${SF('')}$, i) = max(0._wp, qL_prim_rs_vf(${SF('')}$, i))
+                                            qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i) = min(max(0._wp, qL_prim_rs_vf(${SF('')}$, &
+                                                          & eqn_idx%E + i)), 1._wp)
+                                            alpha_L_sum = alpha_L_sum + qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
                                         end do
 
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, num_fluids
-                                            qR_prim_rsx_vf(${SF(' + 1')}$, i) = max(0._wp, qR_prim_rsx_vf(${SF(' + 1')}$, i))
-                                            qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i) = min(max(0._wp, &
-                                                           & qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)), 1._wp)
-                                            alpha_R_sum = alpha_R_sum + qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                            qR_prim_rs_vf(${SF(' + 1')}$, i) = max(0._wp, qR_prim_rs_vf(${SF(' + 1')}$, i))
+                                            qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i) = min(max(0._wp, &
+                                                          & qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)), 1._wp)
+                                            alpha_R_sum = alpha_R_sum + qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                                         end do
 
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, num_fluids
-                                            qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i) = qL_prim_rsx_vf(${SF('')}$, &
-                                                           & eqn_idx%E + i)/max(alpha_L_sum, sgm_eps)
-                                            qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i) = qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                           & eqn_idx%E + i)/max(alpha_R_sum, sgm_eps)
+                                            qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i) = qL_prim_rs_vf(${SF('')}$, &
+                                                          & eqn_idx%E + i)/max(alpha_L_sum, sgm_eps)
+                                            qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i) = qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                          & eqn_idx%E + i)/max(alpha_R_sum, sgm_eps)
                                         end do
                                     end if
 
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_fluids
-                                        alpha_rho_L(i) = qL_prim_rsx_vf(${SF('')}$, i)
-                                        alpha_rho_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
-                                        alpha_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%adv%beg + i - 1)
-                                        alpha_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%adv%beg + i - 1)
+                                        alpha_rho_L(i) = qL_prim_rs_vf(${SF('')}$, i)
+                                        alpha_rho_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, i)
+                                        alpha_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%adv%beg + i - 1)
+                                        alpha_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%adv%beg + i - 1)
                                     end do
 
                                     call s_compute_mixture_coefficients(alpha_rho_L, alpha_L, rho_L, gamma_L, pi_inf_L, qv_L)
@@ -297,7 +284,7 @@ contains
                                     if (viscous) then
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, 2
-                                            Re_avg_rsx_vf(${SF('')}$, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
+                                            Re_avg_rs_vf(${SF('')}$, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
                                         end do
                                     end if
 
@@ -374,37 +361,37 @@ contains
                                     ! COMPUTING FLUXES MASS FLUX.
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, eqn_idx%cont%end
-                                        flux_rsx_vf(${SF('')}$, i) = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                    & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                    & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        flux_rs_vf(${SF('')}$, i) = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                   & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                   & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end do
 
                                     ! MOMENTUM FLUX. f = \rho u u - \sigma, q = \rho u, q_star = \xi * \rho*(s_star, v, w)
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_dims
-                                        flux_rsx_vf(${SF('')}$, &
-                                                    & eqn_idx%cont%end + dir_idx(i)) = rho_Star*vel_K_Star*(dir_flg(dir_idx(i)) &
-                                                    & *vel_K_Star + (1._wp - dir_flg(dir_idx(i)))*(xi_M*vel_L(dir_idx(i)) &
-                                                    & + xi_P*vel_R(dir_idx(i)))) + dir_flg(dir_idx(i))*p_Star + merge(1._wp, &
-                                                    & 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*dir_flg(dir_idx(i))*pcorr
+                                        flux_rs_vf(${SF('')}$, &
+                                                   & eqn_idx%cont%end + dir_idx(i)) = rho_Star*vel_K_Star*(dir_flg(dir_idx(i)) &
+                                                   & *vel_K_Star + (1._wp - dir_flg(dir_idx(i)))*(xi_M*vel_L(dir_idx(i)) &
+                                                   & + xi_P*vel_R(dir_idx(i)))) + dir_flg(dir_idx(i))*p_Star + merge(1._wp, &
+                                                   & 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*dir_flg(dir_idx(i))*pcorr
                                     end do
 
                                     ! ENERGY FLUX. f = u*(E-\sigma), q = E, q_star = \xi*E+(s-u)(\rho s_star - \sigma/(s-u))
-                                    flux_rsx_vf(${SF('')}$, eqn_idx%E) = (E_star + p_Star)*vel_K_Star + merge(1._wp, 0._wp, &
-                                                & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
+                                    flux_rs_vf(${SF('')}$, eqn_idx%E) = (E_star + p_Star)*vel_K_Star + merge(1._wp, 0._wp, &
+                                               & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
 
                                     ! VOLUME FRACTION FLUX.
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                        flux_rsx_vf(${SF('')}$, i) = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                    & i)*s_S + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, i)*s_S
+                                        flux_rs_vf(${SF('')}$, i) = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                   & i)*s_S + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, i)*s_S
                                     end do
 
                                     ! Advection velocity source: interface velocity for volume fraction transport
-                                    vel_src_rsx_vf(${SF('')}$, &
-                                                   & dir_idx(1)) = xi_M*(vel_L(dir_idx(1)) + (s_S*(xi_MP*xi_L_m1 + 1) &
-                                                   & - vel_L(dir_idx(1)))) + xi_P*(vel_R(dir_idx(1)) + (s_S*(xi_PP*xi_R_m1 + 1) &
-                                                   & - vel_R(dir_idx(1))))
+                                    vel_src_rs_vf(${SF('')}$, &
+                                                  & dir_idx(1)) = xi_M*(vel_L(dir_idx(1)) + (s_S*(xi_MP*xi_L_m1 + 1) &
+                                                  & - vel_L(dir_idx(1)))) + xi_P*(vel_R(dir_idx(1)) + (s_S*(xi_PP*xi_R_m1 + 1) &
+                                                  & - vel_R(dir_idx(1))))
                                     $:VISC_TAN_VEL_SRC()
 
                                     ! INTERNAL ENERGIES ADVECTION FLUX. K-th pressure and velocity in preparation for the internal
@@ -420,32 +407,32 @@ contains
                                         p_K_Star = xi_M*(xi_MP*(p_isen_L - pres_L) + pres_L) + xi_P*(xi_PP*(p_isen_R - pres_R) &
                                                          & + pres_R)
 
-                                        alpha_K_star = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                                           & i + eqn_idx%adv%beg - 1) &
-                                                                           & + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                                           & i + eqn_idx%adv%beg - 1)
-                                        alpha_rho_K_star = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                                               & i + eqn_idx%cont%beg - 1) &
-                                                                               & + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                                               & i + eqn_idx%cont%beg - 1)
+                                        alpha_K_star = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                                          & i + eqn_idx%adv%beg - 1) &
+                                                                          & + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                                          & i + eqn_idx%adv%beg - 1)
+                                        alpha_rho_K_star = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                                              & i + eqn_idx%cont%beg - 1) &
+                                                                              & + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                                              & i + eqn_idx%cont%beg - 1)
                                         ! Star partial density xi_K alpha_rho, blended like p_K_Star: a state-dependent EOS reads
                                         ! its coefficients at the star density, not the upwind one.
                                         call s_phase_internal_energy(p_K_Star, alpha_K_star, &
                                                                      & alpha_rho_K_star*(1._wp + xi_M*xi_MP*(xi_L - 1._wp) &
                                                                      & + xi_P*xi_PP*(xi_R - 1._wp)), i, e_K_star)
-                                        flux_rsx_vf(${SF('')}$, i + eqn_idx%int_en%beg - 1) = e_K_star*vel_K_Star + merge(1._wp, &
-                                                    & 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, &
-                                                    & s_R > 0._wp)*pcorr*s_S*(xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                    & i + eqn_idx%adv%beg - 1) + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                    & i + eqn_idx%adv%beg - 1))
+                                        flux_rs_vf(${SF('')}$, i + eqn_idx%int_en%beg - 1) = e_K_star*vel_K_Star + merge(1._wp, &
+                                                   & 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, &
+                                                   & s_R > 0._wp)*pcorr*s_S*(xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                   & i + eqn_idx%adv%beg - 1) + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                   & i + eqn_idx%adv%beg - 1))
                                     end do
 
-                                    flux_src_rsx_vf(${SF('')}$, eqn_idx%adv%beg) = vel_src_rsx_vf(${SF('')}$, dir_idx(1))
+                                    flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg) = vel_src_rs_vf(${SF('')}$, dir_idx(1))
 
                                     ! COLOR FUNCTION FLUX
                                     if (surface_tension) then
-                                        flux_rsx_vf(${SF('')}$, eqn_idx%c) = (xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                    & eqn_idx%c) + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%c))*s_S
+                                        flux_rs_vf(${SF('')}$, eqn_idx%c) = (xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                   & eqn_idx%c) + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%c))*s_S
                                     end if
 
                                     ! Geometrical source flux for cylindrical coordinates
@@ -454,20 +441,20 @@ contains
                                             ! Substituting the advective flux into the inviscid geometrical source flux
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, eqn_idx%E
-                                                flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                             end do
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%int_en%beg, eqn_idx%int_en%end
-                                                flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                             end do
                                             ! Recalculating the radial momentum geometric source flux
-                                            flux_gsrc_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%mom%beg - 1 + dir_idx(1)) = flux_gsrc_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%mom%beg - 1 + dir_idx(1)) - p_Star
+                                            flux_gsrc_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%mom%beg - 1 + dir_idx(1)) = flux_gsrc_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%mom%beg - 1 + dir_idx(1)) - p_Star
                                             ! Geometrical source of the void fraction(s) is zero
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                                flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                             end do
                                         end if
                                     #:endif
@@ -475,14 +462,14 @@ contains
                                         if (grid_geometry == 3) then
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, sys_size
-                                                flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                             end do
-                                            flux_gsrc_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%mom%beg - 1 + dir_idx(1)) = flux_gsrc_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%mom%beg - 1 + dir_idx(1)) - p_Star
+                                            flux_gsrc_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%mom%beg - 1 + dir_idx(1)) = flux_gsrc_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%mom%beg - 1 + dir_idx(1)) - p_Star
 
-                                            flux_gsrc_rsx_vf(${SF('')}$, eqn_idx%mom%end) = flux_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%mom%beg + 1)
+                                            flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%mom%beg + 1)
                                         end if
                                     #:endif
                                 end do
@@ -510,18 +497,18 @@ contains
 
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_fluids
-                                        alpha_rho_L(i) = qL_prim_rsx_vf(${SF('')}$, i)
-                                        alpha_rho_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
-                                        alpha_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
-                                        alpha_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                        alpha_rho_L(i) = qL_prim_rs_vf(${SF('')}$, i)
+                                        alpha_rho_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, i)
+                                        alpha_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
+                                        alpha_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                                     end do
 
                                     vel_L_rms = 0._wp; vel_R_rms = 0._wp
 
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_dims
-                                        vel_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%cont%end + i)
-                                        vel_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
+                                        vel_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%cont%end + i)
+                                        vel_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
                                         vel_L_rms = vel_L_rms + vel_L(i)**2._wp
                                         vel_R_rms = vel_R_rms + vel_R(i)**2._wp
                                     end do
@@ -541,9 +528,9 @@ contains
 
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do q = 1, Re_size(i)
-                                                    Re_L(i) = (1._wp - qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + Re_idx(i, &
+                                                    Re_L(i) = (1._wp - qL_prim_rs_vf(${SF('')}$, eqn_idx%E + Re_idx(i, &
                                                          & q)))/Res_gs(i, q) + Re_L(i)
-                                                    Re_R(i) = (1._wp - qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + Re_idx(i, &
+                                                    Re_R(i) = (1._wp - qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + Re_idx(i, &
                                                          & q)))/Res_gs(i, q) + Re_R(i)
                                                 end do
 
@@ -553,8 +540,8 @@ contains
                                         end if
                                     end if
 
-                                    pres_L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E)
-                                    pres_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E)
+                                    pres_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
+                                    pres_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
 
                                     call s_compute_energy(pres_L, alpha_rho_L, alpha_L, vel_L_rms, E_L)
                                     call s_compute_energy(pres_R, alpha_rho_R, alpha_R, vel_R_rms, E_R)
@@ -565,21 +552,21 @@ contains
                                     if (avg_state == avg_state_arithmetic) then
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, nb
-                                            R0_L(i) = qL_prim_rsx_vf(${SF('')}$, rs(i))
-                                            R0_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, rs(i))
+                                            R0_L(i) = qL_prim_rs_vf(${SF('')}$, rs(i))
+                                            R0_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, rs(i))
 
-                                            V0_L(i) = qL_prim_rsx_vf(${SF('')}$, vs(i))
-                                            V0_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, vs(i))
+                                            V0_L(i) = qL_prim_rs_vf(${SF('')}$, vs(i))
+                                            V0_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, vs(i))
                                             if (.not. polytropic .and. .not. qbmm) then
-                                                P0_L(i) = qL_prim_rsx_vf(${SF('')}$, ps(i))
-                                                P0_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, ps(i))
+                                                P0_L(i) = qL_prim_rs_vf(${SF('')}$, ps(i))
+                                                P0_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, ps(i))
                                             end if
                                         end do
 
                                         if (.not. qbmm) then
                                             if (adv_n) then
-                                                nbub_L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%n)
-                                                nbub_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%n)
+                                                nbub_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%n)
+                                                nbub_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%n)
                                             else
                                                 nbub_L = 0._wp
                                                 nbub_R = 0._wp
@@ -589,15 +576,14 @@ contains
                                                     nbub_R = nbub_R + (R0_R(i)**3._wp)*weight(i)
                                                 end do
 
-                                                nbub_L = (3._wp/(4._wp*pi))*qL_prim_rsx_vf(${SF('')}$, &
-                                                          & eqn_idx%E + num_fluids)/nbub_L
-                                                nbub_R = (3._wp/(4._wp*pi))*qR_prim_rsx_vf(${SF(' + 1')}$, &
+                                                nbub_L = (3._wp/(4._wp*pi))*qL_prim_rs_vf(${SF('')}$, eqn_idx%E + num_fluids)/nbub_L
+                                                nbub_R = (3._wp/(4._wp*pi))*qR_prim_rs_vf(${SF(' + 1')}$, &
                                                           & eqn_idx%E + num_fluids)/nbub_R
                                             end if
                                         else
                                             ! nb stored in 0th moment of first R0 bin in variable conversion module
-                                            nbub_L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%bub%beg)
-                                            nbub_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%bub%beg)
+                                            nbub_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%bub%beg)
+                                            nbub_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%bub%beg)
                                         end if
 
                                         $:GPU_LOOP(parallelism='[seq]')
@@ -609,14 +595,14 @@ contains
                                         end do
 
                                         if (qbmm) then
-                                            PbwR3Lbar = mom_sp_rsx_vf(${SF('')}$, 4)
-                                            PbwR3Rbar = mom_sp_rsx_vf(${SF(' + 1')}$, 4)
+                                            PbwR3Lbar = mom_sp_rs_vf(${SF('')}$, 4)
+                                            PbwR3Rbar = mom_sp_rs_vf(${SF(' + 1')}$, 4)
 
-                                            R3Lbar = mom_sp_rsx_vf(${SF('')}$, 1)
-                                            R3Rbar = mom_sp_rsx_vf(${SF(' + 1')}$, 1)
+                                            R3Lbar = mom_sp_rs_vf(${SF('')}$, 1)
+                                            R3Rbar = mom_sp_rs_vf(${SF(' + 1')}$, 1)
 
-                                            R3V2Lbar = mom_sp_rsx_vf(${SF('')}$, 3)
-                                            R3V2Rbar = mom_sp_rsx_vf(${SF(' + 1')}$, 3)
+                                            R3V2Lbar = mom_sp_rs_vf(${SF('')}$, 3)
+                                            R3V2Rbar = mom_sp_rs_vf(${SF(' + 1')}$, 3)
                                         else
                                             PbwR3Lbar = 0._wp
                                             PbwR3Rbar = 0._wp
@@ -668,7 +654,7 @@ contains
                                     if (viscous) then
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, 2
-                                            Re_avg_rsx_vf(${SF('')}$, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
+                                            Re_avg_rs_vf(${SF('')}$, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
                                         end do
                                     end if
 
@@ -727,14 +713,14 @@ contains
 
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, eqn_idx%cont%end
-                                        flux_rsx_vf(${SF('')}$, i) = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                    & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                    & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        flux_rs_vf(${SF('')}$, i) = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                   & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                   & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end do
 
                                     if (bubbles_euler .and. (num_fluids > 1)) then
                                         ! Kill mass transport @ gas density
-                                        flux_rsx_vf(${SF('')}$, eqn_idx%cont%end) = 0._wp
+                                        flux_rs_vf(${SF('')}$, eqn_idx%cont%end) = 0._wp
                                     end if
 
                                     ! Momentum flux. f = \rho u u + p I, q = \rho u, q_star = \xi * \rho*(s_star, v, w)
@@ -759,60 +745,60 @@ contains
 
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_dims
-                                        flux_rsx_vf(${SF('')}$, &
-                                                    & eqn_idx%cont%end + dir_idx(i)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
-                                                    & *vel_L(dir_idx(i)) + s_M*(xi_L*(dir_flg(dir_idx(i))*s_S + (1._wp &
-                                                    & - dir_flg(dir_idx(i)))*vel_L(dir_idx(i))) - vel_L(dir_idx(i)))) &
-                                                    & + dir_flg(dir_idx(i))*(pres_L)) + xi_P*(rho_R*(vel_R(dir_idx(1)) &
-                                                    & *vel_R(dir_idx(i)) + s_P*(xi_R*(dir_flg(dir_idx(i))*s_S + (1._wp &
-                                                    & - dir_flg(dir_idx(i)))*vel_R(dir_idx(i))) - vel_R(dir_idx(i)))) &
-                                                    & + dir_flg(dir_idx(i))*(pres_R)) + merge(1._wp, 0._wp, &
-                                                    & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*dir_flg(dir_idx(i))*pcorr
+                                        flux_rs_vf(${SF('')}$, &
+                                                   & eqn_idx%cont%end + dir_idx(i)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
+                                                   & *vel_L(dir_idx(i)) + s_M*(xi_L*(dir_flg(dir_idx(i))*s_S + (1._wp &
+                                                   & - dir_flg(dir_idx(i)))*vel_L(dir_idx(i))) - vel_L(dir_idx(i)))) &
+                                                   & + dir_flg(dir_idx(i))*(pres_L)) + xi_P*(rho_R*(vel_R(dir_idx(1)) &
+                                                   & *vel_R(dir_idx(i)) + s_P*(xi_R*(dir_flg(dir_idx(i))*s_S + (1._wp &
+                                                   & - dir_flg(dir_idx(i)))*vel_R(dir_idx(i))) - vel_R(dir_idx(i)))) &
+                                                   & + dir_flg(dir_idx(i))*(pres_R)) + merge(1._wp, 0._wp, &
+                                                   & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*dir_flg(dir_idx(i))*pcorr
                                     end do
 
                                     ! Energy flux. f = u*(E+p), q = E, q_star = \xi*E+(s-u)(\rho s_star + p/(s-u))
-                                    flux_rsx_vf(${SF('')}$, &
-                                                & eqn_idx%E) = xi_M*(vel_L(dir_idx(1))*(E_L + pres_L) + s_M*(xi_L*(E_L + (s_S &
-                                                & - vel_L(dir_idx(1)))*(rho_L*s_S + (pres_L)/(s_L - vel_L(dir_idx(1))))) - E_L)) &
-                                                & + xi_P*(vel_R(dir_idx(1))*(E_R + pres_R) + s_P*(xi_R*(E_R + (s_S &
-                                                & - vel_R(dir_idx(1)))*(rho_R*s_S + (pres_R)/(s_R - vel_R(dir_idx(1))))) - E_R)) &
-                                                & + merge(1._wp, 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
+                                    flux_rs_vf(${SF('')}$, &
+                                               & eqn_idx%E) = xi_M*(vel_L(dir_idx(1))*(E_L + pres_L) + s_M*(xi_L*(E_L + (s_S &
+                                               & - vel_L(dir_idx(1)))*(rho_L*s_S + (pres_L)/(s_L - vel_L(dir_idx(1))))) - E_L)) &
+                                               & + xi_P*(vel_R(dir_idx(1))*(E_R + pres_R) + s_P*(xi_R*(E_R + (s_S &
+                                               & - vel_R(dir_idx(1)))*(rho_R*s_S + (pres_R)/(s_R - vel_R(dir_idx(1))))) - E_R)) &
+                                               & + merge(1._wp, 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
 
                                     ! Volume fraction flux
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                        flux_rsx_vf(${SF('')}$, i) = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                    & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                    & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        flux_rs_vf(${SF('')}$, i) = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                   & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                   & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end do
 
                                     ! Advection velocity source: interface velocity for volume fraction transport
-                                    vel_src_rsx_vf(${SF('')}$, &
-                                                   & dir_idx(1)) = xi_M*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*(vel_R(dir_idx(1) &
-                                                   & ) + s_P*xi_R_m1)
+                                    vel_src_rs_vf(${SF('')}$, &
+                                                  & dir_idx(1)) = xi_M*(vel_L(dir_idx(1)) + s_M*xi_L_m1) + xi_P*(vel_R(dir_idx(1)) &
+                                                  & + s_P*xi_R_m1)
                                     $:VISC_TAN_VEL_SRC()
 
-                                    flux_src_rsx_vf(${SF('')}$, eqn_idx%adv%beg) = vel_src_rsx_vf(${SF('')}$, dir_idx(1))
+                                    flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg) = vel_src_rs_vf(${SF('')}$, dir_idx(1))
 
                                     ! Add advection flux for bubble variables
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = eqn_idx%bub%beg, eqn_idx%bub%end
-                                        flux_rsx_vf(${SF('')}$, i) = xi_M*nbub_L*qL_prim_rsx_vf(${SF('')}$, &
-                                                    & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                    & + xi_P*nbub_R*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                    & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        flux_rs_vf(${SF('')}$, i) = xi_M*nbub_L*qL_prim_rs_vf(${SF('')}$, &
+                                                   & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                   & + xi_P*nbub_R*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                   & i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end do
 
                                     if (qbmm) then
-                                        flux_rsx_vf(${SF('')}$, &
-                                                    & eqn_idx%bub%beg) = xi_M*nbub_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                    & + xi_P*nbub_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        flux_rs_vf(${SF('')}$, &
+                                                   & eqn_idx%bub%beg) = xi_M*nbub_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                   & + xi_P*nbub_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end if
 
                                     if (adv_n) then
-                                        flux_rsx_vf(${SF('')}$, &
-                                                    & eqn_idx%n) = xi_M*nbub_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                    & + xi_P*nbub_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        flux_rs_vf(${SF('')}$, &
+                                                   & eqn_idx%n) = xi_M*nbub_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                   & + xi_P*nbub_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                     end if
 
                                     ! Geometrical source flux for cylindrical coordinates
@@ -821,18 +807,18 @@ contains
                                             ! Substituting the advective flux into the inviscid geometrical source flux
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, eqn_idx%E
-                                                flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                             end do
                                             ! Recalculating the radial momentum geometric source flux
-                                            flux_gsrc_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%cont%end + dir_idx(1)) &
-                                                             & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
-                                                             & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, xi_R, &
-                                                             & xi_M, xi_P, dir_flg(dir_idx(1)))
+                                            flux_gsrc_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%cont%end + dir_idx(1)) &
+                                                            & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
+                                                            & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, xi_R, &
+                                                            & xi_M, xi_P, dir_flg(dir_idx(1)))
                                             ! Geometrical source of the void fraction(s) is zero
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                                flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                             end do
                                         end if
                                     #:endif
@@ -840,15 +826,15 @@ contains
                                         if (grid_geometry == 3) then
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, sys_size
-                                                flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                             end do
 
-                                            flux_gsrc_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%mom%beg + 1) = -f_compute_hllc_star_momentum_flux(rho_L, &
-                                                             & rho_R, vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                             & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
-                                            flux_gsrc_rsx_vf(${SF('')}$, eqn_idx%mom%end) = flux_rsx_vf(${SF('')}$, &
-                                                             & eqn_idx%mom%beg + 1)
+                                            flux_gsrc_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%mom%beg + 1) = -f_compute_hllc_star_momentum_flux(rho_L, &
+                                                            & rho_R, vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
+                                                            & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                            flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, &
+                                                            & eqn_idx%mom%beg + 1)
                                         end if
                                     #:endif
                                 end do
@@ -925,26 +911,26 @@ contains
 
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, num_fluids
-                                            alpha_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
-                                            alpha_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                            alpha_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
+                                            alpha_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                                         end do
 
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, num_dims
-                                            vel_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%cont%end + i)
-                                            vel_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
+                                            vel_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%cont%end + i)
+                                            vel_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
                                             vel_L_rms = vel_L_rms + vel_L(i)**2._wp
                                             vel_R_rms = vel_R_rms + vel_R(i)**2._wp
                                         end do
 
-                                        pres_L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E)
-                                        pres_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E)
+                                        pres_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
+                                        pres_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
 
                                         #:if HYPO
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, eqn_idx%stress%end - eqn_idx%stress%beg + 1
-                                                tau_e_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%stress%beg - 1 + i)
-                                                tau_e_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%stress%beg - 1 + i)
+                                                tau_e_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%stress%beg - 1 + i)
+                                                tau_e_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%stress%beg - 1 + i)
                                             end do
 
                                             ! Map physical-basis arrays to directional aliases via stress_perm/dir_idx
@@ -976,22 +962,22 @@ contains
                                         if (mpp_lim) then
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, num_fluids
-                                                qL_prim_rsx_vf(${SF('')}$, i) = max(0._wp, qL_prim_rsx_vf(${SF('')}$, i))
-                                                qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i) = min(max(0._wp, &
-                                                               & qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)), 1._wp)
-                                                qR_prim_rsx_vf(${SF(' + 1')}$, i) = max(0._wp, qR_prim_rsx_vf(${SF(' + 1')}$, i))
-                                                qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i) = min(max(0._wp, &
-                                                               & qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)), 1._wp)
-                                                alpha_L_sum = alpha_L_sum + qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
-                                                alpha_R_sum = alpha_R_sum + qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                                qL_prim_rs_vf(${SF('')}$, i) = max(0._wp, qL_prim_rs_vf(${SF('')}$, i))
+                                                qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i) = min(max(0._wp, &
+                                                              & qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)), 1._wp)
+                                                qR_prim_rs_vf(${SF(' + 1')}$, i) = max(0._wp, qR_prim_rs_vf(${SF(' + 1')}$, i))
+                                                qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i) = min(max(0._wp, &
+                                                              & qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)), 1._wp)
+                                                alpha_L_sum = alpha_L_sum + qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
+                                                alpha_R_sum = alpha_R_sum + qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                                             end do
 
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, num_fluids
-                                                qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i) = qL_prim_rsx_vf(${SF('')}$, &
-                                                               & eqn_idx%E + i)/max(alpha_L_sum, sgm_eps)
-                                                qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i) = qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                               & eqn_idx%E + i)/max(alpha_R_sum, sgm_eps)
+                                                qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i) = qL_prim_rs_vf(${SF('')}$, &
+                                                              & eqn_idx%E + i)/max(alpha_L_sum, sgm_eps)
+                                                qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i) = qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                              & eqn_idx%E + i)/max(alpha_R_sum, sgm_eps)
                                             end do
                                         end if
 
@@ -999,10 +985,10 @@ contains
                                         ! downstream
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, num_fluids
-                                            alpha_rho_L(i) = qL_prim_rsx_vf(${SF('')}$, i)
-                                            alpha_rho_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
-                                            alpha_lim_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
-                                            alpha_lim_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                            alpha_rho_L(i) = qL_prim_rs_vf(${SF('')}$, i)
+                                            alpha_rho_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, i)
+                                            alpha_lim_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
+                                            alpha_lim_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                                         end do
 
                                         call s_compute_mixture_coefficients(alpha_rho_L, alpha_lim_L, rho_L, gamma_L, pi_inf_L, &
@@ -1019,8 +1005,8 @@ contains
                                             c_sum_Yi_Phi = 0.0_wp
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%species%beg, eqn_idx%species%end
-                                                Ys_L(i - eqn_idx%species%beg + 1) = qL_prim_rsx_vf(${SF('')}$, i)
-                                                Ys_R(i - eqn_idx%species%beg + 1) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                                Ys_L(i - eqn_idx%species%beg + 1) = qL_prim_rs_vf(${SF('')}$, i)
+                                                Ys_R(i - eqn_idx%species%beg + 1) = qR_prim_rs_vf(${SF(' + 1')}$, i)
                                             end do
 
                                             call get_mixture_molecular_weight(Ys_L, MW_L)
@@ -1067,13 +1053,13 @@ contains
                                             ! ENERGY ADJUSTMENTS FOR HYPOELASTIC ENERGY
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, eqn_idx%stress%end - eqn_idx%stress%beg + 1
-                                                tau_e_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%stress%beg - 1 + i)
-                                                tau_e_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%stress%beg - 1 + i)
+                                                tau_e_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%stress%beg - 1 + i)
+                                                tau_e_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%stress%beg - 1 + i)
                                             end do
                                             damage_L = 0._wp; damage_R = 0._wp
                                             if (cont_damage) then
-                                                damage_L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%damage)
-                                                damage_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%damage)
+                                                damage_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%damage)
+                                                damage_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%damage)
                                             end if
 
                                             call s_compute_hypoelastic_interface_energy(num_fluids, alpha_L, alpha_R, damage_L, &
@@ -1123,7 +1109,7 @@ contains
                                             end if
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, 2
-                                                Re_avg_rsx_vf(${SF('')}$, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
+                                                Re_avg_rs_vf(${SF('')}$, i) = 2._wp/(1._wp/Re_L(i) + 1._wp/Re_R(i))
                                             end do
                                         end if
 
@@ -1220,117 +1206,117 @@ contains
                                         ! COMPUTING THE HLLC FLUXES MASS FLUX.
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, eqn_idx%cont%end
-                                            flux_rsx_vf(${SF('')}$, i) = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                        & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                        & + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                            flux_rs_vf(${SF('')}$, i) = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                       & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                       & + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                         end do
 
                                         #:if HYPO
-                                            flux_rsx_vf(${SF('')}$, &
-                                                        & eqn_idx%cont%end + dir_idx(1)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
-                                                        & *vel_L(dir_idx(1)) + s_M*(xi_L*s_S - vel_L(dir_idx(1)))) + pres_tot_L) &
-                                                        & + xi_P*(rho_R*(vel_R(dir_idx(1))*vel_R(dir_idx(1)) + s_P*(xi_R*s_S &
-                                                        & - vel_R(dir_idx(1)))) + pres_tot_R) + merge(1._wp, 0._wp, &
-                                                        & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr
+                                            flux_rs_vf(${SF('')}$, &
+                                                       & eqn_idx%cont%end + dir_idx(1)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
+                                                       & *vel_L(dir_idx(1)) + s_M*(xi_L*s_S - vel_L(dir_idx(1)))) + pres_tot_L) &
+                                                       & + xi_P*(rho_R*(vel_R(dir_idx(1))*vel_R(dir_idx(1)) + s_P*(xi_R*s_S &
+                                                       & - vel_R(dir_idx(1)))) + pres_tot_R) + merge(1._wp, 0._wp, &
+                                                       & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr
                                             if (n > 0) then
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%cont%end + dir_idx(2)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
-                                                            & *u_t_L + s_M*(xi_L*u_t_star - u_t_L)) - tau_nt_L) &
-                                                            & + xi_P*(rho_R*(vel_R(dir_idx(1))*u_t_R + s_P*(xi_R*u_t_star - u_t_R) &
-                                                            & ) - tau_nt_R)
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%cont%end + dir_idx(2)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
+                                                           & *u_t_L + s_M*(xi_L*u_t_star - u_t_L)) - tau_nt_L) &
+                                                           & + xi_P*(rho_R*(vel_R(dir_idx(1))*u_t_R + s_P*(xi_R*u_t_star - u_t_R)) &
+                                                           & - tau_nt_R)
                                             end if
                                             if (p > 0) then
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%cont%end + dir_idx(3)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
-                                                            & *u_t2_L + s_M*(xi_L*u_t2_star - u_t2_L)) - tau_nt2_L) &
-                                                            & + xi_P*(rho_R*(vel_R(dir_idx(1))*u_t2_R + s_P*(xi_R*u_t2_star &
-                                                            & - u_t2_R)) - tau_nt2_R)
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%cont%end + dir_idx(3)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
+                                                           & *u_t2_L + s_M*(xi_L*u_t2_star - u_t2_L)) - tau_nt2_L) &
+                                                           & + xi_P*(rho_R*(vel_R(dir_idx(1))*u_t2_R + s_P*(xi_R*u_t2_star &
+                                                           & - u_t2_R)) - tau_nt2_R)
                                             end if
 
-                                            flux_rsx_vf(${SF('')}$, &
-                                                        & eqn_idx%E) = xi_M*((E_L + pres_tot_L)*vel_L(dir_idx(1)) &
-                                                        & - u_t_L*tau_nt_L - u_t2_L*tau_nt2_L + s_M*(xi_L*(E_L + (s_S &
-                                                        & - vel_L(dir_idx(1)))*(rho_L*s_S + pres_tot_L/(s_L - vel_L(dir_idx(1)))) &
-                                                        & + (u_t_L*tau_nt_L - u_t_star*tau_nt_star)/(s_L - vel_L(dir_idx(1))) &
-                                                        & + (u_t2_L*tau_nt2_L - u_t2_star*tau_nt2_star)/(s_L - vel_L(dir_idx(1)))) &
-                                                        & - E_L)) + xi_P*((E_R + pres_tot_R)*vel_R(dir_idx(1)) - u_t_R*tau_nt_R &
-                                                        & - u_t2_R*tau_nt2_R + s_P*(xi_R*(E_R + (s_S - vel_R(dir_idx(1))) &
-                                                        & *(rho_R*s_S + pres_tot_R/(s_R - vel_R(dir_idx(1)))) + (u_t_R*tau_nt_R &
-                                                        & - u_t_star*tau_nt_star)/(s_R - vel_R(dir_idx(1))) + (u_t2_R*tau_nt2_R &
-                                                        & - u_t2_star*tau_nt2_star)/(s_R - vel_R(dir_idx(1)))) - E_R)) &
-                                                        & + merge(1._wp, 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, &
-                                                        & s_R > 0._wp)*pcorr*s_S
+                                            flux_rs_vf(${SF('')}$, &
+                                                       & eqn_idx%E) = xi_M*((E_L + pres_tot_L)*vel_L(dir_idx(1)) - u_t_L*tau_nt_L &
+                                                       & - u_t2_L*tau_nt2_L + s_M*(xi_L*(E_L + (s_S - vel_L(dir_idx(1))) &
+                                                       & *(rho_L*s_S + pres_tot_L/(s_L - vel_L(dir_idx(1)))) + (u_t_L*tau_nt_L &
+                                                       & - u_t_star*tau_nt_star)/(s_L - vel_L(dir_idx(1))) + (u_t2_L*tau_nt2_L &
+                                                       & - u_t2_star*tau_nt2_star)/(s_L - vel_L(dir_idx(1)))) - E_L)) &
+                                                       & + xi_P*((E_R + pres_tot_R)*vel_R(dir_idx(1)) - u_t_R*tau_nt_R &
+                                                       & - u_t2_R*tau_nt2_R + s_P*(xi_R*(E_R + (s_S - vel_R(dir_idx(1))) &
+                                                       & *(rho_R*s_S + pres_tot_R/(s_R - vel_R(dir_idx(1)))) + (u_t_R*tau_nt_R &
+                                                       & - u_t_star*tau_nt_star)/(s_R - vel_R(dir_idx(1))) + (u_t2_R*tau_nt2_R &
+                                                       & - u_t2_star*tau_nt2_star)/(s_R - vel_R(dir_idx(1)))) - E_R)) &
+                                                       & + merge(1._wp, 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, &
+                                                       & s_R > 0._wp)*pcorr*s_S
 
                                             if (n == 0) then
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%beg) = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) &
-                                                            & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) &
-                                                            & + s_P*(xi_R - 1._wp))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%beg) = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) &
+                                                           & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) &
+                                                           & + s_P*(xi_R - 1._wp))
                                             else if (p == 0) then
                                                 if (dir_idx(1) == 1) then
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%stress%beg) = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) &
-                                                                & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) &
-                                                                & + s_P*(xi_R - 1._wp))
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%stress%beg + 1) = xi_M*(rho_L*vel_L(dir_idx(1)) &
-                                                                & *tau_nt_L + s_M*(rho_L*xi_L*tau_nt_star - rho_L*tau_nt_L)) &
-                                                                & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt_R &
-                                                                & + s_P*(rho_R*xi_R*tau_nt_star - rho_R*tau_nt_R))
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%stress%beg + 2) = xi_M*rho_L*tau_tt_L*(vel_L(dir_idx(1)) &
-                                                                & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_tt_R*(vel_R(dir_idx(1)) &
-                                                                & + s_P*(xi_R - 1._wp))
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%stress%beg) = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) &
+                                                               & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) &
+                                                               & + s_P*(xi_R - 1._wp))
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%stress%beg + 1) = xi_M*(rho_L*vel_L(dir_idx(1))*tau_nt_L &
+                                                               & + s_M*(rho_L*xi_L*tau_nt_star - rho_L*tau_nt_L)) &
+                                                               & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt_R &
+                                                               & + s_P*(rho_R*xi_R*tau_nt_star - rho_R*tau_nt_R))
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%stress%beg + 2) = xi_M*rho_L*tau_tt_L*(vel_L(dir_idx(1)) &
+                                                               & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_tt_R*(vel_R(dir_idx(1)) &
+                                                               & + s_P*(xi_R - 1._wp))
                                                 else
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%stress%beg + 2) = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) &
-                                                                & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) &
-                                                                & + s_P*(xi_R - 1._wp))
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%stress%beg + 1) = xi_M*(rho_L*vel_L(dir_idx(1)) &
-                                                                & *tau_nt_L + s_M*(rho_L*xi_L*tau_nt_star - rho_L*tau_nt_L)) &
-                                                                & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt_R &
-                                                                & + s_P*(rho_R*xi_R*tau_nt_star - rho_R*tau_nt_R))
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%stress%beg) = xi_M*rho_L*tau_tt_L*(vel_L(dir_idx(1)) &
-                                                                & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_tt_R*(vel_R(dir_idx(1)) &
-                                                                & + s_P*(xi_R - 1._wp))
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%stress%beg + 2) = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) &
+                                                               & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) &
+                                                               & + s_P*(xi_R - 1._wp))
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%stress%beg + 1) = xi_M*(rho_L*vel_L(dir_idx(1))*tau_nt_L &
+                                                               & + s_M*(rho_L*xi_L*tau_nt_star - rho_L*tau_nt_L)) &
+                                                               & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt_R &
+                                                               & + s_P*(rho_R*xi_R*tau_nt_star - rho_R*tau_nt_R))
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%stress%beg) = xi_M*rho_L*tau_tt_L*(vel_L(dir_idx(1)) &
+                                                               & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_tt_R*(vel_R(dir_idx(1)) &
+                                                               & + s_P*(xi_R - 1._wp))
                                                 end if
                                             else
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%beg - 1 + stress_perm(1)) &
-                                                            & = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
-                                                            & + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%beg - 1 + stress_perm(2)) &
-                                                            & = xi_M*(rho_L*vel_L(dir_idx(1))*tau_nt_L &
-                                                            & + s_M*(rho_L*xi_L*tau_nt_star - rho_L*tau_nt_L)) &
-                                                            & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt_R &
-                                                            & + s_P*(rho_R*xi_R*tau_nt_star - rho_R*tau_nt_R))
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%beg - 1 + stress_perm(4)) &
-                                                            & = xi_M*(rho_L*vel_L(dir_idx(1))*tau_nt2_L &
-                                                            & + s_M*(rho_L*xi_L*tau_nt2_star - rho_L*tau_nt2_L)) &
-                                                            & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt2_R &
-                                                            & + s_P*(rho_R*xi_R*tau_nt2_star - rho_R*tau_nt2_R))
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%beg - 1 + stress_perm(3)) &
-                                                            & = xi_M*rho_L*tau_tt_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
-                                                            & + xi_P*rho_R*tau_tt_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%beg - 1 + stress_perm(6)) &
-                                                            & = xi_M*rho_L*tau_t2t2_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
-                                                            & + xi_P*rho_R*tau_t2t2_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%beg - 1 + stress_perm(5)) &
-                                                            & = xi_M*rho_L*tau_t1t2_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
-                                                            & + xi_P*rho_R*tau_t1t2_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%beg - 1 + stress_perm(1)) &
+                                                           & = xi_M*rho_L*tau_nn_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
+                                                           & + xi_P*rho_R*tau_nn_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%beg - 1 + stress_perm(2)) &
+                                                           & = xi_M*(rho_L*vel_L(dir_idx(1))*tau_nt_L &
+                                                           & + s_M*(rho_L*xi_L*tau_nt_star - rho_L*tau_nt_L)) &
+                                                           & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt_R &
+                                                           & + s_P*(rho_R*xi_R*tau_nt_star - rho_R*tau_nt_R))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%beg - 1 + stress_perm(4)) &
+                                                           & = xi_M*(rho_L*vel_L(dir_idx(1))*tau_nt2_L &
+                                                           & + s_M*(rho_L*xi_L*tau_nt2_star - rho_L*tau_nt2_L)) &
+                                                           & + xi_P*(rho_R*vel_R(dir_idx(1))*tau_nt2_R &
+                                                           & + s_P*(rho_R*xi_R*tau_nt2_star - rho_R*tau_nt2_R))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%beg - 1 + stress_perm(3)) &
+                                                           & = xi_M*rho_L*tau_tt_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
+                                                           & + xi_P*rho_R*tau_tt_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%beg - 1 + stress_perm(6)) &
+                                                           & = xi_M*rho_L*tau_t2t2_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
+                                                           & + xi_P*rho_R*tau_t2t2_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%beg - 1 + stress_perm(5)) &
+                                                           & = xi_M*rho_L*tau_t1t2_L*(vel_L(dir_idx(1)) + s_M*(xi_L - 1._wp)) &
+                                                           & + xi_P*rho_R*tau_t1t2_R*(vel_R(dir_idx(1)) + s_P*(xi_R - 1._wp))
                                             end if
                                             if (cyl_coord) then
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%stress%end) = xi_M*rho_L*tau_qq_L*(vel_L(dir_idx(1)) &
-                                                            & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_qq_R*(vel_R(dir_idx(1)) &
-                                                            & + s_P*(xi_R - 1._wp))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%stress%end) = xi_M*rho_L*tau_qq_L*(vel_L(dir_idx(1)) &
+                                                           & + s_M*(xi_L - 1._wp)) + xi_P*rho_R*tau_qq_R*(vel_R(dir_idx(1)) &
+                                                           & + s_P*(xi_R - 1._wp))
                                             end if
 
                                             ! Damage flux: U_D = m_s*D (damageable-solid partial mass)
@@ -1343,12 +1329,12 @@ contains
                                                         solid_partial_density_R = solid_partial_density_R + alpha_rho_R(i)
                                                     end if
                                                 end do
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%damage) &
-                                                            & = xi_M*solid_partial_density_L*damage_L*(vel_L(dir_idx(1)) &
-                                                            & + s_M*(xi_L - 1._wp)) &
-                                                            & + xi_P*solid_partial_density_R*damage_R*(vel_R(dir_idx(1)) &
-                                                            & + s_P*(xi_R - 1._wp))
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%damage) &
+                                                           & = xi_M*solid_partial_density_L*damage_L*(vel_L(dir_idx(1)) &
+                                                           & + s_M*(xi_L - 1._wp)) &
+                                                           & + xi_P*solid_partial_density_R*damage_R*(vel_R(dir_idx(1)) &
+                                                           & + s_P*(xi_R - 1._wp))
                                             end if
 
                                             if (s_L >= 0._wp) then
@@ -1358,71 +1344,70 @@ contains
                                             else
                                                 u_n_HLLC = s_S*(xi_M*xi_L + xi_P*xi_R); u_t_HLLC = u_t_star; u_t2_HLLC = u_t2_star
                                             end if
-                                            nc_iface_vel_rsx_vf(${SF('')}$, dir_idx(1)) = u_n_HLLC
-                                            if (n > 0) nc_iface_vel_rsx_vf(${SF('')}$, dir_idx(2)) = u_t_HLLC
-                                            if (p > 0) nc_iface_vel_rsx_vf(${SF('')}$, dir_idx(3)) = u_t2_HLLC
+                                            nc_iface_vel_rs_vf(${SF('')}$, dir_idx(1)) = u_n_HLLC
+                                            if (n > 0) nc_iface_vel_rs_vf(${SF('')}$, dir_idx(2)) = u_t_HLLC
+                                            if (p > 0) nc_iface_vel_rs_vf(${SF('')}$, dir_idx(3)) = u_t2_HLLC
                                         #:else
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = 1, num_dims
                                                 ! MOMENTUM FLUX. identity: xi*(dir_flg*s_S+(1-dir_flg)*u_i)-u_i =
                                                 ! (dir_flg*s_L/R+(1-dir_flg)*u_i)*xi_m1
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & eqn_idx%cont%end + dir_idx(i)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
-                                                            & *vel_L(dir_idx(i)) + s_M*(dir_flg(dir_idx(i))*s_L + (1._wp &
-                                                            & - dir_flg(dir_idx(i)))*vel_L(dir_idx(i)))*xi_L_m1) &
-                                                            & + dir_flg(dir_idx(i))*(pres_L)) + xi_P*(rho_R*(vel_R(dir_idx(1)) &
-                                                            & *vel_R(dir_idx(i)) + s_P*(dir_flg(dir_idx(i))*s_R + (1._wp &
-                                                            & - dir_flg(dir_idx(i)))*vel_R(dir_idx(i)))*xi_R_m1) &
-                                                            & + dir_flg(dir_idx(i))*(pres_R)) + merge(1._wp, 0._wp, &
-                                                            & s_L < 0._wp)*merge(1._wp, 0._wp, &
-                                                            & s_R > 0._wp)*dir_flg(dir_idx(i))*pcorr
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & eqn_idx%cont%end + dir_idx(i)) = xi_M*(rho_L*(vel_L(dir_idx(1)) &
+                                                           & *vel_L(dir_idx(i)) + s_M*(dir_flg(dir_idx(i))*s_L + (1._wp &
+                                                           & - dir_flg(dir_idx(i)))*vel_L(dir_idx(i)))*xi_L_m1) &
+                                                           & + dir_flg(dir_idx(i))*(pres_L)) + xi_P*(rho_R*(vel_R(dir_idx(1)) &
+                                                           & *vel_R(dir_idx(i)) + s_P*(dir_flg(dir_idx(i))*s_R + (1._wp &
+                                                           & - dir_flg(dir_idx(i)))*vel_R(dir_idx(i)))*xi_R_m1) &
+                                                           & + dir_flg(dir_idx(i))*(pres_R)) + merge(1._wp, 0._wp, &
+                                                           & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*dir_flg(dir_idx(i))*pcorr
                                             end do
 
                                             ! ENERGY FLUX. f = u*(E-\sigma), q = E, q_star = \xi*E+(s-u)(\rho s_star - \sigma/(s-u))
                                             ! xi*(E+expr)-E = E*xi_m1 + xi*expr avoids E*(xi-1) cancellation
-                                            flux_rsx_vf(${SF('')}$, &
-                                                        & eqn_idx%E) = xi_M*(vel_L(dir_idx(1))*(E_L + pres_L) + s_M*(E_L*xi_L_m1 &
-                                                        & + xi_L*(s_S - vel_L(dir_idx(1)))*(rho_L*s_S + pres_L/(s_L &
-                                                        & - vel_L(dir_idx(1)))))) + xi_P*(vel_R(dir_idx(1))*(E_R + pres_R) &
-                                                        & + s_P*(E_R*xi_R_m1 + xi_R*(s_S - vel_R(dir_idx(1)))*(rho_R*s_S &
-                                                        & + pres_R/(s_R - vel_R(dir_idx(1)))))) + merge(1._wp, 0._wp, &
-                                                        & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
+                                            flux_rs_vf(${SF('')}$, &
+                                                       & eqn_idx%E) = xi_M*(vel_L(dir_idx(1))*(E_L + pres_L) + s_M*(E_L*xi_L_m1 &
+                                                       & + xi_L*(s_S - vel_L(dir_idx(1)))*(rho_L*s_S + pres_L/(s_L &
+                                                       & - vel_L(dir_idx(1)))))) + xi_P*(vel_R(dir_idx(1))*(E_R + pres_R) &
+                                                       & + s_P*(E_R*xi_R_m1 + xi_R*(s_S - vel_R(dir_idx(1)))*(rho_R*s_S &
+                                                       & + pres_R/(s_R - vel_R(dir_idx(1)))))) + merge(1._wp, 0._wp, &
+                                                       & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
                                         #:endif
 
                                         ! VOLUME FRACTION FLUX.
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                            flux_rsx_vf(${SF('')}$, i) = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                        & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                        & + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                            flux_rs_vf(${SF('')}$, i) = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                       & i)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                       & + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, i)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                         end do
 
                                         ! VOLUME FRACTION SOURCE FLUX.
-                                        vel_src_rsx_vf(${SF('')}$, &
-                                                       & dir_idx(1)) = xi_M*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                       & + xi_P*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                        vel_src_rs_vf(${SF('')}$, &
+                                                      & dir_idx(1)) = xi_M*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                      & + xi_P*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                         $:VISC_TAN_VEL_SRC()
 
                                         ! COLOR FUNCTION FLUX
                                         if (surface_tension) then
-                                            flux_rsx_vf(${SF('')}$, eqn_idx%c) = xi_M*qL_prim_rsx_vf(${SF('')}$, &
-                                                        & eqn_idx%c)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                        & + xi_P*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                        & eqn_idx%c)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                            flux_rs_vf(${SF('')}$, eqn_idx%c) = xi_M*qL_prim_rs_vf(${SF('')}$, &
+                                                       & eqn_idx%c)*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                       & + xi_P*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                                       & eqn_idx%c)*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
                                         end if
 
-                                        flux_src_rsx_vf(${SF('')}$, eqn_idx%adv%beg) = vel_src_rsx_vf(${SF('')}$, dir_idx(1))
+                                        flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg) = vel_src_rs_vf(${SF('')}$, dir_idx(1))
 
                                         if (chemistry) then
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%species%beg, eqn_idx%species%end
-                                                Y_L = qL_prim_rsx_vf(${SF('')}$, i)
-                                                Y_R = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                                Y_L = qL_prim_rs_vf(${SF('')}$, i)
+                                                Y_R = qR_prim_rs_vf(${SF(' + 1')}$, i)
 
-                                                flux_rsx_vf(${SF('')}$, &
-                                                            & i) = xi_M*rho_L*Y_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
-                                                            & + xi_P*rho_R*Y_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
-                                                flux_src_rsx_vf(${SF('')}$, i) = 0.0_wp
+                                                flux_rs_vf(${SF('')}$, &
+                                                           & i) = xi_M*rho_L*Y_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                           & + xi_P*rho_R*Y_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                                flux_src_rs_vf(${SF('')}$, i) = 0.0_wp
                                             end do
                                         end if
 
@@ -1446,21 +1431,21 @@ contains
                                                 fw_m = 0._wp
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do i = 1, num_species
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%species%beg + i - 1) &
-                                                                & = fw_a*ib_wall_src(i)%sf(${SF(' + fw_o')}$)
-                                                    fw_m = fw_m + flux_rsx_vf(${SF('')}$, eqn_idx%species%beg + i - 1)
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%species%beg + i - 1) &
+                                                               & = fw_a*ib_wall_src(i)%sf(${SF(' + fw_o')}$)
+                                                    fw_m = fw_m + flux_rs_vf(${SF('')}$, eqn_idx%species%beg + i - 1)
                                                 end do
-                                                flux_rsx_vf(${SF('')}$, eqn_idx%cont%beg) = fw_m
+                                                flux_rs_vf(${SF('')}$, eqn_idx%cont%beg) = fw_m
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do i = 1, num_dims
-                                                    flux_rsx_vf(${SF('')}$, &
-                                                                & eqn_idx%cont%end + i) = dir_flg(i)*(xi_M*pres_L + xi_P*pres_R &
-                                                                & + merge(1._wp, 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, &
-                                                                & s_R > 0._wp)*pcorr) + fw_m*ib_wall_src(ibw_u + i &
-                                                                & - 1)%sf(${SF(' + fw_o')}$)
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%cont%end + i) = dir_flg(i)*(xi_M*pres_L + xi_P*pres_R &
+                                                               & + merge(1._wp, 0._wp, s_L < 0._wp)*merge(1._wp, 0._wp, &
+                                                               & s_R > 0._wp)*pcorr) + fw_m*ib_wall_src(ibw_u + i &
+                                                               & - 1)%sf(${SF(' + fw_o')}$)
                                                 end do
-                                                flux_rsx_vf(${SF('')}$, eqn_idx%E) = fw_a*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
+                                                flux_rs_vf(${SF('')}$, eqn_idx%E) = fw_a*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
                                             end if
                                         #:endif
 
@@ -1570,8 +1555,8 @@ contains
                                                 ! Blend all flux components: F_HLL is in physical order
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do i = 1, sys_size
-                                                    flux_rsx_vf(${SF('')}$, i) = F_HLL(i) + phi*(flux_rsx_vf(${SF('')}$, &
-                                                                & i) - F_HLL(i))
+                                                    flux_rs_vf(${SF('')}$, i) = F_HLL(i) + phi*(flux_rs_vf(${SF('')}$, &
+                                                               & i) - F_HLL(i))
                                                 end do
 
                                                 ! Blend interface velocities (scalar HLL traces)
@@ -1580,17 +1565,17 @@ contains
                                                 u_t2_HLLC = u_t2_HLL_trace + phi*(u_t2_HLLC - u_t2_HLL_trace)
 
                                                 ! Overwrite vel_src with blended velocities
-                                                vel_src_rsx_vf(${SF('')}$, dir_idx(1)) = u_n_HLLC
-                                                if (n > 0) vel_src_rsx_vf(${SF('')}$, dir_idx(2)) = u_t_HLLC
-                                                if (p > 0) vel_src_rsx_vf(${SF('')}$, dir_idx(3)) = u_t2_HLLC
+                                                vel_src_rs_vf(${SF('')}$, dir_idx(1)) = u_n_HLLC
+                                                if (n > 0) vel_src_rs_vf(${SF('')}$, dir_idx(2)) = u_t_HLLC
+                                                if (p > 0) vel_src_rs_vf(${SF('')}$, dir_idx(3)) = u_t2_HLLC
 
                                                 ! Update advection source flux with ADC-blended face-normal velocity
-                                                flux_src_rsx_vf(${SF('')}$, eqn_idx%adv%beg) = u_n_HLLC
+                                                flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg) = u_n_HLLC
 
                                                 ! Overwrite nc_iface_vel with blended velocities
-                                                nc_iface_vel_rsx_vf(${SF('')}$, dir_idx(1)) = u_n_HLLC
-                                                if (n > 0) nc_iface_vel_rsx_vf(${SF('')}$, dir_idx(2)) = u_t_HLLC
-                                                if (p > 0) nc_iface_vel_rsx_vf(${SF('')}$, dir_idx(3)) = u_t2_HLLC
+                                                nc_iface_vel_rs_vf(${SF('')}$, dir_idx(1)) = u_n_HLLC
+                                                if (n > 0) nc_iface_vel_rs_vf(${SF('')}$, dir_idx(2)) = u_t_HLLC
+                                                if (p > 0) nc_iface_vel_rs_vf(${SF('')}$, dir_idx(3)) = u_t2_HLLC
                                             end if
                                             ! END HLLC-ADC
                                         #:endif
@@ -1601,7 +1586,7 @@ contains
                                                 if (cyl_coord) then
                                                     $:GPU_LOOP(parallelism='[seq]')
                                                     do i = 1, sys_size
-                                                        flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                                        flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                                     end do
                                                     if (s_L >= 0._wp) then
                                                         p_face = pres_L; tau_qq_face = tau_qq_L
@@ -1612,12 +1597,12 @@ contains
                                                     else
                                                         p_face = pres_tot_star + tau_nn_R; tau_qq_face = tau_qq_R
                                                     end if
-                                                    flux_gsrc_rsx_vf(${SF('')}$, &
-                                                                     & eqn_idx%cont%end + dir_idx(1)) = flux_rsx_vf(${SF('')}$, &
-                                                                     & eqn_idx%cont%end + dir_idx(1)) - p_face + tau_qq_face
+                                                    flux_gsrc_rs_vf(${SF('')}$, &
+                                                                    & eqn_idx%cont%end + dir_idx(1)) = flux_rs_vf(${SF('')}$, &
+                                                                    & eqn_idx%cont%end + dir_idx(1)) - p_face + tau_qq_face
                                                     $:GPU_LOOP(parallelism='[seq]')
                                                     do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                                        flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                                        flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                                     end do
                                                 end if
                                             #:else
@@ -1625,18 +1610,18 @@ contains
                                                     ! Substituting the advective flux into the inviscid geometrical source flux
                                                     $:GPU_LOOP(parallelism='[seq]')
                                                     do i = 1, eqn_idx%E
-                                                        flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                                        flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                                     end do
                                                     ! Recalculating the radial momentum geometric source flux
-                                                    flux_gsrc_rsx_vf(${SF('')}$, &
-                                                                     & eqn_idx%cont%end + dir_idx(1)) &
-                                                                     & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
-                                                                     & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                                     & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                    flux_gsrc_rs_vf(${SF('')}$, &
+                                                                    & eqn_idx%cont%end + dir_idx(1)) &
+                                                                    & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
+                                                                    & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
+                                                                    & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
                                                     ! Geometrical source of the void fraction(s) is zero
                                                     $:GPU_LOOP(parallelism='[seq]')
                                                     do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                                        flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                                        flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                                     end do
                                                 end if
                                             #:endif
@@ -1645,16 +1630,16 @@ contains
                                             if (grid_geometry == 3) then
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do i = 1, sys_size
-                                                    flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                                    flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                                 end do
 
-                                                flux_gsrc_rsx_vf(${SF('')}$, &
-                                                                 & eqn_idx%mom%beg + 1) = &
-                                                                 & -f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
-                                                                 & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                                 & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
-                                                flux_gsrc_rsx_vf(${SF('')}$, eqn_idx%mom%end) = flux_rsx_vf(${SF('')}$, &
-                                                                 & eqn_idx%mom%beg + 1)
+                                                flux_gsrc_rs_vf(${SF('')}$, &
+                                                                & eqn_idx%mom%beg + 1) = &
+                                                                & -f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
+                                                                & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
+                                                                & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, &
+                                                                & eqn_idx%mom%beg + 1)
                                             end if
                                         #:endif
                                     end do
@@ -1690,7 +1675,7 @@ contains
             end if
 
             if (surface_tension) then
-                call s_compute_capillary_source_flux(vel_src_rsx_vf, norm_dir, isx, isy, isz)
+                call s_compute_capillary_source_flux(vel_src_rs_vf, norm_dir, isx, isy, isz)
             end if
         #:endif
 

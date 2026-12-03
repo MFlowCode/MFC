@@ -2911,6 +2911,7 @@ class CaseValidator:
         parallel_io = self.get("parallel_io", "F") == "T"
         down_sample = self.get("down_sample", "F") == "T"
         igr = self.get("igr", "F") == "T"
+        bubbles_euler = self.get("bubbles_euler", "F") == "T"
         p = self.get("p", 0)
         file_per_process = self.get("file_per_process", "F") == "T"
         m = self.get("m", 0)
@@ -2921,6 +2922,8 @@ class CaseValidator:
         if down_sample:
             self.prohibit(not parallel_io, "down sample requires parallel_io = T")
             self.prohibit(not igr, "down sample requires igr = T")
+            # The bubbles_euler (and qbmm) output branch writes the full-resolution fields (#1680)
+            self.prohibit(bubbles_euler, "down sample is not supported with bubbles_euler (or qbmm)")
             self.prohibit(p == 0, "down sample requires 3D (p > 0)")
             self.prohibit(not file_per_process, "down sample requires file_per_process = T")
             if m is not None and m >= 0:

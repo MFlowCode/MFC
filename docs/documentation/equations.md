@@ -937,9 +937,9 @@ HLLC is a four-state solver that resolves the contact discontinuity. The star-st
 
 \f[p_L^* = p_R^* = p^*, \qquad u_L^* = u_R^* = u^*\f]
 
-#### Exact (`riemann_solver = 3`)
+#### Lax-Friedrichs (`riemann_solver = 5`)
 
-Iterative exact Riemann solver.
+Lax-Friedrichs flux, an HLL-type flux with symmetric wave speeds \f$S_R = -S_L = \max(|\mathbf{u}_L|, |\mathbf{u}_R|) + \max(c_L, c_R)\f$.
 
 #### HLLD (`riemann_solver = 4`, MHD or hypoelasticity)
 

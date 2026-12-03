@@ -81,14 +81,12 @@ def validate_playbook_examples():
             missing.append(entry.case_dir)
 
     if missing:
-        print("=" * 70, file=sys.stderr)
         print("ERROR: Missing playbook examples:", file=sys.stderr)
         for example in missing:
             print(f"  - {example}", file=sys.stderr)
         print("\nPlease update PLAYBOOK_EXAMPLES in:", file=sys.stderr)
         print(f"  {Path(__file__).relative_to(REPO_ROOT)}", file=sys.stderr)
         print("\nRemove the missing examples from the list or restore them.", file=sys.stderr)
-        print("=" * 70, file=sys.stderr)
         sys.exit(1)
 
 
