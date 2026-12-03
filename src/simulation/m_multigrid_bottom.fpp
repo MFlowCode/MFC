@@ -40,6 +40,7 @@ contains
         integer, dimension(3, num_procs) :: crd, crd_c  !< rank-grid coordinates of level lv's cells, and of level lv + 1's
         integer, dimension(3)            :: coords
         integer                          :: r, lv, i, nc
+
 #ifdef MFC_MPI
         integer :: ierr
 #endif
@@ -133,6 +134,7 @@ contains
         real(wp), dimension(13, bot_rank_ncells(proc_rank + 1)) :: rows_loc
         real(wp), dimension(13, bot_lev(1)%ncells)              :: rows_glb
         integer                                                 :: i, j, k, c, q, g, nc, col, lv, parent_i, parent_j
+
 #ifdef MFC_MPI
         integer :: ierr
 #endif
@@ -221,6 +223,7 @@ contains
 
         real(wp), dimension(bot_rank_ncells(proc_rank + 1)), intent(inout) :: v
         integer                                                            :: c
+
 #ifdef MFC_MPI
         integer :: ierr
 #endif

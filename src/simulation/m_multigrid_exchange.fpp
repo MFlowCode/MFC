@@ -15,6 +15,7 @@ module m_multigrid_exchange
     use m_global_parameters
     use m_mpi_proxy
     use m_multigrid_levels
+    use m_nvtx
 
     implicit none
 
@@ -91,23 +92,26 @@ contains
         integer :: nt
 #endif
 
+        call nvtxStartRange("PROJ-MG-EXCHANGE")
         call s_mg_sides(lv, v, unpack=.false.)
-        if (mg_num_msg == 0) return
+        if (mg_num_msg > 0) then
 #ifdef MFC_MPI
-        if (rdma_mpi) then
-            $:GPU_WAIT()
-            #:call GPU_HOST_DATA(use_device_addr='[mg_send_buf, mg_recv_buf]')
+            if (rdma_mpi) then
+                $:GPU_WAIT()
+                #:call GPU_HOST_DATA(use_device_addr='[mg_send_buf, mg_recv_buf]')
+                    call s_mg_sendrecv(lv, mg_send_buf, mg_recv_buf)
+                #:endcall GPU_HOST_DATA
+            else
+                nt = mg_send_beg(mg_num_msg, lv) + mg_send_len(mg_num_msg, lv)
+                $:GPU_UPDATE(host='[mg_send_buf(1:nt)]')
                 call s_mg_sendrecv(lv, mg_send_buf, mg_recv_buf)
-            #:endcall GPU_HOST_DATA
-        else
-            nt = mg_send_beg(mg_num_msg, lv) + mg_send_len(mg_num_msg, lv)
-            $:GPU_UPDATE(host='[mg_send_buf(1:nt)]')
-            call s_mg_sendrecv(lv, mg_send_buf, mg_recv_buf)
-            nt = mg_recv_beg(mg_num_msg, lv) + mg_recv_len(mg_num_msg, lv)
-            $:GPU_UPDATE(device='[mg_recv_buf(1:nt)]')
-        end if
+                nt = mg_recv_beg(mg_num_msg, lv) + mg_recv_len(mg_num_msg, lv)
+                $:GPU_UPDATE(device='[mg_recv_buf(1:nt)]')
+            end if
 #endif
-        call s_mg_sides(lv, v, unpack=.true.)
+            call s_mg_sides(lv, v, unpack=.true.)
+        end if
+        call nvtxEndRange
 
     end subroutine s_mg_exchange
 

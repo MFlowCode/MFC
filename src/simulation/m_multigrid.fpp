@@ -78,7 +78,7 @@ contains
         ! The search direction's wall ghosts stay zero: those faces carry no conductance, and the ghosts must not hold garbage
         call s_mg_zero(1, pcg_dir)
         call s_set_dir(x)
-        call s_apply_operator()
+        call s_apply_operator(dq)
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
         do l = 0, p
@@ -100,16 +100,13 @@ contains
         if (.not. rnorm >= 0._wp) call s_mpi_abort('Pressure solve: the system or its right-hand side holds a NaN.')
 
         if (rnorm > rtol) then
-            call nvtxStartRange("PROJ-VCYCLE")
             call s_mg_precond()
-            call nvtxEndRange
             call s_set_dir(pcg_prec)
             rz = f_dot(pcg_res, pcg_prec)
 
             do it = 1, proj_max_iters
                 iters = iters + 1
-                call s_apply_operator()
-                dq = f_dot_dir(pcg_Ad)
+                call s_apply_operator(dq)
                 ! d.A d > 0 for the positive definite operator; otherwise iterating on would return a NaN field as the solution
                 if (.not. dq > 0._wp) call s_mpi_abort('Pressure solve broke down: d.A d is not positive. The operator ' &
                     & // 'or the multigrid correction holds a NaN or a negative conductance.')
@@ -128,9 +125,7 @@ contains
                 rnorm = sqrt(f_dot(pcg_res, pcg_res))
                 if (rnorm <= rtol) exit
 
-                call nvtxStartRange("PROJ-VCYCLE")
                 call s_mg_precond()
-                call nvtxEndRange
                 ! Flexible (Polak-Ribiere) beta, z.(r - r_old)/rz with r_old - r = alpha*q, as a K-cycle preconditioner varies
                 call s_dot_rz_zq(rz_new, zq)
                 beta = -alpha*zq/rz
@@ -172,26 +167,30 @@ contains
 
     end subroutine s_set_dir
 
-    !> pcg_Ad = A d for the search direction d, held in level 1's layout: A is level 1's operator, whose boundary faces carry no
-    !! conductance unless they are rank or periodic seams, so one exchanged ghost layer is all it needs
-    impure subroutine s_apply_operator()
+    !> pcg_Ad = A d for the search direction d, held in level 1's layout, and the global d.A d: A is level 1's operator, whose
+    !! boundary faces carry no conductance unless they are rank or periodic seams, so one exchanged ghost layer is all it needs
+    impure subroutine s_apply_operator(dAd)
 
-        integer  :: j, k, l
-        real(wp) :: diag, nb_sum
+        real(wp), intent(out) :: dAd
+        integer               :: j, k, l
+        real(wp)              :: diag, nb_sum, dAd_loc
 
-        call nvtxStartRange("PROJ-DIR-EXCHANGE")
         call s_mg_exchange(1, pcg_dir)
-        call nvtxEndRange
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, diag, nb_sum]')
+        dAd_loc = 0._wp
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, diag, nb_sum]', reduction='[[dAd_loc]]', reductionOp='[+]')
         do l = 0, p
             do k = 0, n
                 do j = 0, m
                     call s_mg_row_dir(1, j, k, l, diag, nb_sum)
                     pcg_Ad(j, k, l) = diag*pcg_dir(j, k, l) - nb_sum
+                    dAd_loc = dAd_loc + pcg_dir(j, k, l)*pcg_Ad(j, k, l)
                 end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
+        call nvtxStartRange("PROJ-ALLREDUCE")
+        call s_mpi_allreduce_sum(dAd_loc, dAd)
+        call nvtxEndRange
 
     end subroutine s_apply_operator
 
@@ -246,29 +245,6 @@ contains
         call nvtxEndRange
 
     end function f_dot
-
-    !> Global inner product of the search direction with a vector
-    impure function f_dot_dir(a) result(res)
-
-        real(wp), dimension(0:m,0:n,0:p), intent(in) :: a
-        real(wp)                                     :: res, loc
-        integer                                      :: j, k, l
-
-        loc = 0._wp
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]', reduction='[[loc]]', reductionOp='[+]')
-        do l = 0, p
-            do k = 0, n
-                do j = 0, m
-                    loc = loc + pcg_dir(j, k, l)*a(j, k, l)
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-        call nvtxStartRange("PROJ-ALLREDUCE")
-        call s_mpi_allreduce_sum(loc, res)
-        call nvtxEndRange
-
-    end function f_dot_dir
 
     #:for NAME, VEC, WHAT in [('s_mg_row', 'mg_lev(lv)%corr', 'the correction'), ('s_mg_row_dir', 'pcg_dir', 'the PCG direction')]
         !> Row of level lv's operator at cell (j, k, l): diagonal diag and conductance-weighted neighbor sum nb_sum of ${WHAT}$.
@@ -475,6 +451,7 @@ contains
 
         integer :: j, k, l
 
+        call nvtxStartRange("PROJ-VCYCLE")
         call s_mg_zero(1, mg_lev(1)%corr)
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
         do l = 0, p
@@ -495,6 +472,7 @@ contains
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
+        call nvtxEndRange
 
     end subroutine s_mg_precond
 
@@ -549,9 +527,7 @@ contains
             call s_mg_smooth(lv, 0)
             call s_mg_smooth(lv, 1)
         end do
-        call nvtxStartRange("PROJ-MG-EXCHANGE")
         call s_mg_exchange(lv, mg_lev(lv)%corr)
-        call nvtxEndRange
         ! At a truncation level (mg_bottom_lev < mg_num_lev) the cycle is its two smoothing phases alone, still symmetric; CG takes
         ! the screened error longer than the level's spacing
         if (lv < mg_bottom_lev) then
@@ -562,9 +538,7 @@ contains
                 call s_mg_cycle(lv + 1)
             end if
             call s_mg_prolong(lv)
-            call nvtxStartRange("PROJ-MG-EXCHANGE")
             call s_mg_exchange(lv, mg_lev(lv)%corr)
-            call nvtxEndRange
         end if
         ! Black then red, mirroring the pre-sweeps, keeps the cycle symmetric
         do i = 1, proj_mg_sweeps
@@ -595,9 +569,7 @@ contains
 
         ! Step 1: c1 = cycle(r), v = A c1
         call s_mg_cycle(lv)
-        call nvtxStartRange("PROJ-MG-EXCHANGE")
         call s_mg_exchange(lv, mg_lev(lv)%corr)
-        call nvtxEndRange
         s1 = 0._wp
         s2 = 0._wp
         s3 = 0._wp
@@ -645,9 +617,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
             call s_mg_cycle(lv)
-            call nvtxStartRange("PROJ-MG-EXCHANGE")
             call s_mg_exchange(lv, mg_lev(lv)%corr)
-            call nvtxEndRange
             s1 = 0._wp
             s2 = 0._wp
             s3 = 0._wp
