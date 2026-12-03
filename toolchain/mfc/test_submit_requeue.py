@@ -39,13 +39,13 @@ def rig(tmp_path):
     # submit-slurm-job.sh inlines the payload script into the sbatch heredoc.
     payload = tmp_path / ".github" / "workflows" / "common"
     payload.mkdir(parents=True)
-    (payload / "build-and-test.sh").write_text("echo payload\n")
+    (payload / "test.sh").write_text("echo payload\n")
 
     # sbatch records each submitted script, then reports a fresh job id.
     _exe(
         binz / "sbatch",
         f"""#!/bin/bash
-n=$(ls {submissions} | wc -l)
+n=$(ls {submissions} | wc -l | tr -d " ")
 cat > {submissions}/submission-$n.sh
 echo "Submitted batch job 100$n"
 """,
@@ -70,7 +70,7 @@ exit "${{code:-0}}"
 """,
     )
 
-    def run(monitor_codes, script="common/build-and-test.sh", **env_extra):
+    def run(monitor_codes, script="common/test.sh", **env_extra):
         env = {
             **os.environ,
             "PATH": f"{binz}:{os.environ['PATH']}",
@@ -86,6 +86,7 @@ exit "${{code:-0}}"
             cwd=tmp_path,
             env=env,
             check=False,
+            timeout=180,
         )
         result.submissions = sorted(submissions.glob("submission-*.sh"))
         return result

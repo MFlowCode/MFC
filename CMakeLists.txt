@@ -33,10 +33,10 @@ option(MFC_SINGLE_PRECISION "Build single precision"                         OFF
 option(MFC_MIXED_PRECISION "Build mixed precision"                           OFF)
 
 if (MFC_ALL)
-    set(MFC_PRE_PROCESS   ON FORCE)
-    set(MFC_SIMULATION    ON FORCE)
-    set(MFC_POST_PROCESS  ON FORCE)
-    set(MFC_DOCUMENTATION ON FORCE)
+    set(MFC_PRE_PROCESS   ON)
+    set(MFC_SIMULATION    ON)
+    set(MFC_POST_PROCESS  ON)
+    set(MFC_DOCUMENTATION ON)
 endif()
 
 # Validate CMAKE_BUILD_TYPE to catch typos (CMake is case-sensitive).
@@ -88,7 +88,7 @@ if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
     if (CMAKE_Fortran_COMPILER_VERSION VERSION_LESS 5)
         message(FATAL_ERROR "ERROR: GNU v5.0 or newer is required to build MFC.\n${__err_msg}")
     endif()
-    if (MFC_OpenACC)
+    if (MFC_OpenACC OR MFC_OpenMP)
         message(FATAL_ERROR "ERROR: MFC with GPU processing is not currently compatible with GNU compilers. Please use NVIDIA or Cray compilers.\n${__err_msg}")
     endif()
 elseif ((CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC") OR (CMAKE_Fortran_COMPILER_ID STREQUAL "PGI"))
@@ -99,8 +99,24 @@ elseif ((CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC") OR (CMAKE_Fortran_COMPILER_
     if ((CMAKE_Fortran_COMPILER_VERSION VERSION_LESS 24.5) AND (CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_BUILD_TYPE STREQUAL "RelDebug") AND MFC_OpenACC)
         message(FATAL_ERROR "ERROR: When using NVHPC, MFC with Debug and GPU options requires NVHPC v24.5 or newer.\n${__err_msg}")
     endif()
+
+    # NVHPC 26.5 sizes the private arrays of every collapsed GPU loop over the whole index space at launch ("Out of memory
+    # allocating 115074924544 bytes" on a 1D case). 25.11 and 26.9 do not.
+    if ((CMAKE_Fortran_COMPILER_VERSION VERSION_GREATER_EQUAL 26.5) AND (CMAKE_Fortran_COMPILER_VERSION VERSION_LESS 26.6) AND (MFC_OpenACC OR MFC_OpenMP))
+        message(FATAL_ERROR "ERROR: NVHPC 26.5 cannot run MFC on GPUs: its compiler allocates ~115 GB of private arrays at the first kernel launch. Use another NVHPC release; CPU builds are not affected.\n${__err_msg}")
+    endif()
 elseif (CMAKE_Fortran_COMPILER_ID STREQUAL "AppleClang" OR CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
     message(FATAL_ERROR "ERROR: MFC does not support the Apple Clang compilers. Please consult the documentation.\n${__err_msg}")
+endif()
+
+
+# --mixed stores fields as REAL(KIND=2); fail here instead of deep in the compile.
+if (MFC_MIXED_PRECISION)
+    include(CheckFortranSourceCompiles)
+    check_fortran_source_compiles("program p\nreal(kind=2) :: x\nx = 1\nend program" MFC_HAS_HALF_REAL SRC_EXT f90)
+    if (NOT MFC_HAS_HALF_REAL)
+        message(FATAL_ERROR "ERROR: --mixed requires a compiler with half-precision REAL (kind=2) support; ${CMAKE_Fortran_COMPILER_ID} Fortran v${CMAKE_Fortran_COMPILER_VERSION} lacks it. The setting persists in build/lock.yaml: pass --no-mixed to return to full precision.")
+    endif()
 endif()
 
 
@@ -116,7 +132,7 @@ if (CMAKE_Fortran_COMPILER_ID STREQUAL "Cray")
     list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/toolchain/cmake/cce")
 endif()
 
-if (CMAKE_Fortran_COMPILER_ID STREQUAL "LLVMFlang")
+if (CMAKE_Fortran_COMPILER_ID STREQUAL "LLVMFlang" AND MFC_OpenMP)
     # Otherwise the GPU targets are never up to date and every build redoes the
     # whole-image device LTO link -- ~20 minutes on Frontier, paid on each mfc.sh
     # invocation even when nothing changed. CMake asks the linker for its
@@ -133,7 +149,8 @@ if (CMAKE_Fortran_COMPILER_ID STREQUAL "LLVMFlang")
     # Directory scope, not a target property: LINK_DEPENDS_USE_LINKER exists only as
     # a variable, and set_target_properties would silently create a custom property
     # that does nothing. Setting it inside MFC_SETUP_TARGET would be function-scoped
-    # and equally silent.
+    # and equally silent. MFC_OpenMP is the amdflang offload build; CPU builds keep
+    # the linker's dependency tracking.
     set(CMAKE_LINK_DEPENDS_USE_LINKER OFF)
 endif()
 
@@ -179,10 +196,11 @@ if (MFC_SIMULATION)
     MFC_SETUP_TARGET(TARGET  simulation
                      SOURCES "${simulation_SRCs}"
                      MPI FFTW OpenACC OpenMP)
-    # CCE 19.0.0 optcg ICE: IPA inlining triggers two distinct crashes:
+    # CCE 19.0.0 IPA inlining bugs:
     #   m_bubbles_EL:  castIsValid assertion (InstCombine/foldIntegerTypedPHI)
     #   m_phase_change, m_mpi_common, m_start_up: bring_routine_resident SIGSEGV
-    # GPU builds: apply -Oipa0 per-file to known crash sites. Whole-target
+    #   m_amr_regrid: kernel routines inlined into flattened host loops drop stores (garbage regrid indices)
+    # GPU builds: apply -Oipa0 per-file to the files above. Whole-target
     # -Oipa0 is not safe for GPU builds — it breaks cross-file !$acc routine /
     # !DIR$ INLINEALWAYS device-call registration, causing runtime aborts.
     # CPU builds: disable IPA for the whole target (safe — no GPU requirements,
@@ -195,6 +213,7 @@ if (MFC_SIMULATION)
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_phase_change.fpp.f90"
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_mpi_common.fpp.f90"
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_start_up.fpp.f90"
+                "${CMAKE_BINARY_DIR}/fypp/simulation/m_amr_regrid.fpp.f90"
                 PROPERTIES COMPILE_OPTIONS "-Oipa0"
             )
         else()
@@ -471,6 +490,10 @@ if (MFC_DOCUMENTATION)
 
     install(FILES       "${CMAKE_CURRENT_SOURCE_DIR}/docs/index.html"
                         "${CMAKE_CURRENT_SOURCE_DIR}/docs/404.html"
+            DESTINATION "docs/mfc")
+
+    # > The dashboard (status, performance, CI and test health): its own pages under /dashboard/
+    install(DIRECTORY   "${CMAKE_CURRENT_SOURCE_DIR}/docs/dashboard"
             DESTINATION "docs/mfc")
 endif()
 

@@ -26,6 +26,7 @@ out to ./mfc.sh run and stashes p_all/ in a tempdir.
 """
 
 import dataclasses
+import glob
 import json
 import math
 import os
@@ -39,6 +40,7 @@ import typing
 import numpy as np
 
 from .. import common, eos
+from ..state import ARG
 
 CONS_TOL = 1e-10
 MFC = ".\\mfc.bat" if os.name == "nt" else "./mfc.sh"
@@ -66,6 +68,10 @@ class ConvergenceSpec:
     fixed_N: int = 0
     # Amplitude-sweep cases:
     amps: typing.List[float] = dataclasses.field(default_factory=list)
+    # amr_check cases: the full case dictionary (no case file)
+    params: dict = dataclasses.field(default_factory=dict)
+    # files the case reads, {path relative to the case directory: text}
+    files: dict = dataclasses.field(default_factory=dict)
 
 
 # Low-level helpers.
@@ -518,6 +524,150 @@ def run_isentropic_release(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
 
 
 # Entry point used by test.py.
+
+
+def _write_case(tmpdir: str, spec: ConvergenceSpec, params: dict) -> str:
+    """tmpdir/case.json for params, with spec.files beside it."""
+    for rel, text in spec.files.items():
+        os.makedirs(os.path.dirname(os.path.join(tmpdir, rel)), exist_ok=True)
+        common.file_write(os.path.join(tmpdir, rel), text)
+    case = os.path.join(tmpdir, "case.json")
+    common.file_write(case, json.dumps(params))
+    return case
+
+
+def _run_case(spec: ConvergenceSpec, params: dict, tmpdir: str) -> None:
+    """Run params (serial I/O) in tmpdir on spec.num_ranks ranks."""
+    case = _write_case(tmpdir, spec, {**params, "parallel_io": "F"})
+    run = subprocess.run([MFC, "run", case, "-t", "pre_process", "simulation", "-n", str(spec.num_ranks)] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+    if run.returncode != 0:
+        raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+
+
+def _saves(params: dict) -> typing.List[int]:
+    return list(range(0, int(params["t_step_stop"]) + 1, int(params["t_step_save"])))
+
+
+def run_amr_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """./mfc.sh amr_check on spec.params, applied over the case file spec.case_path if one is named: the block core must match
+    the uniform fine-grid run within spec.tol."""
+    params = spec.params
+    if spec.case_path:
+        params = {**json.loads(common.get_py_program_output(spec.case_path, ["--mfc", "{}"])[0]), **params}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        case = _write_case(tmpdir, spec, params)
+        # the arguments after the test command's "--" (e.g. -c <computer>) reach the inner runs, as for every other test, behind the
+        # case's own run arguments (a second "--" would hide them)
+        extra = spec.extra_args + ([] if "--" in spec.extra_args or not ARG("--") else ["--"]) + list(ARG("--") or [])
+        run = subprocess.run([MFC, "amr_check", case, "--tol", str(spec.tol)] + extra, capture_output=True, text=True, check=False)
+    return run.returncode == 0, run.stdout[-3000:] + run.stderr[-1000:]
+
+
+def run_amr_conservation(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Run spec.params on spec.num_ranks ranks: each total in spec.cons_vars may drift by at most spec.tol of its total |q| from the
+    first save after step 0 (step 0 is pre_process's level-0 data, before the fresh blocks are restricted onto it)."""
+    params = {**spec.params, "parallel_io": "F"}
+    cells = (int(params["m"]) + 1) * (int(params.get("n", 0)) + 1) * (int(params.get("p", 0)) + 1)
+    saves = list(range(int(params["t_step_save"]), int(params["t_step_stop"]) + 1, int(params["t_step_save"])))
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        case = os.path.join(tmpdir, "case.json")
+        common.file_write(case, json.dumps(params))
+        run = subprocess.run([MFC, "run", case, "-t", "pre_process", "simulation", "-n", str(spec.num_ranks)] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+        for name, idx in spec.cons_vars:
+            q = [_read_field(tmpdir, s, idx, spec.num_ranks, cells) for s in saves]
+            drift = max(abs(float(np.sum(a)) - float(np.sum(q[0]))) for a in q[1:]) / max(float(np.sum(np.abs(q[0]))), 1e-300)
+            passed = passed and drift <= spec.tol
+            lines.append(f"  {name:<12}: drift {drift:.2e} of the total |q| (need <= {spec.tol:.0e})  {'OK' if drift <= spec.tol else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def _beta_integral(run_dir: str, step: int, cell_area: float) -> float:
+    """Integral of the Lagrangian void fraction over level 0 (D/beta files hold 1 - beta), all ranks."""
+    total = 0.0
+    for path in glob.glob(os.path.join(run_dir, "D", f"beta.*.*.{step:06d}.dat")):
+        with open(path) as f:
+            total += sum(1.0 - float(line.split()[-1]) for line in f if line.strip())
+    return total * cell_area
+
+
+def run_lag_beta_integral(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """spec.params (a bubble cloud across a static block's faces) against the same case without AMR: at every save the
+    integral of beta dV must agree within spec.tol, relative (the kernels' quadrature error)."""
+    params = spec.params
+    area = 1.0 / ((int(params["m"]) + 1) * (int(params["n"]) + 1))
+    lines, worst = [], 0.0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dirs = {name: os.path.join(tmpdir, name) for name in ("amr", "uniform")}
+        _run_case(spec, params, dirs["amr"])
+        _run_case(spec, {k: v for k, v in params.items() if not k.startswith("amr")}, dirs["uniform"])
+        for s in _saves(params):
+            a, u = (_beta_integral(dirs[name], s, area) for name in ("amr", "uniform"))
+            rel = abs(a - u) / max(abs(u), 1e-300)
+            worst = max(worst, rel)
+            lines.append(f"  step {s:4d}: beta dV amr {a:.10e}  uniform {u:.10e}  rel. diff {rel:.2e}")
+    passed = worst <= spec.tol
+    lines.append(f"  worst {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """spec.params (particles across a static block's faces, in a periodic gas): the x momentum of the gas (level 0, which
+    holds the restricted blocks) plus the particles' may drift by at most spec.tol of the particles' initial total |m u|."""
+    params = spec.params
+    nx, ny = int(params["m"]) + 1, int(params["n"]) + 1
+    vol = params.get("particle_params%charwidth", 1.0) / (nx * ny)
+    mom = int(params["num_fluids"]) + 1
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_case(spec, params, tmpdir)
+        # the evolution file holds the step-start state of each step (t = 0 twice): one row per particle and step
+        rows = {}
+        for path in glob.glob(os.path.join(tmpdir, "D", "lag_particle_evol_*.dat")):
+            with open(path) as f:
+                for line in f:
+                    v = line.split()
+                    if v and not v[0][0].isalpha():
+                        rows[(round(float(v[0]) / params["dt"]), int(v[1]))] = list(map(float, v))
+        rho_p = params["particle_pp%rho0ref_particle"]
+        lines, totals, p0 = [], [], None
+        for s in _saves(params):
+            part = [r for (t, _), r in rows.items() if t == s]
+            if not part:
+                continue  # the last step's start state is written by the step after it
+            mu = [4.0 / 3.0 * math.pi * r[11] ** 3 * rho_p * r[5] for r in part]
+            gas = float(np.sum(_read_field(tmpdir, s, mom, spec.num_ranks, nx * ny))) * vol
+            p0 = p0 or sum(abs(x) for x in mu)
+            totals.append(gas + sum(mu))
+            lines.append(f"  step {s:4d}: gas {gas:+.15e}  particles {sum(mu):+.15e}  total {gas + sum(mu):+.15e}")
+    drift = max(abs(t - totals[0]) for t in totals) / max(p0, 1e-300)
+    passed = drift <= spec.tol
+    lines.append(f"  total x momentum drift {drift:.2e} of the particles' initial |m u| (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def run_transpose_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Run the 2D case spec.params["x"] and its x/y transpose spec.params["y"] (square grid, 1 rank): the final conserved fields
+    must be transposes of each other, the momenta swapped, to a relative spec.tol."""
+    q = {}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for tag, params in spec.params.items():
+            run_dir = os.path.join(tmpdir, tag)
+            os.makedirs(run_dir)
+            case = os.path.join(run_dir, "case.json")
+            common.file_write(case, json.dumps(params))
+            run = subprocess.run([MFC, "run", case, "-t", "pre_process", "simulation", "-n", "1"] + spec.extra_args, capture_output=True, text=True, check=False)
+            if run.returncode != 0:
+                raise common.MFCException(f"./mfc.sh run failed for {tag}\n{run.stdout[-3000:]}\n{run.stderr}")
+            mx, my, nf = int(params["m"]) + 1, int(params["n"]) + 1, int(params["num_fluids"])
+            q[tag] = np.array([_read_field(run_dir, int(params["t_step_stop"]), i, 1, mx * my).reshape((my, mx)) for i in range(1, nf + 4)])
+    mom = [q["y"].shape[0] - 3, q["y"].shape[0] - 2]
+    qt = q["y"].transpose(0, 2, 1).copy()
+    qt[mom] = qt[mom[::-1]]
+    rel = max(float(np.max(np.abs(q["x"][v] - qt[v])) / max(float(np.max(np.abs(q["x"][v]))), 1e-300)) for v in range(q["x"].shape[0]))
+    passed = rel <= spec.tol
+    return passed, f"  max relative difference of x and transposed y: {rel:.3e} (need <= {spec.tol:.1e})  {'OK' if passed else 'FAIL'}\n"
 
 
 def run_case(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:

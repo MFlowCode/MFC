@@ -37,6 +37,12 @@ module m_global_parameters_common
     !> @name Chemistry modeling (Fypp compile-time constant; same value in all targets)
     !> @{
     logical, parameter :: chemistry = .${chemistry}$.
+    !> Some fluid's EOS is density-dependent (Mie-Gruneisen, JWL, Vinet); Fypp constant, so the chain is dead code in stiffened-gas
+    !! builds.
+    logical, parameter :: any_state_dependent_eos = .${eos_state_dependent}$.
+    !> Runtime copy of any_state_dependent_eos for the CFL kernel only (NVHPC OpenMP workaround; use the parameter elsewhere).
+    logical :: nvhpc_omp_state_dependent_eos
+    $:GPU_DECLARE(create='[nvhpc_omp_state_dependent_eos]')
     !> @}
 
     !> @name Hypoelastic shear stress state (identical across all three executables)
@@ -57,16 +63,14 @@ module m_global_parameters_common
     integer, allocatable, dimension(:) :: eoss
     !> Per-fluid EOS coefficients, whatever the family; see type eos_coefficients.
     type(eos_coefficients), dimension(num_fluids_max) :: eos_coeffs
-    !> any_state_dependent_eos is declared with the case-optimization block above: a parameter when the case is baked in, so the
-    !! compiler drops the whole state-dependent chain from kernels that never need it.
     $:GPU_DECLARE(create='[eoss, eos_coeffs]')
     !> Fourier heat conduction: true when any fluid sets k_therm > 0. Derived, never read from the namelist.
     logical                             :: heat_conduction
     real(wp), allocatable, dimension(:) :: fluid_k_therm
     $:GPU_DECLARE(create='[heat_conduction, fluid_k_therm]')
-    #:if not MFC_CASE_OPTIMIZATION
-        $:GPU_DECLARE(create='[any_state_dependent_eos]')
-    #:endif
+    !> Lagrangian bubbles or particles are on. Derived, never read from the namelist.
+    logical :: euler_lagrange
+    $:GPU_DECLARE(create='[euler_lagrange]')
     !> @}
 
     !> @name Fluids participating in shear and bulk viscosity
@@ -83,6 +87,9 @@ module m_global_parameters_common
     $:GPU_DECLARE(create='[sys_size, eqn_idx]')
     $:GPU_DECLARE(create='[shear_num, shear_indices, shear_BC_flip_num, shear_BC_flip_indices]')
 
+    !> Set only by the AMR fine-level advance; declared here so m_boundary_common can read it.
+    logical :: amr_in_fine_advance = .false.
+
     !> @name Processor coordinates and parallel-IO addressing (identical declaration across all three targets)
     !> @{
     integer, allocatable, dimension(:) :: proc_coords      !< Processor coordinates in MPI_CART_COMM
@@ -96,6 +103,15 @@ module m_global_parameters_common
     !> @{
     character(len=name_len) :: mpiiofs
     integer                 :: mpi_info_int
+    !> @}
+
+    !> @name Set by pre_process only; read by the hard-coded initial conditions
+    !> @{
+    !> Global (pre-decomposition) domain bounds, needed by s_generate_serial_grid to stretch the grid using the full domain length
+    !! rather than a local processor's sub-domain length
+    type(bounds_info)         :: x_domain_glb, y_domain_glb, z_domain_glb
+    character(LEN=2*path_len) :: interface_file
+    real(wp)                  :: normFac, normMag, g0_ic, p0_ic
     !> @}
 
 contains
@@ -263,6 +279,8 @@ contains
         ! m_variables_conversion runs and conduction adds temperature to the exchange.
         heat_conduction = any(fluid_pp(:)%k_therm > 0._wp)
 
+        euler_lagrange = bubbles_lagrange .or. particles_lagrange
+
     end subroutine s_initialize_eqn_idx
 
     !> Configure MPI parallel I/O settings and allocate processor coordinate arrays. Shared across all three executables;
@@ -287,19 +305,26 @@ contains
 
         allocate (proc_coords(1:num_dims))
 
+#ifdef MFC_MPI
+        ! Also used by the Lagrangian restart file, which is written with MPI-IO whatever parallel_io is
+        write (mpiiofs, '(A)') '/lustre_'
+        mpiiofs = trim(mpiiofs)
+        mpi_info_int = MPI_INFO_NULL
+#endif
+
+        ! start_idx is read by decomposition-aware features (amr) in all builds; the MPI decomposition overwrites its 0 default
+        allocate (start_idx(1:num_dims))
+        start_idx = 0
+
         if (parallel_io .neqv. .true.) return
 
 #ifdef MFC_MPI
         ! Option for Lustre file system (Darter/Comet/Stampede)
-        write (mpiiofs, '(A)') '/lustre_'
-        mpiiofs = trim(mpiiofs)
         call MPI_INFO_CREATE(mpi_info_int, ierr)
         call MPI_INFO_SET(mpi_info_int, 'romio_ds_write', 'disable', ierr)
 
         ! Option for UNIX file system (Hooke/Thomson) WRITE(mpiiofs, '(A)') '/ufs_' mpiiofs = TRIM(mpiiofs) mpi_info_int =
         ! MPI_INFO_NULL
-
-        allocate (start_idx(1:num_dims))
 #endif
 
     end subroutine s_initialize_parallel_io_common
@@ -310,12 +335,7 @@ contains
     impure subroutine s_finalize_global_parameters_common
 
         deallocate (proc_coords)
-
-#ifdef MFC_MPI
-        if (parallel_io) then
-            deallocate (start_idx)
-        end if
-#endif
+        deallocate (start_idx)
 
     end subroutine s_finalize_global_parameters_common
 
@@ -387,6 +407,7 @@ contains
         adv_n = .false.
         sigma = dflt_real
         bubbles_lagrange = .false.
+        particles_lagrange = .false.
 
         ! Immersed boundaries
         ib = .false.
@@ -411,5 +432,85 @@ contains
         dz_min = dflt_real
 
     end subroutine s_assign_common_defaults
+
+    !> Assign default values to the initial condition patch inputs (pre_process and simulation)
+    impure subroutine s_assign_ic_patch_defaults
+
+        integer :: i
+
+        num_patches = dflt_int
+        file_extension = '000000'
+        files_dir = './'
+        mixlayer_vel_profile = .false.
+        mixlayer_vel_coef = 1._wp
+        sigV = dflt_real
+        rhoRV = 0._wp
+        dist_type = dflt_int
+
+        do i = 1, num_patches_max
+            patch_icpp(i)%geometry = dflt_int
+            patch_icpp(i)%model_id = 0
+            patch_icpp(i)%airfoil_id = 0
+            patch_icpp(i)%x_centroid = dflt_real
+            patch_icpp(i)%y_centroid = dflt_real
+            patch_icpp(i)%z_centroid = dflt_real
+            patch_icpp(i)%length_x = dflt_real
+            patch_icpp(i)%length_y = dflt_real
+            patch_icpp(i)%length_z = dflt_real
+            patch_icpp(i)%radius = dflt_real
+            patch_icpp(i)%epsilon = dflt_real
+            patch_icpp(i)%beta = dflt_real
+            patch_icpp(i)%normal = dflt_real
+            patch_icpp(i)%radii = dflt_real
+            patch_icpp(i)%alter_patch = .false.
+            patch_icpp(i)%alter_patch(0) = .true.
+            patch_icpp(i)%smoothen = .false.
+            patch_icpp(i)%smooth_patch_id = i
+            patch_icpp(i)%smooth_coeff = dflt_real
+            patch_icpp(i)%alpha_rho = dflt_real
+            patch_icpp(i)%rho = dflt_real
+            patch_icpp(i)%vel = dflt_real
+            patch_icpp(i)%pres = dflt_real
+            patch_icpp(i)%alpha = dflt_real
+            patch_icpp(i)%gamma = dflt_real
+            patch_icpp(i)%pi_inf = dflt_real
+            patch_icpp(i)%cv = 0._wp
+            patch_icpp(i)%qv = 0._wp
+            patch_icpp(i)%qvp = 0._wp
+            patch_icpp(i)%tau_e = 0._wp
+            patch_icpp(i)%Bx = dflt_real
+            patch_icpp(i)%By = dflt_real
+            patch_icpp(i)%Bz = dflt_real
+            patch_icpp(i)%a(2) = dflt_real
+            patch_icpp(i)%a(3) = dflt_real
+            patch_icpp(i)%a(4) = dflt_real
+            patch_icpp(i)%a(5) = dflt_real
+            patch_icpp(i)%a(6) = dflt_real
+            patch_icpp(i)%a(7) = dflt_real
+            patch_icpp(i)%a(8) = dflt_real
+            patch_icpp(i)%a(9) = dflt_real
+            patch_icpp(i)%non_axis_sym = .false.
+            patch_icpp(i)%fourier_cos(:) = 0._wp
+            patch_icpp(i)%fourier_sin(:) = 0._wp
+            patch_icpp(i)%modal_clip_r_to_min = .false.
+            patch_icpp(i)%modal_r_min = 1.e-12_wp
+            patch_icpp(i)%modal_use_exp_form = .false.
+            patch_icpp(i)%sph_har_coeff(:,:) = 0._wp
+
+            ! should get all of r0's and v0's
+            patch_icpp(i)%r0 = dflt_real
+            patch_icpp(i)%v0 = dflt_real
+
+            patch_icpp(i)%p0 = dflt_real
+            patch_icpp(i)%m0 = dflt_real
+
+            patch_icpp(i)%hcid = dflt_int
+
+            if (chemistry) then
+                patch_icpp(i)%Y(:) = 0._wp
+            end if
+        end do
+
+    end subroutine s_assign_ic_patch_defaults
 
 end module m_global_parameters_common

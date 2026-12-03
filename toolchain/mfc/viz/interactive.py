@@ -38,7 +38,7 @@ try:
     from turbojpeg import TurboJPEG as _TurboJPEG  # type: ignore[import]
 
     _tj = _TurboJPEG()
-except (ImportError, OSError):
+except (ImportError, OSError, RuntimeError):
     _tj = None
 
 # Fast PNG generation via 256-entry colormap LUT
@@ -299,9 +299,9 @@ def _prefetch_jpeg(step, var, get_ad_fn, cmap, vmin_in, vmax_in, log_bool, max_n
             if vmax <= vmin:
                 vmax = vmin + 1e-10
             if log_bool:
-                cmin = float(np.log10(max(vmin, 1e-300)))
-                cmax = float(np.log10(max(vmax, 1e-300)))
-                display = np.where(raw > 0, np.log10(np.maximum(raw, 1e-300)), np.nan)
+                cmin = float(np.log10(max(vmin, _LOG_FLOOR)))
+                cmax = float(np.log10(max(vmax, _LOG_FLOOR)))
+                display = np.where(raw > 0, np.log10(np.maximum(raw, _LOG_FLOOR)), np.nan)
             else:
                 cmin, cmax = vmin, vmax
                 display = raw.astype(float)
@@ -320,6 +320,11 @@ def _prefetch_jpeg(step, var, get_ad_fn, cmap, vmin_in, vmax_in, log_bool, max_n
             logger.debug("JPEG prefetch failed for step %s var %s", step, var, exc_info=True)
 
     _get_jpeg_pool().submit(_bg)
+
+
+def _mesh3_key(step, var, mode, log_bool, vmin_in, vmax_in, iso_min_frac, iso_max_frac, iso_n, vol_min_frac, vol_max_frac):
+    """Cache key for a 3D mesh; the cell budget is deliberately omitted."""
+    return (step, var, mode, log_bool, vmin_in, vmax_in, iso_min_frac, iso_max_frac, iso_n, vol_min_frac, vol_max_frac)
 
 
 def _prefetch_3d_mesh(
@@ -347,7 +352,7 @@ def _prefetch_3d_mesh(
     callback recomputes at full 500K resolution.  The cache key omits
     the budget so the coarse entry is replaced on the full-res recompute.
     """
-    key = (step, var, mode, log_bool, vmin_in, vmax_in, iso_min_frac, iso_max_frac, iso_n, vol_min_frac, vol_max_frac)
+    key = _mesh3_key(step, var, mode, log_bool, vmin_in, vmax_in, iso_min_frac, iso_max_frac, iso_n, vol_min_frac, vol_max_frac)
     with _mesh3_lock:
         if key in _mesh3_cache or key in _mesh3_in_flight:
             return
@@ -374,19 +379,7 @@ def _prefetch_3d_mesh(
             vmax = float(vmax_in) if vmax_in is not None else float(np.nanmax(_rr))
             if vmax <= vmin:
                 vmax = vmin + 1e-10
-            if log_bool:
-
-                def _tf(arr):
-                    return np.where(arr > 0, np.log10(np.maximum(arr, 1e-300)), np.nan)
-
-                cmin = float(np.log10(max(vmin, 1e-300)))
-                cmax = float(np.log10(max(vmax, 1e-300)))
-            else:
-
-                def _tf(arr):
-                    return arr
-
-                cmin, cmax = vmin, vmax
+            _tf, cmin, cmax = _color_transform(log_bool, vmin, vmax)
             rng = cmax - cmin if cmax > cmin else 1.0
 
             if mode == "isosurface":
@@ -429,7 +422,7 @@ def _get_cached_3d_mesh(
     vol_max_frac,
 ):
     """Return cached 3D mesh result or None if not yet computed."""
-    key = (step, var, mode, log_bool, vmin_in, vmax_in, iso_min_frac, iso_max_frac, iso_n, vol_min_frac, vol_max_frac)
+    key = _mesh3_key(step, var, mode, log_bool, vmin_in, vmax_in, iso_min_frac, iso_max_frac, iso_n, vol_min_frac, vol_max_frac)
     with _mesh3_lock:
         return _mesh3_cache.get(key)
 
@@ -502,6 +495,38 @@ _RED = "#f38ba8"
 _BLUE = "#89b4fa"
 _TEAL = "#94e2d5"
 _YELLOW = "#f9e2af"
+
+_LOG_FLOOR = 1e-300
+
+
+def _log_transform(arr):
+    return np.where(arr > 0, np.log10(np.maximum(arr, _LOG_FLOOR)), np.nan)
+
+
+def _identity_transform(arr):
+    return arr
+
+
+def _color_transform(log: bool, vmin: float, vmax: float):
+    """Return (transform, cmin, cmax) for a linear or log10 color scale."""
+    if log:
+        return _log_transform, float(np.log10(max(vmin, _LOG_FLOOR))), float(np.log10(max(vmax, _LOG_FLOOR)))
+    return _identity_transform, vmin, vmax
+
+
+def _status_div(step, shape, dmin, dmax):
+    return html.Div(
+        [
+            html.Span(f"step {step}", style={"color": _YELLOW}),
+            html.Span(f"  ·  shape {shape}", style={"color": _MUTED}),
+            html.Br(),
+            html.Span("min ", style={"color": _MUTED}),
+            html.Span(f"{dmin:.4g}", style={"color": _BLUE}),
+            html.Span("  max ", style={"color": _MUTED}),
+            html.Span(f"{dmax:.4g}", style={"color": _RED}),
+        ]
+    )
+
 
 # Server-side data cache  {step -> AssembledData}  (bounded to avoid OOM)
 _load = _step_cache.load
@@ -667,7 +692,6 @@ def _build_3d(
     iso_min_frac,
     iso_max_frac,
     iso_n,
-    _iso_caps,
     vol_opacity,
     vol_nsurf,
     vol_min_frac,
@@ -1119,7 +1143,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                 f"{ndim}D  ·  {len(steps)} step{'s' if len(steps) != 1 else ''}",
                 style={"fontSize": "11px", "color": _MUTED},
             ),
-            # ── Variable ──────────────────────────────────────────────────
             _section(
                 "Variable",
                 dcc.Dropdown(
@@ -1130,7 +1153,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     style={"fontSize": "12px", "backgroundColor": _OVER, "border": f"1px solid {_BORDER}"},
                 ),
             ),
-            # ── Timestep ──────────────────────────────────────────────────
             _section(
                 "Timestep",
                 dcc.Slider(
@@ -1172,7 +1194,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     style={"fontSize": "12px", "color": _SUB, "marginTop": "4px"},
                 ),
             ),
-            # ── Viz mode ──────────────────────────────────────────────────
             _section(
                 "Viz Mode",
                 dcc.RadioItems(
@@ -1184,7 +1205,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     labelStyle={"display": "block", "marginBottom": "5px", "cursor": "pointer", "color": _TEXT},
                 ),
             ),
-            # ── Slice ─────────────────────────────────────────────────────
             html.Div(
                 id="ctrl-slice",
                 children=[
@@ -1205,7 +1225,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     ),
                 ],
             ),
-            # ── Isosurface ────────────────────────────────────────────────
             html.Div(
                 id="ctrl-iso",
                 style={"display": "none"},
@@ -1220,12 +1239,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                         _slider("iso-n", 1, 10, 1, 3, marks={1: "1", 3: "3", 5: "5", 10: "10"}),
                         _lbl("Opacity"),
                         _slider("iso-opacity", 0.05, 1.0, 0.05, 1.0, marks={0.05: "0", 0.5: "0.5", 1.0: "1"}),
-                        dcc.Checklist(
-                            id="iso-caps",
-                            options=[{"label": "  Show end-caps", "value": "caps"}],
-                            value=[],
-                            style={"fontSize": "12px", "color": _SUB, "marginTop": "6px"},
-                        ),
                         dcc.Checklist(
                             id="iso-solid-chk",
                             options=[{"label": "  Solid color", "value": "solid"}],
@@ -1258,7 +1271,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     ),
                 ],
             ),
-            # ── Volume ────────────────────────────────────────────────────
             html.Div(
                 id="ctrl-vol",
                 style={"display": "none"},
@@ -1276,7 +1288,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     ),
                 ],
             ),
-            # ── Color ─────────────────────────────────────────────────────
             _section(
                 "Color",
                 _lbl("Colormap"),
@@ -1318,7 +1329,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     },
                 ),
             ),
-            # ── Overlay ───────────────────────────────────────────────────
             html.Div(
                 id="ctrl-overlay",
                 children=[
@@ -1415,7 +1425,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                 ],
                 style={"display": "block" if ndim >= 2 else "none"},
             ),
-            # ── Status ────────────────────────────────────────────────────
             html.Div(
                 id="status-bar",
                 style={
@@ -1631,7 +1640,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
         Input("iso-max", "value"),
         Input("iso-n", "value"),
         Input("iso-opacity", "value"),
-        Input("iso-caps", "value"),
         Input("vol-opacity", "value"),
         Input("vol-nsurf", "value"),
         Input("vol-min", "value"),
@@ -1667,7 +1675,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
         iso_max_frac,
         iso_n,
         iso_opacity,
-        iso_caps,
         vol_opacity,
         vol_nsurf,
         vol_min_frac,
@@ -1848,21 +1855,8 @@ input[type=radio] + span, label { color: %(tx)s !important; }
         if vmax <= vmin:
             vmax = vmin + 1e-10
 
-        if log:
-
-            def _tf(arr):
-                return np.where(arr > 0, np.log10(np.maximum(arr, 1e-300)), np.nan)
-
-            cmin = float(np.log10(max(vmin, 1e-300)))
-            cmax = float(np.log10(max(vmax, 1e-300)))
-            cbar_title = f"log\u2081\u2080({selected_var})"
-        else:
-
-            def _tf(arr):
-                return arr
-
-            cmin, cmax = vmin, vmax
-            cbar_title = selected_var
+        _tf, cmin, cmax = _color_transform(log, vmin, vmax)
+        cbar_title = f"log\u2081\u2080({selected_var})" if log else selected_var
 
         _t_prep = time.perf_counter()
 
@@ -1919,7 +1913,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     float(iso_min_frac or 0.2),
                     float(iso_max_frac or 0.8),
                     int(iso_n or 3),
-                    bool(iso_caps and "caps" in iso_caps),
                     float(vol_opacity or 0.1),
                     int(vol_nsurf or 15),
                     float(vol_min_frac or 0.0),
@@ -1968,17 +1961,7 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     f"  kaleido={_t_kal - _t_fig:.3f}s"
                     f"  total={_t_kal - _t0:.3f}s [KALEIDO][/dim]"
                 )
-                status_k = html.Div(
-                    [
-                        html.Span(f"step {step}", style={"color": _YELLOW}),
-                        html.Span(f"  ·  shape {raw.shape}", style={"color": _MUTED}),
-                        html.Br(),
-                        html.Span("min ", style={"color": _MUTED}),
-                        html.Span(f"{dmin_k:.4g}", style={"color": _BLUE}),
-                        html.Span("  max ", style={"color": _MUTED}),
-                        html.Span(f"{dmax_k:.4g}", style={"color": _RED}),
-                    ]
-                )
+                status_k = _status_div(step, raw.shape, dmin_k, dmax_k)
                 _now_k = time.perf_counter()
                 _last_update_t[0] = _now_k
                 _server_k = _now_k - _t0
@@ -1997,7 +1980,7 @@ input[type=radio] + span, label { color: %(tx)s !important; }
             _has_overlay_3d = overlay_var and overlay_var != "__none__"
             _trig3 = {t.get("prop_id", "") for t in (callback_context.triggered or [])}
             _PT_BASE = {"step-sel.data", "vmin-inp.value", "vmax-inp.value"}
-            _PT_ISO = _PT_BASE | {"iso-min.value", "iso-max.value", "iso-n.value", "iso-caps.value", "iso-opacity.value"}
+            _PT_ISO = _PT_BASE | {"iso-min.value", "iso-max.value", "iso-n.value", "iso-opacity.value"}
             _PT_VOL = _PT_BASE | {"vol-min.value", "vol-max.value", "vol-opacity.value", "vol-nsurf.value"}
             # Slice mode always does a full render — Plotly does not reliably
             # re-render go.Surface when surfacecolor is updated via Patch().
@@ -2117,17 +2100,7 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     f"  patch={_t_trace - _t_prep:.3f}s [PATCH-3D{'·HIT' if _cache_hit else ''}]"
                     f"  total={_t_trace - _t0:.3f}s[/dim]"
                 )
-                status = html.Div(
-                    [
-                        html.Span(f"step {step}", style={"color": _YELLOW}),
-                        html.Span(f"  ·  shape {raw.shape}", style={"color": _MUTED}),
-                        html.Br(),
-                        html.Span("min ", style={"color": _MUTED}),
-                        html.Span(f"{dmin3:.4g}", style={"color": _BLUE}),
-                        html.Span("  max ", style={"color": _MUTED}),
-                        html.Span(f"{dmax3:.4g}", style={"color": _RED}),
-                    ]
-                )
+                status = _status_div(step, raw.shape, dmin3, dmax3)
                 _now = time.perf_counter()
                 _last_update_t[0] = _now
                 # Patch path: browser overhead is low (no figure rebuild).
@@ -2171,7 +2144,6 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                 float(iso_min_frac or 0.2),
                 float(iso_max_frac or 0.8),
                 int(iso_n or 3),
-                bool(iso_caps and "caps" in iso_caps),
                 float(vol_opacity or 0.1),
                 int(vol_nsurf or 15),
                 float(vol_min_frac or 0.0),
@@ -2467,17 +2439,7 @@ input[type=radio] + span, label { color: %(tx)s !important; }
                     f"  payload={len(png_src) // 1024}KB"
                     f"  total={_t_trace - _t0:.3f}s[/dim]"
                 )
-                status = html.Div(
-                    [
-                        html.Span(f"step {step}", style={"color": _YELLOW}),
-                        html.Span(f"  ·  shape {raw.shape}", style={"color": _MUTED}),
-                        html.Br(),
-                        html.Span("min ", style={"color": _MUTED}),
-                        html.Span(f"{dmin:.4g}", style={"color": _BLUE}),
-                        html.Span("  max ", style={"color": _MUTED}),
-                        html.Span(f"{dmax:.4g}", style={"color": _RED}),
-                    ]
-                )
+                status = _status_div(step, raw.shape, dmin, dmax)
                 _last_update_t[0] = time.perf_counter()
                 return patch, status, no_update, _SRV_HIDE, _GRAPH_SHOW
 
@@ -2623,17 +2585,7 @@ input[type=radio] + span, label { color: %(tx)s !important; }
             f"  layout={_t_layout - _t_trace:.3f}s"
             f"  total={_t_layout - _t0:.3f}s[/dim]"
         )
-        status = html.Div(
-            [
-                html.Span(f"step {step}", style={"color": _YELLOW}),
-                html.Span(f"  ·  shape {raw.shape}", style={"color": _MUTED}),
-                html.Br(),
-                html.Span("min ", style={"color": _MUTED}),
-                html.Span(f"{dmin:.4g}", style={"color": _BLUE}),
-                html.Span("  max ", style={"color": _MUTED}),
-                html.Span(f"{dmax:.4g}", style={"color": _RED}),
-            ]
-        )
+        status = _status_div(step, raw.shape, dmin, dmax)
 
         _now = time.perf_counter()
         _last_update_t[0] = _now

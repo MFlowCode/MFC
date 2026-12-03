@@ -1,11 +1,16 @@
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
-from mfc.common import get_py_program_output
+import pytest
+
+from mfc.common import delete_directory, get_py_program_output, system
 
 
 def test_case_files_run_under_the_toolchain_interpreter():
@@ -43,3 +48,69 @@ def test_a_hostile_python3_on_path_is_not_consulted():
             out, err = get_py_program_output(str(case), [])
     assert err == 0, "case file ran under PATH's python3 instead of sys.executable"
     assert out.strip() == "loaded"
+
+
+def test_delete_directory_tolerates_enoent_from_a_concurrent_unlink():
+    """rmtree can raise ENOENT mid-sweep for an entry already gone (#1968); finish the sweep instead."""
+    real_rmtree = shutil.rmtree
+
+    def flaky_rmtree(path, *args, **kwargs):
+        if not kwargs.get("ignore_errors"):
+            os.rmdir(os.path.join(path, "p0"))
+            raise FileNotFoundError(2, "No such file or directory", "p0")
+        return real_rmtree(path, *args, **kwargs)
+
+    with tempfile.TemporaryDirectory() as d:
+        target = Path(d) / "silo_hdf5"
+        (target / "p0").mkdir(parents=True)
+        (target / "other").mkdir()
+        with patch("mfc.common.shutil.rmtree", flaky_rmtree):
+            delete_directory(str(target))
+        assert not target.exists()
+
+
+def test_system_timeout_kills_a_hung_grandchild_that_holds_the_pipe():
+    start = time.time()
+    res = system(["sh", "-c", "sleep 60 & wait"], print_cmd=False, timeout=1, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert time.time() - start < 30
+    assert res.returncode != 0
+    assert "Killed after 1 s timeout" in res.stdout
+
+
+def test_system_timeout_passes_output_through_when_the_command_finishes():
+    res = system(["echo", "ok"], print_cmd=False, timeout=30, text=True, stdout=subprocess.PIPE)
+    assert (res.returncode, res.stdout) == (0, "ok\n")
+
+
+def test_system_timeout_kills_the_group_when_interrupted(monkeypatch):
+    pidfile = Path(tempfile.mkdtemp()) / "pid"
+    real = subprocess.Popen.communicate
+
+    def interrupted(self, *a, **k):
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            time.sleep(0.1)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        system(["sh", "-c", f"sleep 60 & echo $! > {pidfile}; wait"], print_cmd=False, timeout=30, stdout=subprocess.PIPE)
+    monkeypatch.setattr(subprocess.Popen, "communicate", real)
+    child = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise AssertionError("the grandchild survived the interrupt")
+
+
+def test_system_timeout_survives_a_group_that_is_already_gone(monkeypatch):
+    def gone(pid, sig):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", gone)
+    res = system(["sh", "-c", "sleep 3"], print_cmd=False, timeout=1, text=True, stdout=subprocess.PIPE)
+    assert "Killed after 1 s timeout" in res.stdout

@@ -1,0 +1,160 @@
+This file was created on 2026-11-26 13:31:06.731494.
+
+mfc.sh:
+
+    Invocation: test --no-debug --no-reldebug --no-single --no-gpu --mpi --no-build -j 12 --max-attempts 3 --generate --only 00C20EE8 02748F0F 0387594F 041D5CC9 09FDDC81 0A022883 0BD42F35 124D7972 127A967A 128384B4 18B832DD 1B218CF1 1C0780C8 1D88CFE0 1E0EF4E5 221C9980 22789119 245321C0 25D4C5CE 265366F3 284ABF4C 2A6136EF 2BA0324F 2FB9269F 304DAF95 32DD0363 36C4FA01 39A3B369 39AB5442 3A474BEE 3C5B4542 3D28F3B1 3F5FE078 3F6F9E4F 404D1458 408BF558 40A4A5B8 431554F7 4587725A 48CC6F65 493989F3 4B574EE6 4C64244B 4CA9CAC0 4D831C2F 51AC8C99 5304E59F 549393AA 56F8C4BC 59B127EF 5E454E32 5EBC6418 6076815B 6171E9D4 630E2099 641CC3F0 65CC7EB7 66ABE269 6906CED0 6917FECE 6E24D2F9 6EBD0A89 71E145FE 731ACB1A 759FF2DA 7854BA64 7CC8F995 7DCE34B4 7DEA8C54 7E50FFE6 7F70E665 7FA04E95 80CC6F73 8339878C 86A2C59B 87C3F801 8B2A7F3E 8D8F6424 92C38C91 986BC1A2 98ED56C3 9A23C212 9CB03CEF 9E2CA336 A04A396A A1B2B963 A582B270 A69D2D28 A74B7381 A7E7A245 A9085DAF B0CE19C5 B20208D4 B317404C B3EF129B B5CAD86E B7250A5B B7A6CC79 B872F80B B8D029E5 BB0CAADB BFAA7587 C02C399E C071BA12 C1F0BCB1 C4EB58A8 C5B28929 C5D96D9A C87A466A CD32DCEC CD6DC908 D13FDB23 D49C3C51 D626076C D64170CF D644524E D6794F4C D749AF0F D999E5E8 DD0F8B19 DF3FF10D DF9526DB E18624FD E2C4CBC6 E597CAE4 E5B66084 E7A7A535 EC935FC5 ECFE38B1 EE8D38CF EF38E2A6 F200F862 F22AC0A2 F389CE57 F52F0D4C F628CCC9 F7A6649D F8D466BD F9CD1092 FAF04D7A
+    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        3cb64b7874b6422006907313b2c36c292a88d961 on hllc-viscous-work-central (dirty)
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v3.31.8 on atl1-1-02-007-11-2.pace.gatech.edu
+    
+        C       : GNU v12.3.0 (/usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gcc)
+        Fortran : GNU v12.3.0 (/usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /storage/project/r-sbryngelson3-0/sbryngelson3/w170/MFC-c/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gcc
+        CXX      : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/g++
+        FC       : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+simulation:
+
+    CMake Configuration:
+    
+        CMake v3.31.8 on atl1-1-02-007-11-2.pace.gatech.edu
+    
+        C       : GNU v12.3.0 (/usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gcc)
+        Fortran : GNU v12.3.0 (/usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /storage/project/r-sbryngelson3-0/sbryngelson3/w170/MFC-c/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gcc
+        CXX      : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/g++
+        FC       : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.31.8 on atl1-1-02-007-11-2.pace.gatech.edu
+    
+        C       : GNU v12.3.0 (/usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gcc)
+        Fortran : GNU v12.3.0 (/usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gfortran)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /storage/project/r-sbryngelson3-0/sbryngelson3/w170/MFC-c/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gcc
+        CXX      : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/g++
+        FC       : /usr/local/pace-apps/spack/packages/linux-rhel9-x86_64_v3/gcc-11.3.1/gcc-12.3.0-ukkkutsxfl5kpnnaxflpkq2jtliwthfz/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+CPU:
+
+    CPU Info:
+    From lscpu
+    Architecture:                            x86_64
+    CPU op-mode(s):                          32-bit, 64-bit
+    Address sizes:                           46 bits physical, 48 bits virtual
+    Byte Order:                              Little Endian
+    CPU(s):                                  24
+    On-line CPU(s) list:                     0-23
+    Vendor ID:                               GenuineIntel
+    Model name:                              Intel(R) Xeon(R) Gold 6226 CPU @ 2.70GHz
+    CPU family:                              6
+    Model:                                   85
+    Thread(s) per core:                      1
+    Core(s) per socket:                      12
+    Socket(s):                               2
+    Stepping:                                7
+    CPU(s) scaling MHz:                      91%
+    CPU max MHz:                             2700.0000
+    CPU min MHz:                             1200.0000
+    BogoMIPS:                                5400.00
+    Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid dca sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb cat_l3 cdp_l3 intel_ppin ssbd mba ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm mpx rdt_a avx512f avx512dq rdseed adx smap clflushopt clwb intel_pt avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local dtherm ida arat pln pts hwp hwp_act_window hwp_epp hwp_pkg_req vnmi pku ospke avx512_vnni md_clear flush_l1d arch_capabilities
+    Virtualization:                          VT-x
+    L1d cache:                               768 KiB (24 instances)
+    L1i cache:                               768 KiB (24 instances)
+    L2 cache:                                24 MiB (24 instances)
+    L3 cache:                                38.5 MiB (2 instances)
+    NUMA node(s):                            2
+    NUMA node0 CPU(s):                       0-11
+    NUMA node1 CPU(s):                       12-23
+    Vulnerability Gather data sampling:      Vulnerable
+    Vulnerability Indirect target selection: Vulnerable
+    Vulnerability Itlb multihit:             KVM: Vulnerable
+    Vulnerability L1tf:                      Not affected
+    Vulnerability Mds:                       Not affected
+    Vulnerability Meltdown:                  Not affected
+    Vulnerability Mmio stale data:           Vulnerable
+    Vulnerability Old microcode:             Not affected
+    Vulnerability Reg file data sampling:    Not affected
+    Vulnerability Retbleed:                  Vulnerable
+    Vulnerability Spec rstack overflow:      Not affected
+    Vulnerability Spec store bypass:         Vulnerable
+    Vulnerability Spectre v1:                Vulnerable: __user pointer sanitization and usercopy barriers only; no swapgs barriers
+    Vulnerability Spectre v2:                Vulnerable; IBPB: disabled; STIBP: disabled; PBRSB-eIBRS: Vulnerable; BHI: Vulnerable
+    Vulnerability Srbds:                     Not affected
+    Vulnerability Tsa:                       Not affected
+    Vulnerability Tsx async abort:           Mitigation; TSX disabled
+    Vulnerability Vmscape:                   Vulnerable
+
