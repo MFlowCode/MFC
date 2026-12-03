@@ -247,8 +247,9 @@ subcycled, lock-step or uniform (no AMR):
 ./mfc.sh run examples/3D_amr_blast_lattice/case.py -t pre_process simulation -N 64 -n 8 --case-optimization -- --gpus 512 --mode sub
 ```
 
-The table gives the step-loop time of 240 coarse steps on Frontier (MI250X GCDs, one rank each, amdflang, OpenMP
-offload), and the time of the restart save after it. The level-1 block count is that of the subcycled run.
+The table gives the step-loop time of 240 coarse steps on Frontier (MI250X GCDs, one rank each; AMD flang 24.0.0 from
+AFAR 24.4.0, OpenMP offload, `--case-optimization`; Cray MPICH 9.1.0, GPU-aware), and the time of the restart save
+after it. Each entry is one run. The level-1 block count is that of the subcycled run.
 
 | GCDs | Level-1 blocks | Subcycled | Lock-step | Uniform (no AMR) | Subcycled save |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -263,6 +264,59 @@ times. Most of this growth is in the fine-level right-hand side, whose work per 
 plan) is replicated on every rank, and each regrid step costs O(blocks) per rank. With `parallel_io`, the solver asks
 MPI-IO to stripe each new file over all Lustre OSTs (`striping_factor = -1`). Without this hint, a site's default
 layout may put a whole restart file on one OST.
+
+### Comparison with other AMR codes {#amr-scaling-codes}
+
+The same lattice was run in three GPU AMR codes, in the same jobs and on the same nodes as MFC, one rank per GCD.
+
+- **AMReX CNS**: amrex 26.12-8-g169c84666, `Tests/GPU/CNS`. MOL RK2, characteristic PLM, a two-shock approximate Riemann solver.
+- **PeleC**: v1.0.0-28-gab9b567 with its bundled amrex 26.11-124. Defaults: unsplit Godunov (`do_mol = 0`), PLM
+  (`ppm_type = 0`), gamma-law EOS, no reactions or transport.
+- **AthenaK**: v1.0-630-gc5a0d7f9 with Kokkos 4.7.02 (HIP). RK2, PLM, HLLC, a blast-lattice problem generator added
+  for this test.
+
+All three build against ROCm 7.0.2 (the AMReX codes with hipcc, AthenaK with the Cray `CC` wrapper) and use Cray
+MPICH 9.1.0 with GPU-aware MPI. Each entry is one run. They share MFC's mesh and settings:
+- the same domain and 200^3 coarse cells per GCD
+- the same fixed `dt`
+- the same tag rule: an absolute density jump of 0.008 to a neighbor
+- a 4-cell buffer, blocking factor 16, max grid 64, ratio 2
+- a regrid every 20 steps
+
+A small patch adds a fixed `dt` to CNS (used here; PeleC has its own), and one to each AMReX code adds a regrid freeze,
+which is off here. AthenaK has no subcycling and refines whole 16^3 meshblocks, so it runs lock-step only.
+
+Each time is the code's own timer for 240 coarse steps:
+- **AMReX CNS**: TinyProfiler total, max over ranks.
+- **PeleC**: `Run time`.
+- **AthenaK**: `cpu time used`.
+- **MFC**: the step loop.
+
+The three codes' timers include initialization, which is negligible: their uniform 40- and 240-step times extrapolate
+to under 0.2 s at zero steps. After the step-220 regrid, the refined level covers 41% of the domain in the subcycled runs
+of CNS, PeleC and MFC. In the lock-step runs it covers 22% in CNS and PeleC, 20% in MFC and 15% in AthenaK.
+
+The schemes differ in cost per cell. On the uniform grid, MFC (WENO5, HLLC, SSP-RK3) takes 23 s against 10 s for CNS
+(RK2), so the table also gives each AMR time as a multiple of the same code's uniform time.
+
+| Run | GCDs | MFC | AMReX CNS | PeleC | AthenaK |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Uniform | 512 | 23.0 s | 10.3 s | 33.0 s | 22.8 s |
+| Uniform | 8192 | 23.2 s | 11.8 s | 33.5 s | 22.6 s |
+| Subcycled | 512 | 122 s (5.3x) | 62.0 s (6.0x) | 158 s (4.8x) | - |
+| Subcycled | 2048 | 143 s (6.2x) | 67.0 s (6.4x) | 168 s (4.4x) | - |
+| Subcycled | 4096 | 197 s (8.5x) | 73.6 s (7.1x) | 180 s (5.4x) | - |
+| Subcycled | 8192 | 305 s (13.2x) | 89.1 s (7.6x) | 211 s (6.3x) | - |
+| Lock-step | 512 | 42.5 s (1.8x) | 24.2 s (2.3x) | 62.7 s (1.9x) | 51.8 s (2.3x) |
+| Lock-step | 2048 | 48.7 s (2.1x) | 26.1 s (2.5x) | 66.8 s (1.8x) | failed |
+| Lock-step | 4096 | 60.8 s (2.6x) | 28.5 s (2.8x) | 76.1 s (2.3x) | failed |
+| Lock-step | 8192 | 84.1 s (3.6x) | 34.1 s (2.9x) | 84.9 s (2.5x) | failed |
+
+At 512 GCDs, MFC's AMR overhead over its uniform grid is in line with the other codes. From 512 to 8192 GCDs, the
+subcycled time grows 2.5 times in MFC, 1.4 times in CNS and 1.3 times in PeleC. The lock-step time grows 2.0, 1.4 and
+1.4 times. MFC loses the most at scale, and the remaining loss is the right-hand-side growth described above. At 2048
+GCDs and above, AthenaK's lock-step run aborts partway through on one rank, with a core dump, in each attempt. Its
+uniform run completes.
 
 ## Limitations {#amr-limitations}
 
