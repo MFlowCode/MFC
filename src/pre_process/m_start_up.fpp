@@ -290,7 +290,7 @@ contains
 
             if (file_check) then
                 open (1, FILE=trim(file_loc), form='unformatted', STATUS='old', ACTION='read')
-                read (1) q_cons_vf_in(i)%sf
+                read (1) q_cons_vf_in(i)%sf(0:m,0:n,0:p)  ! simulation writes the interior only
                 close (1)
             else
                 call s_mpi_abort('File q_cons_vf' // trim(file_num) // '.dat is missing in ' // trim(t_step_dir) // '. Exiting.')
@@ -434,7 +434,7 @@ contains
         integer, dimension(MPI_STATUS_SIZE)  :: status
         integer(KIND=MPI_OFFSET_KIND)        :: disp
         integer(KIND=MPI_OFFSET_KIND)        :: m_MOK, n_MOK, p_MOK
-        integer(KIND=MPI_OFFSET_KIND)        :: WP_MOK, var_MOK
+        integer(KIND=MPI_OFFSET_KIND)        :: STP_MOK, var_MOK
         integer(KIND=MPI_OFFSET_KIND)        :: MOK
         character(LEN=path_len + 2*name_len) :: file_loc
         logical                              :: file_exist
@@ -460,17 +460,17 @@ contains
             m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
             n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
             p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-            WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+            STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
             MOK = int(1._wp, MPI_OFFSET_KIND)
 
             do i = 1, sys_size
                 var_MOK = int(i, MPI_OFFSET_KIND)
 
                 ! Initial displacement to skip at beginning of file
-                disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                 call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
-                call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf, data_size, mpi_p, status, ierr)
+                call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size, mpi_p, status, ierr)
             end do
 
             if (qbmm .and. .not. polytropic) then
@@ -478,10 +478,10 @@ contains
                     var_MOK = int(i, MPI_OFFSET_KIND)
 
                     ! Initial displacement to skip at beginning of file
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                     call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
-                    call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf, data_size, mpi_p, status, ierr)
+                    call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size, mpi_p, status, ierr)
                 end do
             end if
 
@@ -504,7 +504,8 @@ contains
         if (bubbles_euler .or. bubbles_lagrange) then
             call s_initialize_bubbles_model()
         end if
-        call s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in=.false., use_rdma_transport_in=.false.)
+        call s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in=.false., use_rdma_transport_in=.false., &
+                                            & num_beta_vars_in=0)
         call s_initialize_data_output_module()
         call s_initialize_eos_module()
         call s_initialize_variables_conversion_module()
@@ -588,7 +589,7 @@ contains
             call s_infinite_relaxation_k(ic%q_cons_vf)
         end if
 
-        if (chemistry) then
+        if (chemistry .or. heat_conduction) then
             call s_write_data_files(ic%q_cons_vf, ic%q_prim_vf, ic%bc_type, ic%q_T_sf)
         else
             call s_write_data_files(ic%q_cons_vf, ic%q_prim_vf, ic%bc_type)
@@ -608,7 +609,7 @@ contains
         call s_mpi_barrier()
 
         if (num_procs > 1) then
-            call mpi_bcast_time_step_values(proc_time, time_avg)
+            call s_mpi_gather_time_step_values(proc_time, time_avg)
         end if
 
         if (proc_rank == 0) then

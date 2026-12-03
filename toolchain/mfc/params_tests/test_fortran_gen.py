@@ -16,7 +16,7 @@ def test_get_namelist_var_struct_member():
     from mfc.params.generators.fortran_gen import get_namelist_var
 
     assert get_namelist_var("bc_x%beg") == "bc_x"
-    assert get_namelist_var("lag_params%solver_approach") == "lag_params"
+    assert get_namelist_var("lag_params%coupling") == "lag_params"
 
 
 def test_fortran_type_int():
@@ -90,6 +90,7 @@ def test_pre_namelist_has_patch_icpp():
     c = generate_namelist_fpp("pre")
     assert "patch_icpp" in c
     assert "run_time_info" not in c
+    assert "patch_icpp" in generate_namelist_fpp("sim")
 
 
 def test_post_namelist_has_sim_data():
@@ -137,7 +138,7 @@ def test_common_module_decls_do_not_expand_namelists():
     assert NAMELIST_VARS["avg_state"] == {"sim", "post"}
     assert NAMELIST_VARS["alt_soundspeed"] == {"sim", "post"}
     assert NAMELIST_VARS["mixture_err"] == {"sim", "post"}
-    assert NAMELIST_VARS["sigR"] == {"pre", "post"}
+    assert NAMELIST_VARS["sigR"] == {"pre", "sim", "post"}  # simulation fills QBMM moments on AMR blocks
     assert NAMELIST_VARS["viscous"] == {"pre", "sim"}
     assert NAMELIST_VARS["riemann_solver"] == {"sim"}
 
@@ -203,8 +204,9 @@ def test_generate_decls_emits_typed_declarations():
     sim = generate_decls_fpp("sim")
     post = generate_decls_fpp("post")
 
-    # patch_icpp is pre-only
-    assert "patch_icpp" in pre and "patch_icpp" not in post and "patch_icpp" not in sim
+    # patch_icpp is declared everywhere (shared defaults and broadcast) but read by pre and sim only
+    for out in (pre, sim, post):
+        assert "patch_icpp" in out
 
     # fluid_pp appears in all three targets
     for out in (pre, sim, post):
@@ -374,7 +376,7 @@ def test_hypo_riemann_controls_own_gpu_declarations():
         assert generated.count(f"$:GPU_DECLARE(create='[{name}]')") == 1
 
 
-# ── generate_bcast_fpp tests ──────────────────────────────────────────────────
+# generate_bcast_fpp tests
 
 
 def test_generate_bcast_fpp_header_and_case_dir():
@@ -454,11 +456,12 @@ def test_generate_bcast_fpp_class_a_str_scalars():
     sim = generate_bcast_fpp("sim")
     post = generate_bcast_fpp("post")
 
-    # files_dir/file_extension are pre-only STR scalars
+    # files_dir/file_extension are STR scalars read by pre and sim only
     for name in ("files_dir", "file_extension"):
-        assert f"call MPI_BCAST({name}, len({name}), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)" in pre, f"pre: {name} missing"
-        assert f"call MPI_BCAST({name}, " not in sim and f"call MPI_BCAST({name}, " not in post
-        assert f"call MPI_BCAST({name}, 1, mpi_p" not in pre
+        for out in (pre, sim):
+            assert f"call MPI_BCAST({name}, len({name}), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)" in out, f"{name} missing"
+            assert f"call MPI_BCAST({name}, 1, mpi_p" not in out
+        assert f"call MPI_BCAST({name}, " not in post
 
 
 def test_generate_bcast_fpp_case_opt_guard_sim():
@@ -541,7 +544,7 @@ def test_generate_bcast_fpp_lag_chem_sim_only():
 
     # lag_params under bubbles_lagrange guard
     assert "if (bubbles_lagrange) then" in sim
-    assert "call MPI_BCAST(lag_params%solver_approach, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)" in sim
+    assert "call MPI_BCAST(lag_params%coupling, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)" in sim
     assert "lag_params" not in pre
     assert "lag_params" not in post
 
@@ -686,7 +689,7 @@ def test_generate_bcast_fpp_lag_params_registry_walk():
     sim = generate_bcast_fpp("sim")
 
     # All registered members must appear
-    for mem in ("solver_approach", "cluster_type", "smooth_type", "nBubs_glb"):
+    for mem in ("coupling", "cluster_type", "smooth_type", "nBubs_glb"):
         assert f"lag_params%{mem}" in sim, f"lag_params%{mem} missing from sim"
     for mem in ("heatTransfer_model", "massTransfer_model", "pressure_corrector", "write_bubbles", "write_bubbles_stats"):
         assert f"lag_params%{mem}" in sim, f"lag_params%{mem} missing from sim"

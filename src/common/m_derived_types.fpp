@@ -30,11 +30,7 @@ module m_derived_types
 
     !> Derived type annexing an integer scalar field (SF)
     type integer_field
-#ifdef MFC_MIXED_PRECISION
-        integer(kind=1), pointer, dimension(:,:,:) :: sf => null()
-#else
-        integer, pointer, dimension(:,:,:) :: sf => null()
-#endif
+        integer(pid_kind), pointer, dimension(:,:,:) :: sf => null()
     end type integer_field
 
     !> Derived type for levelset
@@ -113,8 +109,8 @@ module m_derived_types
         real(wp), dimension(num_fluids_max) :: alpha_rho_in, alpha_in
         logical                             :: grcbc_in, grcbc_out, grcbc_vel_out
         !> Smooth start-up of a GRCBC inflow: the inflow velocity is scaled by f(t) = vel_in_frac0 + (1 - vel_in_frac0) (1 + tanh(6
-        !! (t - t0)/tau - 3))/2, so it leaves vel_in_frac0 of its final value at t0 and reaches it after vel_in_ramp. Inactive when
-        !! the ramp duration is zero.
+        !! (t - t0)/tau - 3))/2, so f(t0) ~ vel_in_frac0 and f(t0 + tau) ~ 1 (within 0.25%). Inactive when the ramp duration is
+        !! zero.
         real(wp) :: vel_in_ramp, vel_in_t0, vel_in_frac0
         logical  :: isothermal_in, isothermal_out
         real(wp) :: Twall_in, Twall_out
@@ -157,19 +153,47 @@ module m_derived_types
         integer               :: psi      !< Psi variable equation
     end type eqn_idx_info
 
+    !> Indices of the projected Lagrangian particle fields (q_particles); vector ranges span num_dims
+    type part_q_idx_info
+        integer               :: alphaf              !< Fluid volume fraction
+        type(idx_bounds_info) :: alpha_p_up          !< Particle volume fraction times velocity, alpha_p u_p
+        type(idx_bounds_info) :: alpha_p_up_squared  !< alpha_p u_p^2
+        type(idx_bounds_info) :: Sm                  !< Momentum sources (two-way coupling)
+        integer               :: SE                  !< Energy source (two-way coupling)
+        integer               :: num                 !< Number of fields for the coupling mode
+    end type part_q_idx_info
+
+    !> Indices of the projected Lagrangian bubble fields (q_beta); absent fields are 0
+    type bub_q_idx_info
+        integer :: alphaf        !< Void fraction beta while smearing, then the liquid volume fraction 1 - beta
+        integer :: dbetadt       !< Time derivative of the void fraction
+        integer :: src_tmp       !< Scratch for the pressure gradient and p u_l in the source terms
+        integer :: dsrc_tmp      !< Scratch for the derivative of p u_l (two-way coupling)
+        integer :: beta_dbetadt  !< Smeared V_b dV_b/dt, not the product of the alphaf and dbetadt fields (cluster_type >= 4)
+        integer :: num           !< Number of fields
+    end type bub_q_idx_info
+
+    !> Indices of the cell fields used for the Lagrangian particle forces and sources (field_vars)
+    type part_field_idx_info
+        type(idx_bounds_info) :: dP           !< Pressure gradient
+        type(idx_bounds_info) :: drho         !< Density gradient
+        type(idx_bounds_info) :: du           !< Velocity gradient; du_i/dx_j at du%beg + num_dims*(i - 1) + j - 1
+        type(idx_bounds_info) :: dalphaf      !< Fluid volume fraction gradient
+        type(idx_bounds_info) :: dalpha_p_up  !< Gradient of alpha_p u_p
+        integer               :: src_tmp      !< Scratch for p u_l in the pressure source terms
+        integer               :: dsrc_tmp     !< Scratch for the derivatives in the pressure source terms
+        integer               :: num          !< Number of fields
+    end type part_field_idx_info
+
     !> Initial-condition state assembled by pre_process: working primitive and
     !> conservative fields, temperature, boundary-condition types, and the
     !> patch-identity bookkeeping array.
     type ic_context
-        type(scalar_field), allocatable, dimension(:)    :: q_prim_vf  !< Primitive variables
-        type(scalar_field), allocatable, dimension(:)    :: q_cons_vf  !< Conservative variables
-        type(scalar_field)                               :: q_T_sf     !< Temperature field
-        type(integer_field), allocatable, dimension(:,:) :: bc_type    !< Boundary-condition type fields
-#ifdef MFC_MIXED_PRECISION
-        integer(kind=1), allocatable, dimension(:,:,:) :: patch_id_fp  !< Patch identities bookkeeping
-#else
-        integer, allocatable, dimension(:,:,:) :: patch_id_fp  !< Patch identities bookkeeping
-#endif
+        type(scalar_field), allocatable, dimension(:)    :: q_prim_vf    !< Primitive variables
+        type(scalar_field), allocatable, dimension(:)    :: q_cons_vf    !< Conservative variables
+        type(scalar_field)                               :: q_T_sf       !< Temperature field
+        type(integer_field), allocatable, dimension(:,:) :: bc_type      !< Boundary-condition type fields
+        integer(pid_kind), allocatable, dimension(:,:,:) :: patch_id_fp  !< Patch identities bookkeeping
     end type ic_context
 
     !> Finite-difference state for post_process: density gradient magnitude for
@@ -227,6 +251,15 @@ module m_derived_types
         real(wp) :: beg
         real(wp) :: end
     end type bounds_info
+
+    !> Grid the initial condition patches are evaluated on
+    type ic_grid
+        integer :: m, n, p                                       !< Last cell index in each direction
+        real(wp), allocatable, dimension(:) :: x_cc, y_cc, z_cc  !< Cell centers, from index 0
+        real(wp) :: dx_min, dy_min, dz_min                       !< Smallest cell widths (sets the smoothing width)
+        real(wp) :: dx_cell, dy_cell, dz_cell                    !< The frame's own cell widths: dx, dy, dz in analytic patches
+        logical :: hardcoded = .false.                           !< The pre_process grid that hard-coded patches (hcid) assume
+    end type ic_grid
 
     !> Defines parameters for a Model Patch
     type ic_model_parameters
@@ -306,14 +339,15 @@ module m_derived_types
         real(wp), dimension(6) :: tau_e  !< Elastic stresses added to primitive variables if hypoelasticity = True
         real(wp) :: R0  !< Bubble size
         real(wp) :: V0  !< Bubble velocity
-        real(wp) :: p0  !< Bubble size
-        real(wp) :: m0  !< Bubble velocity
+        real(wp) :: p0  !< Bubble pressure
+        real(wp) :: m0  !< Bubble mass
         integer :: hcid  !< Hardcoded initial condition ID
         real(wp) :: cf_val  !< Color function value
         real(wp) :: Y(1:num_species)  !< Species mass fractions
 
         ! STL/OBJ model patch: index into the shared stl_models(:) table
-        integer :: model_id  !< index into stl_models(:) for STL/OBJ geometry patches
+        integer :: model_id    !< index into stl_models(:) for STL/OBJ geometry patches
+        integer :: airfoil_id  !< index into ib_airfoil(:) for NACA airfoil patches
     end type ic_patch_parameters
 
     !> User-input parameters for a NACA 4-digit airfoil (namelist-safe: scalars only)
@@ -364,22 +398,38 @@ module m_derived_types
         !    0 = zero-normal-gradient temperature
         !    1 = prescribed wall temperature (Twall)
         !    2 = reacting surface energy balance
+        !    3 = lumped solid: Twall evolves with the body's heat balance
         integer  :: thermal_bc
         real(wp) :: Twall
+        real(wp) :: thermal_layer        !< Initial conductive-layer thickness around a thermal_bc = 1 or 3 IB [m]; 0 = none
+        real(wp) :: rho_solid, cp_solid  !< Solid density [kg/m^3] and heat capacity [J/kg/K] (thermal_bc = 3)
+        real(wp) :: emissivity, T_rad    !< Surface emissivity and radiative surroundings temperature [K] (thermal_bc = 3)
+        real(wp) :: heat_power           !< Heat supplied to the body, e.g. Joule heating [W; W/m per unit depth in 2D]
+        logical  :: wall_column          !< Sub-grid wall-normal conduction column per first-layer ghost (m_ib_wall_column)
+        real(wp) :: wall_column_len      !< Column length [m]; 0 = 0.15 radius
 
         ! Heterogeneous surface reaction    0 = none    1 = enabled
-        integer :: surface_reaction
-        integer :: moving_ibm  !< 0 for no moving, 1 for moving, 2 for moving on forced path
-        real(wp) :: v_blow  !< Wall-normal surface blowing speed (burning/transpiring IB surface); 0 = impermeable
-        integer :: inj_species  !< Injected species index at a blowing surface (chemistry); 0 = mirror ambient
-        real(wp) :: burn_rate_exp  !< Pressure exponent n in v_blow*(p/p_ref)^n (Vieille's law); 0 = constant blowing
+        integer  :: surface_reaction
+        integer  :: moving_ibm      !< 0 for no moving, 1 for moving, 2 for moving on forced path
+        real(wp) :: v_blow          !< Wall-normal surface blowing speed (burning/transpiring IB surface); 0 = impermeable
+        integer  :: inj_species     !< Injected species index at a blowing surface (chemistry); 0 = mirror ambient
+        real(wp) :: burn_rate_exp   !< Pressure exponent n in v_blow*(p/p_ref)^n (Vieille's law); 0 = constant blowing
         real(wp) :: burn_rate_pref  !< Reference pressure p_ref for the pressure-coupled burn rate; 0 = coupling off
-        real(wp) :: mass, moment  !< mass and moment of inertia of object used to compute forces in 2-way coupling
+        real(wp) :: mass, moment    !< mass and moment of inertia of object used to compute forces in 2-way coupling
+        !> Body-frame second moment about the centroid per unit mass (xx, yy, zz, xy, xz, yz), summed over the body's cells at
+        !! set-up, for a moving body without an analytic moment of inertia
+        real(wp), dimension(6)   :: inertia_b
         real(wp), dimension(1:3) :: force, torque  !< vectors for the computed force and torque values applied to an IB
+        !> Last step's gasification rate and face mass out [kg/s], and fluid heat in [W] (ib_heat_wrt; per unit depth in 2D)
+        real(wp) :: mdot, mdot_face, qdot
+        !> ib_mass_relax bank: set from a restart, advanced by the owner rank, moved with the body at a handoff
+        real(wp)                 :: mass_bank
         real(wp), dimension(1:3) :: vel
-        real(wp), dimension(1:3) :: step_vel  !< velocity array used to store intermediate steps in the time_stepper module
+        real(wp), dimension(1:3) :: step_vel          !< velocity array used to store intermediate steps in the time_stepper module
         real(wp), dimension(1:3) :: angular_vel
         real(wp), dimension(1:3) :: step_angular_vel  !< velocity array used to store intermediate steps in the time_stepper module
+        !> (vel - step_vel)/dt and its angular counterpart over the first stage; feed the ghost pressure
+        real(wp), dimension(1:3) :: accel, angular_accel
         !> Prescribed kinematics (moving_ibm = 1 only): 0 = off; 1 = hinged flapping, roll about the lab x axis through the hinge
         !! and pitch about the body spanwise (y) axis through the hinge, R = Rx(phi) Ry(theta)
         integer :: kin_model
@@ -399,7 +449,7 @@ module m_derived_types
         real(wp) :: min_spacing  !< Minimum surface-to-surface gap (particle centers are 2*radius + min_spacing apart)
         real(wp) :: shell_inner_radius  !< Inner radius for shell packing
         real(wp) :: shell_outer_radius  !< Outer radius for shell packing
-        integer  :: moving_ibm  !< Motion flag: 0=static, 1=moving (forces), 2=forced path
+        integer  :: moving_ibm  !< Motion flag: 0=static, 1=prescribed path, 2=moving (forces)
         integer  :: seed  !< Random seed for reproducible placement
         integer  :: cloud_geometry  !< Cloud region geometry: 1=box, 2=hemisphere shell
         integer  :: shell_axis  !< Axis the hemisphere shell opens toward: 1=x, 2=y, 3=z (2D ignores 3)
@@ -473,6 +523,11 @@ module m_derived_types
         real(wp) :: R_g      !< gas constant of gas (bubble)
     end type subgrid_bubble_physical_parameters
 
+    !> Physical parameters for Lagrangian solid particles
+    type subgrid_particle_physical_parameters
+        real(wp) :: rho0ref_particle  !< Reference particle density
+    end type subgrid_particle_physical_parameters
+
     type mpi_io_airfoil_ib_var
         integer, dimension(2)                    :: view
         type(vec3_dt), allocatable, dimension(:) :: var
@@ -513,26 +568,23 @@ module m_derived_types
         real(wp) :: rotate_angle    !< Angle of rotation of the entire circular 3D acoustic array
         real(wp) :: bb_bandwidth    !< Bandwidth of each frequency in broadband wave
         real(wp) :: bb_lowest_freq  !< The lower frequency bound of broadband wave
+        real(wp) :: support_width   !< Spatial kernel width in cells (level-0 cells with AMR); set: the kernel is cell-averaged
         integer  :: num_elements    !< Number of elements in the acoustic array
         integer  :: element_on      !< Element in the acoustic array to turn on
         integer  :: bb_num_freq     !< Number of frequencies in the broadband wave
     end type acoustic_parameters
 
-    !> Acoustic source source_spatial pre-calculated values
-    type source_spatial_type
-        integer, pointer, dimension(:,:)  :: coord => null()  !< List of grid points indices with non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: val => null()  !< List of non-zero source_spatial values
-        real(wp), pointer, dimension(:)   :: angle => null()  !< List of angles with x-axis for mom source term vector
-        real(wp), pointer, dimension(:,:) :: xyz_to_r_ratios => null()  !< List of [xyz]/r for mom source term vector
-    end type source_spatial_type
-
     !> Ghost Point for Immersed Boundaries
     type ghost_point
         integer, dimension(3)        :: loc            !< Physical location of the ghost point
         real(wp), dimension(3)       :: ip_loc         !< Physical location of the image point
+        real(wp)                     :: ip_dist        !< Distance from the boundary intercept to the image point
         integer, dimension(3)        :: ip_grid        !< Top left grid point of IP
-        real(wp), dimension(2, 2, 2) :: interp_coeffs  !< Interpolation Coefficients of image point
+        integer, dimension(3)        :: ip_stencil     !< Lower corner of the interpolation stencil (ib_ip_width cells wide)
+        real(wp), dimension(3, 3, 3) :: interp_coeffs  !< Interpolation coefficients of the image point, from ip_stencil
         logical                      :: interp_valid   !< .false. if every image point stencil cell lies inside an IB
+        real(wp)                     :: T_cond         !< Temperature the wall conduction sees (chemistry); T_cond_unset = none
+        real(wp)                     :: T_save         !< The ghost's own temperature while T_cond stands in for it
         integer                      :: ib_patch_id    !< ID of the IB Patch the ghost point is part of
         real(wp)                     :: levelset
         real(wp), dimension(1:3)     :: levelset_norm
@@ -567,6 +619,8 @@ module m_derived_types
         !> Zero MPI: each rank sizes its own work from its own cells. Default F = fixed reaction_substeps.
         logical :: adap_substeps
         integer :: reaction_substeps_max
+        !> Limit dt by the mixture's local viscous, thermal and species diffusivities rather than fluid_pp%Re.
+        logical :: transport_dt
     end type chemistry_parameters
 
     !> Condensed-phase reactive-burn (programmed pressure detonation) parameters. The rate is
@@ -595,7 +649,7 @@ module m_derived_types
     !> Lagrangian bubble parameters
     type bubbles_lagrange_parameters
 
-        integer                    :: solver_approach  !< 1: One-way coupling, 2: two-way coupling
+        integer                    :: coupling  !< coupling_one_way or coupling_two_way
         integer                    :: cluster_type  !< Cluster model to find p_inf
         logical                    :: pressure_corrector  !< Cell pressure correction term
         integer                    :: smooth_type  !< Smoothing function. 1: Gaussian, 2:Delta 3x3
@@ -617,6 +671,25 @@ module m_derived_types
         real(wp)                   :: valmaxvoid  !< Maximum void fraction permitted
     end type bubbles_lagrange_parameters
 
+    type particle_lagrange_parameters
+
+        integer                             :: coupling  !< coupling_one_way or coupling_two_way
+        logical                             :: write_void_evol  !< Write files to track evolution of void fraction at each time step
+        logical                             :: write_particles  !< Write files to track the particle evolution each time step
+        integer                             :: nparticles_glb  !< Global number of particles
+        integer                             :: vel_model  !< Particle motion. 0: fixed in space, 1: tracer, 2: Newton's second law
+        integer                             :: qs_force  !< Quasi-steady drag. 0: off, 1: Gidaspow, 2: Parmar, 3: Osnes
+        logical                             :: qs_fluct_force  !< Quasi-steady fluctuation force
+        logical                             :: pressure_gradient_force  !< Pressure gradient force
+        integer                             :: added_mass_force  !< Particle added mass model
+        real(wp), dimension(num_fluids_max) :: mu_ref  !< Sutherland reference viscosity per fluid
+        real(wp), dimension(num_fluids_max) :: suth  !< Sutherland constant per fluid
+        integer                             :: interpolation_order  !< Fluid-to-Particle barycentric interpolation order
+        character(LEN=pathlen_max)          :: input_path  !< Path to the particle input file
+        real(wp)                            :: charwidth  !< Domain virtual depth (z direction, for 2D simulations)
+        real(wp)                            :: valmaxvoid  !< Maximum void fraction permitted
+    end type particle_lagrange_parameters
+
     !> Max and min number of cells in a direction of each combination of x-,y-, and z-
     type cell_num_bounds
         integer :: mn_max, np_max, mp_max, mnp_max
@@ -633,4 +706,11 @@ module m_derived_types
         real(wp), dimension(1:num_fluids_max)   :: perturb_dens_scale
         real(wp), dimension(1:num_fluids_max,3) :: perturb_dens_offset
     end type simplex_noise_params
+
+    !> An index-space rectangle in global cell indices. In v1, one t_box = one rank's subdomain. Flat leaf: no allocatable/pointer
+    !! components, host-only, never namelist/broadcast.
+    type t_box
+        integer :: lo(3)  !< global low cell index per axis (x,y,z)
+        integer :: hi(3)  !< global high cell index per axis
+    end type t_box
 end module m_derived_types

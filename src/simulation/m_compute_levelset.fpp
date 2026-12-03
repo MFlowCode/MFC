@@ -40,16 +40,18 @@ contains
                 patch_id = gps(i)%ib_patch_id
                 patch_geometry = patch_ib(patch_id)%geometry
 
-                if (patch_geometry == 8) then
+                if (patch_geometry == ib_sphere) then
                     call s_sphere_levelset(gps(i))
-                else if (patch_geometry == 9) then
+                else if (patch_geometry == ib_cuboid) then
                     call s_cuboid_levelset(gps(i))
-                else if (patch_geometry == 10) then
+                else if (patch_geometry == ib_cylinder) then
                     call s_cylinder_levelset(gps(i))
-                else if (patch_geometry == 11) then
+                else if (patch_geometry == ib_airfoil_3d) then
                     call s_3d_airfoil_levelset(gps(i))
-                else if (patch_geometry == 12) then
+                else if (patch_geometry == ib_model_3d) then
                     call s_model_levelset(gps(i))
+                else if (patch_geometry == ib_ellipsoid) then
+                    call s_ellipsoid_levelset(gps(i))
                 end if
             end do
             $:END_GPU_PARALLEL_LOOP()
@@ -62,15 +64,15 @@ contains
                 patch_id = gps(i)%ib_patch_id
                 patch_geometry = patch_ib(patch_id)%geometry
 
-                if (patch_geometry == 2) then
+                if (patch_geometry == ib_circle) then
                     call s_circle_levelset(gps(i))
-                else if (patch_geometry == 3) then
+                else if (patch_geometry == ib_rectangle) then
                     call s_rectangle_levelset(gps(i))
-                else if (patch_geometry == 4) then
+                else if (patch_geometry == ib_airfoil_2d) then
                     call s_airfoil_levelset(gps(i))
-                else if (patch_geometry == 5) then
+                else if (patch_geometry == ib_model_2d) then
                     call s_model_levelset(gps(i))
-                else if (patch_geometry == 6) then
+                else if (patch_geometry == ib_ellipse) then
                     call s_ellipse_levelset(gps(i))
                 end if
             end do
@@ -103,10 +105,11 @@ contains
 
         gp%levelset = dist - radius
         if (f_approx_equal(dist, 0._wp)) then
-            gp%levelset_norm = 0._wp
+            dist_vec = 0._wp
         else
-            gp%levelset_norm = dist_vec(:)/dist
+            dist_vec = dist_vec/dist
         end if
+        call s_store_normal(gp, dist_vec)
 
     end subroutine s_circle_levelset
 
@@ -134,13 +137,13 @@ contains
         rotation(:,:) = patch_ib(ib_patch_id)%rotation_matrix(:,:)
         offset(:) = patch_ib(ib_patch_id)%centroid_offset(:)
 
-        xy_local = [x_cc(i) - center(1), y_cc(j) - center(2), 0._wp]  ! get coordinate frame centered on IB
+        xy_local(1) = x_cc(i) - center(1); xy_local(2) = y_cc(j) - center(2); xy_local(3) = 0._wp  ! frame centered on IB
         xy_local = matmul(inverse_rotation, xy_local)  ! rotate the frame into the IB's coordinate
         xy_local = xy_local - offset  ! airfoils are a patch that require a centroid offset
 
         call s_airfoil_distance_normals(airfoil_id, xy_local, normals, distance)
         gp%levelset = distance
-        gp%levelset_norm = matmul(rotation, normals)  ! convert the normal vector back to global grid coordinates
+        call s_store_rotated_normal(gp, rotation, normals)  ! convert the normal vector back to global grid coordinates
 
     end subroutine s_airfoil_levelset
 
@@ -175,7 +178,7 @@ contains
         z_max = lz/2
         z_min = -lz/2
 
-        xyz_local = [x_cc(i), y_cc(j), z_cc(l)] - center
+        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = z_cc(l) - center(3)
         xyz_local = matmul(inverse_rotation, xyz_local)  ! rotate the frame into the IB's coordinates
         xyz_local = xyz_local - offset  ! airfoils are a patch that require a centroid offset
 
@@ -191,15 +194,15 @@ contains
             else
                 normal(3) = 1._wp
             end if
-            gp%levelset_norm = matmul(rotation, normal)
+            call s_store_rotated_normal(gp, rotation, normal)
         else
             gp%levelset = dist_surf
-            gp%levelset_norm = matmul(rotation, surface_normals)
+            call s_store_rotated_normal(gp, rotation, surface_normals)
         end if
 
     end subroutine s_3d_airfoil_levelset
 
-    !> @brief Distance and outward normal from a point in the airfoil frame to the surface on its side of the chord
+    !> @brief Distance and outward normal from a point in the airfoil frame to the surface
     subroutine s_airfoil_distance_normals(airfoil_id, point, normals, distance)
 
         $:GPU_ROUTINE(parallelism='[seq]')
@@ -209,12 +212,21 @@ contains
         real(wp), dimension(1:3), intent(out) :: normals
         real(wp), intent(out)                 :: distance
         integer                               :: num_segments
+        real(wp)                              :: lower_distance, upper_distance
+        real(wp), dimension(3)                :: lower_normal, upper_normal
 
+        ! test the STLs for the upper and lower segment of the array
         num_segments = ib_airfoil_grids(airfoil_id)%Np - 1
-        if (point(2) >= 0._wp) then
-            call s_distance_normals_2D(ib_airfoil_grids(airfoil_id)%upper, num_segments, point, normals, distance)
+        call s_distance_normals_2D(ib_airfoil_grids(airfoil_id)%lower, num_segments, point, lower_normal, lower_distance)
+        call s_distance_normals_2D(ib_airfoil_grids(airfoil_id)%upper, num_segments, point, upper_normal, upper_distance)
+
+        ! return the distance and normal of whichever surface is closer
+        if (lower_distance <= upper_distance) then
+            distance = lower_distance
+            normals = lower_normal
         else
-            call s_distance_normals_2D(ib_airfoil_grids(airfoil_id)%lower, num_segments, point, normals, distance)
+            distance = upper_distance
+            normals = upper_normal
         end if
 
     end subroutine s_airfoil_distance_normals
@@ -252,7 +264,7 @@ contains
         bottom_left(2) = -length_y/2
 
         ! convert grid to local coordinates
-        xy_local = [x_cc(i) - center(1), y_cc(j) - center(2), 0._wp]
+        xy_local(1) = x_cc(i) - center(1); xy_local(2) = y_cc(j) - center(2); xy_local(3) = 0._wp
         xy_local = matmul(inverse_rotation, xy_local)
 
         side_dists(1) = bottom_left(1) - xy_local(1)
@@ -280,9 +292,10 @@ contains
                 dist_vec(2) = side_dists(idx)/abs(side_dists(idx))
             end if
             ! convert the normal vector back into the global coordinate system
-            gp%levelset_norm = matmul(rotation, dist_vec)
+            call s_store_rotated_normal(gp, rotation, dist_vec)
         else
-            gp%levelset_norm = 0._wp
+            dist_vec = 0._wp
+            call s_store_normal(gp, dist_vec)
         end if
 
     end subroutine s_rectangle_levelset
@@ -315,14 +328,14 @@ contains
         ellipse_coeffs(1) = 0.5_wp*length_x
         ellipse_coeffs(2) = 0.5_wp*length_y
 
-        xy_local = [x_cc(i) - center(1), y_cc(j) - center(2), 0._wp]
+        xy_local(1) = x_cc(i) - center(1); xy_local(2) = y_cc(j) - center(2); xy_local(3) = 0._wp
         xy_local = matmul(inverse_rotation, xy_local)
 
         normal_vector = xy_local
         ! get the normal direction via the coordinate transformation method
         normal_vector(2) = normal_vector(2)*(ellipse_coeffs(1)/ellipse_coeffs(2))**2._wp
         normal_vector = normal_vector/sqrt(dot_product(normal_vector, normal_vector))  ! normalize the vector
-        gp%levelset_norm = matmul(rotation, normal_vector)  ! save after rotating the vector to the global frame
+        call s_store_rotated_normal(gp, rotation, normal_vector)  ! save after rotating the vector to the global frame
 
         ! use the normal vector to set up the quadratic equation for the levelset, using A, B, and C in indices 1, 2, and 3
         quadratic_coeffs(1) = (normal_vector(1)/ellipse_coeffs(1))**2 + (normal_vector(2)/ellipse_coeffs(2))**2
@@ -335,6 +348,43 @@ contains
                                & *quadratic_coeffs(3)))/quadratic_coeffs(1)
 
     end subroutine s_ellipse_levelset
+
+    !> Signed distance and outward normal from a ghost point to an ellipsoidal immersed boundary, as for the ellipse: the normal is
+    !! the gradient of the implicit surface at the ghost point and the distance is taken along it to the surface
+    subroutine s_ellipsoid_levelset(gp)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        type(ghost_point), intent(inout) :: gp
+        real(wp), dimension(3)           :: semi, xyz_local, nrm, center
+        real(wp)                         :: qa, qb, qc  !< A, B, C of the quadratic for the distance along nrm
+        integer                          :: ib_patch_id
+
+        ib_patch_id = gp%ib_patch_id
+        semi(1) = 0.5_wp*patch_ib(ib_patch_id)%length_x; semi(2) = 0.5_wp*patch_ib(ib_patch_id)%length_y
+        semi(3) = 0.5_wp*patch_ib(ib_patch_id)%length_z
+        center(1) = patch_ib(ib_patch_id)%x_centroid + real(gp%x_periodicity, wp)*(glb_bounds(1)%end - glb_bounds(1)%beg)
+        center(2) = patch_ib(ib_patch_id)%y_centroid + real(gp%y_periodicity, wp)*(glb_bounds(2)%end - glb_bounds(2)%beg)
+        center(3) = patch_ib(ib_patch_id)%z_centroid + real(gp%z_periodicity, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg)
+
+        xyz_local(1) = x_cc(gp%loc(1)) - center(1); xyz_local(2) = y_cc(gp%loc(2)) - center(2)
+        xyz_local(3) = z_cc(gp%loc(3)) - center(3)
+        xyz_local = matmul(patch_ib(ib_patch_id)%rotation_matrix_inverse, xyz_local)
+
+        nrm = xyz_local/semi**2
+        if (f_approx_equal(sqrt(dot_product(nrm, nrm)), 0._wp)) then
+            nrm(1) = 1._wp; nrm(2) = 0._wp; nrm(3) = 0._wp
+        end if
+        nrm = nrm/sqrt(dot_product(nrm, nrm))
+        call s_store_rotated_normal(gp, patch_ib(ib_patch_id)%rotation_matrix, nrm)
+
+        ! xyz_local + t nrm on the surface: qa t^2 + qb t + qc = 0, qc < 0 inside; the levelset is -t
+        qa = sum((nrm/semi)**2)
+        qb = 2._wp*sum(xyz_local*nrm/semi**2)
+        qc = sum((xyz_local/semi)**2) - 1._wp
+        gp%levelset = -0.5_wp*(-qb + sqrt(qb**2 - 4._wp*qa*qc))/qa
+
+    end subroutine s_ellipsoid_levelset
 
     !> Compute the signed distance and outward normal from a ghost point to a cuboid immersed boundary
     subroutine s_cuboid_levelset(gp)
@@ -374,7 +424,7 @@ contains
         Front = length_z/2
         Back = -length_z/2
 
-        xyz_local = [x_cc(i), y_cc(j), z_cc(k)] - center  ! get coordinate frame centered on IB
+        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = z_cc(k) - center(3)  ! IB frame
         xyz_local = matmul(inverse_rotation, xyz_local)  ! rotate the frame into the IB's coordinate
 
         dist_left = Left - xyz_local(1)
@@ -419,7 +469,7 @@ contains
             end if
         end if
 
-        gp%levelset_norm = matmul(rotation, dist_vec)
+        call s_store_rotated_normal(gp, rotation, dist_vec)
 
     end subroutine s_cuboid_levelset
 
@@ -452,10 +502,11 @@ contains
         dist = sqrt(sum(dist_vec**2))
         gp%levelset = dist - radius
         if (f_approx_equal(dist, 0._wp)) then
-            gp%levelset_norm = (/1, 0, 0/)
+            dist_vec(1) = 1._wp; dist_vec(2) = 0._wp; dist_vec(3) = 0._wp
         else
-            gp%levelset_norm = dist_vec(:)/dist
+            dist_vec = dist_vec/dist
         end if
+        call s_store_normal(gp, dist_vec)
 
     end subroutine s_sphere_levelset
 
@@ -466,9 +517,9 @@ contains
 
         type(ghost_point), intent(inout) :: gp
         real(wp)                         :: radius
-        real(wp), dimension(3)           :: dist_sides_vec, dist_surface_vec, length
+        real(wp), dimension(3)           :: dist_sides_vec, dist_surface_vec, length, surf_vec
         real(wp), dimension(2)           :: boundary
-        real(wp)                         :: dist_side, dist_surface, side_pos
+        real(wp)                         :: dist_side, dist_surface, side_pos, surf_dist
         integer                          :: i, j, k            !< Loop index variables
         integer                          :: ib_patch_id        !< patch ID
         real(wp), dimension(1:3)         :: xyz_local, center  !< x and y coordinates in local IB frame
@@ -493,42 +544,44 @@ contains
         if (.not. f_approx_equal(length(1), 0._wp)) then
             boundary(1) = -0.5_wp*length(1)
             boundary(2) = 0.5_wp*length(1)
-            dist_sides_vec = (/1, 0, 0/)
-            dist_surface_vec = (/0, 1, 1/)
+            dist_sides_vec = 0._wp; dist_sides_vec(1) = 1._wp
+            dist_surface_vec = 1._wp; dist_surface_vec(1) = 0._wp
         else if (.not. f_approx_equal(length(2), 0._wp)) then
             boundary(1) = -0.5_wp*length(2)
             boundary(2) = 0.5_wp*length(2)
-            dist_sides_vec = (/0, 1, 0/)
-            dist_surface_vec = (/1, 0, 1/)
+            dist_sides_vec = 0._wp; dist_sides_vec(2) = 1._wp
+            dist_surface_vec = 1._wp; dist_surface_vec(2) = 0._wp
         else if (.not. f_approx_equal(length(3), 0._wp)) then
             boundary(1) = -0.5_wp*length(3)
             boundary(2) = 0.5_wp*length(3)
-            dist_sides_vec = (/0, 0, 1/)
-            dist_surface_vec = (/1, 1, 0/)
+            dist_sides_vec = 0._wp; dist_sides_vec(3) = 1._wp
+            dist_surface_vec = 1._wp; dist_surface_vec(3) = 0._wp
         end if
 
-        xyz_local = [x_cc(i), y_cc(j), z_cc(k)] - center  ! get coordinate frame centered on IB
+        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = z_cc(k) - center(3)  ! IB frame
         xyz_local = matmul(inverse_rotation, xyz_local)  ! rotate the frame into the IB's coordinates
 
         ! get distance to flat edge of cylinder
         side_pos = dot_product(xyz_local, dist_sides_vec)
         dist_side = min(abs(side_pos - boundary(1)), abs(boundary(2) - side_pos))
         ! get distance to curved side of cylinder
-        dist_surface = norm2(xyz_local*dist_surface_vec) - radius
+        surf_vec = xyz_local*dist_surface_vec
+        surf_dist = sqrt(surf_vec(1)**2 + surf_vec(2)**2 + surf_vec(3)**2)  ! not norm2, which allocates on the device heap
+        dist_surface = surf_dist - radius
 
         if (dist_side < abs(dist_surface)) then
             ! if the closest edge is flat
             gp%levelset = -dist_side
             if (f_approx_equal(dist_side, abs(side_pos - boundary(1)))) then
-                gp%levelset_norm = matmul(rotation, -dist_sides_vec)
+                surf_vec = -dist_sides_vec
+                call s_store_rotated_normal(gp, rotation, surf_vec)
             else
-                gp%levelset_norm = matmul(rotation, dist_sides_vec)
+                call s_store_rotated_normal(gp, rotation, dist_sides_vec)
             end if
         else
             gp%levelset = dist_surface
-            xyz_local = xyz_local*dist_surface_vec
-            xyz_local = xyz_local/max(norm2(xyz_local), sgm_eps)
-            gp%levelset_norm = matmul(rotation, xyz_local)
+            xyz_local = surf_vec/max(surf_dist, sgm_eps)
+            call s_store_rotated_normal(gp, rotation, xyz_local)
         end if
 
     end subroutine s_cylinder_levelset
@@ -567,7 +620,7 @@ contains
         rotation(:,:) = patch_ib(patch_id)%rotation_matrix(:,:)
 
         ! determine where we are located in space
-        xyz_local = (/x_cc(i) - center(1), y_cc(j) - center(2), 0._wp/)
+        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = 0._wp
         if (p > 0) then
             xyz_local(3) = z_cc(k) - center(3)
         end if
@@ -586,15 +639,48 @@ contains
             gp%levelset = -abs(gp%levelset)
 
             ! Assign the levelset_norm
-            gp%levelset_norm = matmul(rotation, normals(1:3))
+            call s_store_rotated_normal(gp, rotation, normals(1:3))
         else
             ! 2D models
             call s_distance_normals_2D(gpu_boundary_v(:,:,:,patch_ib(patch_id)%model_id), boundary_edge_count, xyz_local, &
                                        & normals, distance)
             gp%levelset = -abs(distance)
-            gp%levelset_norm = matmul(rotation, normals(1:3))
+            call s_store_rotated_normal(gp, rotation, normals(1:3))
         end if
 
     end subroutine s_model_levelset
+
+    !> gp%levelset_norm = v, stored component by component: an array-valued store into a ghost-point entry inside a GPU kernel is
+    !! intermittently overwritten by another thread on AMD GPUs (see s_compute_image_points)
+    subroutine s_store_normal(gp, v)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        type(ghost_point), intent(inout)   :: gp
+        real(wp), dimension(3), intent(in) :: v
+        integer                            :: d
+
+        do d = 1, 3
+            gp%levelset_norm(d) = v(d)
+        end do
+
+    end subroutine s_store_normal
+
+    !> gp%levelset_norm = rotation v, stored component by component: an array-valued store into a ghost-point entry inside a GPU
+    !! kernel is intermittently overwritten by another thread on AMD GPUs (see s_compute_image_points)
+    subroutine s_store_rotated_normal(gp, rotation, v)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        type(ghost_point), intent(inout)      :: gp
+        real(wp), dimension(3, 3), intent(in) :: rotation
+        real(wp), dimension(3), intent(in)    :: v
+        integer                               :: d
+
+        do d = 1, 3
+            gp%levelset_norm(d) = rotation(d, 1)*v(1) + rotation(d, 2)*v(2) + rotation(d, 3)*v(3)
+        end do
+
+    end subroutine s_store_rotated_normal
 
 end module m_compute_levelset

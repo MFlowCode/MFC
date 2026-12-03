@@ -11,6 +11,7 @@ import re
 from collections import defaultdict
 from typing import Any, Dict, List, Tuple
 
+from ...doxygen_md import escape_cell, escape_percent, escape_prose
 from .. import definitions  # noqa: F401
 from ..ast_analyzer import analyze_case_validator, classify_message
 from ..descriptions import get_math_symbol
@@ -27,11 +28,6 @@ def _get_family(name: str) -> str:
         if name.startswith(f"{base}(") or name.startswith(f"{base}%"):
             return base
     return "general"
-
-
-def _escape_percent(s: str) -> str:
-    """Escape % for Doxygen (% is a special character, use %% to get literal %)."""
-    return s.replace("%", "%%")
 
 
 def _parse_paren_content(name: str, start: int) -> Tuple[str, int]:
@@ -160,7 +156,7 @@ def _backtick_params(msg: str, pattern) -> str:
     2. Known registry param names (e.g. model_eqns, weno_order)
     3. Snake_case identifiers not in registry (e.g. cluster_type, smooth_type)
     """
-    # 1. Wrap compound names (word%word patterns) — must come first
+    # 1. Wrap compound names (word%word patterns) - must come first
     msg = _COMPOUND_NAME_RE.sub(lambda m: f"`{m.group(0)}`", msg)
 
     # 2. Wrap known simple param names, only outside existing backtick spans
@@ -177,14 +173,6 @@ def _backtick_params(msg: str, pattern) -> str:
     msg = "`".join(parts)
 
     return msg
-
-
-def _escape_pct_outside_backticks(text: str) -> str:
-    """Escape % as %% for Doxygen, but not inside backtick code spans."""
-    parts = text.split("`")
-    for i in range(0, len(parts), 2):
-        parts[i] = parts[i].replace("%", "%%")
-    return "`".join(parts)
 
 
 # Lazily initialized at module level on first use
@@ -268,7 +256,7 @@ def _format_tag_annotation(param_name: str, param) -> str:
         parts = []
         for relation, source in entries[:2]:
             parts.append(f"Required by `{source}`" if relation == "required by" else f"Recommended for `{source}`")
-        return "; ".join(parts)
+        return _join(parts)
 
     # 4. ParamDef hint (data-driven from definitions.py)
     if param.hint:
@@ -345,15 +333,20 @@ def _format_validator_rules(param_name: str, by_trigger: Dict[str, list], by_par
         parts.append(f"Warning: {msg}")
         budget -= 1
 
-    return "; ".join(parts)
+    return _join(parts)
+
+
+def _join(parts) -> str:
+    """Join constraint messages with '; ', dropping each one's final period (no '.;')."""
+    return "; ".join(p.rstrip().rstrip(".") for p in parts)
 
 
 def _format_constraints_cell(name: str, param, by_trigger, by_param) -> str:
     """Format the Constraints table cell for a single parameter."""
-    extra = "; ".join(filter(None, [_format_constraints(param), _format_validator_rules(name, by_trigger, by_param)]))
+    extra = _join(filter(None, [_format_constraints(param), _format_validator_rules(name, by_trigger, by_param)]))
     if not extra:
         extra = _format_tag_annotation(name, param)
-    return _escape_pct_outside_backticks(extra)
+    return escape_cell(extra)
 
 
 def generate_parameter_docs() -> str:
@@ -365,8 +358,6 @@ def generate_parameter_docs() -> str:
 
     lines = [
         "@page parameters Case Parameters",
-        "",
-        "# Case Parameters",
         "",
         "> **Auto-generated** from parameter registry",
         "> ",
@@ -430,10 +421,26 @@ def generate_parameter_docs() -> str:
         # Other
         "fluid_rho": "Fluid reference densities",
         "chem_params": "Chemistry model parameters",
+        "particle_params": "Lagrangian particle model parameters",
+        "particle_pp": "Particle material properties",
+        "particle_cloud": "Particle bed specifications, expanded into immersed boundary patches",
+        "stl_models": "STL/OBJ model geometry, referenced by patch_ib(i)%model_id",
+        "ib_airfoil": "NACA 4-digit airfoil parameters, referenced by patch_ib(i)%airfoil_id",
+        "spatial_bf": "Spatially supported body force",
+        "rburn": "Reactive-burn (condensed-phase) model parameters",
+        "synth_n_waves_per_shell": "Synthetic turbulence: number of random wave vectors per shell",
+        "synth_k_shell": "Synthetic turbulence: wave-number magnitude per shell",
+        "synth_amp_shell": "Synthetic turbulence: forcing amplitude per shell",
+        "synth_L": "Synthetic turbulence: full extent of each forcing zone",
+        "turb_pos": "Synthetic turbulence: center of each forcing zone",
+        "amr_block_beg": "AMR initial block start (level-0 cell index per direction)",
+        "amr_block_end": "AMR initial block end (level-0 cell index per direction)",
+        "mean_dpdx": "Imposed mean pressure gradient per direction",
+        "mean_mflux": "Target bulk mass flux per direction (enables the flow-rate controller)",
     }
 
     for family, params in sorted_families:
-        desc = family_descriptions.get(family, "")
+        desc = escape_cell(family_descriptions.get(family, ""))
         # Use family name directly as anchor (GitHub keeps underscores in heading anchors)
         lines.append(f"| [{family}](#{family}) | {len(params)} | {desc} |")
 
@@ -446,12 +453,12 @@ def generate_parameter_docs() -> str:
         lines.append(f"## {family} {{#{family}}}")
         lines.append("")
 
-        desc = family_descriptions.get(family, "")
+        desc = escape_prose(family_descriptions.get(family, ""))
         if desc:
             lines.append(f"*{desc}*")
             lines.append("")
 
-        lines.append(f"**{len(params)} parameters**")
+        lines.append(f"**{len(params)} parameter{'' if len(params) == 1 else 's'}**")
         lines.append("")
 
         # Group by pattern (collapse indices to N, M, etc.)
@@ -491,13 +498,9 @@ def generate_parameter_docs() -> str:
                 example = examples[0]
                 _ep = REGISTRY.all_params.get(example)
                 desc = _ep.description if _ep else ""
-                # Truncate long descriptions
-                if len(desc) > 60:
-                    desc = desc[:57] + "..."
-                # Escape % for Doxygen (even inside backtick code spans)
-                pattern_escaped = _escape_percent(pattern)
-                example_escaped = _escape_percent(example)
-                desc = _escape_percent(desc)
+                pattern_escaped = escape_percent(pattern)
+                example_escaped = escape_percent(example)
+                desc = escape_cell(desc)
                 row = f"| `{pattern_escaped}` | `{example_escaped}` | {desc}"
                 if pattern_has_symbols:
                     sym = get_math_symbol(example)
@@ -524,11 +527,8 @@ def generate_parameter_docs() -> str:
             for name, param in params:
                 type_str = _type_to_str(param.param_type)
                 desc = param.description
-                # Truncate long descriptions
-                if len(desc) > 80:
-                    desc = desc[:77] + "..."
-                name_escaped = _escape_percent(name)
-                desc = _escape_percent(desc)
+                name_escaped = escape_percent(name)
+                desc = escape_cell(desc)
                 row = f"| `{name_escaped}` | {type_str} | {desc}"
                 if full_has_symbols:
                     sym = get_math_symbol(name)

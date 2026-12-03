@@ -41,6 +41,9 @@ jobs:
         cmake -S . -B build -G Ninja --install-prefix="$(pwd)/build/install" -D MFC_DOCUMENTATION=ON
         ninja -C build install
 
+    - name: Check rendered documentation
+      run: python3 toolchain/mfc/lint_docs.py --html build/documentation --warnings build/documentation-doxygen-warnings.log
+
     - name: Verify essential site files
       run: |
         for f in index.html 404.html robots.txt; do
@@ -74,7 +77,12 @@ jobs:
     - name: Linkcheck - Lychee
       uses: lycheeverse/lychee-action@v2
       with:
-        args: -c .lychee.toml build/install/docs/mfc/
+        # Check links to this repo's files against the checkout: github.com intermittently returns 503 to CI runners,
+        # and the PR's tree (not master) is what the docs should match. Single quotes: the action eval's args.
+        args: >-
+          -c .lychee.toml
+          --remap '^https://github\.com/MFlowCode/MFC/(?:blob|tree)/master/([^#?]*).*$ file://${{ github.workspace }}/$1'
+          build/install/docs/mfc/
         fail: true
 
   publish:

@@ -1,4 +1,4 @@
-# 2D IBM CFL dt (2D)
+# IBM CFL dt (2D)
 
 ## Result
 

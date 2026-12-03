@@ -4,8 +4,6 @@
 !> @brief Working-precision kind selection (half/single/double) and corresponding MPI datatype parameters
 module m_precision_select
 
-    ! use, intrinsic :: iso_c_binding
-
 #ifdef MFC_MPI
     use mpi  !< Message passing interface (MPI) module
 #endif
@@ -13,7 +11,7 @@ module m_precision_select
     implicit none
 
     ! Define the available precision types
-    integer, parameter :: half_precision = 2  !< selected_real_kind(3, 4)
+    integer, parameter :: half_precision = 2  !< hardcoded half-precision kind (approx. selected_real_kind(3, 4))
     integer, parameter :: single_precision = selected_real_kind(6, 37)
     integer, parameter :: double_precision = selected_real_kind(15, 307)
     integer, parameter :: hp = half_precision
@@ -32,6 +30,13 @@ module m_precision_select
     integer, parameter :: stp = half_precision
 #else
     integer, parameter :: stp = wp
+#endif
+
+    ! Set the kind of integer fields (patch ids, bc types) to one byte if mixed precision is requested
+#ifdef MFC_MIXED_PRECISION
+    integer, parameter :: pid_kind = 1
+#else
+    integer, parameter :: pid_kind = kind(0)
 #endif
 
 #ifdef MFC_MPI

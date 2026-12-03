@@ -18,10 +18,11 @@ module m_mpi_common
     use ieee_arithmetic
     use m_nvtx
     use m_constants, only: recon_type_weno
+    use m_box, only: t_box, f_equal_splits, f_box_from_splits
 
     implicit none
 
-    private :: s_apply_decomposition_policies
+    private :: s_apply_decomposition_policies, s_mpi_halo_transfer
 
     integer, private :: v_size
     $:GPU_DECLARE(create='[v_size]')
@@ -31,8 +32,10 @@ module m_mpi_common
     real(wp), private, allocatable, dimension(:) :: buff_recv
     type(int_bounds_info)                        :: comm_coords(3)
     integer                                      :: comm_size(3)
-    !> q_beta indices to communicate: 1=void fraction, 2=d(beta)/dt, 5=energy source
-    integer :: beta_vars(1:3) = [1, 2, 5]
+    !> q_beta indices to communicate, set by s_populate_beta_buffers
+    integer, parameter :: num_beta_vars_max = 11
+    integer            :: beta_vars(1:num_beta_vars_max) = 0
+    integer            :: num_beta_vars = 0  !< Most beta fields exchanged at once; sizes the beta halo
     $:GPU_DECLARE(create='[comm_coords, comm_size, beta_vars]')
 
 #ifndef __NVCOMPILER_GPU_UNIFIED_MEM
@@ -48,17 +51,22 @@ module m_mpi_common
 contains
 
     !> Initialize the module.
-    impure subroutine s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in, use_rdma_transport_in)
+    impure subroutine s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in, use_rdma_transport_in, &
+        & num_beta_vars_in)
 
         logical, intent(in) :: exchange_all_chemistry_temperatures_in
         logical, intent(in) :: use_rdma_transport_in
+        integer, intent(in) :: num_beta_vars_in
+        integer(kind=8)     :: beta_size(3), beta_face, beta_halo_size
 
         exchange_all_chemistry_temperatures = exchange_all_chemistry_temperatures_in
         use_rdma_transport = use_rdma_transport_in
+        num_beta_vars = num_beta_vars_in
+        if (num_beta_vars > num_beta_vars_max) call s_mpi_abort('More Lagrangian beta fields than num_beta_vars_max')
 
 #ifdef MFC_MPI
-        ! Allocating buff_send/recv and. Please note that for the sake of simplicity, both variables are provided sufficient storage
-        ! to hold the largest buffer in the computational domain.
+        ! Allocating buff_send/recv. Please note that for the sake of simplicity, both variables are provided sufficient storage
+        ! to hold the largest buffer in the computational domain, twice (one per side of a two-sided exchange).
 
         if (qbmm .and. .not. polytropic) then
             v_size = sys_size + 2*nb*nnode
@@ -70,8 +78,9 @@ contains
 
         if (n > 0) then
             if (p > 0) then
-                halo_size = nint(-1._wp + 1._wp*buff_size*(v_size)*(m + 2*buff_size + 1)*(n + 2*buff_size + 1)*(p + 2*buff_size &
-                                 & + 1)/(cells_bounds%mnp_min + 2*buff_size + 1))
+                halo_size = -1_8 + int(buff_size, &
+                                       & 8)*v_size*(m + 2*buff_size + 1)*(n + 2*buff_size + 1)*(p + 2*buff_size + 1) &
+                                       & /(cells_bounds%mnp_min + 2*buff_size + 1)
             else
                 halo_size = -1 + buff_size*(v_size)*(cells_bounds%mn_max + 2*buff_size + 1)
             end if
@@ -79,12 +88,27 @@ contains
             halo_size = -1 + buff_size*(v_size)
         end if
 
+        ! Lagrangian smeared-field (beta) exchange: 2*(mapCells + 1) layers of up to num_beta_vars fields over the extended face
+        ! (-mapCells-1:m+mapCells+1), which can exceed the flow halo above
+        if (num_beta_vars > 0) then
+            beta_size = 1
+            beta_size(1) = m + 2*mapCells + 3
+            if (n > 0) beta_size(2) = n + 2*mapCells + 3
+            if (p > 0) beta_size(3) = p + 2*mapCells + 3
+            ! Largest face exchanged in a direction that exists (y only if n > 0, z only if p > 0)
+            beta_face = beta_size(2)*beta_size(3)
+            if (n > 0) beta_face = max(beta_face, beta_size(1)*beta_size(3))
+            if (p > 0) beta_face = max(beta_face, beta_size(1)*beta_size(2))
+            beta_halo_size = 2*(mapCells + 1)*num_beta_vars*beta_face - 1
+            halo_size = max(halo_size, beta_halo_size)
+        end if
+
         $:GPU_UPDATE(device='[halo_size, v_size]')
 
 #ifndef __NVCOMPILER_GPU_UNIFIED_MEM
-        @:ALLOCATE(buff_send(0:halo_size), buff_recv(0:halo_size))
+        @:ALLOCATE(buff_send(0:2*halo_size + 1), buff_recv(0:2*halo_size + 1))
 #else
-        allocate (buff_send(0:halo_size), buff_recv(0:halo_size))
+        allocate (buff_send(0:2*halo_size + 1), buff_recv(0:2*halo_size + 1))
         $:GPU_ENTER_DATA(create='[capture:buff_send]')
         $:GPU_ENTER_DATA(create='[capture:buff_recv]')
 #endif
@@ -115,6 +139,9 @@ contains
         proc_rank = 0
 #endif
 
+        ! First device operation, on the default device: with NVHPC OpenMP offload a rank's first one must come before
+        ! omp_set_default_device moves it to another GPU, or its later allocations fail with CUDA_ERROR_INVALID_CONTEXT. The
+        ! bound device gets its own copy in s_initialize_mpi_domain.
         $:GPU_UPDATE(device='[num_procs, proc_rank]')
 
     end subroutine s_mpi_initialize
@@ -265,12 +292,15 @@ contains
 
         allocate (gathered_vector(sum(recounts)))
         call MPI_GATHERV(my_vector, counts, mpi_p, gathered_vector, recounts, displs, mpi_p, root, MPI_COMM_WORLD, ierr)
+#else
+        allocate (gathered_vector(counts))
+        gathered_vector = my_vector
 #endif
 
     end subroutine s_mpi_gather_data
 
     !> Gather per-rank time step wall-clock times onto rank 0 for performance reporting.
-    impure subroutine mpi_bcast_time_step_values(proc_time, time_avg)
+    impure subroutine s_mpi_gather_time_step_values(proc_time, time_avg)
 
         real(wp), dimension(0:num_procs - 1), intent(inout) :: proc_time
         real(wp), intent(inout)                             :: time_avg
@@ -281,7 +311,7 @@ contains
         call MPI_GATHER(time_avg, 1, mpi_p, proc_time(0), 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
 #endif
 
-    end subroutine mpi_bcast_time_step_values
+    end subroutine s_mpi_gather_time_step_values
 
     !> Print a case file error with the prohibited condition and message, then abort execution.
     impure subroutine s_prohibit_abort(condition, message)
@@ -373,6 +403,8 @@ contains
         integer :: ierr  !< Generic flag used to identify and report MPI errors
 
         call MPI_ALLREDUCE(var_loc, var_glb, 1, mpi_p, MPI_SUM, MPI_COMM_WORLD, ierr)
+#else
+        var_glb = var_loc
 #endif
 
     end subroutine s_mpi_allreduce_sum
@@ -414,6 +446,38 @@ contains
 
     end subroutine s_mpi_allreduce_integer_sum
 
+    !> Reduce a local integer value to its global minimum across all MPI ranks.
+    impure subroutine s_mpi_allreduce_integer_min(var_loc, var_glb)
+
+        integer, intent(in)  :: var_loc
+        integer, intent(out) :: var_glb
+
+#ifdef MFC_MPI
+        integer :: ierr  !< Generic flag used to identify and report MPI errors
+
+        call MPI_ALLREDUCE(var_loc, var_glb, 1, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, ierr)
+#else
+        var_glb = var_loc
+#endif
+
+    end subroutine s_mpi_allreduce_integer_min
+
+    !> Reduce a local integer value to its global maximum across all MPI ranks.
+    impure subroutine s_mpi_allreduce_integer_max(var_loc, var_glb)
+
+        integer, intent(in)  :: var_loc
+        integer, intent(out) :: var_glb
+
+#ifdef MFC_MPI
+        integer :: ierr  !< Generic flag used to identify and report MPI errors
+
+        call MPI_ALLREDUCE(var_loc, var_glb, 1, MPI_INTEGER, MPI_MAX, MPI_COMM_WORLD, ierr)
+#else
+        var_glb = var_loc
+#endif
+
+    end subroutine s_mpi_allreduce_integer_max
+
     !> Reduce an integer(8) array to its element-wise global sum across all MPI ranks.
     impure subroutine s_mpi_allreduce_integer_sum_vec(var_loc, var_glb)
 
@@ -440,6 +504,8 @@ contains
         integer :: ierr  !< Generic flag used to identify and report MPI errors
 
         call MPI_ALLREDUCE(var_loc, var_glb, 1, mpi_p, MPI_MIN, MPI_COMM_WORLD, ierr)
+#else
+        var_glb = var_loc
 #endif
 
     end subroutine s_mpi_allreduce_min
@@ -470,9 +536,26 @@ contains
         integer :: ierr  !< Generic flag used to identify and report MPI errors
 
         call MPI_ALLREDUCE(var_loc, var_glb, 1, mpi_p, MPI_MAX, MPI_COMM_WORLD, ierr)
+#else
+        var_glb = var_loc
 #endif
 
     end subroutine s_mpi_allreduce_max
+
+    !> In-place elementwise max-reduction of a real array across all ranks: each element is written (identically) by its owner(s)
+    !! and sentinel-low elsewhere, so MAX recovers the global array.
+    impure subroutine s_mpi_allreduce_array_max(arr, arr_len)
+
+        integer, intent(in)                         :: arr_len
+        real(wp), dimension(arr_len), intent(inout) :: arr
+
+#ifdef MFC_MPI
+        integer :: ierr
+
+        call MPI_ALLREDUCE(MPI_IN_PLACE, arr, arr_len, mpi_p, MPI_MAX, MPI_COMM_WORLD, ierr)
+#endif
+
+    end subroutine s_mpi_allreduce_array_max
 
     !> Reduce a local real value to its global minimum across all ranks
     impure subroutine s_mpi_reduce_min(var_loc)
@@ -493,7 +576,6 @@ contains
     end subroutine s_mpi_reduce_min
 
     !> Reduce a 2-element variable to its global maximum value with the owning processor rank (MPI_MAXLOC).
-    !> Reduce a local value to its global maximum with location (rank) across all ranks
     impure subroutine s_mpi_reduce_maxloc(var_loc)
 
         real(wp), dimension(2), intent(inout) :: var_loc
@@ -510,6 +592,54 @@ contains
 
     end subroutine s_mpi_reduce_maxloc
 
+    !> Broadcast the initial condition patch inputs from rank 0 (pre_process and simulation)
+    impure subroutine s_mpi_bcast_icpp_patches
+
+#ifdef MFC_MPI
+        integer :: i, ierr
+
+        do i = 1, num_patches_max
+            #:for VAR in [ 'geometry', 'smooth_patch_id', 'hcid']
+                call MPI_BCAST(patch_icpp(i)%${VAR}$, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+            #:endfor
+
+            call MPI_BCAST(patch_icpp(i)%smoothen, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(patch_icpp(i)%non_axis_sym, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(patch_icpp(i)%alter_patch(0), num_patches_max, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+
+            #:for VAR in [ 'x_centroid', 'y_centroid', 'z_centroid',           &
+                & 'length_x', 'length_y', 'length_z', 'radius', 'epsilon',     &
+                & 'beta', 'smooth_coeff', 'rho', 'p0', 'm0', 'r0', 'v0',       &
+                & 'pres', 'gamma', 'pi_inf', 'cv', 'qv', 'qvp',        &
+                & 'cf_val', 'Bx', 'By', 'Bz']
+                call MPI_BCAST(patch_icpp(i)%${VAR}$, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
+            #:endfor
+
+            #:for VAR in [ '2', '3', '4', '5', '6', '7', '8', '9']
+                call MPI_BCAST(patch_icpp(i)%a(${VAR}$), 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
+            #:endfor
+
+            #:for VAR in [ 'normal', 'radii', 'vel', 'tau_e', 'alpha_rho', 'alpha', &
+                'fourier_cos', 'fourier_sin' ]
+                call MPI_BCAST(patch_icpp(i)%${VAR}$, size(patch_icpp(i)%${VAR}$), mpi_p, 0, MPI_COMM_WORLD, ierr)
+            #:endfor
+
+            call MPI_BCAST(patch_icpp(i)%sph_har_coeff, size(patch_icpp(i)%sph_har_coeff), mpi_p, 0, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(patch_icpp(i)%modal_clip_r_to_min, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(patch_icpp(i)%modal_r_min, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(patch_icpp(i)%modal_use_exp_form, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+
+            call MPI_BCAST(patch_icpp(i)%model_id, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(patch_icpp(i)%airfoil_id, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+
+            if (chemistry) then
+                call MPI_BCAST(patch_icpp(i)%Y, size(patch_icpp(i)%Y), mpi_p, 0, MPI_COMM_WORLD, ierr)
+            end if
+        end do
+#endif
+
+    end subroutine s_mpi_bcast_icpp_patches
+
     !> The subroutine terminates the MPI execution environment.
     impure subroutine s_mpi_abort(prnt, code)
 
@@ -520,10 +650,8 @@ contains
         integer :: ierr  !< Generic flag used to identify and report MPI errors
 #endif
 
-        if (present(prnt)) then
-            print *, prnt
-            call flush (6)
-        end if
+        if (present(prnt)) print *, prnt
+        call flush (6)
 
 #ifndef MFC_MPI
         if (present(code)) then
@@ -592,18 +720,18 @@ contains
         integer :: buffer_counts(1:3), buffer_count
         type(int_bounds_info) :: boundary_conditions(1:3)
         integer :: beg_end(1:2), grid_dims(1:3)
-        integer :: dst_proc, src_proc, recv_tag, send_tag
-        logical :: beg_end_geq_0, qbmm_comm, chem_diff_comm
+        logical :: beg_end_geq_0, qbmm_comm, chem_T_comm
         integer :: pack_offset, unpack_offset
+        integer :: nt, t, s, boff
+        integer(kind=8) :: hi
+        integer, dimension(2) :: dsts, srcs, stags, rtags, poffs, uoffs
         type(scalar_field), optional, intent(inout) :: q_T_sf
 
 #ifdef MFC_MPI
-        integer :: ierr  !< Generic flag used to identify and report MPI errors
-
         call nvtxStartRange("RHS-COMM-PACKBUF")
 
         qbmm_comm = .false.
-        chem_diff_comm = .false.
+        chem_T_comm = .false.
 
         if (present(pb_in) .and. present(mv_in) .and. qbmm .and. .not. polytropic) then
             qbmm_comm = .true.
@@ -615,7 +743,7 @@ contains
             ! Consumers that convert over ghost-inclusive bounds request temperature exchange for every chemistry run.
             ! The temperature Newton guess must be valid at rank seams even when diffusion is disabled:
             ! an unexchanged seam ghost is an uninitialized guess -> NaN T/pres/c in the output
-            chem_diff_comm = .true.
+            chem_T_comm = .true.
             v_size = nVar + 1
             buffer_counts = (/buff_size*v_size*(n + 1)*(p + 1), buff_size*v_size*(m + 2*buff_size + 1)*(p + 1), &
                              & buff_size*v_size*(m + 2*buff_size + 1)*(n + 2*buff_size + 1)/)
@@ -632,214 +760,226 @@ contains
         beg_end = (/boundary_conditions(mpi_dir)%beg, boundary_conditions(mpi_dir)%end/)
         beg_end_geq_0 = beg_end(max(pbc_loc, 0) - pbc_loc + 1) >= 0
 
-        ! Implements: pbc_loc bc_x >= 0 -> [send/recv]_tag [dst/src]_proc -1 (=0) 0 -> [1,0] [0,0] | 0 0 [1,0] [beg,beg] -1 (=0) 1
-        ! -> [0,0] [1,0] | 0 1 [0,0] [end,beg] +1 (=1) 0 -> [0,1] [1,1] | 1 0 [0,1] [end,end] +1 (=1) 1 -> [1,1] [0,1] | 1 1 [1,1]
-        ! [beg,end]
-
-        send_tag = f_logical_to_int(.not. f_xor(beg_end_geq_0, pbc_loc == 1))
-        recv_tag = f_logical_to_int(pbc_loc == 1)
-
-        dst_proc = beg_end(1 + f_logical_to_int(f_xor(pbc_loc == 1, beg_end_geq_0)))
-        src_proc = beg_end(1 + f_logical_to_int(pbc_loc == 1))
-
         grid_dims = (/m, n, p/)
 
-        pack_offset = 0
-        if (f_xor(pbc_loc == 1, beg_end_geq_0)) then
-            pack_offset = grid_dims(mpi_dir) - buff_size + 1
+        if (pbc_loc /= 0) then
+            ! One side, as a global shift: pbc_loc bc_x >= 0 -> [send/recv]_tag [dst/src]_proc -1 (=0) 0 -> [1,0] [0,0] | 0 0
+            ! [1,0] [beg,beg] -1 (=0) 1 -> [0,0] [1,0] | 0 1 [0,0] [end,beg] +1 (=1) 0 -> [0,1] [1,1] | 1 0 [0,1] [end,end] +1
+            ! (=1) 1 -> [1,1] [0,1] | 1 1 [1,1] [beg,end]
+            nt = 1
+            stags(1) = f_logical_to_int(.not. f_xor(beg_end_geq_0, pbc_loc == 1))
+            rtags(1) = f_logical_to_int(pbc_loc == 1)
+            dsts(1) = beg_end(1 + f_logical_to_int(f_xor(pbc_loc == 1, beg_end_geq_0)))
+            srcs(1) = beg_end(1 + f_logical_to_int(pbc_loc == 1))
+            poffs(1) = 0
+            if (f_xor(pbc_loc == 1, beg_end_geq_0)) poffs(1) = grid_dims(mpi_dir) - buff_size + 1
+            uoffs(1) = 0
+            if (pbc_loc == 1) uoffs(1) = grid_dims(mpi_dir) + buff_size + 1
+        else
+            ! Both sides at once with each MPI neighbour; tag 0 carries data toward +, tag 1 toward -
+            nt = 0
+            do s = 1, 2
+                if (beg_end(s) < 0) cycle
+                nt = nt + 1
+                dsts(nt) = beg_end(s); srcs(nt) = beg_end(s)
+                stags(nt) = 2 - s; rtags(nt) = s - 1
+                poffs(nt) = (s - 1)*(grid_dims(mpi_dir) - buff_size + 1)
+                uoffs(nt) = (s - 1)*(grid_dims(mpi_dir) + buff_size + 1)
+            end do
         end if
 
-        unpack_offset = 0
-        if (pbc_loc == 1) then
-            unpack_offset = grid_dims(mpi_dir) + buff_size + 1
-        end if
+        hi = int(nt, 8)*buffer_count - 1
 
         ! Pack Buffer to Send
-        #:for mpi_dir in [1, 2, 3]
-            if (mpi_dir == ${mpi_dir}$) then
-                #:if mpi_dir == 1
-                    $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
-                    do l = 0, p
-                        do k = 0, n
-                            do j = 0, buff_size - 1
-                                do i = 1, nVar
-                                    r = (i - 1) + v_size*(j + buff_size*(k + (n + 1)*l))
-                                    buff_send(r) = real(q_comm(i)%sf(j + pack_offset, k, l), kind=wp)
-                                end do
-                            end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-
-                    if (chem_diff_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
-                        do l = 0, p
-                            do k = 0, n
-                                do j = 0, buff_size - 1
-                                    r = nVar + v_size*(j + buff_size*(k + (n + 1)*l))
-                                    buff_send(r) = real(q_T_sf%sf(j + pack_offset, k, l), kind=wp)
-                                end do
-                            end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-
-                    if (qbmm_comm) then
+        do t = 1, nt
+            pack_offset = poffs(t); boff = (t - 1)*buffer_count
+            #:for mpi_dir in [1, 2, 3]
+                if (mpi_dir == ${mpi_dir}$) then
+                    #:if mpi_dir == 1
                         $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
                         do l = 0, p
                             do k = 0, n
                                 do j = 0, buff_size - 1
-                                    do i = nVar + 1, nVar + nnode
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + v_size*(j + buff_size*(k + (n + 1)*l))
-                                            buff_send(r) = real(pb_in(j + pack_offset, k, l, i - nVar, q), kind=wp)
-                                        end do
+                                    do i = 1, nVar
+                                        r = boff + (i - 1) + v_size*(j + buff_size*(k + (n + 1)*l))
+                                        buff_send(r) = real(q_comm(i)%sf(j + pack_offset, k, l), kind=wp)
                                     end do
                                 end do
                             end do
                         end do
                         $:END_GPU_PARALLEL_LOOP()
 
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do l = 0, p
-                            do k = 0, n
-                                do j = 0, buff_size - 1
-                                    do i = nVar + 1, nVar + nnode
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + nb*nnode + v_size*(j + buff_size*(k + (n + 1)*l))
-                                            buff_send(r) = real(mv_in(j + pack_offset, k, l, i - nVar, q), kind=wp)
+                        if (chem_T_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
+                            do l = 0, p
+                                do k = 0, n
+                                    do j = 0, buff_size - 1
+                                        r = boff + nVar + v_size*(j + buff_size*(k + (n + 1)*l))
+                                        buff_send(r) = real(q_T_sf%sf(j + pack_offset, k, l), kind=wp)
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+
+                        if (qbmm_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
+                            do l = 0, p
+                                do k = 0, n
+                                    do j = 0, buff_size - 1
+                                        do i = nVar + 1, nVar + nnode
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + v_size*(j + buff_size*(k + (n + 1)*l))
+                                                buff_send(r) = real(pb_in(j + pack_offset, k, l, i - nVar, q), kind=wp)
+                                            end do
                                         end do
                                     end do
                                 end do
                             end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-                #:elif mpi_dir == 2
-                    $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
-                    do i = 1, nVar
-                        do l = 0, p
-                            do k = 0, buff_size - 1
-                                do j = -buff_size, m + buff_size
-                                    r = (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*(k + buff_size*l))
-                                    buff_send(r) = real(q_comm(i)%sf(j, k + pack_offset, l), kind=wp)
+                            $:END_GPU_PARALLEL_LOOP()
+
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do l = 0, p
+                                do k = 0, n
+                                    do j = 0, buff_size - 1
+                                        do i = nVar + 1, nVar + nnode
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + nb*nnode + v_size*(j + buff_size*(k + (n + 1) &
+                                                            & *l))
+                                                buff_send(r) = real(mv_in(j + pack_offset, k, l, i - nVar, q), kind=wp)
+                                            end do
+                                        end do
+                                    end do
                                 end do
                             end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-
-                    if (chem_diff_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
-                        do l = 0, p
-                            do k = 0, buff_size - 1
-                                do j = -buff_size, m + buff_size
-                                    r = nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*(k + buff_size*l))
-                                    buff_send(r) = real(q_T_sf%sf(j, k + pack_offset, l), kind=wp)
-                                end do
-                            end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-
-                    if (qbmm_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:elif mpi_dir == 2
+                        $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
+                        do i = 1, nVar
                             do l = 0, p
                                 do k = 0, buff_size - 1
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size + 1)*(k &
-                                                 & + buff_size*l))
-                                            buff_send(r) = real(pb_in(j, k + pack_offset, l, i - nVar, q), kind=wp)
-                                        end do
+                                        r = boff + (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*(k + buff_size*l))
+                                        buff_send(r) = real(q_comm(i)%sf(j, k + pack_offset, l), kind=wp)
                                     end do
                                 end do
                             end do
                         end do
                         $:END_GPU_PARALLEL_LOOP()
 
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                        if (chem_T_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
                             do l = 0, p
                                 do k = 0, buff_size - 1
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
-                                                 & + 1)*(k + buff_size*l))
-                                            buff_send(r) = real(mv_in(j, k + pack_offset, l, i - nVar, q), kind=wp)
+                                        r = boff + nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*(k + buff_size*l))
+                                        buff_send(r) = real(q_T_sf%sf(j, k + pack_offset, l), kind=wp)
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+
+                        if (qbmm_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = 0, p
+                                    do k = 0, buff_size - 1
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
+                                                            & + 1)*(k + buff_size*l))
+                                                buff_send(r) = real(pb_in(j, k + pack_offset, l, i - nVar, q), kind=wp)
+                                            end do
                                         end do
                                     end do
                                 end do
                             end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-                #:else
-                    $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
-                    do i = 1, nVar
-                        do l = 0, buff_size - 1
-                            do k = -buff_size, n + buff_size
-                                do j = -buff_size, m + buff_size
-                                    r = (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + (n &
-                                         & + 2*buff_size + 1)*l))
-                                    buff_send(r) = real(q_comm(i)%sf(j, k, l + pack_offset), kind=wp)
+                            $:END_GPU_PARALLEL_LOOP()
+
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = 0, p
+                                    do k = 0, buff_size - 1
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m &
+                                                            & + 2*buff_size + 1)*(k + buff_size*l))
+                                                buff_send(r) = real(mv_in(j, k + pack_offset, l, i - nVar, q), kind=wp)
+                                            end do
+                                        end do
+                                    end do
                                 end do
                             end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-
-                    if (chem_diff_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
-                        do l = 0, buff_size - 1
-                            do k = -buff_size, n + buff_size
-                                do j = -buff_size, m + buff_size
-                                    r = nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + (n &
-                                                       & + 2*buff_size + 1)*l))
-                                    buff_send(r) = real(q_T_sf%sf(j, k, l + pack_offset), kind=wp)
-                                end do
-                            end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-
-                    if (qbmm_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:else
+                        $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
+                        do i = 1, nVar
                             do l = 0, buff_size - 1
                                 do k = -buff_size, n + buff_size
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k &
-                                                 & + buff_size) + (n + 2*buff_size + 1)*l))
-                                            buff_send(r) = real(pb_in(j, k, l + pack_offset, i - nVar, q), kind=wp)
-                                        end do
+                                        r = boff + (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) &
+                                                    & + (n + 2*buff_size + 1)*l))
+                                        buff_send(r) = real(q_comm(i)%sf(j, k, l + pack_offset), kind=wp)
                                     end do
                                 end do
                             end do
                         end do
                         $:END_GPU_PARALLEL_LOOP()
 
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                        if (chem_T_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
                             do l = 0, buff_size - 1
                                 do k = -buff_size, n + buff_size
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
-                                                 & + 1)*((k + buff_size) + (n + 2*buff_size + 1)*l))
-                                            buff_send(r) = real(mv_in(j, k, l + pack_offset, i - nVar, q), kind=wp)
+                                        r = boff + nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + (n &
+                                                                  & + 2*buff_size + 1)*l))
+                                        buff_send(r) = real(q_T_sf%sf(j, k, l + pack_offset), kind=wp)
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+
+                        if (qbmm_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = 0, buff_size - 1
+                                    do k = -buff_size, n + buff_size
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
+                                                            & + 1)*((k + buff_size) + (n + 2*buff_size + 1)*l))
+                                                buff_send(r) = real(pb_in(j, k, l + pack_offset, i - nVar, q), kind=wp)
+                                            end do
                                         end do
                                     end do
                                 end do
                             end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-                #:endif
-            end if
-        #:endfor
+                            $:END_GPU_PARALLEL_LOOP()
+
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = 0, buff_size - 1
+                                    do k = -buff_size, n + buff_size
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m &
+                                                            & + 2*buff_size + 1)*((k + buff_size) + (n + 2*buff_size + 1)*l))
+                                                buff_send(r) = real(mv_in(j, k, l + pack_offset, i - nVar, q), kind=wp)
+                                            end do
+                                        end do
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:endif
+                end if
+            #:endfor
+        end do
         call nvtxEndRange  ! Packbuf
 
         ! Send/Recv
@@ -848,26 +988,19 @@ contains
                 #:if rdma_mpi
                     #:call GPU_HOST_DATA(use_device_addr='[buff_send, buff_recv]')
                         call nvtxStartRange("RHS-COMM-SENDRECV-RDMA")
-
-                        call MPI_SENDRECV(buff_send, buffer_count, mpi_p, dst_proc, send_tag, buff_recv, buffer_count, mpi_p, &
-                                          & src_proc, recv_tag, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
-
-                        call nvtxEndRange  ! RHS-MPI-SENDRECV-(NO)-RDMA
+                        call s_mpi_halo_transfer(buff_send, buff_recv, nt, buffer_count, dsts, srcs, stags, rtags)
+                        call nvtxEndRange
                     #:endcall GPU_HOST_DATA
                     $:GPU_WAIT()
                 #:else
                     call nvtxStartRange("RHS-COMM-DEV2HOST")
-                    $:GPU_UPDATE(host='[buff_send]')
+                    $:GPU_UPDATE(host='[buff_send(0:hi)]')
                     call nvtxEndRange
                     call nvtxStartRange("RHS-COMM-SENDRECV-NO-RMDA")
-
-                    call MPI_SENDRECV(buff_send, buffer_count, mpi_p, dst_proc, send_tag, buff_recv, buffer_count, mpi_p, &
-                                      & src_proc, recv_tag, MPI_COMM_WORLD, MPI_STATUS_IGNORE, ierr)
-
-                    call nvtxEndRange  ! RHS-MPI-SENDRECV-(NO)-RDMA
-
+                    call s_mpi_halo_transfer(buff_send, buff_recv, nt, buffer_count, dsts, srcs, stags, rtags)
+                    call nvtxEndRange
                     call nvtxStartRange("RHS-COMM-HOST2DEV")
-                    $:GPU_UPDATE(device='[buff_recv]')
+                    $:GPU_UPDATE(device='[buff_recv(0:hi)]')
                     call nvtxEndRange
                 #:endif
             end if
@@ -875,231 +1008,262 @@ contains
 
         ! Unpack Received Buffer
         call nvtxStartRange("RHS-COMM-UNPACKBUF")
-        #:for mpi_dir in [1, 2, 3]
-            if (mpi_dir == ${mpi_dir}$) then
-                #:if mpi_dir == 1
-                    $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
-                    do l = 0, p
-                        do k = 0, n
-                            do j = -buff_size, -1
-                                do i = 1, nVar
-                                    r = (i - 1) + v_size*(j + buff_size*((k + 1) + (n + 1)*l))
-                                    q_comm(i)%sf(j + unpack_offset, k, l) = real(buff_recv(r), kind=stp)
-#if defined(__INTEL_COMPILER)
-                                    if (ieee_is_nan(q_comm(i)%sf(j + unpack_offset, k, l))) then
-                                        print *, "Error", j, k, l, i
-                                        call s_mpi_abort("NaN(s) in recv")
-                                    end if
-#endif
-                                end do
-                            end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-
-                    if (chem_diff_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
+        do t = 1, nt
+            unpack_offset = uoffs(t); boff = (t - 1)*buffer_count
+            #:for mpi_dir in [1, 2, 3]
+                if (mpi_dir == ${mpi_dir}$) then
+                    #:if mpi_dir == 1
+                        $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
                         do l = 0, p
                             do k = 0, n
                                 do j = -buff_size, -1
-                                    r = nVar + v_size*(j + buff_size*((k + 1) + (n + 1)*l))
-                                    q_T_sf%sf(j + unpack_offset, k, l) = real(buff_recv(r), kind=stp)
+                                    do i = 1, nVar
+                                        r = boff + (i - 1) + v_size*(j + buff_size*((k + 1) + (n + 1)*l))
+                                        q_comm(i)%sf(j + unpack_offset, k, l) = real(buff_recv(r), kind=stp)
 #if defined(__INTEL_COMPILER)
-                                    if (ieee_is_nan(q_T_sf%sf(j + unpack_offset, k, l))) then
-                                        print *, "Error", j, k, l
-                                        call s_mpi_abort("NaN(s) in recv")
-                                    end if
+                                        if (ieee_is_nan(q_comm(i)%sf(j + unpack_offset, k, l))) then
+                                            print *, "Error", j, k, l, i
+                                            call s_mpi_abort("NaN(s) in recv")
+                                        end if
 #endif
-                                end do
-                            end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-
-                    if (qbmm_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do l = 0, p
-                            do k = 0, n
-                                do j = -buff_size, -1
-                                    do i = nVar + 1, nVar + nnode
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + v_size*(j + buff_size*((k + 1) + (n + 1)*l))
-                                            pb_in(j + unpack_offset, k, l, i - nVar, q) = real(buff_recv(r), kind=stp)
-                                        end do
                                     end do
                                 end do
                             end do
                         end do
                         $:END_GPU_PARALLEL_LOOP()
 
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do l = 0, p
-                            do k = 0, n
-                                do j = -buff_size, -1
-                                    do i = nVar + 1, nVar + nnode
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + nb*nnode + v_size*(j + buff_size*((k + 1) + (n + 1)*l))
-                                            mv_in(j + unpack_offset, k, l, i - nVar, q) = real(buff_recv(r), kind=stp)
+                        if (chem_T_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
+                            do l = 0, p
+                                do k = 0, n
+                                    do j = -buff_size, -1
+                                        r = boff + nVar + v_size*(j + buff_size*((k + 1) + (n + 1)*l))
+                                        q_T_sf%sf(j + unpack_offset, k, l) = real(buff_recv(r), kind=stp)
+#if defined(__INTEL_COMPILER)
+                                        if (ieee_is_nan(q_T_sf%sf(j + unpack_offset, k, l))) then
+                                            print *, "Error", j, k, l
+                                            call s_mpi_abort("NaN(s) in recv")
+                                        end if
+#endif
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+
+                        if (qbmm_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do l = 0, p
+                                do k = 0, n
+                                    do j = -buff_size, -1
+                                        do i = nVar + 1, nVar + nnode
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + v_size*(j + buff_size*((k + 1) + (n + 1)*l))
+                                                pb_in(j + unpack_offset, k, l, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                            end do
                                         end do
                                     end do
                                 end do
                             end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-                #:elif mpi_dir == 2
-                    $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
-                    do i = 1, nVar
-                        do l = 0, p
-                            do k = -buff_size, -1
-                                do j = -buff_size, m + buff_size
-                                    r = (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + buff_size*l))
-                                    q_comm(i)%sf(j, k + unpack_offset, l) = real(buff_recv(r), kind=stp)
-#if defined(__INTEL_COMPILER)
-                                    if (ieee_is_nan(q_comm(i)%sf(j, k + unpack_offset, l))) then
-                                        print *, "Error", j, k, l, i
-                                        call s_mpi_abort("NaN(s) in recv")
-                                    end if
-#endif
+                            $:END_GPU_PARALLEL_LOOP()
+
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do l = 0, p
+                                do k = 0, n
+                                    do j = -buff_size, -1
+                                        do i = nVar + 1, nVar + nnode
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + nb*nnode + v_size*(j + buff_size*((k + 1) &
+                                                            & + (n + 1)*l))
+                                                mv_in(j + unpack_offset, k, l, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                            end do
+                                        end do
+                                    end do
                                 end do
                             end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-
-                    if (chem_diff_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
-                        do l = 0, p
-                            do k = -buff_size, -1
-                                do j = -buff_size, m + buff_size
-                                    r = nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + buff_size*l))
-                                    q_T_sf%sf(j, k + unpack_offset, l) = real(buff_recv(r), kind=stp)
-#if defined(__INTEL_COMPILER)
-                                    if (ieee_is_nan(q_T_sf%sf(j, k + unpack_offset, l))) then
-                                        print *, "Error", j, k, l
-                                        call s_mpi_abort("NaN(s) in recv")
-                                    end if
-#endif
-                                end do
-                            end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-
-                    if (qbmm_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:elif mpi_dir == 2
+                        $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
+                        do i = 1, nVar
                             do l = 0, p
                                 do k = -buff_size, -1
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k &
-                                                 & + buff_size) + buff_size*l))
-                                            pb_in(j, k + unpack_offset, l, i - nVar, q) = real(buff_recv(r), kind=stp)
-                                        end do
+                                        r = boff + (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) &
+                                                    & + buff_size*l))
+                                        q_comm(i)%sf(j, k + unpack_offset, l) = real(buff_recv(r), kind=stp)
+#if defined(__INTEL_COMPILER)
+                                        if (ieee_is_nan(q_comm(i)%sf(j, k + unpack_offset, l))) then
+                                            print *, "Error", j, k, l, i
+                                            call s_mpi_abort("NaN(s) in recv")
+                                        end if
+#endif
                                     end do
                                 end do
                             end do
                         end do
                         $:END_GPU_PARALLEL_LOOP()
 
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                        if (chem_T_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
                             do l = 0, p
                                 do k = -buff_size, -1
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
-                                                 & + 1)*((k + buff_size) + buff_size*l))
-                                            mv_in(j, k + unpack_offset, l, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                        r = boff + nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) &
+                                                                  & + buff_size*l))
+                                        q_T_sf%sf(j, k + unpack_offset, l) = real(buff_recv(r), kind=stp)
+#if defined(__INTEL_COMPILER)
+                                        if (ieee_is_nan(q_T_sf%sf(j, k + unpack_offset, l))) then
+                                            print *, "Error", j, k, l
+                                            call s_mpi_abort("NaN(s) in recv")
+                                        end if
+#endif
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+
+                        if (qbmm_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = 0, p
+                                    do k = -buff_size, -1
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
+                                                            & + 1)*((k + buff_size) + buff_size*l))
+                                                pb_in(j, k + unpack_offset, l, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                            end do
                                         end do
                                     end do
                                 end do
                             end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-                #:else
-                    $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
-                    do i = 1, nVar
-                        do l = -buff_size, -1
-                            do k = -buff_size, n + buff_size
-                                do j = -buff_size, m + buff_size
-                                    r = (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + (n &
-                                         & + 2*buff_size + 1)*(l + buff_size)))
-                                    q_comm(i)%sf(j, k, l + unpack_offset) = real(buff_recv(r), kind=stp)
-#if defined(__INTEL_COMPILER)
-                                    if (ieee_is_nan(q_comm(i)%sf(j, k, l + unpack_offset))) then
-                                        print *, "Error", j, k, l, i
-                                        call s_mpi_abort("NaN(s) in recv")
-                                    end if
-#endif
+                            $:END_GPU_PARALLEL_LOOP()
+
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = 0, p
+                                    do k = -buff_size, -1
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m &
+                                                            & + 2*buff_size + 1)*((k + buff_size) + buff_size*l))
+                                                mv_in(j, k + unpack_offset, l, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                            end do
+                                        end do
+                                    end do
                                 end do
                             end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-
-                    if (chem_diff_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
-                        do l = -buff_size, -1
-                            do k = -buff_size, n + buff_size
-                                do j = -buff_size, m + buff_size
-                                    r = nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + (n &
-                                                       & + 2*buff_size + 1)*(l + buff_size)))
-                                    q_T_sf%sf(j, k, l + unpack_offset) = real(buff_recv(r), kind=stp)
-#if defined(__INTEL_COMPILER)
-                                    if (ieee_is_nan(q_T_sf%sf(j, k, l + unpack_offset))) then
-                                        print *, "Error", j, k, l
-                                        call s_mpi_abort("NaN(s) in recv")
-                                    end if
-#endif
-                                end do
-                            end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-
-                    if (qbmm_comm) then
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:else
+                        $:GPU_PARALLEL_LOOP(collapse=4,private='[r]')
+                        do i = 1, nVar
                             do l = -buff_size, -1
                                 do k = -buff_size, n + buff_size
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k &
-                                                 & + buff_size) + (n + 2*buff_size + 1)*(l + buff_size)))
-                                            pb_in(j, k, l + unpack_offset, i - nVar, q) = real(buff_recv(r), kind=stp)
-                                        end do
+                                        r = boff + (i - 1) + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) &
+                                                    & + (n + 2*buff_size + 1)*(l + buff_size)))
+                                        q_comm(i)%sf(j, k, l + unpack_offset) = real(buff_recv(r), kind=stp)
+#if defined(__INTEL_COMPILER)
+                                        if (ieee_is_nan(q_comm(i)%sf(j, k, l + unpack_offset))) then
+                                            print *, "Error", j, k, l, i
+                                            call s_mpi_abort("NaN(s) in recv")
+                                        end if
+#endif
                                     end do
                                 end do
                             end do
                         end do
                         $:END_GPU_PARALLEL_LOOP()
 
-                        $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
-                        do i = nVar + 1, nVar + nnode
+                        if (chem_T_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=3,private='[r]')
                             do l = -buff_size, -1
                                 do k = -buff_size, n + buff_size
                                     do j = -buff_size, m + buff_size
-                                        do q = 1, nb
-                                            r = (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
-                                                 & + 1)*((k + buff_size) + (n + 2*buff_size + 1)*(l + buff_size)))
-                                            mv_in(j, k, l + unpack_offset, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                        r = boff + nVar + v_size*((j + buff_size) + (m + 2*buff_size + 1)*((k + buff_size) + (n &
+                                                                  & + 2*buff_size + 1)*(l + buff_size)))
+                                        q_T_sf%sf(j, k, l + unpack_offset) = real(buff_recv(r), kind=stp)
+#if defined(__INTEL_COMPILER)
+                                        if (ieee_is_nan(q_T_sf%sf(j, k, l + unpack_offset))) then
+                                            print *, "Error", j, k, l
+                                            call s_mpi_abort("NaN(s) in recv")
+                                        end if
+#endif
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+
+                        if (qbmm_comm) then
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = -buff_size, -1
+                                    do k = -buff_size, n + buff_size
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + v_size*((j + buff_size) + (m + 2*buff_size &
+                                                            & + 1)*((k + buff_size) + (n + 2*buff_size + 1)*(l + buff_size)))
+                                                pb_in(j, k, l + unpack_offset, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                            end do
                                         end do
                                     end do
                                 end do
                             end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
-                #:endif
-            end if
-        #:endfor
+                            $:END_GPU_PARALLEL_LOOP()
+
+                            $:GPU_PARALLEL_LOOP(collapse=5,private='[r]')
+                            do i = nVar + 1, nVar + nnode
+                                do l = -buff_size, -1
+                                    do k = -buff_size, n + buff_size
+                                        do j = -buff_size, m + buff_size
+                                            do q = 1, nb
+                                                r = boff + (i - 1) + (q - 1)*nnode + nb*nnode + v_size*((j + buff_size) + (m &
+                                                            & + 2*buff_size + 1)*((k + buff_size) + (n + 2*buff_size + 1)*(l &
+                                                            & + buff_size)))
+                                                mv_in(j, k, l + unpack_offset, i - nVar, q) = real(buff_recv(r), kind=stp)
+                                            end do
+                                        end do
+                                    end do
+                                end do
+                            end do
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:endif
+                end if
+            #:endfor
+        end do
         call nvtxEndRange
 #endif
 
     end subroutine s_mpi_sendrecv_variables_buffers
+
+    !> Post every receive, then every send, of one halo exchange (side t uses buffer elements (t-1)*cnt onward) and wait
+    impure subroutine s_mpi_halo_transfer(sbuf, rbuf, nt, cnt, dsts, srcs, stags, rtags)
+
+        real(wp), dimension(0:*), intent(inout) :: sbuf, rbuf
+        integer, intent(in)                     :: nt, cnt
+        integer, dimension(2), intent(in)       :: dsts, srcs, stags, rtags
+
+#ifdef MFC_MPI
+        integer         :: t, ierr, req(4)
+        integer(kind=8) :: o
+
+        do t = 1, nt
+            o = int(t - 1, 8)*cnt
+            call MPI_IRECV(rbuf(o), cnt, mpi_p, srcs(t), rtags(t), MPI_COMM_WORLD, req(t), ierr)
+        end do
+        do t = 1, nt
+            o = int(t - 1, 8)*cnt
+            call MPI_ISEND(sbuf(o), cnt, mpi_p, dsts(t), stags(t), MPI_COMM_WORLD, req(nt + t), ierr)
+        end do
+        call MPI_WAITALL(2*nt, req, MPI_STATUSES_IGNORE, ierr)
+#endif
+
+    end subroutine s_mpi_halo_transfer
 
     !> The goal of this procedure is to populate the buffers of the cell-average conservative variables by communicating with the
     !! neighboring processors.
@@ -1242,7 +1406,7 @@ contains
                     $:GPU_WAIT()
                 #:else
                     call nvtxStartRange("BETA-COMM-DEV2HOST")
-                    $:GPU_UPDATE(host='[buff_send]')
+                    $:GPU_UPDATE(host='[buff_send(0:buffer_count - 1)]')
                     call nvtxEndRange
                     call nvtxStartRange("BETA-COMM-SENDRECV-NO-RMDA")
 
@@ -1252,7 +1416,7 @@ contains
                     call nvtxEndRange  ! BETA-MPI-SENDRECV-(NO)-RDMA
 
                     call nvtxStartRange("BETA-COMM-HOST2DEV")
-                    $:GPU_UPDATE(device='[buff_recv]')
+                    $:GPU_UPDATE(device='[buff_recv(0:buffer_count - 1)]')
                     call nvtxEndRange
                 #:endif
             end if
@@ -1388,7 +1552,7 @@ contains
             recon_order = muscl_order
         end if
 
-        if (num_procs == 1 .and. parallel_io) then
+        if (num_procs == 1) then
             do i = 1, num_dims
                 start_idx(i) = 0
             end do
@@ -1546,15 +1710,6 @@ contains
                     nidx(3)%end = 1
                 end if
 
-                ! Beginning and end sub-domain boundary locations
-                if (parallel_io) then
-                    if (proc_coords(3) < rem_cells) then
-                        start_idx(3) = (p + 1)*proc_coords(3)
-                    else
-                        start_idx(3) = (p + 1)*proc_coords(3) + rem_cells
-                    end if
-                end if
-
                 ! 2D Cartesian Processor Topology
             else
                 ! Initial estimate of optimal processor topology
@@ -1630,15 +1785,6 @@ contains
                 nidx(2)%end = 1
             end if
 
-            ! Beginning and end sub-domain boundary locations
-            if (parallel_io) then
-                if (proc_coords(2) < rem_cells) then
-                    start_idx(2) = (n + 1)*proc_coords(2)
-                else
-                    start_idx(2) = (n + 1)*proc_coords(2) + rem_cells
-                end if
-            end if
-
             ! 1D Cartesian Processor Topology
         else
             ! Optimal processor topology
@@ -1651,21 +1797,35 @@ contains
             call MPI_CART_COORDS(MPI_COMM_CART, proc_rank, 1, proc_coords, ierr)
         end if
 
-        ! Global Parameters for x-direction
-
-        ! Number of remaining cells
-        rem_cells = mod(m + 1, num_procs_x)
-        rem_cells_by_dim(1) = rem_cells
-
-        ! Optimal number of cells per processor
-        m = (m + 1)/num_procs_x - 1
-
-        ! Distributing the remaining cells
-        do i = 1, rem_cells
-            if (proc_coords(1) == i - 1) then
-                m = m + 1; exit
+        ! Global Parameters for x-direction - equal split via the box layer
+        block
+            integer, allocatable :: off_x(:), off_y(:), off_z(:)
+            integer              :: coords3(3)
+            type(t_box)          :: box
+            ! explicit allocate (Intel's -assume norealloc_lhs makes assignment to an unallocated allocatable undefined); collapsed
+            ! dims get [0,1] since num_procs_y/z are uninitialized there
+            allocate (off_x(0:num_procs_x)); off_x = f_equal_splits(m_glb + 1, num_procs_x)
+            if (n_glb > 0) then
+                allocate (off_y(0:num_procs_y)); off_y = f_equal_splits(n_glb + 1, num_procs_y)
+            else
+                allocate (off_y(0:1)); off_y = [integer::0,1]
             end if
-        end do
+            if (p_glb > 0) then
+                allocate (off_z(0:num_procs_z)); off_z = f_equal_splits(p_glb + 1, num_procs_z)
+            else
+                allocate (off_z(0:1)); off_z = [integer::0,1]
+            end if
+            coords3 = 0
+            coords3(1:num_dims) = proc_coords
+            box = f_box_from_splits(off_x, off_y, off_z, coords3)
+            rem_cells = mod(m_glb + 1, num_procs_x)
+            m = box%hi(1) - box%lo(1)
+            start_idx(1) = box%lo(1)
+            if (n_glb > 0) then; n = box%hi(2) - box%lo(2); start_idx(2) = box%lo(2); end if
+            if (p_glb > 0) then; p = box%hi(3) - box%lo(3); start_idx(3) = box%lo(3); end if
+        end block
+
+        rem_cells_by_dim(1) = rem_cells
 
         call s_update_cell_bounds(cells_bounds, m, n, p)
 
@@ -1683,15 +1843,6 @@ contains
             call MPI_CART_RANK(MPI_COMM_CART, proc_coords, bc_x%end, ierr)
             proc_coords(1) = proc_coords(1) - 1
             nidx(1)%end = 1
-        end if
-
-        ! Beginning and end sub-domain boundary locations
-        if (parallel_io) then
-            if (proc_coords(1) < rem_cells) then
-                start_idx(1) = (m + 1)*proc_coords(1)
-            else
-                start_idx(1) = (m + 1)*proc_coords(1) + rem_cells
-            end if
         end if
 
         call s_apply_decomposition_policies((/num_procs_x, num_procs_y, num_procs_z/), rem_cells_by_dim, (/m, n, p/), (/m_glb, &
