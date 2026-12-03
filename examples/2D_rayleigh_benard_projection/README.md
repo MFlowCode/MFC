@@ -1,4 +1,4 @@
-# Rayleigh-Bénard Convection (2D, all-Mach pressure projection)
+# Rayleigh-Benard Convection (2D, all-Mach pressure projection)
 
 Air between a hot lower plate and a cold upper plate, 5 cm apart and periodic over two plate gaps. The plates are no-slip
 isothermal walls (`bc_y%isothermal_in/out`); heat crosses the gap by Fourier conduction (`fluid_pp(1)%k_therm`). The air

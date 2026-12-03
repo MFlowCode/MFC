@@ -1,7 +1,7 @@
 # Lid-Driven Cavity (2D, all-Mach pressure projection)
 
-A unit square of a single ideal gas with no-slip walls; the top wall moves at 0.5. With ρ = 1 and μ = 1e-4 the Reynolds number is
-5000, and the lid's Mach number, against the gas's sound speed of 2.6, is about 0.2. The case runs to t = 200 on 200 × 200 cells;
+A unit square of a single ideal gas with no-slip walls; the top wall moves at 0.5. With \f$\rho = 1\f$ and \f$\mu = 10^{-4}\f$ the Reynolds number is
+5000, and the lid's Mach number, against the gas's sound speed of 2.6, is about 0.2. The case runs to t = 200 on 200 x 200 cells;
 `--explicit` runs the HLLC solver (`low_Mach = 2`) instead.
 
 ```shell
@@ -14,6 +14,6 @@ lid speed.
 
 <img src='result.png' height='MAX_HEIGHT'/>
 
-Both centerline profiles agree with the reference to within 0.04 of the lid speed (on Ghia et al.'s 257 × 257 grid against
-200 × 200 here). At t = 200 the flow is close to steady: its velocities change by under 1% of the lid speed over the last 10
+Both centerline profiles agree with the reference to within 0.04 of the lid speed (on Ghia et al.'s 257 x 257 grid against
+200 x 200 here). At t = 200 the flow is close to steady: its velocities change by under 1% of the lid speed over the last 10
 time units.
