@@ -46,6 +46,12 @@ contains
 
         @:ALLOCATE(pcg_res(0:m, 0:n, 0:p), pcg_prec(0:m, 0:n, 0:p), pcg_Ad(0:m, 0:n, 0:p))
         call s_initialize_multigrid_levels(mg_k_spacing_dflt > 0)
+
+        call s_mg_zero(1, mg_lev(1)%diag)
+        call s_mg_zero(1, mg_lev(1)%cond_x)
+        call s_mg_zero(1, mg_lev(1)%cond_y)
+        call s_mg_zero(1, mg_lev(1)%cond_z)
+
         @:ALLOCATE(mg_dir(-mg_ghost_x:m + mg_ghost_x, -mg_ghost_y:n + mg_ghost_y, -mg_ghost_z:p + mg_ghost_z))
         call s_initialize_multigrid_exchange()
         ! A K-cycle reaches the bottom several times per cycle, which multiplies the cost of an exact solve there
@@ -304,17 +310,14 @@ contains
 
     end subroutine s_mg_children
 
-    !> Set A from the diagonal d and face conductances (cx(j, k, l) couples cells j and j + 1, from j = -1; a boundary face couples
-    !! to its ghost) and build the Galerkin hierarchy: a coarse cell sums its children's diagonals, a coarse face its fine faces
-    impure subroutine s_mg_set_operator(d, cx, cy, cz)
+    !> Build the Galerkin hierarchy of A, which the caller has assembled in mg_lev(1): the diagonal in diag, and in cond_x(j, k, l)
+    !! the conductance of cell j's low x face, for j = 0 to m + 1 (a boundary face couples to its ghost), likewise cond_y and
+    !! cond_z. A coarse cell sums its children's diagonals, a coarse face its fine faces
+    impure subroutine s_mg_set_operator()
 
-        real(wp), dimension(0:m,0:n,0:p), intent(in)  :: d
-        real(wp), dimension(-1:m,0:n,0:p), intent(in) :: cx
-        real(wp), dimension(0:m,-1:n,0:p), intent(in) :: cy
-        real(wp), dimension(0:m,0:n,-1:p), intent(in) :: cz
-        integer                                       :: lv, nx, ny, nz, nx_c, ny_c, nz_c, j, k, l, a, b, c
-        integer                                       :: gx, gy, gz, j_f, k_f, l_f, j_lo, j_hi, k_lo, k_hi, l_lo, l_hi
-        real(wp)                                      :: sum_diag, sum_cond_x, sum_cond_y, sum_cond_z
+        integer  :: lv, nx, ny, nz, nx_c, ny_c, nz_c, j, k, l, a, b, c
+        integer  :: gx, gy, gz, j_f, k_f, l_f, j_lo, j_hi, k_lo, k_hi, l_lo, l_hi
+        real(wp) :: sum_diag, sum_cond_x, sum_cond_y, sum_cond_z
 
         gx = mg_ghost_x
         gy = mg_ghost_y
@@ -324,16 +327,9 @@ contains
         do l = -gz, p + gz
             do k = -gy, n + gy
                 do j = -gx, m + gx
-                    #:for VAR in ['diag', 'cond_x', 'cond_y', 'cond_z', 'corr', 'rhs', 'res']
+                    #:for VAR in ['corr', 'rhs', 'res']
                         mg_lev(1)%${VAR}$(j, k, l) = 0._wp
                     #:endfor
-                    if (j >= 0 .and. k >= 0 .and. l >= 0) then
-                        if (j <= m .and. k <= n .and. l <= p) mg_lev(1)%diag(j, k, l) = d(j, k, l)
-                        ! Each cell stores the conductance of its low faces
-                        if (k <= n .and. l <= p) mg_lev(1)%cond_x(j, k, l) = cx(j - 1, k, l)
-                        if (num_dims > 1 .and. j <= m .and. l <= p) mg_lev(1)%cond_y(j, k, l) = cy(j, k - 1, l)
-                        if (num_dims > 2 .and. j <= m .and. k <= n) mg_lev(1)%cond_z(j, k, l) = cz(j, k, l - 1)
-                    end if
                 end do
             end do
         end do

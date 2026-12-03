@@ -19,6 +19,7 @@ module m_projection
     use m_riemann_state
     use m_projection_helpers
     use m_multigrid
+    use m_multigrid_levels, only: mg_lev, f_seam_rank
     use m_nvtx
     use m_constants
 
@@ -33,16 +34,16 @@ module m_projection
     !> upwind pressure flux on the faces of one direction, then their acceleration in the correction
     real(wp), allocatable, dimension(:,:,:) :: face_flux
     real(wp), allocatable, dimension(:,:,:) :: p_stage, p_step0
-    real(wp), allocatable, dimension(:,:,:) :: rhostar            !< star density with one ghost layer
-    real(wp), allocatable, dimension(:,:,:) :: p_diag, p_sys_rhs  !< SPD system: D_c and right-hand side
-    real(wp), allocatable, dimension(:,:,:) :: p_guess            !< pressure-solve initial guess, then solution
-    !> Face conductances A_f/(rho_f d_f) of the pressure operator, x, y and z faces; indexed as u_face
-    real(wp), allocatable, dimension(:,:,:)          :: cond_x, cond_y, cond_z
+    real(wp), allocatable, dimension(:,:,:) :: rhostar  !< star density with one ghost layer
+    !> Right-hand side of the SPD pressure system. Its operator is assembled in the multigrid's finest level, mg_lev(1): the
+    !! diagonal D_c in diag, and the face conductances A_f/(rho_f d_f) in cond_x, cond_y and cond_z, each cell holding its low faces
+    real(wp), allocatable, dimension(:,:,:)          :: p_sys_rhs
+    real(wp), allocatable, dimension(:,:,:)          :: p_guess   !< pressure-solve initial guess, then solution
     real(stp), allocatable, dimension(:,:,:), target :: p_solved  !< solved pressure, with ghosts for the halo
     type(scalar_field), dimension(1)                 :: p_solved_sf
     $:GPU_DECLARE(create='[p_solved_sf]')
-    $:GPU_DECLARE(create='[u_face, u0_face, divu_face, p_rate, face_flux, p_stage, p_step0, rhostar, p_diag, p_sys_rhs, p_guess]')
-    $:GPU_DECLARE(create='[cond_x, cond_y, cond_z, p_solved]')
+    $:GPU_DECLARE(create='[u_face, u0_face, divu_face, p_rate, face_flux, p_stage, p_step0, rhostar, p_sys_rhs, p_guess]')
+    $:GPU_DECLARE(create='[p_solved]')
     !> Well-balanced surface tension, set over one ghost layer: curvature (1) and |grad c| (2), both zero outside the interface band
     real(wp), allocatable, dimension(:,:,:,:) :: curv
     !> grad(alpha_1) (1:num_dims) and its magnitude (0), set over two ghost layers
@@ -80,8 +81,7 @@ contains
         @:ALLOCATE(divu_face(0:m, 0:n, 0:p), p_rate(0:m, 0:n, 0:p), p_stage(0:m, 0:n, 0:p), p_step0(0:m, 0:n, 0:p))
         @:ALLOCATE(face_flux(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end), &
                    & rhostar(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
-        @:ALLOCATE(p_diag(0:m, 0:n, 0:p), p_sys_rhs(0:m, 0:n, 0:p))
-        @:ALLOCATE(p_guess(0:m, 0:n, 0:p), cond_x(-1:m, 0:n, 0:p), cond_y(0:m, -1:n, 0:p), cond_z(0:m, 0:n, -1:p))
+        @:ALLOCATE(p_sys_rhs(0:m, 0:n, 0:p), p_guess(0:m, 0:n, 0:p))
         @:ALLOCATE(p_solved(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
 
         ! Zeroed so that copying u_face over the whole buffer (s_projection_apply) never moves unset values
@@ -93,8 +93,8 @@ contains
         $:GPU_ENTER_DATA(attach='[p_solved_sf(1)%sf]')
 
         #:for NORM_DIR, XYZ in [(1, 'x'), (2, 'y'), (3, 'z')]
-            seam_lo(${NORM_DIR}$) = bc_${XYZ}$%beg >= 0 .or. bc_${XYZ}$%beg == BC_PERIODIC
-            seam_hi(${NORM_DIR}$) = bc_${XYZ}$%end >= 0 .or. bc_${XYZ}$%end == BC_PERIODIC
+            seam_lo(${NORM_DIR}$) = f_seam_rank(bc_${XYZ}$%beg, num_dims >= ${NORM_DIR}$) >= 0
+            seam_hi(${NORM_DIR}$) = f_seam_rank(bc_${XYZ}$%end, num_dims >= ${NORM_DIR}$) >= 0
             has_pres_out(${NORM_DIR}$) = .not. f_is_default(bc_${XYZ}$%pres_out) .and. num_dims >= ${NORM_DIR}$
             pres_out(${NORM_DIR}$) = merge(bc_${XYZ}$%pres_out, 0._wp, has_pres_out(${NORM_DIR}$))
         #:endfor
@@ -729,7 +729,7 @@ contains
 
     end subroutine s_face_predictor
 
-    !> Diagonal p_diag, right-hand side p_sys_rhs and initial guess p_guess of the stage's pressure system
+    !> Diagonal (in mg_lev(1)%diag), right-hand side p_sys_rhs and initial guess p_guess of the stage's pressure system
     subroutine s_assemble_pressure_system(q_cons_vf, tau, rkc, stage)
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
@@ -764,8 +764,8 @@ contains
                     vol = dx(j)
                     if (num_dims > 1) vol = vol*dy(k)
                     if (num_dims > 2) vol = vol*dz(l)
-                    p_diag(j, k, l) = vol/(rho_c2*tau*tau)
-                    p_sys_rhs(j, k, l) = p_diag(j, k, l)*((rkc(1)*p_stage(j, k, l) + rkc(2)*p_step0(j, k, &
+                    mg_lev(1)%diag(j, k, l) = vol/(rho_c2*tau*tau)
+                    p_sys_rhs(j, k, l) = mg_lev(1)%diag(j, k, l)*((rkc(1)*p_stage(j, k, l) + rkc(2)*p_step0(j, k, &
                               & l) + rkc(3)*dt*p_rate(j, k, l))/rkc(4) - rho_c2*tau*div_u)
                     p_guess(j, k, l) = p_stage(j, k, l)
                 end do
@@ -988,7 +988,8 @@ contains
                                 & .and. bc_face_${XYZ}$(${BC_COORDS}$, 1) == BC_GHOST_EXTRAP)
                             if (${SV}$ == ${LAST}$) coupled = seam_hi(${NORM_DIR}$) .or. (has_pres_out(${NORM_DIR}$) &
                                 & .and. bc_face_${XYZ}$(${BC_COORDS}$, 2) == BC_GHOST_EXTRAP)
-                            cond_${XYZ}$(j, k, l) = 0._wp
+                            ! The face between this cell and the next is the next cell's low face
+                            mg_lev(1)%cond_${XYZ}$(${SF(' + 1')}$) = 0._wp
                             if (coupled) then
                                 #:if NORM_DIR == 1
                                     area = 1._wp
@@ -1000,8 +1001,8 @@ contains
                                 #:else
                                     area = dx(j)*dy(k)
                                 #:endif
-                                cond_${XYZ}$(j, k, l) = f_cond(rhostar(j, k, l), rhostar(${SF(' + 1')}$), area, &
-                                             & 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)))
+                                mg_lev(1)%cond_${XYZ}$(${SF(' + 1')}$) = f_cond(rhostar(j, k, l), rhostar(${SF(' + 1')}$), area, &
+                                       & 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)))
                             end if
                         end do
                     end do
@@ -1021,7 +1022,7 @@ contains
 
         call nvtxStartRange("PROJ-MG-BUILD")
         call s_projection_conductances()
-        call s_mg_set_operator(p_diag, cond_x, cond_y, cond_z)
+        call s_mg_set_operator()
         call nvtxEndRange
         if (any(has_pres_out)) call s_pout_rhs()
         call s_mg_solve(p_sys_rhs, p_guess, iters, res)
@@ -1054,13 +1055,14 @@ contains
             #:set SV = STENCIL_VAR
             #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
             if (has_pres_out(${NORM_DIR}$)) then
-                #:for S, IP, FACE in [(1, 'proj_plane_first', ' - 1'), (2, 'proj_plane_last', '')]
+                #:for S, IP, FACE in [(1, 'proj_plane_first', ''), (2, 'proj_plane_last', ' + 1')]
                     $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
                     do l = plane_bounds(3, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(3, ${NORM_DIR}$, ${IP}$)%end
                         do k = plane_bounds(2, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(2, ${NORM_DIR}$, ${IP}$)%end
                             do j = plane_bounds(1, ${NORM_DIR}$, ${IP}$)%beg, plane_bounds(1, ${NORM_DIR}$, ${IP}$)%end
                                 if (bc_face_${XYZ}$(${BC_COORDS}$, ${S}$) == BC_GHOST_EXTRAP) then
-                                    p_sys_rhs(j, k, l) = p_sys_rhs(j, k, l) + cond_${XYZ}$(${SF(FACE)}$)*pres_out(${NORM_DIR}$)
+                                    p_sys_rhs(j, k, l) = p_sys_rhs(j, k, &
+                                              & l) + mg_lev(1)%cond_${XYZ}$(${SF(FACE)}$)*pres_out(${NORM_DIR}$)
                                 end if
                             end do
                         end do
@@ -1100,8 +1102,8 @@ contains
     impure subroutine s_finalize_projection_module()
 
         $:GPU_EXIT_DATA(detach='[p_solved_sf(1)%sf]')
-        @:DEALLOCATE(u_face, u0_face, divu_face, p_rate, p_stage, p_step0, face_flux, rhostar, p_diag, p_sys_rhs, p_guess)
-        @:DEALLOCATE(cond_x, cond_y, cond_z, p_solved, curv, grad_alpha, bc_face_x, bc_face_y, bc_face_z)
+        @:DEALLOCATE(u_face, u0_face, divu_face, p_rate, p_stage, p_step0, face_flux, rhostar, p_sys_rhs, p_guess)
+        @:DEALLOCATE(p_solved, curv, grad_alpha, bc_face_x, bc_face_y, bc_face_z)
         call s_finalize_multigrid_module()
 
     end subroutine s_finalize_projection_module

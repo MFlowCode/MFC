@@ -198,7 +198,8 @@ contains
         ! In-place Cholesky, lower triangle
         do col = 1, n
             bot_chol(col, col) = bot_chol(col, col) - sum(bot_chol(col,1:col - 1)**2)
-            if (.not. bot_chol(col, col) > 0._wp) call s_mpi_abort('multigrid: the bottom operator is not positive ' &
+            if (.not. bot_chol(col, &
+                & col) > 0._wp) call s_mpi_abort('multigrid: the bottom operator is not positive ' &
                 & // 'definite. A conductance or the diagonal is NaN or negative.')
             bot_chol(col, col) = sqrt(bot_chol(col, col))
             do i = col + 1, n
