@@ -18,7 +18,7 @@ module m_amr_regrid
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max
     use m_amr_wave
-    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on
+    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on, amr_mig_sq, amr_mig_rq
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
     use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
@@ -40,10 +40,8 @@ module m_amr_regrid
     !> Padded global coarse-index bbox of the Lagrangian bubble cloud; blocks and regrid boxes stay clear of it
     integer :: lag_supp_lo(3), lag_supp_hi(3)
     logical :: lag_supp_on = .false.
-    !> Migration send/receive pools (freed after the regrid); amr_mig_win(:,old block) = payload start in amr_mig_rq, fine window
-    !! lo(3), hi(3) (start 0 = none)
-    real(wp), allocatable :: amr_mig_sq(:), amr_mig_rq(:)
-    integer, allocatable  :: amr_mig_win(:,:)
+    !> amr_mig_win(:,old block) = payload start in amr_mig_rq, fine window lo(3), hi(3) (start 0 = none)
+    integer, allocatable :: amr_mig_win(:,:)
 
 contains
 
@@ -747,19 +745,6 @@ contains
 
     end subroutine s_amr_mig_window
 
-    !> Free a migration pool (device-resident when amr_fw_dev).
-    impure subroutine s_amr_mig_free(pool)
-
-        real(wp), allocatable, intent(inout) :: pool(:)
-
-        if (.not. allocated(pool)) return
-        if (amr_fw_dev) then
-            $:GPU_EXIT_DATA(delete='[pool]')
-        end if
-        deallocate (pool)
-
-    end subroutine s_amr_mig_free
-
     !> Device cons->stor stash copy of one owned old block's fine interior (the store is device-authoritative; no host staging).
     impure subroutine s_amr_stash_copy_device(loc, e1, e2, e3)
 
@@ -939,7 +924,6 @@ contains
             end do
             call s_amr_wave_send(amr_wave, amr_wsend, amr_mig_sq, amr_fw_dev)
             call s_amr_wave_wait(amr_wave)
-            call s_amr_mig_free(amr_mig_sq)
             do ix = 1, amr_wrecv%nx
                 kk = amr_wrecv%blk(ix)
                 call s_amr_wave_slice(amr_wrecv, ix, lo, hi)
@@ -1102,7 +1086,6 @@ contains
             call s_amr_fill_wave_done()
         end do
         deallocate (last_use, held, vpos, amr_mig_win)
-        call s_amr_mig_free(amr_mig_rq)
         call s_phase_toc(PH_RG_BUILD)
         call s_phase_tic(PH_RG_REC)
 

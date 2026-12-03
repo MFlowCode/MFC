@@ -276,7 +276,7 @@ contains
         ! gfortran/ifx abort on deallocating an unallocated array: guard each
         if (allocated(amr_fw_rblk)) deallocate (amr_fw_rblk)
         if (allocated(amr_sw_sq)) deallocate (amr_sw_sq, amr_sw_rq)
-        #:for A in ['amr_fw_sq', 'amr_fw_rq']
+        #:for A in ['amr_fw_sq', 'amr_fw_rq', 'amr_mig_sq', 'amr_mig_rq']
             if (allocated(${A}$)) then
                 if (amr_fw_dev) then
                     $:GPU_EXIT_DATA(delete='[' + A + ']')
@@ -284,6 +284,7 @@ contains
                 deallocate (${A}$)
             end if
         #:endfor
+        call s_amr_free_retired()
         #:for A in ['amr_my_blk', 'amr_l1r_blk', 'amr_l1p_blk', 'amr_fch_blk', 'amr_own_blk', 'amr_parent_blk', &
             'amr_child_ptr', 'amr_child_idx', 'amr_cg_pz']
             if (allocated(${A}$)) deallocate (${A}$)
