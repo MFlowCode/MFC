@@ -350,10 +350,11 @@ contains
         real(wp)                                               :: normW, hoop
         integer                                                :: j, k, l, k_beg
 
-        ! The axis cell's hoop term goes through tau_Re_vf, see s_compute_capillary_axis_source
+        ! The axis cell's hoop term goes through tau_Re_vf, see s_compute_capillary_axis_source. Same condition as m_rhs's axis
+        ! branch (s_compute_additional_physics_rhs, idir == 2).
 
         k_beg = 0
-        if (bc_y%beg == BC_REFLECTIVE) k_beg = 1
+        if ((.not. amr_in_fine_advance) .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) k_beg = 1
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[normW, hoop]')
         do l = 0, p
