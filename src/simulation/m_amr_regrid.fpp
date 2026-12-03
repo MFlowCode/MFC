@@ -22,7 +22,6 @@ module m_amr_regrid
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
     use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
-    use m_amr_distribution, only: s_amr_sort_by_key
     use m_amr, only: amr_slots, amr_cons_st, amr_stor_st, amr_loc_of, amr_slot_live, amr_my_blk, amr_n_my, &
         & s_amr_refresh_my_blocks, amr_maxc_fit, amr_seam_pairs_dirty, amr_mesh_epoch, amr_cpat_mar, s_amr_alloc_slot, &
         & s_amr_free_slot, s_amr_reduce_xchg_flag, s_amr_reconcile_slots, s_amr_assign_block_owners, &
@@ -114,31 +113,47 @@ contains
     end subroutine s_amr_check_box_caps
 
     !> Abort if two same-level boxes overlap (the overlap carry-forward and exchange plans assume disjointness). All levels share
-    !! the coarse index space; an x-lo sweep keeps it cheap.
+    !! the coarse index space. Boxes are binned by lo on a grid at least as wide as the largest box, so an overlapping pair sits in
+    !! neighbouring bins: O(boxes) for any layout (a one-axis sweep degrades to O(boxes**2) when boxes share that axis' range).
     impure subroutine s_amr_check_box_disjoint(boxes, nboxes, box_level)
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:)
-        integer(8), allocatable :: key(:)
-        integer, allocatable    :: ord(:)
-        integer                 :: i, j, k, kk
+        integer, allocatable    :: head(:), nxt(:)
+        integer                 :: k, kk, w, nb(3), b(3), lo3(3), hi3(3), bx, by, bz
 
-        allocate (ord(nboxes)); key = [(int(boxes(k)%lo(1), 8), k=1, nboxes)]
-        call s_amr_sort_by_key(key, nboxes, ord)
-        do i = 1, nboxes
-            k = ord(i)
+        if (nboxes < 2) return
+        w = 1; lo3 = huge(0); hi3 = -huge(0)
+        do k = 1, nboxes
+            w = max(w, maxval(boxes(k)%hi - boxes(k)%lo + 1))
+            lo3 = min(lo3, boxes(k)%lo); hi3 = max(hi3, boxes(k)%lo)
+        end do
+        nb = (hi3 - lo3)/w + 1
+        do while (product(int(nb, 8)) > 8_8*nboxes + 64)  ! sparse box sets: coarser bins keep the table O(boxes)
+            w = 2*w; nb = (hi3 - lo3)/w + 1
+        end do
+        allocate (head(product(nb)), nxt(nboxes)); head = 0
+        do k = 1, nboxes
             if (box_level(k) < 1) cycle
-            do j = i + 1, nboxes
-                kk = ord(j)
-                if (boxes(kk)%lo(1) > boxes(k)%hi(1)) exit
-                if (box_level(kk) /= box_level(k)) cycle
-                if (all(boxes(k)%lo <= boxes(kk)%hi .and. boxes(kk)%lo <= boxes(k)%hi)) then
-                    if (proc_rank == 0) print '(A,I0,A,I0,A,I0)', ' [amr] same-level box overlap: level ', box_level(k), &
-                        & ' boxes ', k, ' and ', kk
-                    call s_mpi_abort("AMR regrid: two same-level boxes overlap (indices printed above). The overlap " &
-                                     & // "carry-forward and the exchange plans both assume same-level disjointness.")
-                end if
+            b = (boxes(k)%lo - lo3)/w
+            do bz = max(b(3) - 1, 0), min(b(3) + 1, nb(3) - 1)
+                do by = max(b(2) - 1, 0), min(b(2) + 1, nb(2) - 1)
+                    do bx = max(b(1) - 1, 0), min(b(1) + 1, nb(1) - 1)
+                        kk = head(1 + bx + nb(1)*(by + nb(2)*bz))
+                        do while (kk /= 0)
+                            if (box_level(kk) == box_level(k) .and. all(boxes(k)%lo <= boxes(kk)%hi &
+                                & .and. boxes(kk)%lo <= boxes(k)%hi)) then
+                                if (proc_rank == 0) print '(A,I0,A,I0,A,I0)', ' [amr] same-level box overlap: level ', &
+                                    & box_level(k), ' boxes ', kk, ' and ', k
+                                call s_mpi_abort("AMR regrid: two same-level boxes overlap (indices printed above). The overlap " &
+                                                 & // "carry-forward and the exchange plans both assume same-level disjointness.")
+                            end if
+                            kk = nxt(kk)
+                        end do
+                    end do
+                end do
             end do
+            nxt(k) = head(1 + b(1) + nb(1)*(b(2) + nb(2)*b(3))); head(1 + b(1) + nb(1)*(b(2) + nb(2)*b(3))) = k
         end do
 
     end subroutine s_amr_check_box_disjoint
