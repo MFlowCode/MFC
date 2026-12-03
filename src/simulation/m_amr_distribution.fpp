@@ -452,8 +452,8 @@ contains
         integer, intent(inout)      :: own(na)
         real(wp), parameter         :: place_tol = 0.05_wp
         real(wp), allocatable       :: vol(:), load(:)
-        integer, allocatable        :: rk(:), ord(:)
-        integer                     :: a, b, j, r, m, nr, pass
+        integer, allocatable        :: rk(:), ord(:), pos(:), rbeg(:), rfill(:), rlist(:), inc(:), inxt(:), cand(:)
+        integer                     :: a, b, c, i, j, r, m, nr, nc, t, pass
         real(wp)                    :: cap
 
         allocate (vol(0:num_procs - 1), load(0:num_procs - 1), rk(num_procs), ord(na))
@@ -470,11 +470,44 @@ contains
 
         cap = (1._wp + place_tol)*sum(load)/real(num_procs, wp)
         call s_amr_sort_by_key(key, na, ord)
+        allocate (pos(na), rbeg(0:num_procs), rfill(0:num_procs - 1), rlist(na), inc(0:num_procs - 1), inxt(na), cand(na))
+        do b = 1, na
+            pos(ord(b)) = b
+        end do
         do pass = 1, 2  ! 1: to a coarse neighbour, 2: anywhere
+            ! An overloaded rank sheds its blocks highest key first. Its candidates are its blocks at the pass start (rlist, built
+            ! in descending key order) plus those moved to it during the pass (chained from inc), so it scans its own blocks, not
+            ! every block (O(P N) over the ranks).
+            rbeg = 0
+            do a = 1, na
+                rbeg(own(a) + 1) = rbeg(own(a) + 1) + 1
+            end do
+            do r = 1, num_procs
+                rbeg(r) = rbeg(r) + rbeg(r - 1)
+            end do
+            rfill = rbeg(0:num_procs - 1)
+            do b = na, 1, -1
+                r = own(ord(b)); rfill(r) = rfill(r) + 1; rlist(rfill(r)) = b
+            end do
+            inc = 0
             do r = 0, num_procs - 1
-                do b = na, 1, -1
+                if (load(r) <= cap) cycle
+                nc = rbeg(r + 1) - rbeg(r); cand(1:nc) = rlist(rbeg(r) + 1:rbeg(r + 1))
+                a = inc(r)
+                do while (a /= 0)
+                    nc = nc + 1; cand(nc) = pos(a); a = inxt(a)
+                end do
+                do i = 2, nc  ! insertion sort, descending: the chained arrivals are few
+                    t = cand(i); j = i - 1
+                    do while (j >= 1)
+                        if (cand(j) >= t) exit
+                        cand(j + 1) = cand(j); j = j - 1
+                    end do
+                    cand(j + 1) = t
+                end do
+                do c = 1, nc
                     if (load(r) <= cap) exit
-                    a = ord(b)
+                    a = ord(cand(c))
                     if (own(a) /= r) cycle
                     if (pass == 1) then
                         call s_amr_place_overlap(aidx(a), 1, vol, rk, nr)
@@ -495,10 +528,11 @@ contains
                     ! a block heavier than the cap may land on a rank it alone fills; never a move that does not lower the max
                     if (load(m) + wt(a) > max(cap, wt(a)) .or. load(m) + wt(a) >= load(r)) cycle
                     own(a) = m; load(r) = load(r) - wt(a); load(m) = load(m) + wt(a)
+                    inxt(a) = inc(m); inc(m) = a
                 end do
             end do
         end do
-        deallocate (vol, load, rk, ord)
+        deallocate (vol, load, rk, ord, pos, rbeg, rfill, rlist, inc, inxt, cand)
 
     end subroutine s_amr_place_owner
 
