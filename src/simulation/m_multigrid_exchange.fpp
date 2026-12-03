@@ -158,7 +158,7 @@ contains
 
     end function f_side_size
 
-    !> All six sides of v on level lv in one kernel: pack and copy self seams, or with unpack, fill ghosts from mg_recv_buf
+    !> All sides of v on level lv in one kernel: pack and copy self seams, or with unpack, fill ghosts from mg_recv_buf
     impure subroutine s_mg_sides(lv, v, unpack)
 
         integer, intent(in) :: lv
@@ -166,20 +166,23 @@ contains
 
         real(wp), dimension(-mg_ghost_x:mg_nx(lv) - 1 + mg_ghost_x,-mg_ghost_y:mg_ny(lv) - 1 + mg_ghost_y, &
              & -mg_ghost_z:mg_nz(lv) - 1 + mg_ghost_z), intent(inout) :: v
-        integer :: nx, ny, nz, nmax, side, dir, a, b, mode, n_t1, n_t2, n_norm, layer, ghost, src, bidx
+        integer :: nx, ny, nz, na, nb, side, dir, a, b, mode, n_t1, n_t2, n_norm, layer, ghost, src, bidx
         integer :: j_g, k_g, l_g, j_s, k_s, l_s
         logical :: low
 
         nx = mg_nx(lv)
         ny = mg_ny(lv)
         nz = mg_nz(lv)
-        nmax = max(nx, ny, nz)
+        ! The largest tangential extents over the sides that exist: a spans y on x sides and x on the others, b spans z on x and y
+        ! sides and y on z sides
+        na = merge(ny, max(nx, ny), num_dims == 1)
+        nb = merge(nz, max(ny, nz), num_dims < 3)
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[side, dir, low, a, b, mode, n_t1, n_t2, n_norm, layer, ghost, src, bidx, j_g, &
                             & k_g, l_g, j_s, k_s, l_s]')
-        do side = 1, 6
-            do b = 0, nmax - 1
-                do a = 0, nmax - 1
+        do side = 1, 2*num_dims
+            do b = 0, nb - 1
+                do a = 0, na - 1
                     mode = mg_side_mode(side)
                     if (unpack) mode = merge(mg_side_unpack, mg_side_none, mode == mg_side_pack)
                     dir = (side + 1)/2
