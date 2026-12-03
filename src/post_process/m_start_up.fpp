@@ -82,9 +82,9 @@ contains
             call s_update_cell_bounds(cells_bounds, m, n, p)
 
             if (down_sample) then
-                m = int((m + 1)/3) - 1
-                n = int((n + 1)/3) - 1
-                p = int((p + 1)/3) - 1
+                m = int((m + 1)/down_sample_factor) - 1
+                n = int((n + 1)/down_sample_factor) - 1
+                p = int((p + 1)/down_sample_factor) - 1
             end if
 
             m_glb = m
@@ -156,6 +156,8 @@ contains
 
         call s_read_data_files(t_step)
 
+        if (amr) call s_read_amr_data(t_step)
+
         ! seed the chemistry temperature over the INTERIOR only (mirrors the simulation,
         ! m_start_up): the ghost q_cons is unread at this point, so a ghost-inclusive sweep
         ! would Newton-iterate on garbage (NaN under NaN-init builds) at rank seams and
@@ -176,6 +178,30 @@ contains
         call s_convert_conservative_to_primitive_variables(q_cons_vf, q_T_sf, q_prim_vf, idwbuff)
 
     end subroutine s_perform_time_step
+
+    !> Fill the ghost layers of ib_markers from neighbor ranks, then copy the ghost-inclusive field to q_sf.
+    impure subroutine s_exchange_ib_markers_halo(q_sf)
+
+        real(wp), dimension(-offset_x%beg:,-offset_y%beg:,-offset_z%beg:), intent(out) :: q_sf
+        type(scalar_field)                                                             :: ib_sf(1)
+        type(int_bounds_info)                                                          :: bcs(3)
+        integer                                                                        :: d, loc
+
+        allocate (ib_sf(1)%sf(idwbuff(1)%beg:idwbuff(1)%end,idwbuff(2)%beg:idwbuff(2)%end,idwbuff(3)%beg:idwbuff(3)%end))
+        ib_sf(1)%sf = 0._stp
+        ib_sf(1)%sf(0:m,0:n,0:p) = real(ib_markers%sf(0:m,0:n,0:p), stp)
+
+        bcs = [bc_x, bc_y, bc_z]
+        do d = 1, num_dims
+            do loc = -1, 1, 2
+                if (merge(bcs(d)%beg, bcs(d)%end, loc == -1) >= 0) call s_mpi_sendrecv_variables_buffers(ib_sf, d, loc, 1)
+            end do
+        end do
+
+        q_sf = real(ib_sf(1)%sf(-offset_x%beg:m + offset_x%end,-offset_y%beg:n + offset_y%end,-offset_z%beg:p + offset_z%end), wp)
+        deallocate (ib_sf(1)%sf)
+
+    end subroutine s_exchange_ib_markers_halo
 
     !> Derive requested flow quantities from primitive variables and write them to the formatted database files.
     impure subroutine s_save_data(t_step, varname, pres, c)
@@ -573,8 +599,7 @@ contains
         end do
 
         if (ib) then
-            out%q_sf(:,:,:) = real(ib_markers%sf(-offset_x%beg:m + offset_x%end,-offset_y%beg:n + offset_y%end, &
-                     & -offset_z%beg:p + offset_z%end), wp)
+            call s_exchange_ib_markers_halo(out%q_sf)
             varname = 'ib_markers'
             call s_write_field(varname, t_step)
         end if
@@ -617,40 +642,9 @@ contains
             end do
         end if
 
-        if (bubbles_euler) then
-            ! nR
-            do i = 1, nb
-                write (varname, '(A,I3.3)') 'nR', i
-                call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%rs(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
-            end do
+        if (bubbles_euler) call s_write_bubble_moment_fields(t_step, varname, x_beg, x_end, y_beg, y_end, z_beg, z_end)
 
-            ! nRdot
-            do i = 1, nb
-                write (varname, '(A,I3.3)') 'nV', i
-                call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%vs(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
-            end do
-            if ((polytropic .neqv. .true.) .and. (.not. qbmm)) then
-                ! nP
-                do i = 1, nb
-                    write (varname, '(A,I3.3)') 'nP', i
-                    call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%ps(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
-                end do
-
-                ! nM
-                do i = 1, nb
-                    write (varname, '(A,I3.3)') 'nM', i
-                    call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%ms(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
-                end do
-            end if
-
-            ! number density
-            if (adv_n) then
-                write (varname, '(A)') 'n'
-                call s_write_field(varname, t_step, q_cons_vf(eqn_idx%n), x_beg, x_end, y_beg, y_end, z_beg, z_end)
-            end if
-        end if
-
-        if (bubbles_lagrange) then
+        if (euler_lagrange) then
             ! Void fraction field
             out%q_sf(:,:,:) = 1._wp - q_cons_vf(beta_idx)%sf(-offset_x%beg:m + offset_x%end,-offset_y%beg:n + offset_y%end, &
                      & -offset_z%beg:p + offset_z%end)
@@ -663,6 +657,8 @@ contains
 
         if (ib_state_wrt) call s_write_ib_bodies_to_formatted_database_file(t_step)
 
+        if (amr) call s_write_amr_to_formatted_database_file(t_step)
+
         if (sim_data .and. proc_rank == 0) then
             call s_close_intf_data_file()
             call s_close_energy_data_file()
@@ -671,6 +667,48 @@ contains
         call s_close_formatted_database_file()
 
     end subroutine s_save_data
+
+    !> Write the Euler-Euler bubble fields (nR, nRdot, nP, nM, number density) to the formatted database files.
+    impure subroutine s_write_bubble_moment_fields(t_step, varname, x_beg, x_end, y_beg, y_end, z_beg, z_end)
+
+        integer, intent(in)                    :: t_step
+        character(LEN=name_len), intent(inout) :: varname
+        integer, intent(in)                    :: x_beg, x_end, y_beg, y_end, z_beg, z_end
+        integer                                :: i
+
+        ! nR
+
+        do i = 1, nb
+            write (varname, '(A,I3.3)') 'nR', i
+            call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%rs(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
+        end do
+
+        ! nRdot
+        do i = 1, nb
+            write (varname, '(A,I3.3)') 'nV', i
+            call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%vs(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
+        end do
+        if ((polytropic .neqv. .true.) .and. (.not. qbmm)) then
+            ! nP
+            do i = 1, nb
+                write (varname, '(A,I3.3)') 'nP', i
+                call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%ps(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
+            end do
+
+            ! nM
+            do i = 1, nb
+                write (varname, '(A,I3.3)') 'nM', i
+                call s_write_field(varname, t_step, q_cons_vf(qbmm_idx%ms(i)), x_beg, x_end, y_beg, y_end, z_beg, z_end)
+            end do
+        end if
+
+        ! number density
+        if (adv_n) then
+            write (varname, '(A)') 'n'
+            call s_write_field(varname, t_step, q_cons_vf(eqn_idx%n), x_beg, x_end, y_beg, y_end, z_beg, z_end)
+        end if
+
+    end subroutine s_write_bubble_moment_fields
 
     !> Fill out%q_sf from src (if given), write varname to the database, and clear varname.
     !! @param varname  field name (set by caller); blanked on return
@@ -790,9 +828,10 @@ contains
         end if
         if (num_procs > 1) then
             call s_initialize_mpi_proxy_module()
-            call s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in=.true., use_rdma_transport_in=.false.)
+            call s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in=.true., use_rdma_transport_in=.false., &
+                                                & num_beta_vars_in=0)
         end if
-        call s_initialize_boundary_common_module()
+        call s_initialize_boundary_common_module(nvar_io=sys_size_io)  ! the BC files carry no beta slot
         call s_initialize_eos_module()
         call s_initialize_variables_conversion_module(store_mixture_fields=.true., lagrange_beta_index=beta_idx)
         call s_initialize_data_input_module()
@@ -961,7 +1000,8 @@ contains
         ib_bc_z = bc_z
 
         call s_initialize_parallel_io()
-        output_offsets = (/offset_x, offset_y, offset_z/)
+        output_offsets(:)%beg = 0
+        output_offsets(:)%end = 0
         call s_mpi_decompose_computational_domain(write_silo_ghost_offsets=format == format_silo, adjust_local_domains=.false., &
             & output_offsets=output_offsets)
         offset_x = output_offsets(1)

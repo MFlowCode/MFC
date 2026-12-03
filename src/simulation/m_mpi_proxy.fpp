@@ -28,16 +28,16 @@ module m_mpi_proxy
     $:GPU_DECLARE(create='[i_halo_size]')
 
     integer, dimension(-1:1,-1:1,-1:1)          :: p_send_counts, p_recv_counts
-    integer, dimension(:,:,:,:), allocatable    :: p_send_ids
+    integer, dimension(:,:,:,:), allocatable    :: p_send_ids  !< Host only, as are the buffers and lists below; grown on demand
     character(len=1), dimension(:), allocatable :: p_send_buff, p_recv_buff
     integer                                     :: p_buff_size, p_var_size
-    !! EL Bubbles communication variables
+    !! Lagrangian entity communication variables
     integer, parameter :: MAX_NEIGHBORS = 27
     integer            :: send_requests(MAX_NEIGHBORS), recv_requests(MAX_NEIGHBORS)
-    integer            :: recv_offsets(MAX_NEIGHBORS)
     integer            :: neighbor_list(MAX_NEIGHBORS, 3)
     integer            :: n_neighbors
     $:GPU_DECLARE(create='[p_send_counts]')
+    integer, allocatable, dimension(:) :: lag_send_ids  !< Local index of the entity packed into each send slot
 
 contains
 
@@ -64,23 +64,40 @@ contains
 
     end subroutine s_initialize_mpi_proxy_module
 
-    !! Initialize the MPI buffers and variables required for the particle communication.
-    subroutine s_initialize_particles_mpi(lag_num_ts)
+    !> Size the MPI slot of one Lagrangian entity (an integer ID, n_real reals and n_int8 64-bit integers) and allocate the
+    !! communication buffers and lists for an even share of the n_el_glb entities; they grow on demand.
+    subroutine s_initialize_lag_entity_mpi(n_real, n_int8, n_el_glb)
 
-        integer, intent(in) :: lag_num_ts
-        integer             :: i, j, k
-        integer             :: real_size, int_size, nReal
+        integer, intent(in) :: n_real, n_int8, n_el_glb
+        integer             :: real_size, int_size, int8_size, n_share
+        integer(kind=8)     :: n_bytes
         integer             :: ierr  !< Generic flag used to identify and report MPI errors
 
 #ifdef MFC_MPI
         call MPI_Pack_size(1, mpi_p, MPI_COMM_WORLD, real_size, ierr)
         call MPI_Pack_size(1, MPI_INTEGER, MPI_COMM_WORLD, int_size, ierr)
-        nReal = 7 + 16*2 + 10*lag_num_ts
-        p_var_size = nReal*real_size + int_size
-        p_buff_size = lag_params%nBubs_glb*p_var_size
-        @:ALLOCATE(p_send_buff(0:p_buff_size), p_recv_buff(0:p_buff_size))
-        @:ALLOCATE(p_send_ids(nidx(1)%beg:nidx(1)%end, nidx(2)%beg:nidx(2)%end, nidx(3)%beg:nidx(3)%end, 0:lag_params%nBubs_glb))
-        ! First, collect all neighbor information
+        call MPI_Pack_size(1, MPI_INTEGER8, MPI_COMM_WORLD, int8_size, ierr)
+        p_var_size = n_real*real_size + int_size + n_int8*int8_size
+        n_share = max(n_el_glb/num_procs, 1)
+        n_bytes = n_share
+        n_bytes = n_bytes*p_var_size
+        if (n_bytes > huge(p_buff_size)) n_bytes = huge(p_buff_size)
+        p_buff_size = int(n_bytes)
+        call s_allocate_lag_entity_comm(n_share)
+#endif
+
+    end subroutine s_initialize_lag_entity_mpi
+
+    !> Allocate the send/receive buffers (sized by p_buff_size) and transfer lists for n entities, and build the list of neighbor
+    !! ranks.
+    subroutine s_allocate_lag_entity_comm(n)
+
+        integer, intent(in) :: n
+        integer             :: i, j, k
+
+        allocate (p_send_buff(0:p_buff_size), p_recv_buff(0:p_buff_size))
+        call s_reserve_lag_send_list(n)
+
         n_neighbors = 0
         do k = nidx(3)%beg, nidx(3)%end
             do j = nidx(2)%beg, nidx(2)%end
@@ -94,9 +111,95 @@ contains
                 end do
             end do
         end do
+
+    end subroutine s_allocate_lag_entity_comm
+
+    !> Make the per-neighbor send lists hold n entities each; their contents are rebuilt for every exchange, so they are not kept.
+    subroutine s_reserve_lag_send_list(n)
+
+        integer, intent(in) :: n
+
+        if (allocated(p_send_ids)) then
+            if (size(p_send_ids, 4) >= n) return
+            deallocate (p_send_ids)
+        end if
+        allocate (p_send_ids(nidx(1)%beg:nidx(1)%end,nidx(2)%beg:nidx(2)%end,nidx(3)%beg:nidx(3)%end,0:n - 1))
+        call s_reserve_lag_send_slots(n)
+
+    end subroutine s_reserve_lag_send_list
+
+    !> Make the slot-ordered send list hold n slots; a halo entity goes to up to 7 neighbors, so this can exceed the entity count.
+    subroutine s_reserve_lag_send_slots(n)
+
+        integer, intent(in) :: n
+
+        if (allocated(lag_send_ids)) then
+            if (size(lag_send_ids) >= n) return
+            deallocate (lag_send_ids)
+        end if
+        allocate (lag_send_ids(1:n))
+
+    end subroutine s_reserve_lag_send_slots
+
+    !> Size the packed send buffer for n entity slots, before they are packed.
+    impure subroutine s_lag_reserve_send(n)
+
+        integer, intent(in) :: n
+        integer(kind=8)     :: n_bytes
+
+        n_bytes = int(n, 8)*p_var_size
+        if (n_bytes > huge(p_buff_size)) call s_mpi_abort('Lagrangian MPI buffer exceeds the 32-bit MPI count limit')
+        if (n_bytes <= p_buff_size) return
+        p_buff_size = int(n_bytes)
+        deallocate (p_send_buff, p_recv_buff)
+        allocate (p_send_buff(0:p_buff_size), p_recv_buff(0:p_buff_size))
+
+    end subroutine s_lag_reserve_send
+
+    !> Exchange packed entity slots with any ranks (collective): the n_send slots of p_send_buff go to ranks dest (ascending,
+    !! grouped), each with two integer tags; the n_recv slots sent here land in p_recv_buff in source-rank order, with their sources
+    !! src and tags tag_in.
+    impure subroutine s_lag_entity_alltoall(n_send, dest, tag_out, n_recv, src, tag_in)
+
+        integer, intent(in)                               :: n_send
+        integer, dimension(:), intent(in)                 :: dest
+        integer, dimension(:,:), intent(in)               :: tag_out
+        integer, intent(out)                              :: n_recv
+        integer, allocatable, dimension(:), intent(out)   :: src
+        integer, allocatable, dimension(:,:), intent(out) :: tag_in
+
+#ifdef MFC_MPI
+        integer, dimension(0:num_procs - 1) :: scnt, rcnt, sdsp, rdsp
+        integer                             :: q, r, ierr
+
+        scnt = 0
+        do q = 1, n_send
+            scnt(dest(q)) = scnt(dest(q)) + 1
+        end do
+        call MPI_Alltoall(scnt, 1, MPI_INTEGER, rcnt, 1, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+        n_recv = sum(rcnt)
+        sdsp(0) = 0; rdsp(0) = 0
+        do r = 1, num_procs - 1
+            sdsp(r) = sdsp(r - 1) + scnt(r - 1); rdsp(r) = rdsp(r - 1) + rcnt(r - 1)
+        end do
+        if (int(n_recv, &
+            & 8)*p_var_size > huge(p_buff_size)) call s_mpi_abort('Lagrangian MPI buffer exceeds the 32-bit MPI count limit')
+        if (n_recv*p_var_size >= size(p_recv_buff)) then
+            deallocate (p_recv_buff); allocate (p_recv_buff(0:n_recv*p_var_size))
+        end if
+        allocate (src(n_recv), tag_in(2, max(n_recv, 1)))
+        do r = 0, num_procs - 1
+            src(rdsp(r) + 1:rdsp(r) + rcnt(r)) = r
+        end do
+        call MPI_Alltoallv(p_send_buff, scnt*p_var_size, sdsp*p_var_size, MPI_PACKED, p_recv_buff, rcnt*p_var_size, &
+                           & rdsp*p_var_size, MPI_PACKED, MPI_COMM_WORLD, ierr)
+        call MPI_Alltoallv(tag_out, 2*scnt, 2*sdsp, MPI_INTEGER, tag_in, 2*rcnt, 2*rdsp, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+#else
+        n_recv = 0
+        allocate (src(0), tag_in(2, 1))
 #endif
 
-    end subroutine s_initialize_particles_mpi
+    end subroutine s_lag_entity_alltoall
 
     !> Since only the processor with rank 0 reads and verifies the consistency of user inputs, these are initially not available to
     !! the other processors. Then, the purpose of this subroutine is to distribute the user inputs to the remaining processors in
@@ -111,10 +214,15 @@ contains
         !            bub_pp guard, lag_params guard, chem_params guard
         #:include 'generated_bcast.fpp'
 
+        call s_mpi_bcast_icpp_patches
+
         ! manual: m_glb, n_glb, p_glb (computed in s_read_input_file, not namelist-bound)
         call MPI_BCAST(m_glb, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
         call MPI_BCAST(n_glb, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
         call MPI_BCAST(p_glb, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+
+        ! manual: periodic_bc (set from bc_x/y/z in s_read_input_file, before the decomposition overwrites them)
+        call MPI_BCAST(periodic_bc, 3, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
 
         ! manual: bc_x/y/z member broadcasts (struct members not in NAMELIST_VARS)
         #:for VAR in [ 'bc_x%beg', 'bc_x%end', 'bc_y%beg', 'bc_y%end', 'bc_z%beg', 'bc_z%end']
@@ -149,9 +257,10 @@ contains
             #:endfor
         end do
 
-        ! manual: cfl_dt (runtime-computed logical), bc_io (BC-file existence)
+        ! manual: cfl_dt (runtime-computed logical), bc_io (BC-file existence), periodic_bc (from global BCs)
         call MPI_BCAST(cfl_dt, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
         call MPI_BCAST(bc_io, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+        call MPI_BCAST(periodic_bc, 3, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
 
         ! manual: shear_stress, bulk_stress (derived from Re_size post-init on all ranks),
         !         bodyForces (derived from bf_x/y/z)
@@ -171,7 +280,8 @@ contains
         do i = 1, num_ibs
             #:for VAR in [ 'radius', 'length_x', 'length_y', 'length_z', &
                 & 'x_centroid', 'y_centroid', 'z_centroid', 'slip', 'mass', 'v_blow', &
-                & 'Twall', 'burn_rate_exp', 'burn_rate_pref']
+                & 'Twall', 'rho_solid', 'cp_solid', 'emissivity', 'T_rad', 'heat_power', 'burn_rate_exp', 'burn_rate_pref', &
+                & 'wall_column_len']
                 call MPI_BCAST(patch_ib(i)%${VAR}$, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
             #:endfor
             #:for VAR in ['vel', 'angular_vel', 'angles', 'kin_hinge', 'kin_offset']
@@ -189,6 +299,7 @@ contains
             call MPI_BCAST(patch_ib(i)%inj_species, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(patch_ib(i)%thermal_bc, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(patch_ib(i)%surface_reaction, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(patch_ib(i)%wall_column, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
         end do
 
         ! manual: ib_airfoil (kept manual alongside patch_ib)
@@ -238,7 +349,7 @@ contains
                 'wavelength', 'frequency', 'gauss_sigma_dist', 'gauss_sigma_time', &
                 'npulse', 'dir', 'delay', 'foc_length', 'aperture', &
                 'element_spacing_angle', 'element_polygon_ratio', 'rotate_angle', &
-                'bb_bandwidth', 'bb_lowest_freq' ]
+                'bb_bandwidth', 'bb_lowest_freq', 'support_width' ]
                 call MPI_BCAST(acoustic(j)%${VAR}$, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
             #:endfor
 
@@ -271,13 +382,15 @@ contains
     !! @param pos Current position of each bubble
     !! @param posPrev Previous position of each bubble (optional, not used
     !!                for communication of initial condition)
-    impure subroutine s_add_particles_to_transfer_list(nBub, pos, posPrev)
+    impure subroutine s_add_lag_entities_to_transfer_list(nBub, pos, posPrev)
 
         integer, intent(in)                  :: nBub
         real(wp), dimension(:,:), intent(in) :: pos, posPrev
         integer                              :: bubID
         integer                              :: i, j, k
         integer                              :: dx, dy, dz
+
+        call s_reserve_lag_send_list(nBub)
 
         do k = nidx(3)%beg, nidx(3)%end
             do j = nidx(2)%beg, nidx(2)%end
@@ -309,7 +422,7 @@ contains
                 end if
             end if
             if (abs(dx) + abs(dy) + abs(dz) /= 0) then
-                call s_add_particle_to_direction(k, dx, dy, dz)
+                call s_add_lag_entity_to_direction(k, dx, dy, dz)
             end if
         end do
 
@@ -341,32 +454,72 @@ contains
 
         end function f_crosses_boundary
 
-        subroutine s_add_particle_to_direction(particle_id, dir_x, dir_y, dir_z)
+    end subroutine s_add_lag_entities_to_transfer_list
 
-            integer, intent(in) :: particle_id, dir_x, dir_y, dir_z
+    !> Adds every entity within one cell of a face shared with a neighbor rank to the send list of each neighbor sharing that face,
+    !! including edge and corner neighbors. Builds the four-way collision halo.
+    impure subroutine s_add_lag_entities_to_halo_list(n_loc, pos)
 
-            p_send_ids(dir_x, dir_y, dir_z, p_send_counts(dir_x, dir_y, dir_z)) = particle_id
-            p_send_counts(dir_x, dir_y, dir_z) = p_send_counts(dir_x, dir_y, dir_z) + 1
+        integer, intent(in)                  :: n_loc
+        real(wp), dimension(:,:), intent(in) :: pos
+        integer, dimension(3)                :: near_face  !< -1 or 1 within one cell of the beg or end face, else 0
+        integer                              :: k, l, dir
 
-        end subroutine s_add_particle_to_direction
+        call s_reserve_lag_send_list(n_loc)
+        p_send_counts = 0
 
-    end subroutine s_add_particles_to_transfer_list
+        do k = 1, n_loc
+            near_face = 0
+            do dir = 1, num_dims
+                if (nidx(dir)%beg == -1) then
+                    if (f_within_cell_of_face(pos(k, dir), dir, -1)) near_face(dir) = -1
+                end if
+                if (nidx(dir)%end == 1) then
+                    if (f_within_cell_of_face(pos(k, dir), dir, 1)) near_face(dir) = 1
+                end if
+            end do
 
-    !> Perform the MPI communication for lagrangian particles/bubbles.
-    impure subroutine s_mpi_sendrecv_particles(bub_R0, Rmax_stats, Rmin_stats, gas_mg, gas_betaT, gas_betaC, bub_dphidt, lag_id, &
-        & gas_p, gas_mv, rad, rvel, pos, posPrev, vel, scoord, drad, drvel, dgasp, dgasmv, dpos, dvel, lag_num_ts, nbubs, dest)
+            ! a neighbor shares the near faces when each of its offsets is zero or points toward a near face
+            do l = 1, n_neighbors
+                if (all(neighbor_list(l,:) == 0 .or. neighbor_list(l,:) == near_face)) then
+                    call s_add_lag_entity_to_direction(k, neighbor_list(l, 1), neighbor_list(l, 2), neighbor_list(l, 3))
+                end if
+            end do
+        end do
 
-        real(wp), dimension(:)     :: bub_R0, Rmax_stats, Rmin_stats, gas_mg, gas_betaT, gas_betaC, bub_dphidt
-        integer, dimension(:,:)    :: lag_id
-        real(wp), dimension(:,:)   :: gas_p, gas_mv, rad, rvel, drad, drvel, dgasp, dgasmv
-        real(wp), dimension(:,:,:) :: pos, posPrev, vel, scoord, dpos, dvel
-        integer                    :: position, bub_id, lag_num_ts, tag, partner, send_tag, recv_tag, nbubs, p_recv_size, dest
-        integer                    :: i, j, k, l, q, r
-        integer                    :: req_send, req_recv, ierr  !< Generic flag used to identify and report MPI errors
-        integer                    :: send_count, send_offset, recv_count, recv_offset
+    end subroutine s_add_lag_entities_to_halo_list
+
+    !> True if coordinate x along dir lies in this rank's first (side = -1) or last (side = 1) cell
+    logical function f_within_cell_of_face(x, dir, side) result(near_face)
+
+        real(wp), intent(in) :: x
+        integer, intent(in)  :: dir, side
+
+        near_face = .false.
+        #:for D, CB, N in [(1, 'x_cb', 'm'), (2, 'y_cb', 'n'), (3, 'z_cb', 'p')]
+            if (dir == ${D}$) then
+                if (side == -1) near_face = x < ${CB}$(0)
+                if (side == 1) near_face = x >= ${CB}$(${N}$ - 1)
+            end if
+        #:endfor
+
+    end function f_within_cell_of_face
+
+    subroutine s_add_lag_entity_to_direction(particle_id, dir_x, dir_y, dir_z)
+
+        integer, intent(in) :: particle_id, dir_x, dir_y, dir_z
+
+        p_send_ids(dir_x, dir_y, dir_z, p_send_counts(dir_x, dir_y, dir_z)) = particle_id
+        p_send_counts(dir_x, dir_y, dir_z) = p_send_counts(dir_x, dir_y, dir_z) + 1
+
+    end subroutine s_add_lag_entity_to_direction
+
+    !> Exchange the number of particles to send/receive with every neighbor rank (p_send_counts -> p_recv_counts).
+    impure subroutine s_exchange_lag_entity_counts()
+
+        integer :: i, j, k, l, send_count, recv_count, ierr
 
 #ifdef MFC_MPI
-        ! Phase 1: Exchange particle counts using non-blocking communication
         send_count = 0
         recv_count = 0
 
@@ -375,12 +528,9 @@ contains
             i = neighbor_list(l, 1)
             j = neighbor_list(l, 2)
             k = neighbor_list(l, 3)
-            partner = neighbor_ranks(i, j, k)
-            recv_tag = neighbor_tag(i, j, k)
-
             recv_count = recv_count + 1
-            call MPI_Irecv(p_recv_counts(i, j, k), 1, MPI_INTEGER, partner, recv_tag, MPI_COMM_WORLD, recv_requests(recv_count), &
-                           & ierr)
+            call MPI_Irecv(p_recv_counts(i, j, k), 1, MPI_INTEGER, neighbor_ranks(i, j, k), neighbor_tag(i, j, k), &
+                           & MPI_COMM_WORLD, recv_requests(recv_count), ierr)
         end do
 
         ! Post all sends
@@ -388,198 +538,99 @@ contains
             i = neighbor_list(l, 1)
             j = neighbor_list(l, 2)
             k = neighbor_list(l, 3)
-            partner = neighbor_ranks(i, j, k)
-            send_tag = neighbor_tag(-i, -j, -k)
-
             send_count = send_count + 1
-            call MPI_Isend(p_send_counts(i, j, k), 1, MPI_INTEGER, partner, send_tag, MPI_COMM_WORLD, send_requests(send_count), &
-                           & ierr)
+            call MPI_Isend(p_send_counts(i, j, k), 1, MPI_INTEGER, neighbor_ranks(i, j, k), neighbor_tag(-i, -j, -k), &
+                           & MPI_COMM_WORLD, send_requests(send_count), ierr)
         end do
 
-        ! Wait for all count exchanges to complete
-        if (recv_count > 0) then
-            call MPI_Waitall(recv_count, recv_requests(1:recv_count), MPI_STATUSES_IGNORE, ierr)
+        if (recv_count > 0) call MPI_Waitall(recv_count, recv_requests(1:recv_count), MPI_STATUSES_IGNORE, ierr)
+        if (send_count > 0) call MPI_Waitall(send_count, send_requests(1:send_count), MPI_STATUSES_IGNORE, ierr)
+#endif
+
+    end subroutine s_exchange_lag_entity_counts
+
+    !> Exchange the transfer counts with the neighbors, grow the buffers to fit, and list the entities to send in slot order
+    !! (n_send) and the rank of each of the n_recv entities to receive.
+    impure subroutine s_begin_lag_entity_exchange(n_send, n_recv)
+
+        integer, intent(out) :: n_send, n_recv
+        integer              :: i, j, k, l, q
+        integer(kind=8)      :: max_bytes
+        character(len=256)   :: mpi_dbg_msg
+
+        n_send = 0
+        n_recv = 0
+#ifdef MFC_MPI
+        call s_exchange_lag_entity_counts()
+
+        do l = 1, n_neighbors
+            n_recv = n_recv + p_recv_counts(neighbor_list(l, 1), neighbor_list(l, 2), neighbor_list(l, 3))
+            n_send = n_send + p_send_counts(neighbor_list(l, 1), neighbor_list(l, 2), neighbor_list(l, 3))
+        end do
+        call s_reserve_lag_send_slots(n_send)
+
+        n_send = 0
+        do l = 1, n_neighbors
+            i = neighbor_list(l, 1)
+            j = neighbor_list(l, 2)
+            k = neighbor_list(l, 3)
+            do q = 0, p_send_counts(i, j, k) - 1
+                n_send = n_send + 1
+                lag_send_ids(n_send) = p_send_ids(i, j, k, q)
+            end do
+        end do
+
+        ! Every message is part of these totals, so its size and offset fit in 32 bits and in the buffers
+        max_bytes = max(n_send, n_recv)
+        max_bytes = max_bytes*p_var_size
+        if (max_bytes > huge(p_buff_size)) then
+            write (mpi_dbg_msg, '(a,i0,a,i0)') 'Lagrangian MPI buffer exceeds 32-bit MPI count limit on rank ', proc_rank, &
+                   & ': size=', max_bytes
+            call s_mpi_abort(trim(mpi_dbg_msg))
         end if
-        if (send_count > 0) then
-            call MPI_Waitall(send_count, send_requests(1:send_count), MPI_STATUSES_IGNORE, ierr)
-        end if
-
-        ! Phase 2: Exchange particle data using non-blocking communication
-        send_count = 0
-        recv_count = 0
-
-        ! Post all receives for particle data first
-        recv_offset = 1
-        do l = 1, n_neighbors
-            i = neighbor_list(l, 1)
-            j = neighbor_list(l, 2)
-            k = neighbor_list(l, 3)
-
-            if (p_recv_counts(i, j, k) > 0) then
-                partner = neighbor_ranks(i, j, k)
-                p_recv_size = p_recv_counts(i, j, k)*p_var_size
-                recv_tag = neighbor_tag(i, j, k)
-
-                recv_count = recv_count + 1
-                call MPI_Irecv(p_recv_buff(recv_offset), p_recv_size, MPI_PACKED, partner, recv_tag, MPI_COMM_WORLD, &
-                               & recv_requests(recv_count), ierr)
-                recv_offsets(l) = recv_offset
-                recv_offset = recv_offset + p_recv_size
-            end if
-        end do
-
-        ! Pack and send particle data
-        send_offset = 0
-        do l = 1, n_neighbors
-            i = neighbor_list(l, 1)
-            j = neighbor_list(l, 2)
-            k = neighbor_list(l, 3)
-
-            if (p_send_counts(i, j, k) > 0 .and. abs(i) + abs(j) + abs(k) /= 0) then
-                partner = neighbor_ranks(i, j, k)
-                send_tag = neighbor_tag(-i, -j, -k)
-
-                ! Pack data for sending
-                position = 0
-                do q = 0, p_send_counts(i, j, k) - 1
-                    bub_id = p_send_ids(i, j, k, q)
-
-                    call MPI_Pack(lag_id(bub_id, 1), 1, MPI_INTEGER, p_send_buff(send_offset), p_buff_size, position, &
-                                  & MPI_COMM_WORLD, ierr)
-                    call MPI_Pack(bub_R0(bub_id), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, ierr)
-                    call MPI_Pack(Rmax_stats(bub_id), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                  & ierr)
-                    call MPI_Pack(Rmin_stats(bub_id), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                  & ierr)
-                    call MPI_Pack(gas_mg(bub_id), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, ierr)
-                    call MPI_Pack(gas_betaT(bub_id), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                  & ierr)
-                    call MPI_Pack(gas_betaC(bub_id), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                  & ierr)
-                    call MPI_Pack(bub_dphidt(bub_id), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                  & ierr)
-                    do r = 1, 2
-                        call MPI_Pack(gas_p(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                        call MPI_Pack(gas_mv(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                        call MPI_Pack(rad(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                      & ierr)
-                        call MPI_Pack(rvel(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                      & ierr)
-                        call MPI_Pack(pos(bub_id,:,r), 3, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                      & ierr)
-                        call MPI_Pack(posPrev(bub_id,:,r), 3, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                        call MPI_Pack(vel(bub_id,:,r), 3, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                      & ierr)
-                        call MPI_Pack(scoord(bub_id,:,r), 3, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                    end do
-                    do r = 1, lag_num_ts
-                        call MPI_Pack(drad(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, MPI_COMM_WORLD, &
-                                      & ierr)
-                        call MPI_Pack(drvel(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                        call MPI_Pack(dgasp(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                        call MPI_Pack(dgasmv(bub_id, r), 1, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                        call MPI_Pack(dpos(bub_id,:,r), 3, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                        call MPI_Pack(dvel(bub_id,:,r), 3, mpi_p, p_send_buff(send_offset), p_buff_size, position, &
-                                      & MPI_COMM_WORLD, ierr)
-                    end do
-                end do
-
-                send_count = send_count + 1
-                call MPI_Isend(p_send_buff(send_offset), position, MPI_PACKED, partner, send_tag, MPI_COMM_WORLD, &
-                               & send_requests(send_count), ierr)
-                send_offset = send_offset + position
-            end if
-        end do
-
-        ! Wait for all recvs for contiguous data to complete
-        call MPI_Waitall(recv_count, recv_requests(1:recv_count), MPI_STATUSES_IGNORE, ierr)
-
-        ! Process received data as it arrives
-        do l = 1, n_neighbors
-            i = neighbor_list(l, 1)
-            j = neighbor_list(l, 2)
-            k = neighbor_list(l, 3)
-
-            if (p_recv_counts(i, j, k) > 0 .and. abs(i) + abs(j) + abs(k) /= 0) then
-                p_recv_size = p_recv_counts(i, j, k)*p_var_size
-                recv_offset = recv_offsets(l)
-
-                position = 0
-                ! Unpack received data
-                do q = 0, p_recv_counts(i, j, k) - 1
-                    nbubs = nbubs + 1
-                    bub_id = nbubs
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, lag_id(bub_id, 1), 1, MPI_INTEGER, &
-                                    & MPI_COMM_WORLD, ierr)
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, bub_R0(bub_id), 1, mpi_p, MPI_COMM_WORLD, ierr)
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, Rmax_stats(bub_id), 1, mpi_p, &
-                                    & MPI_COMM_WORLD, ierr)
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, Rmin_stats(bub_id), 1, mpi_p, &
-                                    & MPI_COMM_WORLD, ierr)
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, gas_mg(bub_id), 1, mpi_p, MPI_COMM_WORLD, ierr)
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, gas_betaT(bub_id), 1, mpi_p, MPI_COMM_WORLD, &
-                                    & ierr)
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, gas_betaC(bub_id), 1, mpi_p, MPI_COMM_WORLD, &
-                                    & ierr)
-                    call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, bub_dphidt(bub_id), 1, mpi_p, &
-                                    & MPI_COMM_WORLD, ierr)
-                    do r = 1, 2
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, gas_p(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, gas_mv(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, rad(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, rvel(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, pos(bub_id,:,r), 3, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, posPrev(bub_id,:,r), 3, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, vel(bub_id,:,r), 3, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, scoord(bub_id,:,r), 3, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                    end do
-                    do r = 1, lag_num_ts
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, drad(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, drvel(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, dgasp(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, dgasmv(bub_id, r), 1, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, dpos(bub_id,:,r), 3, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                        call MPI_Unpack(p_recv_buff(recv_offset), p_recv_size, position, dvel(bub_id,:,r), 3, mpi_p, &
-                                        & MPI_COMM_WORLD, ierr)
-                    end do
-                    lag_id(bub_id, 2) = bub_id
-                end do
-                recv_offset = recv_offset + p_recv_size
-            end if
-        end do
-
-        ! Wait for all sends to complete
-        if (send_count > 0) then
-            call MPI_Waitall(send_count, send_requests(1:send_count), MPI_STATUSES_IGNORE, ierr)
+        if (max_bytes > p_buff_size) then
+            p_buff_size = int(max_bytes)
+            deallocate (p_send_buff, p_recv_buff)
+            allocate (p_send_buff(0:p_buff_size), p_recv_buff(0:p_buff_size))
         end if
 #endif
 
-        if (any(periodic_bc)) then
-            call s_wrap_particle_positions(pos, posPrev, nbubs, dest)
-        end if
+    end subroutine s_begin_lag_entity_exchange
 
-    end subroutine s_mpi_sendrecv_particles
+    !> Send the packed slots to the neighbors and receive theirs, in the slot order of s_begin_lag_entity_exchange.
+    impure subroutine s_exchange_lag_entities()
+
+        integer :: i, j, k, l, ierr
+        integer :: send_count, recv_count, send_slot, recv_slot
+
+#ifdef MFC_MPI
+        send_count = 0
+        recv_count = 0
+        send_slot = 0
+        recv_slot = 0
+        do l = 1, n_neighbors
+            i = neighbor_list(l, 1)
+            j = neighbor_list(l, 2)
+            k = neighbor_list(l, 3)
+            if (p_recv_counts(i, j, k) > 0) then
+                recv_count = recv_count + 1
+                call MPI_Irecv(p_recv_buff(recv_slot*p_var_size), p_recv_counts(i, j, k)*p_var_size, MPI_PACKED, &
+                               & neighbor_ranks(i, j, k), neighbor_tag(i, j, k), MPI_COMM_WORLD, recv_requests(recv_count), ierr)
+                recv_slot = recv_slot + p_recv_counts(i, j, k)
+            end if
+            if (p_send_counts(i, j, k) > 0) then
+                send_count = send_count + 1
+                call MPI_Isend(p_send_buff(send_slot*p_var_size), p_send_counts(i, j, k)*p_var_size, MPI_PACKED, &
+                               & neighbor_ranks(i, j, k), neighbor_tag(-i, -j, -k), MPI_COMM_WORLD, send_requests(send_count), ierr)
+                send_slot = send_slot + p_send_counts(i, j, k)
+            end if
+        end do
+
+        call MPI_Waitall(recv_count, recv_requests(1:recv_count), MPI_STATUSES_IGNORE, ierr)
+        call MPI_Waitall(send_count, send_requests(1:send_count), MPI_STATUSES_IGNORE, ierr)
+#endif
+
+    end subroutine s_exchange_lag_entities
 
     !> Return a unique tag for each neighbor based on its position relative to the current process.
     integer function neighbor_tag(i, j, k) result(tag)
@@ -590,7 +641,7 @@ contains
 
     end function neighbor_tag
 
-    subroutine s_wrap_particle_positions(pos, posPrev, nbubs, dest)
+    subroutine s_wrap_lag_entity_positions(pos, posPrev, nbubs, dest)
 
         real(wp), dimension(:,:,:) :: pos, posPrev
         integer                    :: nbubs, dest
@@ -647,7 +698,7 @@ contains
             end if
         end do
 
-    end subroutine s_wrap_particle_positions
+    end subroutine s_wrap_lag_entity_positions
 
     !> Broadcast random phase numbers from rank 0 to all MPI processes
     impure subroutine s_mpi_send_random_number(phi_rn, num_freq)
@@ -670,10 +721,7 @@ contains
             @:DEALLOCATE(ib_buff_send, ib_buff_recv)
         end if
 
-        if (allocated(p_send_buff)) then
-            @:DEALLOCATE(p_send_buff, p_recv_buff)
-            @:DEALLOCATE(p_send_ids)
-        end if
+        if (allocated(p_send_buff)) deallocate (p_send_buff, p_recv_buff, p_send_ids, lag_send_ids)
 #endif
 
     end subroutine s_finalize_mpi_proxy_module

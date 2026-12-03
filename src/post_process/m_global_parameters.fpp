@@ -85,8 +85,9 @@ module m_global_parameters
 
     !> @name Annotations of the structure, i.e. the organization, of the state vectors
     !> @{
-    type(qbmm_idx_info) :: qbmm_idx  !< QBMM moment index mappings.
-    integer             :: beta_idx  !< Index of lagrange bubbles beta
+    type(qbmm_idx_info) :: qbmm_idx     !< QBMM moment index mappings.
+    integer             :: beta_idx     !< Index of lagrange bubbles beta
+    integer             :: sys_size_io  !< Variables per restart/BC record: sys_size less the post-only beta slot
     !> @}
 
     ! Cell Indices for the (local) interior points (O-m, O-n, 0-p). Stands for "InDices With BUFFer".
@@ -196,6 +197,9 @@ contains
         t_save = dflt_real
         t_stop = dflt_real
 
+        ! AMR: post_process overlays the refined fine blocks when this is on (default off)
+        amr = .false.
+
         bc_io = .false.
         num_bc_patches = dflt_int
 
@@ -205,6 +209,7 @@ contains
         chem_params%reaction_substeps = 0
         chem_params%adap_substeps = .false.
         chem_params%reaction_substeps_max = 0
+        chem_params%transport_dt = .false.
 
         ! Fluids physical parameters (post-specific; G = dflt_real differs from pre/sim)
         do i = 1, num_fluids_max
@@ -337,6 +342,7 @@ contains
         lag_mg_wrt = .false.
         lag_betaT_wrt = .false.
         lag_betaC_wrt = .false.
+        lag_voidfrac_wrt = .false.
 
         schlieren_alpha = dflt_real
 
@@ -401,8 +407,9 @@ contains
             eqn_idx%species%end = 1
         end if
 
-        ! Per-target (post_process): beta_idx for bubbles_lagrange (5eq only, after main eqn_idx setup)
-        if (model_eqns == model_eqns_5eq .and. bubbles_lagrange) then
+        ! Per-target (post_process): beta_idx for Lagrangian bubbles/particles (5eq only, after main eqn_idx setup)
+        sys_size_io = sys_size
+        if (model_eqns == model_eqns_5eq .and. euler_lagrange) then
             beta_idx = sys_size + 1
             sys_size = beta_idx
         end if
@@ -457,23 +464,6 @@ contains
             allocate (MPI_IO_DATA%view(1:sys_size))
             allocate (MPI_IO_DATA%var(1:sys_size))
         end if
-
-        do i = 1, sys_size
-            if (down_sample) then
-                allocate (MPI_IO_DATA%var(i)%sf(-1:m + 1,-1:n + 1,-1:p + 1))
-            else
-                allocate (MPI_IO_DATA%var(i)%sf(0:m,0:n,0:p))
-            end if
-            MPI_IO_DATA%var(i)%sf => null()
-        end do
-        if (qbmm .and. .not. polytropic) then
-            do i = sys_size + 1, sys_size + 2*nb*nnode
-                allocate (MPI_IO_DATA%var(i)%sf(0:m,0:n,0:p))
-                MPI_IO_DATA%var(i)%sf => null()
-            end do
-        end if
-
-        if (ib) allocate (MPI_IO_IB_DATA%var%sf(0:m,0:n,0:p))
 #endif
 
         ! Size of the ghost zone layer is non-zero only when post-processing the raw simulation data of a parallel multidimensional
@@ -583,8 +573,6 @@ contains
     !> Deallocation procedures for the module
     impure subroutine s_finalize_global_parameters_module
 
-        integer :: i
-
         if (bubbles_euler) then
             deallocate (qbmm_idx%rs, qbmm_idx%vs, qbmm_idx%ps, qbmm_idx%ms)
             if (qbmm) deallocate (qbmm_idx%moms)
@@ -614,14 +602,7 @@ contains
         deallocate (adv)
 
 #ifdef MFC_MPI
-        if (parallel_io) then
-            do i = 1, sys_size
-                MPI_IO_DATA%var(i)%sf => null()
-            end do
-
-            deallocate (MPI_IO_DATA%var)
-            deallocate (MPI_IO_DATA%view)
-        end if
+        deallocate (MPI_IO_DATA%var, MPI_IO_DATA%view)
 
         if (ib) MPI_IO_IB_DATA%var%sf => null()
 #endif

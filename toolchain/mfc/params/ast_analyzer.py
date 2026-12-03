@@ -33,13 +33,31 @@ class Rule:
 # F-string message extraction
 
 
-def _extract_message(node: ast.AST) -> Optional[str]:
+def _message_value(value: ast.FormattedValue, subs: Dict[str, str], before: str) -> str:
+    """Render one f-string placeholder of a validation message for the docs.
+
+    A loop literal or method-local string constant is substituted. A bare name
+    reads as itself ("patch_icpp(j)", "(`x_end`)"), except as the value of an
+    assignment ("p = {p}"), where it would echo the left side. A computed or
+    formatted runtime value has no meaning on a static page and becomes "...".
+    """
+    v = value.value
+    if isinstance(v, ast.Name) and v.id in subs:
+        return subs[v.id]
+    assigned = re.search(r"(?<![<>!=])=\s*'?$|\bgot $", before)  # "p = {p}", "model_id={model_id}", "got {x}"; not "<= {cap}"
+    if isinstance(v, ast.Name) and value.format_spec is None and not assigned and not v.id.startswith("_"):
+        return v.id
+    return "..."
+
+
+def _extract_message(node: ast.AST, subs: Optional[Dict[str, str]] = None) -> Optional[str]:
     """
     Extract the message string from a prohibit() call's second argument.
 
     Handles both plain strings (ast.Constant) and f-strings (ast.JoinedStr).
-    For f-strings, FormattedValue expressions are replaced with their
-    unparsed source representation, giving a readable approximation.
+    An f-string placeholder becomes its value when known (a loop literal or a
+    method-local string constant), its name when it is a bare variable, and
+    "..." for a runtime value (see _message_value).
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -50,14 +68,11 @@ def _extract_message(node: ast.AST) -> Optional[str]:
             if isinstance(value, ast.Constant):
                 parts.append(str(value.value))
             elif isinstance(value, ast.FormattedValue):
-                # Unparse the expression to get a readable approximation
-                try:
-                    parts.append(ast.unparse(value.value))
-                except Exception:
-                    parts.append("?")
+                parts.append(_message_value(value, subs or {}, "".join(parts)))
             else:
-                parts.append("?")
-        return "".join(parts)
+                parts.append("...")
+        # A runtime value only reported back to the user means nothing on a static page
+        return re.sub(r"\s*\((?:got|=) \.\.\.\)|,? but got \.\.\.(?=$|[;.])", "", "".join(parts))
 
     return None
 
@@ -83,11 +98,24 @@ def _resolve_fstring(node: ast.JoinedStr, subs: Dict[str, str]) -> Optional[str]
 
 def _resolve_message(msg_node: ast.AST, subs: Dict[str, str]) -> Optional[str]:
     """Resolve a prohibit/warn message, substituting loop variables in f-strings."""
-    if isinstance(msg_node, ast.Constant) and isinstance(msg_node.value, str):
-        return msg_node.value
-    if isinstance(msg_node, ast.JoinedStr):
-        return _resolve_fstring(msg_node, subs)
-    return None
+    return _extract_message(msg_node, subs)
+
+
+def _is_literal_loop(stmt: ast.AST) -> bool:
+    """True for `for var in [a, b]:` or `for var in (a, b):` with constant elements."""
+    return isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name) and isinstance(stmt.iter, (ast.List, ast.Tuple)) and all(isinstance(e, ast.Constant) for e in stmt.iter.elts)
+
+
+def _string_constants(func: ast.FunctionDef) -> Dict[str, str]:
+    """Method-local names bound exactly once to a string literal, e.g. pp = "particle_params%"."""
+    seen: Dict[str, List[Optional[str]]] = defaultdict(list)
+    for node in ast.walk(func):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    val = node.value.value if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str) else None
+                    seen[target.id].append(val)
+    return {k: v[0] for k, v in seen.items() if len(v) == 1 and v[0] is not None}
 
 
 def _is_self_get(call: ast.Call) -> bool:
@@ -125,6 +153,9 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
         # {method_name -> trigger_param} from guard detection
         self._method_guards: Dict[str, str] = {}
 
+        # String constants of the method being analyzed (substituted into f-string messages)
+        self._consts: Dict[str, str] = {}
+
         # Line numbers of prohibit/warn calls handled by loop expansion (skip in visit_Call)
         self._expanded_prohibit_lines: Set[int] = set()
 
@@ -149,6 +180,7 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
     def _analyze_method(self, func: ast.FunctionDef):
         """Analyze a single method: local param mapping, call graph, rules."""
         self.current_method = func.name
+        self._consts = _string_constants(func)
         local_param_map = self._build_local_param_map(func)
         alias_map = self._build_alias_map(func, local_param_map)
         self.local_param_stack.append(local_param_map)
@@ -277,7 +309,7 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
     def _expand_loop_stmts(self, stmts: list, method_name: str, parent_map: Dict[str, str], subs: Dict[str, str]):
         """Recursively find literal-list for-loops and create expanded Rules."""
         for stmt in stmts:
-            if isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name) and isinstance(stmt.iter, ast.List) and all(isinstance(e, ast.Constant) for e in stmt.iter.elts):
+            if _is_literal_loop(stmt):
                 var = stmt.target.id
                 for elt in stmt.iter.elts:
                     new_subs = {**subs, var: str(elt.value)}
@@ -289,12 +321,10 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
                     self._expand_loop_stmts(stmt.body, method_name, merged, new_subs)
                     # Create Rules for prohibit calls at this level
                     self._create_loop_rules(stmt.body, method_name, merged, new_subs, loop_guard)
-            elif subs:
-                # Inside an expanded loop: recurse into if/else blocks
-                if isinstance(stmt, ast.If):
-                    self._expand_loop_stmts(stmt.body, method_name, parent_map, subs)
-                    if stmt.orelse:
-                        self._expand_loop_stmts(stmt.orelse, method_name, parent_map, subs)
+            elif isinstance(stmt, ast.If):
+                self._expand_loop_stmts(stmt.body, method_name, parent_map, subs)
+                if stmt.orelse:
+                    self._expand_loop_stmts(stmt.orelse, method_name, parent_map, subs)
 
     @staticmethod
     def _detect_loop_guard(stmts: list, local_map: Dict[str, str]) -> Optional[str]:
@@ -342,7 +372,7 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
         """Create Rules for self.prohibit()/self.warn() calls found in loop body statements."""
         for stmt in stmts:
             # Skip nested literal-list for-loops (handled by recursion)
-            if isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name) and isinstance(stmt.iter, ast.List) and all(isinstance(e, ast.Constant) for e in stmt.iter.elts):
+            if _is_literal_loop(stmt):
                 continue
             for node in ast.walk(stmt):
                 if not isinstance(node, ast.Call):
@@ -353,7 +383,7 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
                     continue
                 severity = "warning" if node.func.attr == "warn" else "error"
                 condition, msg_node = node.args[0], node.args[1]
-                msg = _resolve_message(msg_node, subs)
+                msg = _resolve_message(msg_node, {**self._consts, **subs})
                 if msg is None:
                     continue
                 param_set = self._extract_params_with_subs(condition, local_map, subs)
@@ -413,7 +443,7 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
         ):
             severity = "warning" if node.func.attr == "warn" else "error"
             condition, msg_node = node.args[0], node.args[1]
-            msg = _extract_message(msg_node)
+            msg = _extract_message(msg_node, self._consts)
             if msg is not None:
                 local_map = self.local_param_stack[-1] if self.local_param_stack else {}
                 params = sorted(self._extract_params(condition))
@@ -444,7 +474,7 @@ class CaseValidatorAnalyzer(ast.NodeVisitor):
         """
         Collect parameter names used in the condition via:
           - local variables mapped from self.get(...)
-          - boolean aliases (variable_dt → [cfl_dt, cfl_adap_dt])
+          - boolean aliases (variable_dt -> [cfl_dt, cfl_adap_dt])
           - direct self.get('param_name', ...) calls
         """
         params: Set[str] = set()
@@ -664,6 +694,7 @@ FEATURE_META = {
     "acoustic_source": {"title": "Acoustic Sources", "category": "physics"},
     "ib": {"title": "Immersed Boundaries", "category": "geometry"},
     "cyl_coord": {"title": "Cylindrical Coordinates", "category": "geometry"},
+    "amr": {"title": "Adaptive Mesh Refinement (AMR)", "category": "geometry"},
     "weno_order": {"title": "WENO Order", "category": "numerics"},
     "muscl_order": {"title": "MUSCL Order", "category": "numerics"},
     "riemann_solver": {"title": "Riemann Solver", "category": "numerics"},

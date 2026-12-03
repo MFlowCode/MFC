@@ -55,7 +55,8 @@ exit 0
 	        $<$<COMPILE_LANGUAGE:Fortran>:-Minline>
     	)
         add_dependencies(${ARGS_TARGET} ${ARGS_TARGET}_lib)
-        target_compile_options(${ARGS_TARGET} PRIVATE -Minline=lib:${ARGS_TARGET}_lib,except:f_is_default,except:s_compute_dt,except:my_inquire,except:s_mpi_abort,except:s_mpi_barrier,except:s_prohibit_abort,except:s_int_to_str,except:s_associate_cbc_coefficients_pointers)
+        # s_prng_splitmix32: inlined, consecutive calls can all return the last draw (seen with the former xorshift, NVHPC CPU)
+        target_compile_options(${ARGS_TARGET} PRIVATE -Minline=lib:${ARGS_TARGET}_lib,except:f_is_default,except:s_compute_dt,except:my_inquire,except:s_mpi_abort,except:s_mpi_barrier,except:s_prohibit_abort,except:s_int_to_str,except:s_associate_cbc_coefficients_pointers,except:s_prng_splitmix32)
 
         # Exclude these files from cross-file inlining. GPU hot-path files
         # (m_rhs, m_riemann_solvers, m_viscous, m_weno, etc.) keep full IPO.
@@ -192,8 +193,7 @@ exit 0
                 if(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC" OR CMAKE_Fortran_COMPILER_ID STREQUAL "PGI")
                     target_compile_options(${a_target} PRIVATE "-mp=gpu" "-Minfo=mp")
                     target_link_options(${a_target} PRIVATE "-mp=gpu")
-                    set_target_properties(${a_target} PROPERTIES Fortran_FLAGS "-mp=gpu -gpu=ccall")
-                elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel")
+                elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
                     target_compile_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
                     target_link_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
                 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Cray")
@@ -235,30 +235,10 @@ exit 0
                     target_link_options(${a_target} PRIVATE -fopenmp --offload-arch=${_amd_gpu_arch} -flto-partitions=${MFC_BUILD_JOBS}
                         "SHELL:-Xoffload-linker -mllvm -Xoffload-linker -attributor-max-pi-accesses=16384")
 
-                    # Weak device stubs for symbols AFAR 24.3's device flang runtime
-                    # leaves undefined. Built by the drop's clang so the bitcode
-                    # matches the device LTO link.
-                    get_filename_component(_flang_bin "${CMAKE_Fortran_COMPILER}" DIRECTORY)
-                    find_program(MFC_AMDCLANG NAMES amdclang clang HINTS "${_flang_bin}" NO_DEFAULT_PATH REQUIRED)
-                    set(_rt_stubs_src "${CMAKE_SOURCE_DIR}/cmake/amdflang_device_stubs.c")
-                    set(_rt_stubs "${CMAKE_CURRENT_BINARY_DIR}/${a_target}_amdflang_device_stubs.o")
-                    add_custom_command(OUTPUT "${_rt_stubs}"
-                        COMMAND "${MFC_AMDCLANG}" -O2 -fopenmp --offload-arch=${_amd_gpu_arch} -c "${_rt_stubs_src}" -o "${_rt_stubs}"
-                        DEPENDS "${_rt_stubs_src}")
-                    target_sources(${a_target} PRIVATE "${_rt_stubs}")
                 endif()
             endif()
 
-            if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-                # FIXME: This should work with other cards than gfx90a ones.
-                target_compile_options(${a_target} PRIVATE
-                    "-foffload=amdgcn-amdhsa='-march=gfx90a'"
-                    "-foffload-options=-lgfortran\ -lm"
-                    "-fno-exceptions")
-                if (MFC_Fastmath)
-                    message(WARNING "--fastmath has no effect with the GNU compiler")
-                endif()
-            elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC" OR CMAKE_Fortran_COMPILER_ID STREQUAL "PGI")
+            if(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC" OR CMAKE_Fortran_COMPILER_ID STREQUAL "PGI")
                 foreach (cc ${MFC_CUDA_CC})
                     target_compile_options(${a_target}
                         PRIVATE -gpu=cc${cc}
@@ -320,6 +300,7 @@ exit 0
                 find_library(HIP_LIB amdhip64 REQUIRED)
                 find_library(HIPFORT_AMDGCN_LIB hipfort-amdgcn
                     PATHS "$ENV{OLCF_AFAR_ROOT}/lib/llvm/lib/fortran/flang"
+                          "$ENV{OLCF_AFAR_ROOT}/lib/llvm/lib64/fortran/flang"
                           "$ENV{OLCF_AFAR_ROOT}/lib" "$ENV{OLCF_AFAR_ROOT}/lib/llvm/lib"
                     NO_DEFAULT_PATH)
                 find_library(HIPFORT_AMDGCN_LIB hipfort-amdgcn REQUIRED)
@@ -345,8 +326,10 @@ exit 0
             if (TARGET CUDA::nvToolsExt) # CUDA <= 12.8
                 target_link_libraries(${a_target} PRIVATE CUDA::nvToolsExt)
             else() # CUDA >= 12.9
-                target_link_libraries(${a_target} PRIVATE nvhpcwrapnvtx)
+                # -cudalib=nvtx3 lets the NVHPC driver link its NVTX wrapper, whose name changes between releases.
+                # Only nvfortran understands the flag, so it must drive the link.
                 target_link_options(${a_target} PRIVATE "-cudalib=nvtx3")
+                set_target_properties(${a_target} PROPERTIES LINKER_LANGUAGE Fortran)
             endif()
         endif()
     endforeach()

@@ -34,33 +34,34 @@ contains
 
         integer :: i
 
-        do i = 1, num_patches_max
+        do i = 1, num_ib_patches_max_namelist
+            call s_int_to_str(i, iStr)
             if (i <= num_ibs) then
-                call s_int_to_str(i, iStr)
                 @:PROHIBIT(patch_ib(i)%geometry == dflt_int, "IB patch undefined. patch_ib("//trim(iStr)//")%geometry must be set.")
 
                 ! Constraints on the geometric initial condition patch parameters
-                if (patch_ib(i)%geometry == 2) then
+                if (patch_ib(i)%geometry == ib_circle) then
                     call s_check_circle_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 3) then
+                else if (patch_ib(i)%geometry == ib_rectangle) then
                     call s_check_rectangle_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 8) then
+                else if (patch_ib(i)%geometry == ib_sphere) then
                     call s_check_sphere_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 9) then
+                else if (patch_ib(i)%geometry == ib_cuboid) then
                     call s_check_cuboid_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 4) then
+                else if (patch_ib(i)%geometry == ib_airfoil_2d) then
                     call s_check_airfoil_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 11) then
+                else if (patch_ib(i)%geometry == ib_airfoil_3d) then
                     call s_check_3d_airfoil_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 10) then
+                else if (patch_ib(i)%geometry == ib_cylinder) then
                     call s_check_cylinder_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 5 .or. patch_ib(i)%geometry == 12) then
+                else if (patch_ib(i)%geometry == ib_model_2d .or. patch_ib(i)%geometry == ib_model_3d) then
                     call s_check_model_ib_patch_geometry(i)
-                else if (patch_ib(i)%geometry == 6) then
+                else if (patch_ib(i)%geometry == ib_ellipse) then
                     call s_check_ellipse_ib_patch_geometry(i)
+                else if (patch_ib(i)%geometry == ib_ellipsoid) then
+                    call s_check_ellipsoid_ib_patch_geometry(i)
                 else
-                    call s_prohibit_abort("Invalid IB patch", &
-                                          & "patch_ib(" // trim(iStr) // ")%geometry must be " // "2-4, 8-10, 11 or 12.")
+                    call s_prohibit_abort("Invalid IB patch", "patch_ib(" // trim(iStr) // ")%geometry must be 2-6 or 8-13.")
                 end if
             else
                 @:PROHIBIT(patch_ib(i)%geometry /= dflt_int, &
@@ -96,6 +97,18 @@ contains
                    & 'in ellipse IB patch ' // trim(iStr))
 
     end subroutine s_check_ellipse_ib_patch_geometry
+
+    !> Verify that the geometric parameters of the ellipsoid patch have been consistently inputted.
+    impure subroutine s_check_ellipsoid_ib_patch_geometry(patch_id)
+
+        integer, intent(in) :: patch_id
+
+        call s_int_to_str(patch_id, iStr)
+
+        @:PROHIBIT(n == 0 .or. p == 0 .or. patch_ib(patch_id)%length_x <= 0._wp .or. patch_ib(patch_id)%length_y <= 0._wp &
+                   & .or. patch_ib(patch_id)%length_z <= 0._wp, 'in ellipsoid IB patch ' // trim(iStr))
+
+    end subroutine s_check_ellipsoid_ib_patch_geometry
 
     !> Verify that the geometric parameters of the airfoil patch have been consistently inputted.
 

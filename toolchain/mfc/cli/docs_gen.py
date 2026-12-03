@@ -8,16 +8,8 @@ in sync with the CLI schema definitions.
 import re
 from typing import List
 
+from ..doxygen_md import escape_cell, escape_prose
 from .schema import Argument, CLISchema, Command
-
-
-def _escape_doxygen(text: str) -> str:
-    """Escape text for Doxygen markdown (avoid unintended refs/tags)."""
-    # Escape # followed by a letter (Doxygen interprets as section ref)
-    text = re.sub(r"#([a-zA-Z])", r"\#\1", text)
-    # Escape bare <word> that aren't HTML (Doxygen treats as XML tag)
-    text = re.sub(r"<(?!/?(?:code|b|i|em|strong|br|details|summary|p|ul|li|ol|a|pre|table|tr|td|th|sup|sub|hr)\b)(\w+)>", r"\\<\1>", text)
-    return text
 
 
 def _format_argument_row(arg: Argument) -> str:
@@ -31,8 +23,7 @@ def _format_argument_row(arg: Argument) -> str:
     # Format default value
     default_str = _format_default(arg.default)
 
-    # Escape pipes and Doxygen-sensitive patterns in help text
-    help_text = _escape_doxygen(arg.help).replace("|", "\\|")
+    help_text = escape_cell(arg.help)
 
     return f"| {flag_str} | {help_text} | {default_str} |"
 
@@ -102,6 +93,23 @@ def _generate_options_table(cmd: Command, schema: CLISchema) -> List[str]:
     return lines
 
 
+def _description_lines(text: str) -> List[str]:
+    """Render a command description: prose paragraphs as markdown, indented help layouts as text blocks."""
+    lines: List[str] = []
+    for para in text.strip().split("\n\n"):
+        rows = para.split("\n")
+        first = next((k for k, r in enumerate(rows) if re.match(r" {2,}\S", r)), len(rows))
+        if rows[:first]:
+            lines += [escape_prose(" ".join(r.strip() for r in rows[:first])), ""]
+        if rows[first:]:
+            lines += ["```text", *rows[first:], "```", ""]
+    return lines
+
+
+def _positional_lines(positionals) -> List[str]:
+    return [f"- `{pos.name.upper()}` - {escape_prose(pos.help)}" for pos in positionals]
+
+
 def _generate_subcommands_section(cmd: Command) -> List[str]:
     """Generate the subcommands section for a command."""
     lines = []
@@ -114,17 +122,16 @@ def _generate_subcommands_section(cmd: Command) -> List[str]:
     for subcmd in cmd.subcommands:
         lines.append(f"#### {cmd.name} {subcmd.name}")
         lines.append("")
-        lines.append(subcmd.help)
-        lines.append("")
+        lines.extend(_description_lines(subcmd.help))
 
         if subcmd.positionals:
-            lines.append("Arguments:")
-            for pos in subcmd.positionals:
-                lines.append(f"- `{pos.name.upper()}` - {pos.help}")
+            lines.append("**Arguments:**")
+            lines.append("")
+            lines.extend(_positional_lines(subcmd.positionals))
             lines.append("")
 
         if subcmd.arguments:
-            lines.append("Options:")
+            lines.append("**Options:**")
             lines.append("")
             lines.append("| Option | Description | Default |")
             lines.append("|--------|-------------|---------|")
@@ -149,9 +156,7 @@ def _generate_command_section(cmd: Command, schema: CLISchema) -> List[str]:
         lines.append("")
 
     # Description
-    description = cmd.description or cmd.help
-    lines.append(description)
-    lines.append("")
+    lines.extend(_description_lines(cmd.description or cmd.help))
 
     # Usage
     usage_parts = ["./mfc.sh", cmd.name]
@@ -168,8 +173,7 @@ def _generate_command_section(cmd: Command, schema: CLISchema) -> List[str]:
     if cmd.positionals:
         lines.append("**Arguments:**")
         lines.append("")
-        for pos in cmd.positionals:
-            lines.append(f"- `{pos.name.upper()}` - {pos.help}")
+        lines.extend(_positional_lines(cmd.positionals))
         lines.append("")
 
     # Options table
@@ -213,15 +217,13 @@ def generate_cli_reference(schema: CLISchema) -> str:
     lines = [
         "@page cli-reference CLI Reference",
         "",
-        "# CLI Reference",
-        "",
         "> **Auto-generated** from `toolchain/mfc/cli/commands.py`",
         "> ",
         "> Regenerate with: `./mfc.sh generate`",
         "",
         "## Overview",
         "",
-        schema.description,
+        escape_prose(schema.description),
         "",
         "## Quick Reference",
         "",
@@ -233,7 +235,7 @@ def generate_cli_reference(schema: CLISchema) -> str:
     for cmd in schema.commands:
         alias = f"`{cmd.aliases[0]}`" if cmd.aliases else "-"
         # Use HTML code tag inside link to avoid Doxygen markdown parsing issues
-        lines.append(f"| [<code>{cmd.name}</code>](#{cmd.name}) | {alias} | {cmd.help} |")
+        lines.append(f"| [<code>{cmd.name}</code>](#{cmd.name}) | {alias} | {escape_cell(cmd.help)} |")
 
     lines.append("")
     lines.append("## Commands")
@@ -242,9 +244,11 @@ def generate_cli_reference(schema: CLISchema) -> str:
     # Command categories
     core_commands = ["build", "run", "test", "clean", "validate"]
     utility_commands = ["new", "viz", "params", "packer", "completion", "generate"]
-    dev_commands = ["lint", "format", "spelling", "precheck", "count", "count_diff"]
+    dev_commands = ["lint", "format", "spelling", "precheck", "amr_check", "count", "count_diff"]
     ci_commands = ["bench", "bench_diff"]
-    other_commands = ["load"]
+    categorized = set(core_commands + utility_commands + dev_commands + ci_commands)
+    # Every command gets a section: one not placed in a category above goes under Other Commands.
+    other_commands = ["load"] + [c.name for c in schema.commands if c.name not in categorized and c.name != "load"]
 
     # Core workflow commands first (no header, directly under Commands)
     for cmd in schema.commands:
