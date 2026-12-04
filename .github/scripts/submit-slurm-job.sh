@@ -38,7 +38,7 @@ sbatch_script_contents=$(cat "$script_path")
 node_exclude=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The slug this tree's template loads: a bench run submits master's job from master's tree, whose slugs may predate the PR's
-template_slug() { sed -n 's/.*mfc\.sh load -c \([a-z0-9_-]*\) .*/\1/p' "toolchain/templates/$1.mako" | head -1; }
+template_slug() { sed -n 's/.*mfc\.sh load -c \([a-z0-9_-]*\) .*/\1/p' "toolchain/templates/$(bash .github/scripts/cluster-template.sh "$1").mako" | head -1; }
 
 # Detect job type from submitted script basename
 script_basename="$(basename "$script_path" .sh)"

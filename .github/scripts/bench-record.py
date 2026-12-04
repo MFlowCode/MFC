@@ -88,7 +88,9 @@ def covers(compare_path: str) -> list:
 
 SLUGS = {"frontier": "fcce", "frontier_amd": "f", "phoenix": "p"}  # fallback when a template has no `mfc.sh load -c` line
 LOAD = re.compile(r"mfc\.sh load\s+-c\s+([\w-]+)")  # the slug a template loads (it changed meaning at #2574)
-TEMPLATES = {"phoenix": "phoenix-bench"}  # the batch template a lane runs with (`-c`), when not named after the cluster
+# The batch template a lane runs with (`-c`), first name that exists at the commit. Frontier's templates were renamed
+# after the compiler (frontier_amd -> frontier, frontier -> frontier_cce), and a backfill reads older commits.
+TEMPLATES = {"phoenix": ("phoenix-bench",), "frontier": ("frontier_cce", "frontier"), "frontier_amd": ("frontier_amd", "frontier")}
 
 TEST = re.compile(r"""\$\{?u_c\}?"?\s+['"]?(==|=|!=)['"]?\s+['"]?([\w-]+)""")  # modules.sh's test of the slug
 QUIET = ("log", "log_n", "ok", "warn", "error", "echo")  # messages: they change no environment
@@ -146,7 +148,7 @@ def environment(cluster: str, read=None) -> str:
     Each lane builds and runs after `mfc.sh load -c <slug>`, and its jobs run from the cluster's batch
     template, so the hash covers: the slug's lines of toolchain/modules (module set and variables),
     the commands toolchain/bootstrap/modules.sh runs for that slug (e.g. Frontier AMD's AFAR path,
-    see loader_lines), and toolchain/templates/<cluster>.mako. A change to another computer's
+    see loader_lines), and the lane's toolchain/templates/*.mako (see TEMPLATES). A change to another computer's
     lines leaves it alone. `read(path)` returns a file's bytes at the benchmarked commit (default:
     from disk); a file that is not there adds nothing.
     """
@@ -157,7 +159,7 @@ def environment(cluster: str, read=None) -> str:
         except (OSError, ValueError):
             return ""
 
-    template = text(f"toolchain/templates/{TEMPLATES.get(cluster, cluster)}.mako")
+    template = next((t for name in TEMPLATES.get(cluster, (cluster,)) if (t := text(f"toolchain/templates/{name}.mako"))), "")
     load = LOAD.search(template)
     slug = load.group(1) if load else SLUGS.get(cluster, cluster)
     modules = [line.strip() for line in text("toolchain/modules").splitlines() if re.match(rf"^{slug}(-|\s)", line)]

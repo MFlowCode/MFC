@@ -104,7 +104,7 @@ echo "Preflight: probing $node with $syscheck_bin"
 # so a bare MPI binary misreads the environment and aborts in MPI_Init. Frontier
 # and frontier_amd use srun and Cray MPICH ships no mpirun at all, so running
 # one there fails 127 no matter how healthy the node is. See
-# toolchain/templates/{phoenix,frontier,frontier_amd}.mako.
+# toolchain/templates/{phoenix,frontier,frontier_cce}.mako.
 case "$cluster" in
     # --bind-to none: a single-rank health probe has nothing to bind against,
     # and Open MPI's default binding fails outright on some Phoenix nodes

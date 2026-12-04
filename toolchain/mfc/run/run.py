@@ -89,6 +89,10 @@ def __get_template() -> Template:
         cons.print(f"Using template from [magenta]{computer}[/magenta].")
         return Template(file_read(computer), lookup=lookup)
 
+    renamed = {"frontier_amd": "frontier", "tamd": "tuo"}  # templates are named after the compiler; Cray CCE's take _cce
+    if computer in renamed:
+        raise MFCException(f"The {computer} template is now '{renamed[computer]}' (Cray CCE is '{renamed[computer]}_cce').")
+
     raise MFCException(f"Failed to find a template for --computer '{computer}'. Baked-in templates are: {format_list_to_string(list(baked.keys()), 'magenta')}.")
 
 

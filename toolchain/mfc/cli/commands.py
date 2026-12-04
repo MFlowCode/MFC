@@ -19,7 +19,24 @@ TARGET_NAMES = ["fftw", "hdf5", "silo", "lapack", "hipfort", "pre_process", "sim
 
 DEFAULT_TARGET_NAMES = ["pre_process", "simulation", "post_process"]
 
-TEMPLATE_NAMES = ["bridges2", "carpenter", "carpenter-cray", "default", "delta", "deltaai", "frontier", "hipergator", "nautilus", "oscar", "phoenix", "phoenix-bench", "santis", "tuo"]
+TEMPLATE_NAMES = [
+    "bridges2",
+    "carpenter",
+    "carpenter-cray",
+    "default",
+    "delta",
+    "deltaai",
+    "frontier",
+    "frontier_cce",
+    "hipergator",
+    "nautilus",
+    "oscar",
+    "phoenix",
+    "phoenix-bench",
+    "santis",
+    "tuo",
+    "tuo_cce",
+]
 
 GPU_OPTIONS = ["acc", "mp"]
 

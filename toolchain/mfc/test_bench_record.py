@@ -63,7 +63,7 @@ def _replace(path, old, new):
         ("toolchain/modules", "\nfcce-all ", "\nfcce-all another/1.0 ", {"frontier"}),
         ("toolchain/modules", "\nf-all ", "\nf-all another/1.0 ", {"frontier_amd"}),
         ("toolchain/templates/phoenix-bench.mako", "mfc.sh load -c p", "mfc.sh load  -c p", {"phoenix"}),
-        ("toolchain/templates/frontier_amd.mako", "MPICH_GPU_SUPPORT_ENABLED=1", "MPICH_GPU_SUPPORT_ENABLED=0", {"frontier_amd"}),
+        ("toolchain/templates/frontier.mako", "MPICH_GPU_SUPPORT_ENABLED=1", "MPICH_GPU_SUPPORT_ENABLED=0", {"frontier_amd"}),
     ],
 )
 def test_a_change_moves_the_env_of_the_clusters_it_reaches(path, old, new, moved):
@@ -187,3 +187,21 @@ def test_the_slug_comes_from_the_commits_own_template():
     assert bench_record.environment("frontier_amd", read) == before  # Cray CCE's lines were not this lane's
     files["toolchain/modules"] = "f-all cce/2\nfamd-all afar/2\n"
     assert bench_record.environment("frontier_amd", read) != before
+
+
+def test_each_frontier_lane_reads_its_compilers_template_before_and_after_the_rename():
+    # frontier.mako was Cray CCE's template and is now AMD flang's (frontier_amd.mako -> frontier.mako, frontier.mako -> frontier_cce.mako)
+    old = {"toolchain/templates/frontier.mako": "cce\n", "toolchain/templates/frontier_amd.mako": "amd\n"}
+    new = {"toolchain/templates/frontier_cce.mako": "cce\n", "toolchain/templates/frontier.mako": "amd\n"}
+
+    def reader(files):
+        def read(path):
+            if path not in files:
+                raise OSError(path)
+            return files[path].encode()
+
+        return read
+
+    for lane in ("frontier", "frontier_amd"):
+        assert bench_record.environment(lane, reader(old)) == bench_record.environment(lane, reader(new))
+    assert bench_record.environment("frontier", reader(new)) != bench_record.environment("frontier_amd", reader(new))
