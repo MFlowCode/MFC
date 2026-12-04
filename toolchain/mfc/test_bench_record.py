@@ -63,7 +63,7 @@ def _replace(path, old, new):
         ("toolchain/modules", "\nfcce-all ", "\nfcce-all another/1.0 ", {"frontier"}),
         ("toolchain/modules", "\nf-all ", "\nf-all another/1.0 ", {"frontier_amd"}),
         ("toolchain/templates/phoenix-bench.mako", "mfc.sh load -c p", "mfc.sh load  -c p", {"phoenix"}),
-        ("toolchain/templates/frontier.mako", "MPICH_GPU_SUPPORT_ENABLED=1", "MPICH_GPU_SUPPORT_ENABLED=0", {"frontier_amd"}),
+        ("toolchain/templates/frontier.mako", "MPICH_GPU_SUPPORT_ENABLED:-1}", "MPICH_GPU_SUPPORT_ENABLED:-0}", {"frontier_amd"}),
     ],
 )
 def test_a_change_moves_the_env_of_the_clusters_it_reaches(path, old, new, moved):

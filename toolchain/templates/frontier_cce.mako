@@ -41,7 +41,7 @@ cd - > /dev/null
 echo
 
 % if gpu_enabled:
-    export MPICH_GPU_SUPPORT_ENABLED=1
+    export MPICH_GPU_SUPPORT_ENABLED=${'$'}{MPICH_GPU_SUPPORT_ENABLED:-1}
 % else:
     export MPICH_GPU_SUPPORT_ENABLED=0
 % endif
