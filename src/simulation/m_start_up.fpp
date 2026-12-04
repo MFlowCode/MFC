@@ -846,7 +846,8 @@ contains
             call s_write_data_files(q_cons_ts(stor)%vf, q_T_sf, q_prim_vf, save_count, bc_type)
         end if
 
-        ! Write IB kinematic state for restart
+        if (cfl_dt .and. .not. ib) call s_write_restart_time(save_count)
+        ! Write IB kinematic state for restart (its records carry the time)
         if (ib) call s_write_ib_state_file(save_count)
         if (ib .and. amr .and. chemistry .and. chem_params%diffusion) call s_amr_ib_tcond_restart(save_count, .true.)
         if (ib .and. ib_surface_wrt) call s_write_ib_surface(save_count)
@@ -881,9 +882,10 @@ contains
         logical                               :: amr_restored
 
         call s_initialize_global_parameters_module()
-        ! Start time; a CFL-mode restart replaces the nominal t_save*n_start with the saved time (s_read_ib_restart_data)
+        ! Start time; a CFL-mode restart replaces the nominal t_save*n_start with the saved time (IB runs: s_read_ib_restart_data)
         if (cfl_dt) then
             mytime = t_save*n_start
+            if (n_start > 0 .and. .not. ib) call s_read_restart_time()
         else
             mytime = t_step_start*dt
         end if
@@ -1559,7 +1561,7 @@ contains
         character(len=path_len + 2*name_len)                 :: file_loc
         integer                                              :: i, ios, file_unit, gbl_id, n_records, rec_bytes
         integer(kind=8)                                      :: file_size
-        real(wp)                                             :: ib_buf(ib_state_nfields), t_rst, t_rst_glb
+        real(wp)                                             :: ib_buf(ib_state_nfields), t_rst
         character(len=10)                                    :: t_step_string
 
         moving_immersed_boundary_flag = any(patch_ib(1:num_ibs)%moving_ibm /= 0) &
@@ -1640,15 +1642,64 @@ contains
         num_local_ibs = num_ibs
 
         ! A CFL-mode save lands past t_save*n_start; resume from the time it was written at (ranks may hold no record)
-        if (cfl_dt .and. t_step > 0) then
-            t_rst_glb = t_rst
-#ifdef MFC_MPI
-            call s_mpi_allreduce_max(t_rst, t_rst_glb)
-#endif
-            if (t_rst_glb > 0._wp) mytime = t_rst_glb
-        end if
+        if (cfl_dt .and. t_step > 0) call s_set_restart_time(t_rst)
 
     end subroutine s_read_ib_restart_data
+
+    !> CFL mode: rank 0 records the time a save was written at, which lands past t_save*save_count
+    impure subroutine s_write_restart_time(save_count)
+
+        integer, intent(in)     :: save_count
+        character(len=path_len) :: file_loc
+        integer                 :: file_unit
+
+        if (proc_rank /= 0) return
+        call s_create_directory(trim(case_dir) // '/restart_data')
+        write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/time_', save_count, '.dat'
+        open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status='replace')
+        write (file_unit) mytime
+        close (file_unit)
+
+    end subroutine s_write_restart_time
+
+    !> CFL mode: resume from the time save n_start was written at (s_write_restart_time)
+    impure subroutine s_read_restart_time()
+
+        character(len=path_len) :: file_loc
+        integer                 :: file_unit, ios
+        real(wp)                :: t_rst
+
+        t_rst = -huge(1._wp)
+        if (proc_rank == 0) then
+            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/time_', n_start, '.dat'
+            open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status='old', action='read', &
+                  & iostat=ios)
+            if (ios == 0) then
+                read (file_unit, iostat=ios) t_rst
+                close (file_unit)
+            end if
+            if (ios /= 0) then
+                t_rst = -huge(1._wp)
+                print '(A)', 'WARNING: ' // trim(file_loc) // ' not found; restarting from t = t_save*n_start'
+            end if
+        end if
+        call s_set_restart_time(t_rst)
+
+    end subroutine s_read_restart_time
+
+    !> Set mytime to the largest saved time over ranks (-huge on a rank holding no record); none keeps t_save*n_start
+    impure subroutine s_set_restart_time(t_rst)
+
+        real(wp), intent(in) :: t_rst
+        real(wp)             :: t_glb
+
+        t_glb = t_rst
+#ifdef MFC_MPI
+        call s_mpi_allreduce_max(t_rst, t_glb)
+#endif
+        if (t_glb > 0._wp) mytime = t_glb
+
+    end subroutine s_set_restart_time
 
     !> ib_mass_relax = -1 (default): N = 30 for a moving body, else 0 (a fixed body leaks little, and the slip-wall N = 1 costs too
     !! much on some GPUs to be a default). It is 0 wherever an explicit value is refused (cyl_coord, igr, bubbles, model_eqns /= 2,
