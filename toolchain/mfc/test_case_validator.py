@@ -1575,6 +1575,41 @@ class TestCylindricalRejections(ConstraintTestCase):
     def test_synthetic_turbulence(self):
         self.assertRejects({**self.AXISYM, "synthetic_turbulence": "T", "num_turbulent_sources": 1}, "synthetic_turbulence requires Cartesian coordinates")
 
+    @staticmethod
+    def pre_errors(params) -> str:
+        try:
+            CaseValidator(dict(params)).validate("pre_process")
+        except CaseConstraintError as exc:
+            return str(exc)
+        return ""
+
+    def test_body_forces_only_axial(self):
+        def bf(d):
+            return {f"bf_{d}": "T", f"k_{d}": 0.0, f"w_{d}": 0.0, f"p_{d}": 0.0, f"g_{d}": 9.8}
+
+        self.assertAccepts({**self.AXISYM, **bf("x")})
+        self.assertAccepts({**self.CYL_3D, **bf("x")})
+        self.assertRejects({**self.AXISYM, **bf("y")}, "bf_y requires Cartesian coordinates")
+        self.assertRejects({**self.CYL_3D, **bf("z")}, "bf_z requires Cartesian coordinates")
+        self.assertAccepts({**BASE_2D, **bf("y")})
+
+    def test_muscl_in_2d_axisymmetric(self):
+        def muscl(case):
+            return {**{k: v for k, v in case.items() if not k.startswith("weno")}, "recon_type": 2, "muscl_order": 2, "muscl_lim": 1}
+
+        self.assertRejects(muscl(self.AXISYM), "recon_type = 2 (MUSCL) does not support 2D axisymmetric")
+        self.assertAccepts(muscl(BASE_2D))
+        self.assertAccepts(muscl(self.CYL_3D))
+
+    def test_simplex_perturb_in_3d(self):
+        self.assertIn("simplex_perturb does not support 3D cylindrical", self.pre_errors({**self.CYL_3D, "simplex_perturb": "T"}))
+        self.assertNotIn("simplex_perturb", self.pre_errors({**self.AXISYM, "simplex_perturb": "T"}))
+
+    def test_mixlayer(self):
+        for flag, case in (("mixlayer_vel_profile", self.AXISYM), ("mixlayer_perturb", self.CYL_3D)):
+            self.assertIn(f"{flag} requires Cartesian coordinates", self.pre_errors({**case, flag: "T"}))
+            self.assertNotIn(f"{flag} requires Cartesian", self.pre_errors({**case, "cyl_coord": "F", flag: "T"}))
+
 
 class TestAmrVettedFlags(unittest.TestCase):
     """AMR fails closed: a logical switch nobody has checked against the grid swap is rejected."""

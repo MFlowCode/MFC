@@ -194,7 +194,6 @@ The MPI topology is automatically optimized to maximize the parallel efficiency 
 | `v0` *               | Real    | Not Supported         | Euler-Euler bubbles: initial bubble-wall velocity (the mean, with QBMM) |
 | `p0` *               | Real    | Not Supported         | Euler-Euler bubbles, `polytropic = F`, no QBMM: initial bubble gas pressure |
 | `m0` *               | Real    | Not Supported         | Euler-Euler bubbles, `polytropic = F`, no QBMM: initial vapor mass in a bubble |
-| `non_axis_sym` *     | Logical | Not Supported         | Read and broadcast but not used by any patch                 |
 
 *: These parameters should be prepended with `patch_icpp(j)%` where $j$ is the patch index.
 
@@ -1535,6 +1534,13 @@ When ``cyl_coord = 'T'`` is set in 2D, the following constraints must be met:
 - `bc_y%%beg = -2` to enable reflective boundary conditions
 
 With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, `ib_force_wrt`, moving immersed boundaries, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
+
+Also rejected with ``cyl_coord = 'T'``:
+
+- `bf_y` and `bf_z`: in cylindrical coordinates they would be a uniform radial or azimuthal acceleration (singular at the axis), not a Cartesian gravity. `bf_x`, along the axis, is allowed.
+- `mixlayer_vel_profile` and `mixlayer_perturb`: the temporal mixing layer is planar about `y = 0`.
+- In 2D (axisymmetric), `recon_type = 2` (MUSCL): its slopes ignore the grid spacing, so the half-width axis cell gets a wrong slope. Use WENO.
+- In 3D, `simplex_perturb`: the noise is evaluated in \f$(x, r, \theta)\f$, so it is multivalued at the axis.
 
 ### 17. Chemistry
 
