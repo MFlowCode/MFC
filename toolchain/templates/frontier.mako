@@ -35,7 +35,7 @@ ${helpers.template_prologue()}
 ok ":) Loading modules:\n"
 cd "${MFC_ROOT_DIR}"
 % if engine == 'batch':
-. ./mfc.sh load -c fcce -m ${'g' if gpu_enabled else 'c'}
+. ./mfc.sh load -c f -m ${'g' if gpu_enabled else 'c'}
 % endif
 cd - > /dev/null
 echo
@@ -46,18 +46,15 @@ echo
     export MPICH_GPU_SUPPORT_ENABLED=0
 % endif
 
-% if unified:
-    export CRAY_ACC_USE_UNIFIED_MEM=1
-% endif
-
 ulimit -s unlimited
 
 % for target in targets:
     ${helpers.run_prologue(target)}
 
     % if engine == 'batch':
-        # Broadcast binary to compute nodes
-        sbcast --send-libs -pf ${target.get_install_binpath(case)} /mnt/bb/$USER/${target.name}
+        # Broadcast binary to compute nodes; libraries load from their install paths, since an HSA runtime loaded from a
+        # --send-libs copy breaks multi-node GPU runs (OpenMP image load, GPU-aware MPI)
+        sbcast --send-libs=no -pf ${target.get_install_binpath(case)} /mnt/bb/$USER/${target.name}
     % endif
 
     % if not mpi:
@@ -70,10 +67,7 @@ ulimit -s unlimited
             % if gpu_enabled:
                 --gpus-per-task 1 --gpu-bind closest                 \
             % endif
-            % if target.name == 'simulation':
-                ${profiler} \
-            % endif
-            "${target.get_install_binpath(case)}")
+            ${profiler} "${target.get_install_binpath(case)}")
         % else:
             ${profiler} "/mnt/bb/$USER/${target.name}")
         % endif

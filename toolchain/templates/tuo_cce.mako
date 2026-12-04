@@ -24,12 +24,22 @@ ${helpers.template_prologue()}
 ok ":) Loading modules:\n"
 cd "${MFC_ROOT_DIR}"
 % if engine == 'batch':
-. ./mfc.sh load -c t -m ${'g' if gpu_enabled else 'c'}
+. ./mfc.sh load -c tcce -m ${'g' if gpu_enabled else 'c'}
 % endif
 cd - > /dev/null
 echo
 
+% if gpu_enabled:
+    export MPICH_GPU_SUPPORT_ENABLED=${'$'}{MPICH_GPU_SUPPORT_ENABLED:-1}
+% else:
+    export MPICH_GPU_SUPPORT_ENABLED=0
+% endif
+
 export HSA_XNACK=0
+
+% if mpi and engine == 'interactive':
+    ${helpers.require_flux_allocation()}
+% endif
 
 % for target in targets:
     ${helpers.run_prologue(target)}

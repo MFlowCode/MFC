@@ -48,9 +48,9 @@ for kind in weak strong; do
     mem=\$([ \$kind = weak ] && echo $weak_gb || echo $strong_gb)
     dir=scaling-run/\$kind-$N
     mkdir -p \$dir && cp examples/scaling/benchmark.py \$dir/case.py
-    ./mfc.sh run \$dir/case.py -c frontier_amd -n 8 -N $N --no-build $config -t pre_process \\
+    ./mfc.sh run \$dir/case.py -c frontier -n 8 -N $N --no-build $config -t pre_process \\
         -- --scaling \$kind --memory \$mem > $logs/\$kind-$N-pre.out 2>&1 || continue
-    ./mfc.sh run \$dir/case.py -c frontier_amd -n 8 -N $N --no-build $config -t simulation --case-optimization \\
+    ./mfc.sh run \$dir/case.py -c frontier -n 8 -N $N --no-build $config -t simulation --case-optimization \\
         -- --scaling \$kind --memory \$mem --rdma_mpi T --n-steps 20 > $logs/\$kind-$N.out 2>&1
     rm -rf \$dir
 done
