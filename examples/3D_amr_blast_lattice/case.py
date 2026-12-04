@@ -5,7 +5,8 @@
 # Each pulse drives a spherical shock that a 2:1 refined level follows by regridding every 20 steps (density-jump tag),
 # so every rank holds the same work at every GPU count. --gpus sets the box (a power of 2, at least 8); run it with
 # that many ranks for weak scaling, or keep --gpus and change the rank count for strong scaling. --mode lock advances both levels with the fine dt, sub subcycles the fine level, and uniform turns AMR
-# off (coarse grid only, the cost floor). The step loop's time is the "step-loop wall" line of rank_time_wrt.
+# off (coarse grid only, the cost floor). Lock-step takes the fine dt, so its --steps reach half the simulated time of
+# the other modes. The step loop's time is the "step-loop wall" line of rank_time_wrt.
 import argparse
 import json
 

@@ -258,7 +258,7 @@ than CNS's PLM and RK2. At an error near 0.06, CNS is 2.6 times cheaper than MFC
 - **Coverage.** The smaller the part of the fine grid the blocks hold, the sooner AMR pays. The subcycled run of the
   wake, whose blocks hold 3.3% of a 1.2 M-cell grid, breaks even (0.98). For the blast, whose blocks hold 54% of a
   2.1 M-cell grid, only the subcycled run is faster than the uniform one.
-- **Subcycling.** `amr_subcycle = T` took 26% to 39% less time than lock-step in every case above.
+- **Subcycling.** `amr_subcycle = T` took 23% to 39% less time than lock-step in every case above.
 - **Accuracy.** In the droplet runs, the AMR solution reproduces the uniform fine one, from which its L1 density
   difference at the 512^2 base is 6.1e-8, compared to 5.0e-4 for the uniform 512^2 grid. The blocks cover the interface
   from the first step and start from the patches evaluated at the fine resolution. For an integral quantity, check the
@@ -277,7 +277,9 @@ subcycled, lock-step or uniform (no AMR):
 
 The table gives the step-loop time of 240 coarse steps on Frontier (MI250X GCDs, one rank each; AMD flang 24.0.0 from
 AFAR 24.4.0, OpenMP offload, `--case-optimization`; Cray MPICH 9.1.0, GPU-aware), and the time of the restart save
-after it. Each entry is one run. The level-1 block count is that of the subcycled run.
+after it. Each entry is one run. The level-1 block count is that of the subcycled run. Lock-step runs take the fine
+`dt` (2e-4 against 4e-4), so their 240 steps reach t = 0.048, half the simulated time of the other columns (t = 0.096):
+compare lock-step times with each other, not across columns.
 
 | GCDs | Level-1 blocks | Subcycled | Lock-step | Uniform (no AMR) | Subcycled save |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -286,14 +288,14 @@ after it. Each entry is one run. The level-1 block count is that of the subcycle
 | 4096 | 110,592 | 129 s | 47 s | 23 s | 35 s |
 | 8192 | 221,184 | 138 s | 49 s | 23 s | 51 s |
 
-The uniform grid scales flat. From 512 to 8192 GCDs, the subcycled and lock-step step loops both grow 1.16 times. The
+The uniform grid scales flat. From 512 to 8192 GCDs, the subcycled and lock-step step loops grow 1.16 and 1.17 times. The
 fine-level right-hand side stays flat (subcycled: 80 s to 81 s), and most of the growth is regrid, from 4.4 s to 19 s,
 with the coarse step from 26 s to 30 s. Regrid metadata (the global box list, owners and migration
 plan) is replicated on every rank, and each regrid step costs O(blocks) per rank. With `parallel_io`, the solver asks
-MPI-IO to stripe each new file over all Lustre OSTs (`striping_factor = -1`). Without this hint, a site's default
-layout may put a whole restart file on one OST.
+MPI-IO for `striping_factor = -1`, which Cray MPICH reads as striping each new file over all Lustre OSTs (other MPI
+libraries ignore it). Without this hint, a site's default layout may put a whole restart file on one OST.
 
-A sweep over the AMR settings on 64 GCDs (subcycled, one setting changed at a time) found the defaults close to the best
+A sweep over the AMR settings on 64 GCDs (subcycled, one setting changed at a time) found the benchmark's settings close to the best
 on this case. Relative to the 117 s step loop of the benchmark's settings:
 - **Blocking factor** (8 or 32) and **clustering efficiency** (0.7 or 0.95) left the 1,728 blocks and the time unchanged.
 - **`amr_max_grid_size` 32** gave 4.6 times the blocks and 31% more time. At 128, the run ran out of device memory,
@@ -331,10 +333,11 @@ Each time is the code's own timer for 240 coarse steps:
 
 The three codes' timers include initialization, which is negligible: their uniform 40- and 240-step times extrapolate
 to under 0.2 s at zero steps. After the step-220 regrid, the refined level covers 41% of the domain in the subcycled runs
-of CNS, PeleC and MFC. In the lock-step runs it covers 22% in CNS and PeleC, 20% in MFC and 15% in AthenaK.
+of CNS, PeleC and MFC. In the lock-step runs, at half the simulated time, it covers 22% in CNS and PeleC, 20% in MFC and 15% in AthenaK.
 
 The schemes differ in cost per cell. On the uniform grid, MFC (WENO5, HLLC, SSP-RK3) takes 23 s against 10 s for CNS
-(RK2), so the table also gives each AMR time as a multiple of the same code's uniform time.
+(RK2), so the table also gives each AMR time as a multiple of the same code's uniform time for the same simulated time:
+the full uniform time for subcycled runs, and half of it for lock-step runs, which reach t = 0.048.
 
 | Run | GCDs | MFC | AMReX CNS | PeleC | AthenaK |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -344,15 +347,14 @@ The schemes differ in cost per cell. On the uniform grid, MFC (WENO5, HLLC, SSP-
 | Subcycled | 2048 | 124 s (5.4x) | 67.0 s (6.4x) | 168 s (4.4x) | - |
 | Subcycled | 4096 | 129 s (5.6x) | 73.6 s (7.1x) | 180 s (5.4x) | - |
 | Subcycled | 8192 | 138 s (6.0x) | 89.1 s (7.6x) | 211 s (6.3x) | - |
-| Lock-step | 512 | 41.9 s (1.8x) | 24.2 s (2.3x) | 62.7 s (1.9x) | 51.8 s (2.3x) |
-| Lock-step | 2048 | 43.7 s (1.9x) | 26.1 s (2.5x) | 66.8 s (1.8x) | failed |
-| Lock-step | 4096 | 46.6 s (2.0x) | 28.5 s (2.8x) | 76.1 s (2.3x) | failed |
-| Lock-step | 8192 | 48.9 s (2.1x) | 34.1 s (2.9x) | 84.9 s (2.5x) | failed |
+| Lock-step | 512 | 41.9 s (3.6x) | 24.2 s (4.7x) | 62.7 s (3.8x) | 51.8 s (4.6x) |
+| Lock-step | 2048 | 43.7 s (3.8x) | 26.1 s (5.0x) | 66.8 s (3.5x) | failed |
+| Lock-step | 4096 | 46.6 s (4.0x) | 28.5 s (5.5x) | 76.1 s (4.6x) | failed |
+| Lock-step | 8192 | 48.9 s (4.2x) | 34.1 s (5.8x) | 84.9 s (5.1x) | failed |
 
 At 512 GCDs, MFC's AMR overhead over its uniform grid is in line with the other codes. From 512 to 8192 GCDs, the
 subcycled time grows 1.16 times in MFC, 1.4 times in CNS and 1.3 times in PeleC. The lock-step time grows 1.17, 1.4 and
-1.4 times. At 2048
-GCDs and above, AthenaK's lock-step run aborts partway through on one rank, with a core dump, in each attempt. Its
+1.4 times. At 2048 GCDs and above, AthenaK's lock-step run aborts partway through on one rank, with a core dump, in each attempt. Its
 uniform run completes.
 
 ## Limitations {#amr-limitations}
