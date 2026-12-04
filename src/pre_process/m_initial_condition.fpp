@@ -123,6 +123,11 @@ contains
         g%hardcoded = .true.
         g%dx_min = dx_min; g%dy_min = dy_min; g%dz_min = dz_min
         g%dx_cell = dx_min; g%dy_cell = dy_min; g%dz_cell = dz_min
+        ! 2D axisymmetric: the axis cell is half-width; smooth over the regular cells, as on a uniform grid
+        if (grid_geometry == 2 .and. n_glb > 0) then
+            g%dy_min = minval(y_cb(1:n) - y_cb(0:n - 1))
+            call s_mpi_reduce_min(g%dy_min)
+        end if
         g%x_cc = x_cc
         if (n > 0) g%y_cc = y_cc
         if (p > 0) g%z_cc = z_cc
