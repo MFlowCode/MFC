@@ -281,14 +281,14 @@ after it. Each entry is one run. The level-1 block count is that of the subcycle
 
 | GCDs | Level-1 blocks | Subcycled | Lock-step | Uniform (no AMR) | Subcycled save |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 512 | 13,824 | 122 s | 42 s | 23 s | 23 s |
-| 2048 | 55,296 | 143 s | 49 s | 23 s | 30 s |
-| 4096 | 110,592 | 197 s | 61 s | 23 s | 36 s |
-| 8192 | 221,184 | 305 s | 84 s | 23 s | 57 s |
+| 512 | 13,824 | 119 s | 42 s | 23 s | 24 s |
+| 2048 | 55,296 | 124 s | 44 s | 23 s | 27 s |
+| 4096 | 110,592 | 129 s | 47 s | 23 s | 35 s |
+| 8192 | 221,184 | 138 s | 49 s | 23 s | 51 s |
 
-The uniform grid scales flat. From 512 to 8192 GCDs, the subcycled step loop grows 2.5 times and the lock-step one 2.0
-times. Most of this growth is in the fine-level right-hand side, whose work per rank is the same at every rank count
-(subcycled: 82 s to 238 s). Regrid grows from 4.5 s to 20 s. Its metadata (the global box list, owners and migration
+The uniform grid scales flat. From 512 to 8192 GCDs, the subcycled and lock-step step loops both grow 1.16 times. The
+fine-level right-hand side stays flat (subcycled: 80 s to 81 s), and most of the growth is regrid, from 4.4 s to 19 s,
+with the coarse step from 26 s to 30 s. Regrid metadata (the global box list, owners and migration
 plan) is replicated on every rank, and each regrid step costs O(blocks) per rank. With `parallel_io`, the solver asks
 MPI-IO to stripe each new file over all Lustre OSTs (`striping_factor = -1`). Without this hint, a site's default
 layout may put a whole restart file on one OST.
@@ -340,18 +340,18 @@ The schemes differ in cost per cell. On the uniform grid, MFC (WENO5, HLLC, SSP-
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | Uniform | 512 | 23.0 s | 10.3 s | 33.0 s | 22.8 s |
 | Uniform | 8192 | 23.2 s | 11.8 s | 33.5 s | 22.6 s |
-| Subcycled | 512 | 122 s (5.3x) | 62.0 s (6.0x) | 158 s (4.8x) | - |
-| Subcycled | 2048 | 143 s (6.2x) | 67.0 s (6.4x) | 168 s (4.4x) | - |
-| Subcycled | 4096 | 197 s (8.5x) | 73.6 s (7.1x) | 180 s (5.4x) | - |
-| Subcycled | 8192 | 305 s (13.2x) | 89.1 s (7.6x) | 211 s (6.3x) | - |
-| Lock-step | 512 | 42.5 s (1.8x) | 24.2 s (2.3x) | 62.7 s (1.9x) | 51.8 s (2.3x) |
-| Lock-step | 2048 | 48.7 s (2.1x) | 26.1 s (2.5x) | 66.8 s (1.8x) | failed |
-| Lock-step | 4096 | 60.8 s (2.6x) | 28.5 s (2.8x) | 76.1 s (2.3x) | failed |
-| Lock-step | 8192 | 84.1 s (3.6x) | 34.1 s (2.9x) | 84.9 s (2.5x) | failed |
+| Subcycled | 512 | 119 s (5.2x) | 62.0 s (6.0x) | 158 s (4.8x) | - |
+| Subcycled | 2048 | 124 s (5.4x) | 67.0 s (6.4x) | 168 s (4.4x) | - |
+| Subcycled | 4096 | 129 s (5.6x) | 73.6 s (7.1x) | 180 s (5.4x) | - |
+| Subcycled | 8192 | 138 s (6.0x) | 89.1 s (7.6x) | 211 s (6.3x) | - |
+| Lock-step | 512 | 41.9 s (1.8x) | 24.2 s (2.3x) | 62.7 s (1.9x) | 51.8 s (2.3x) |
+| Lock-step | 2048 | 43.7 s (1.9x) | 26.1 s (2.5x) | 66.8 s (1.8x) | failed |
+| Lock-step | 4096 | 46.6 s (2.0x) | 28.5 s (2.8x) | 76.1 s (2.3x) | failed |
+| Lock-step | 8192 | 48.9 s (2.1x) | 34.1 s (2.9x) | 84.9 s (2.5x) | failed |
 
 At 512 GCDs, MFC's AMR overhead over its uniform grid is in line with the other codes. From 512 to 8192 GCDs, the
-subcycled time grows 2.5 times in MFC, 1.4 times in CNS and 1.3 times in PeleC. The lock-step time grows 2.0, 1.4 and
-1.4 times. MFC loses the most at scale, and the remaining loss is the right-hand-side growth described above. At 2048
+subcycled time grows 1.16 times in MFC, 1.4 times in CNS and 1.3 times in PeleC. The lock-step time grows 1.17, 1.4 and
+1.4 times. At 2048
 GCDs and above, AthenaK's lock-step run aborts partway through on one rank, with a core dump, in each attempt. Its
 uniform run completes.
 
