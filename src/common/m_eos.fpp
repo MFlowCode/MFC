@@ -31,7 +31,7 @@ module m_eos
     use m_global_parameters_common
     use m_mpi_common, only: s_prohibit_abort
     use m_constants, only: eos_ideal_gas, eos_mie_gruneisen, eos_jwl, eos_vinet, eos_rk4_steps, ode_isentrope, &
-        & ode_reference_temperature, sgm_eps, verysmall, dflt_real
+        & ode_reference_temperature, eos_isentrope_max_iter, eos_isentrope_rtol, sgm_eps, verysmall, dflt_real
 
     implicit none
 
@@ -476,23 +476,33 @@ contains
     end subroutine s_phase_density
 
     !> Density of phase i on the isentrope through (rho_from, p_from) at p_to, and c^2 there: Newton on the pressure integrator,
-    !! whose slope is c^2. The relaxation's own Newton wraps this, so a few steps suffice.
-    subroutine s_phase_density_on_isentrope(i, rho_from, p_from, p_to, rho_to, c2_to)
+    !! whose slope is c^2. It stops once a step moves the density by at most eos_isentrope_rtol of itself, and resid_to returns that
+    !! last relative step. A step is held to a factor 1.5 in density, which keeps the iterate positive and off a Hugoniot pole. On
+    !! the cap (eos_isentrope_max_iter) the last iterate is returned, with resid_to above the tolerance, for the caller to report; a
+    !! non-finite step is not clamped, so it surfaces as a NaN density and resid_to.
+    subroutine s_phase_density_on_isentrope(i, rho_from, p_from, p_to, rho_to, c2_to, resid_to)
 
         $:GPU_ROUTINE(function_name='s_phase_density_on_isentrope', parallelism='[seq]')
 
         integer, intent(in)   :: i
         real(wp), intent(in)  :: rho_from, p_from, p_to
-        real(wp), intent(out) :: rho_to, c2_to
-        real(wp)              :: p_at, c2_at
+        real(wp), intent(out) :: rho_to, c2_to, resid_to
+        real(wp)              :: p_at, c2_at, drho
         integer               :: iter
 
         rho_to = rho_from
+        resid_to = 0._wp
         $:GPU_LOOP(parallelism='[seq]')
-        do iter = 1, 4
+        do iter = 1, eos_isentrope_max_iter
             call s_phase_pressure_on_isentrope(p_from, rho_from, rho_to/rho_from, i, p_at)
             call s_phase_c2(rho_to, p_at, i, c2_at)
-            rho_to = rho_to - (p_at - p_to)/c2_at
+            drho = (p_at - p_to)/c2_at
+            ! Written as comparisons, not min/max, so a NaN step passes through unclamped.
+            if (drho > rho_to/3._wp) drho = rho_to/3._wp
+            if (drho < -0.5_wp*rho_to) drho = -0.5_wp*rho_to
+            rho_to = rho_to - drho
+            resid_to = abs(drho)/rho_to
+            if (.not. (resid_to > eos_isentrope_rtol)) exit
         end do
         call s_phase_c2(rho_to, p_to, i, c2_to)
 
