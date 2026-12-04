@@ -48,8 +48,8 @@ contains
 
     end subroutine s_smoothfunction
 
-    !> Builds a sorted cell list mapping each interior cell (0:m,0:n,0:p) to its resident bubbles. Uses a counting-sort on the host
-    !! (O(nBubs + N_cells)). Must be called before s_gaussian each RK stage.
+    !> Builds a sorted cell list mapping each interior cell (0:m,0:n,0:p) to its resident bubbles owned by the current frame. Uses a
+    !! counting-sort on the host (O(nBubs + N_cells)). Must be called before s_gaussian each RK stage.
     subroutine s_build_cell_list(nBubs, lbk_s)
 
         integer, intent(in)                                             :: nBubs
@@ -64,6 +64,7 @@ contains
         ! Pass 1: zero counts and count bubbles per cell
         cell_list_count = 0
         do l = 1, nBubs
+            if (lag_own(l) /= lag_frame) cycle
             s_coord(1:3) = lbk_s(l,1:3,2)
             ci = int(s_coord(1))
             cj = int(s_coord(2))
@@ -89,6 +90,7 @@ contains
         ! Pass 2: place bubble indices into cell_list_idx Temporarily reuse cell_list_count as a running offset
         cell_list_count = 0
         do l = 1, nBubs
+            if (lag_own(l) /= lag_frame) cycle
             s_coord(1:3) = lbk_s(l,1:3,2)
             ci = int(s_coord(1))
             cj = int(s_coord(2))

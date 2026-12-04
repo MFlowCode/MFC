@@ -1,7 +1,5 @@
 @page troubleshooting Troubleshooting Guide
 
-# Troubleshooting Guide
-
 This guide covers debugging tools, common issues, and troubleshooting workflows for MFC.
 
 ## Quick Reference
@@ -129,35 +127,40 @@ MFC supports three verbosity levels for builds:
 
 MFC has two debug build modes:
 
-**Full Debug** (`--debug`) — for local development and deep investigation:
+**Full Debug** (`--debug`) - for local development and deep investigation:
 
 ```bash
 ./mfc.sh build --debug
 ```
 
-Sets `CMAKE_BUILD_TYPE=Debug`. Enables all runtime checks (`-fcheck=all` on gfortran,
-`-C` on NVHPC, `-K trap=fp` on Cray, `-check all` on Intel), minimizes optimization
-(`-O0` or `-Og`), and adds debug symbols. Catches the widest range of bugs but runs
-~5x slower than Release.
+This mode sets `CMAKE_BUILD_TYPE=Debug`, enables all runtime checks (`-fcheck=all` on gfortran, `-C` on NVHPC,
+`-K trap=fp` on Cray, `-check all` on Intel), minimizes optimization (`-O0` or `-Og`), and adds debug symbols. It
+catches the widest range of bugs but runs ~5x slower than Release.
 
-**RelDebug** (`--reldebug`) — lightweight debug used by CI:
+**RelDebug** (`--reldebug`) - lightweight debug used by CI:
 
 ```bash
 ./mfc.sh build --reldebug
 ```
 
-Sets `CMAKE_BUILD_TYPE=RelDebug`. Keeps key runtime checks (compiler-dependent: bounds
-and/or pointer checking, FP traps) and compile-time warnings, but uses `-Og`/`-O1`
-and drops expensive checks like `do`, `mem`, and `recursion`. Runs ~2x faster than
-full Debug while catching most real bugs. See the table below for exact flags per
-compiler.
+This mode sets `CMAKE_BUILD_TYPE=RelDebug` and keeps key runtime checks (compiler-dependent: bounds and/or pointer
+checking, FP traps) and compile-time warnings. However, it uses `-Og`/`-O1` and drops expensive checks like `do`, `mem`,
+and `recursion`. It runs ~2x faster than full Debug while catching most real bugs. See the table below for the exact
+flags of each compiler.
 
 | Compiler | Full Debug (`--debug`) | RelDebug (`--reldebug`) |
 |----------|----------------------|------------------------|
 | gfortran | `-O0 -fcheck=all,no-array-temps` | `-Og -fcheck=bounds,pointer` |
 | Intel ifx | `-Og -check all` | `-Og -check bounds` |
-| NVHPC | `-O0 -C -Mbounds` | `-O1 -Mbounds` |
+| NVHPC | `-O0 -C -Mbounds`, on CPU also `-Ktrap=fp` | `-O1 -Mbounds`, on CPU also `-Ktrap=fp` |
 | Cray ftn | `-O0 -K trap=fp` | `-O1 -K trap=fp` |
+| AMD flang (CPU) | `-O0`, plus `-ffpe-trap=invalid,zero,overflow -finit-local=0xff` where the compiler has them | the same |
+
+The floating-point traps of NVHPC and AMD flang on CPU stop some of the suite's own tests on `master` today. These
+failures are known and not yet triaged. Some may be values computed and then discarded, and others real bugs. The weekly
+Runtime Checks workflow lists them in the issues "Runtime checks fail with AMD flang on CPU" and "Runtime checks fail
+with NVHPC on CPU". If a test of yours traps and is listed there, compare with `master` before assuming your change is
+at fault or innocent.
 
 Both modes define `MFC_DEBUG` and enable debug logging via `@:LOG()`.
 
@@ -169,7 +172,7 @@ Build with code coverage instrumentation:
 ./mfc.sh build --gcov
 ```
 
-Useful for identifying which code paths are exercised by tests.
+This build is useful for identifying which code paths the tests exercise.
 
 ### Isolating Issues
 
@@ -186,6 +189,14 @@ When builds fail, isolate the problem by disabling features:
 ./mfc.sh build --single    # Single precision
 ./mfc.sh build --mixed     # Mixed precision
 ```
+
+### Stale Remembered Configuration
+
+`./mfc.sh` stores the last build configuration (MPI, GPU, debug, reldebug, single, and so on) in `build/lock.yaml` and
+reuses it. Thus, a `--debug` or `--single` from an earlier command applies to later `build`, `run` and `test` commands
+that do not repeat the flag. If a run is unexpectedly slow, a test tolerance or skip depends on precision, or binaries
+are rebuilt, check the `Switching from ...` line. Then state the options you want explicitly (for example
+`--no-debug --no-reldebug --no-single`). See [Building MFC](@ref getting-started).
 
 ### Clean Rebuild
 
@@ -237,7 +248,7 @@ For more detailed validation output:
 
 ### Verbose Runs
 
-Add verbosity to see what's happening:
+Add verbosity to see what is happening:
 
 ```bash
 # Show the exact command being run
@@ -255,7 +266,7 @@ Write detailed debug information to a log file:
 ./mfc.sh run case.py -d
 ```
 
-This creates a debug log with detailed internal state, useful for reporting issues.
+This command creates a debug log with detailed internal state that is useful for reporting issues.
 
 ### Running with Fewer Ranks
 
@@ -272,16 +283,19 @@ To isolate parallel issues, try running with fewer MPI ranks:
 
 ### Running Specific Tests
 
-Run only a specific test by UUID:
+Run only a specific test by UUID (`./mfc.sh test -l` lists them):
 
 ```bash
-./mfc.sh test --only 3D_sphbubcollapse
+./mfc.sh test --only <UUID>
 ```
 
-Run multiple specific tests:
+Run several specific tests by passing several UUIDs, which are ORed:
 ```bash
-./mfc.sh test --only 3D_sphbubcollapse 2D_shockbubble
+./mfc.sh test --only <UUID1> <UUID2>
 ```
+
+Non-UUID terms are labels, and a case must carry all of them, so two unrelated labels select nothing (see
+[Selection and Execution Pitfalls](@ref selection-and-execution-pitfalls)).
 
 ### Serial Test Execution
 
@@ -324,6 +338,15 @@ Possible causes:
 2. **Compiler differences:** Different compilers produce slightly different results
 3. **Precision settings:** Single vs double precision
 4. **Platform differences:** CPU architecture, GPU differences
+
+**GPU test passes with both ranks on one GPU but differs on two:** a device-binding bug, such as device data updated
+before the rank is bound to its GPU. AMD CI can hide such a bug. See [Silent-Failure Traps](@ref silent-failure-traps)
+and test a 2-rank GPU change both ways.
+
+**"Submitting batch file for Interactive failed"** (the name is the queue system, here the interactive launcher): the
+job script that `./mfc.sh run` generated returned a non-zero status. The message gives its path. Run that script by hand
+and read its output (`./mfc.sh run ... -v` prints the submit command). In CI, a Slurm `TIMEOUT` or a launch failure like
+this is no result for the PR. See [Silent-Failure Traps](@ref silent-failure-traps).
 
 ---
 
@@ -414,11 +437,28 @@ Verify: `mpirun --version`
 3. Set CUDA compute capability if needed: `export MFC_CUDA_CC=80`
 4. Try building without GPU first: `./mfc.sh build --no-gpu`
 
+### NVHPC 26.5 GPU build is rejected
+
+**Symptom:** configuring a `--gpu acc` or `--gpu mp` build with NVHPC 26.5 stops with "NVHPC 26.5 cannot run MFC on GPUs".
+
+**Cause:** every MFC kernel written as a collapsed loop aborts at its first launch under 26.5, whatever the case, with `Out of memory allocating 115074924544 bytes of device memory`. Because this is a compiler bug (25.11 and 26.9 do not show it, and no compiler flag avoids it), the build is refused and is not left to fail at run time.
+
+**Fix:** use another NVHPC release. CPU builds with 26.5 are not affected.
+
 ### NVHPC GPU link fails with "multiple definition" errors
 
-**Cause:** NVHPC names each object's device-code symbol (in `.nvFatBinSegment`) after its full build path, truncated. In a deep directory the truncated names of different objects collide, and the link stops with `multiple definition of` errors naming such symbols.
+**Cause:** NVHPC names each object's device-code symbol (in `.nvFatBinSegment`) after its truncated full build path. In a deep directory, the truncated names of different objects collide. The link then stops with `multiple definition of` errors naming such symbols.
 
 **Fix:** Build from a checkout with a shorter path.
+
+### `--no-gpu` build still uses NVHPC
+
+**Cause:** CMake takes its compilers from `FC`, `CC` and `CXX`. An NVHPC module that sets `FC=nvfortran` therefore makes every build an NVHPC build. `--no-gpu` only turns off GPU offload.
+
+**Fix:** for a GNU build, name the compilers explicitly (and use an MPI built with them):
+```bash
+CC=gcc CXX=g++ FC=gfortran ./mfc.sh build --no-gpu
+```
 
 ### "Module not found" on HPC
 
@@ -483,7 +523,16 @@ Common issues:
 1. Verify MPI works: `mpirun -n 2 hostname`
 2. Try with fewer ranks: `./mfc.sh run case.py -n 1`
 3. Check for incompatible MPI/compiler combinations
-4. On clusters, ensure you're using the correct MPI for the interconnect
+4. On clusters, ensure you are using the correct MPI for the interconnect
+
+### hcoll initialisation error at start-up with NVHPC's Open MPI
+
+**Symptom:** with the HPC-X Open MPI bundled with NVHPC, a run with more than one rank aborts at start-up with an `hcoll` initialisation error. A run with one rank works.
+
+**Fix:** disable the hcoll collectives component:
+```bash
+export OMPI_MCA_coll_hcoll_enable=0
+```
 
 ---
 
@@ -530,7 +579,7 @@ Common issues:
 
 ## Getting Help
 
-If you can't resolve an issue:
+If you cannot resolve an issue:
 
 1. **Search existing issues:** [GitHub Issues](https://github.com/MFlowCode/MFC/issues)
 

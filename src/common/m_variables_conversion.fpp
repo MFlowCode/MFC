@@ -28,7 +28,8 @@ module m_variables_conversion
         & s_convert_primitive_to_conservative_variables, s_convert_primitive_to_flux_variables, s_compute_pressure, &
         & s_compute_species_fraction, s_compute_mixture_coefficients, s_compute_energy, s_compute_speed_of_sound, &
         & s_compute_mixture_coefficients_dt, s_compute_speed_of_sound_avg, s_compute_fast_magnetosonic_speed, f_elastic_energy, &
-        & f_hypoelastic_energy, s_finalize_variables_conversion_module, gammas, isentrope_n, pi_infs, isentrope_B, cvs, qvs, qvps
+        & f_hypoelastic_energy, s_finalize_variables_conversion_module, gammas, isentrope_n, pi_infs, isentrope_B, cvs, qvs, &
+        & qvps, enforce_density_floor_vc
 
     real(wp), allocatable, dimension(:)   :: Gs_vc
     integer, allocatable, dimension(:)    :: bubrs_vc
@@ -43,7 +44,10 @@ module m_variables_conversion
     integer :: lagrange_beta_index_vc = 0
     $:GPU_DECLARE(create='[enforce_density_floor_vc, preserve_qbmm_number_vc, lagrange_beta_index_vc]')
 
-    real(wp), allocatable, dimension(:,:,:), public :: rho_sf     !< Scalar density function
+    real(wp), allocatable, dimension(:,:,:), public :: rho_sf  !< Scalar density function
+    !> post_process's AMR overlay converts fine blocks larger than the coarse rank grid these caches span; it sets this around those
+    !! conversions (the caches are coarse-grid derived fields only)
+    logical, public                                 :: skip_mixture_store = .false.
     real(wp), allocatable, dimension(:,:,:), public :: gamma_sf   !< Scalar sp. heat ratio function
     real(wp), allocatable, dimension(:,:,:), public :: pi_inf_sf  !< Scalar liquid stiffness function
 
@@ -140,7 +144,7 @@ contains
         qv = 0._wp  ! keep this value nil for now. For future adjustment
 
         ! Store derived mixture fields when requested during module initialization.
-        if (allocated(rho_sf)) then
+        if (allocated(rho_sf) .and. .not. skip_mixture_store) then
             rho_sf(i, j, k) = rho
             gamma_sf(i, j, k) = gamma
             pi_inf_sf(i, j, k) = pi_inf
@@ -173,7 +177,7 @@ contains
         call s_convert_species_to_mixture_variables_kernel(rho, gamma, pi_inf, qv, alpha_K, alpha_rho_K, Re_K, G_K, G)
 
         ! Store derived mixture fields when requested during module initialization.
-        if (allocated(rho_sf)) then
+        if (allocated(rho_sf) .and. .not. skip_mixture_store) then
             rho_sf(k, l, r) = rho
             gamma_sf(k, l, r) = gamma
             pi_inf_sf(k, l, r) = pi_inf
@@ -188,8 +192,8 @@ contains
 
         real(wp), intent(out) :: rho_K, gamma_K, pi_inf_K, qv_K
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(inout)        :: alpha_rho_K, alpha_K
-            real(wp), optional, dimension(3), intent(in) :: G
+            real(wp), dimension(amd_num_fluids_max), intent(inout)        :: alpha_rho_K, alpha_K
+            real(wp), optional, dimension(amd_num_fluids_max), intent(in) :: G
         #:else
             real(wp), dimension(num_fluids), intent(inout)        :: alpha_rho_K, alpha_K
             real(wp), optional, dimension(num_fluids), intent(in) :: G
@@ -197,7 +201,7 @@ contains
         real(wp), optional, dimension(2), intent(out) :: Re_K
         real(wp), optional, intent(out)               :: G_K
         real(wp)                                      :: alpha_K_sum
-        integer                                       :: i, j  !< Generic loop iterators
+        integer                                       :: i, j, n_Re  !< Generic loop iterators, Re_size(i)
 
         rho_K = 0._wp
         gamma_K = 0._wp
@@ -214,7 +218,8 @@ contains
                 alpha_K(i) = min(max(0._wp, alpha_K(i)), 1._wp)
                 alpha_K_sum = alpha_K_sum + alpha_K(i)
             end do
-            alpha_K = alpha_K/max(alpha_K_sum, sgm_eps)
+            ! Only the fluids: with AMD flang these arrays are declared with 3 elements, more than a caller may pass
+            alpha_K(1:num_fluids) = alpha_K(1:num_fluids)/max(alpha_K_sum, sgm_eps)
         end if
         call s_compute_mixture_coefficients(alpha_rho_K, alpha_K, rho_K, gamma_K, pi_inf_K, qv_K)
 
@@ -231,9 +236,11 @@ contains
             do i = 1, 2
                 Re_K(i) = dflt_real
 
-                if (Re_size(i) > 0) Re_K(i) = 0._wp
+                n_Re = Re_size(i)
 
-                do j = 1, Re_size(i)
+                if (n_Re > 0) Re_K(i) = 0._wp
+
+                do j = 1, n_Re
                     Re_K(i) = alpha_K(Re_idx(i, j))/Res_vc(i, j) + Re_K(i)
                 end do
 
@@ -391,8 +398,8 @@ contains
         type(int_bounds_info), dimension(1:3), intent(in)      :: ibounds
 
         #:if USING_AMD and not MFC_CASE_OPTIMIZATION
-            real(wp), dimension(3) :: alpha_K, alpha_rho_K
-            real(wp), dimension(3) :: nRtmp
+            real(wp), dimension(amd_num_fluids_max) :: alpha_K, alpha_rho_K
+            real(wp), dimension(amd_nb_max)         :: nRtmp
         #:else
             real(wp), dimension(num_fluids) :: alpha_K, alpha_rho_K
             real(wp), dimension(nb)         :: nRtmp
@@ -658,8 +665,7 @@ contains
                         $:GPU_LOOP(parallelism='[seq]')
                         do i = eqn_idx%stress%beg, eqn_idx%stress%end
                             qK_prim_vf(eqn_idx%E)%sf(j, k, l) = qK_prim_vf(eqn_idx%E)%sf(j, k, &
-                                       & l) - f_elastic_energy(real(qK_prim_vf(i)%sf(j, k, l), wp), G_K, &
-                                       & any(i == shear_indices))/gamma_K
+                                       & l) - f_elastic_energy(real(qK_prim_vf(i)%sf(j, k, l), wp), G_K, ${IS_SHEAR('i')}$)/gamma_K
                         end do
                     end if
 
@@ -905,7 +911,7 @@ contains
                                 q_cons_vf(eqn_idx%E)%sf(j, k, l) = q_cons_vf(eqn_idx%E)%sf(j, k, l) + (q_prim_vf(i)%sf(j, k, &
                                           & l)**2._wp)/max(4._wp*G, verysmall)
                                 ! Double for shear stresses
-                                if (any(i == shear_indices)) then
+                                if (${IS_SHEAR('i')}$) then
                                     q_cons_vf(eqn_idx%E)%sf(j, k, l) = q_cons_vf(eqn_idx%E)%sf(j, k, l) + (q_prim_vf(i)%sf(j, k, &
                                               & l)**2._wp)/max(4._wp*G, verysmall)
                                 end if
@@ -954,9 +960,9 @@ contains
         ! functions, the shear and volume Reynolds numbers and the Weber numbers
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: alpha_rho_K
-            real(wp), dimension(3) :: alpha_K
-            real(wp), dimension(3) :: vel_K
+            real(wp), dimension(amd_num_fluids_max) :: alpha_rho_K
+            real(wp), dimension(amd_num_fluids_max) :: alpha_K
+            real(wp), dimension(num_dims_max)       :: vel_K
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho_K
             real(wp), dimension(num_fluids) :: alpha_K
@@ -1129,7 +1135,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(in) :: q_vf
         integer, intent(in)                                 :: k, l, r
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(out) :: alpha_rho_K, alpha_K
+            real(wp), dimension(amd_num_fluids_max), intent(out) :: alpha_rho_K, alpha_K
         #:else
             real(wp), dimension(num_fluids), intent(out) :: alpha_rho_K, alpha_K
         #:endif
@@ -1166,7 +1172,7 @@ contains
                 alpha_K(i) = min(max(0._wp, alpha_K(i)), 1._wp)
                 alpha_K_sum = alpha_K_sum + alpha_K(i)
             end do
-            alpha_K = alpha_K/max(alpha_K_sum, 1.e-16_wp)
+            alpha_K(1:num_fluids) = alpha_K(1:num_fluids)/max(alpha_K_sum, 1.e-16_wp)
         end if
 
         if (num_fluids == 1 .and. bubbles_euler) alpha_K(1) = q_vf(eqn_idx%adv%beg)%sf(k, l, r)
@@ -1195,7 +1201,7 @@ contains
         $:GPU_ROUTINE(function_name='s_compute_energy', parallelism='[seq]', cray_inline=True)
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3), intent(in) :: alpha_rho_K, alpha_K
+            real(wp), dimension(amd_num_fluids_max), intent(in) :: alpha_rho_K, alpha_K
         #:else
             real(wp), dimension(num_fluids), intent(in) :: alpha_rho_K, alpha_K
         #:endif
@@ -1242,7 +1248,7 @@ contains
 
         E_e = 0._wp
         do s = eqn_idx%stress%beg, eqn_idx%stress%end
-            E_e = E_e + f_elastic_energy(real(q_cons_vf(s)%sf(j, k, l), wp)/rho, G, any(s == shear_indices))
+            E_e = E_e + f_elastic_energy(real(q_cons_vf(s)%sf(j, k, l), wp)/rho, G, ${IS_SHEAR('s')}$)
         end do
 
     end function f_hypoelastic_energy

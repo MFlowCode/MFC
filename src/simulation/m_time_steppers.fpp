@@ -8,10 +8,12 @@
 !> @brief Total-variation-diminishing (TVD) Runge--Kutta time integrators (1st-, 2nd-, and 3rd-order SSP)
 module m_time_steppers
 
+    use m_phase_timing
     use m_derived_types
     use m_global_parameters
     use m_rhs
     use m_chemistry
+    use m_species_bounds
     use m_reactive_burn, only: s_reactive_burn_substep
     use m_pressure_relaxation
     use m_hypoelastic, only: s_enforce_cont_damage_bounds
@@ -30,8 +32,14 @@ module m_time_steppers
     use m_nvtx
     use m_thermochem, only: num_species
     use m_body_forces
+    use m_stage_hooks, only: s_stage_hooks_pre_ib, s_stage_hooks_post_ib
     use m_derived_variables
-    use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3
+    use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, dflt_T_guess
+    use m_amr_stage, only: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_split_fine, &
+        & s_amr_igr_keep_sigma
+    use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_mass
+    use m_amr_state, only: amr_q0, amr_q0s
+    use m_amr_registers, only: s_amr_set_rk_table
 
     implicit none
 
@@ -47,7 +55,12 @@ module m_time_steppers
     integer, private                              :: num_ts  !< Number of time stages in the time-stepping scheme
     integer                                       :: stor    !< storage index
     real(wp), allocatable, dimension(:,:)         :: rk_coef
+    real(wp), allocatable, dimension(:)           :: rk_c    !< stage times as fractions of dt (rk_c(nstage + 1) = 1)
     integer, private                              :: num_probe_ts
+    !> Max dt*(species loss rate) of the explicit reaction source over the run
+    real(wp), private :: chem_stiff_max = 0._wp
+    logical, private  :: visc_cap_warned = .false.  !< The one-time notice that visc_dt_cap limits the step was printed
+    logical, private  :: chem_stiff_warned = .false.
 
     $:GPU_DECLARE(create='[q_cons_ts, q_prim_vf, q_T_sf, rhs_vf, q_prim_ts1, q_prim_ts2, rhs_mv, rhs_pb, rk_coef, stor, bc_type]')
 
@@ -202,8 +215,10 @@ contains
 
             do i = 1, num_probe_ts
                 do j = 1, sys_size
+                    ! Zeroed: the acceleration probe reads all four levels from the first step, before they hold a state
                     @:ALLOCATE(q_prim_ts1(i)%vf(j)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, &
                                & idwbuff(3)%beg:idwbuff(3)%end))
+                    q_prim_ts1(i)%vf(j)%sf = 0._wp
                 end do
                 @:ACC_SETUP_VFs(q_prim_ts1(i))
             end do
@@ -218,6 +233,7 @@ contains
                 do j = 1, sys_size
                     @:ALLOCATE(q_prim_ts2(i)%vf(j)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, &
                                & idwbuff(3)%beg:idwbuff(3)%end))
+                    q_prim_ts2(i)%vf(j)%sf = 0._wp
                 end do
                 @:ACC_SETUP_VFs(q_prim_ts2(i))
             end do
@@ -297,8 +313,17 @@ contains
             end if
 
             if (chemistry .or. heat_conduction) then
-                @:ALLOCATE(q_T_sf%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
+                ! allocation bounds: q_T_sf is the one array here that crosses into the AMR fine advance, so it must hold a slab of
+                ! refined blocks as well as the coarse subdomain
+                @:ALLOCATE(q_T_sf%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                           & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
+                ! the cache is the Newton guess of every conversion; a fine block wider than the coarse subdomain reads it at fine
+                ! indices no coarse conversion wrote, so seed the whole allocation
+                q_T_sf%sf = dflt_T_guess
                 @:ACC_SETUP_SFs(q_T_sf)
+                ! @:ALLOCATE does not copy and the ACC_SETUP copyin is Cray-only: push the seed so other offload builds do not
+                ! Newton-iterate on uninitialized device memory
+                $:GPU_UPDATE(device='[q_T_sf%sf]')
             end if
         end if
 
@@ -437,6 +462,13 @@ contains
                 rk_coef(3,:) = (/2._wp, 1._wp, 2._wp, 3._wp/)
             end if
             $:GPU_UPDATE(device='[rk_coef, stor]')
+            ! Stage times as fractions of dt: stage s evaluates its RHS at rk_c(s) and produces the state at rk_c(s + 1)
+            allocate (rk_c(time_stepper + 1))
+            rk_c(1) = 0._wp
+            do i = 1, time_stepper
+                rk_c(i + 1) = (rk_coef(i, 1)*rk_c(i) + rk_coef(i, 3))/rk_coef(i, 4)
+            end do
+            if (amr) call s_amr_set_rk_table(rk_coef, rk_c)
         end if
 
     end subroutine s_initialize_time_steppers_module
@@ -449,32 +481,37 @@ contains
         real(wp), intent(inout) :: time_avg
         integer, intent(in)     :: nstage
         integer                 :: i, j, k, l, q, s  !< Generic loop iterator
-        real(wp)                :: start, finish
+        integer(kind=8)         :: step_t0, step_t1
         integer(kind=8)         :: stage_t0, stage_t1, clock_rate, clock_max
         real(wp)                :: stage_time
         integer, parameter      :: n_warmup = 2      !< time steps excluded before the timing floor (warmup/JIT/first-touch)
 
-        call cpu_time(start)
+        call system_clock(step_t0)
         call nvtxStartRange("TIMESTEP")
 
         ! Adaptive dt: initial stage
         if (adap_dt) call s_adaptive_dt_bubble(1)
+        amr_sub_on = amr .and. amr_subcycle  ! level 0's stages capture its dt-weighted face fluxes
 
         do s = 1, nstage
             call system_clock(stage_t0)
-            ! mytime is read on the device by the GRCBC inflow ramp, so it has to be current before the RHS that
-            ! reads it, not after. Its GPU_DECLARE only creates device storage and never copies the host value, so
-            ! without this the first RHS of a run reads uninitialised memory and later stages read a stale time.
-            $:GPU_UPDATE(device='[mytime]')
-            ! Dirichlet inflows ramp too; their ghost fill lives in common code, which cannot read mytime
+            ! Explicitly time-dependent terms (sources, forcing, inflow ramps) are evaluated at the stage's own time; the
+            ! step-start time in every stage makes them first order. The GRCBC ramp reads t_rhs on the device.
+            t_rhs = f_step_time(rk_c(s), t_step, dt)
+            $:GPU_UPDATE(device='[t_rhs]')
+            ! Dirichlet inflows ramp too; their ghost fill lives in common code, which cannot read t_rhs
             if (any([bc_x%vel_in_ramp, bc_y%vel_in_ramp, bc_z%vel_in_ramp] > 0._wp)) then
-                bc_vel_ramp = [f_vel_ramp(bc_x%vel_in_ramp, bc_x%vel_in_t0, bc_x%vel_in_frac0, mytime), &
-                                          & f_vel_ramp(bc_y%vel_in_ramp, bc_y%vel_in_t0, bc_y%vel_in_frac0, mytime), &
-                                          & f_vel_ramp(bc_z%vel_in_ramp, bc_z%vel_in_t0, bc_z%vel_in_frac0, mytime)]
+                bc_vel_ramp = [f_vel_ramp(bc_x%vel_in_ramp, bc_x%vel_in_t0, bc_x%vel_in_frac0, t_rhs), &
+                                          & f_vel_ramp(bc_y%vel_in_ramp, bc_y%vel_in_t0, bc_y%vel_in_frac0, t_rhs), &
+                                          & f_vel_ramp(bc_z%vel_in_ramp, bc_z%vel_in_t0, bc_z%vel_in_frac0, t_rhs)]
                 $:GPU_UPDATE(device='[bc_vel_ramp]')
             end if
+            if (amr) call s_amr_stage_begin(amr_q0)
+            call s_phase_tic(PH_COARSE)
             call s_compute_rhs(q_cons_ts(1)%vf, q_T_sf, q_prim_vf, bc_type, rhs_vf, pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv, &
                                & t_step, s)
+            call s_phase_toc(PH_COARSE)
+            if (amr_sub_on) call s_amr_igr_keep_sigma(s)
 
             if (s == 1) then
                 if (run_time_info) then
@@ -491,17 +528,29 @@ contains
                     call s_compute_derived_variables(t_step, q_cons_ts(1)%vf, q_prim_ts1, q_prim_ts2)
                 end if
 
-                if (ib_state_wrt) call s_write_ib_force_history(t_step)
+                call s_write_ib_history(t_step)
 
-                if (cfl_dt) then
-                    if (mytime >= t_stop) return
-                else
-                    if (t_step == t_step_stop) return
+                if (merge(mytime >= t_stop, t_step == t_step_stop, cfl_dt)) then
+                    amr_sub_on = .false.
+                    return
                 end if
             end if
 
             if (s == 1 .and. bodyForces) call s_update_mean_sources(q_cons_ts(1)%vf, q_T_sf, t_step)
 
+            ! subcycled: level 0 steps alone; the fine levels follow after its step (s_amr_subcycle_fine)
+            if (amr .and. .not. amr_sub_on) call s_amr_stage_fine(s, t_step, rk_coef(s,:), amr_q0, q_T_sf, bc_type, rhs_vf, &
+                & pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv)
+            ! AMR: move the bodies once the fine frames have added their faces to this stage's forces, then run the fine IB
+            ! rebuild and correction the fine stage left waiting, at this stage's pose as the coarse ones are; the fine
+            ! containment check reads the pose and rotation on the host
+            if (ib .and. moving_immersed_boundary_flag) call s_ib_check_poses_kept(.true.)
+            if (amr .and. moving_immersed_boundary_flag) then
+                call s_advance_ib_pose(s, t_step)
+                call s_update_ib_rotation_matrices(num_ibs)
+                $:GPU_UPDATE(host='[patch_ib(1:num_ibs)]')
+                call s_amr_fine_stage_ib(s, rk_coef, pb_ts(1)%sf, mv_ts(1)%sf)
+            end if
             if (bubbles_lagrange .and. .not. adap_dt) then
                 call s_update_lagrange_tdv_rk(q_prim_vf, bc_type, stage=s, coef=rk_coef(s,:))
                 if (s == time_stepper) call s_write_lag_step_output()
@@ -511,6 +560,7 @@ contains
                 call s_update_lagrange_particles_tdv_rk(bc_type, stage=s, coef=rk_coef(s,:))
                 if (s == time_stepper) call s_write_lag_step_output()
             end if
+            ! TWIN of s_amr_fine_rk_update_batch (m_amr_rk_update): change the stage algebra here and it must follow
             $:GPU_PARALLEL_LOOP(collapse=4)
             do i = 1, sys_size
                 do l = 0, p
@@ -557,42 +607,43 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
             end if
 
-            if (bodyForces) call s_apply_bodyforces(q_cons_ts(1)%vf, q_prim_vf, rhs_vf, rk_coef(s, 3)*dt/rk_coef(s, 4))
-
-            if (synthetic_turbulence) call s_apply_synthetic_turbulence_force(q_cons_ts(1)%vf, q_prim_vf, rhs_vf, rk_coef(s, &
-                & 3)*dt/rk_coef(s, 4))
-
-            if (grid_geometry == 3) call s_apply_fourier_filter(q_cons_ts(1)%vf)
-
-            if (model_eqns == model_eqns_6eq .and. (.not. relax)) then
-                call s_pressure_relaxation_procedure(q_cons_ts(1)%vf)
-            end if
-
-            if (adv_n) call s_comp_alpha_from_n(q_cons_ts(1)%vf)
+            call s_stage_hooks_pre_ib(q_cons_ts(1)%vf, q_prim_vf, rhs_vf, rk_coef(s, 3)*dt/rk_coef(s, 4), .false., q_T_sf)
 
             if (ib) then
                 ! check if any IBMS are moving, and if so, update the markers, ghost points, levelsets, and levelset norms
                 if (moving_immersed_boundary_flag) then
-                    call s_propagate_immersed_boundaries(s, t_step)
+                    if (.not. amr) call s_advance_ib_pose(s, t_step)
+                end if
+                ! a placement at unchanged poses would redraw the same markers and ghost points
+                if (moving_immersed_boundary_flag .and. .not. ib_poses_kept) then
+                    call s_update_mib(num_ibs)
+                    ! the cells this placement covered or uncovered, before the ghost correction
+                    if (ib_uncover_fill) call s_fill_uncovered_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
+                        & q_prim_vf, .true.)
+                    if (ib_exchange) call s_add_swept_cells(q_cons_ts(1)%vf, q_cons_ts(merge(stor, 1, nstage > 1))%vf, &
+                        & f_ib_swept_weight(s, rk_coef), dt, .false.)
+                else if (moving_immersed_boundary_flag .and. ib_keep_ghost) then
+                    call s_ibm_clear_corrected_gps()
                 end if
 
                 ! update the ghost fluid properties point values based on IB state
-                call s_ibm_correct_state(q_cons_ts(1)%vf, q_prim_vf, pb_ts(1)%sf, mv_ts(1)%sf)
+                call s_ibm_correct_state(q_cons_ts(1)%vf, q_prim_vf, pb_ts(1)%sf, mv_ts(1)%sf, 0)
+
+                ! Wall columns advance once per step, from the first stage's RHS state, and set each stage's conduction temperature
+                if (ib_wall_col) then
+                    if (s == 1) call s_ibm_advance_wall_columns(q_cons_ts(1)%vf, q_prim_vf, q_T_sf, dt)
+                    call s_wall_column_tcond(q_cons_ts(1)%vf, q_prim_vf, q_T_sf)
+                end if
             end if
 
-            if (cont_damage) call s_enforce_cont_damage_bounds(q_cons_ts(1)%vf)
+            call s_stage_hooks_post_ib(q_cons_ts(1)%vf, 0)
 
             ! Grind: minimum wall-clock time of a full RK stage (compute + halo H2D/D2H +
             ! update + IBM correction, aside from I/O) over steady-state stages. Wall clock
             ! (not cpu_time, which counts MPI spin-wait) and the minimum (jitter only adds
             ! time) make it reproducible; the min over stages drops the I/O-bearing s==1 stage.
             call system_clock(stage_t1, clock_rate, clock_max)
-            ! Correct the delta for the rare case of the clock counter wrapping past clock_max.
-            if (stage_t1 >= stage_t0) then
-                stage_time = real(stage_t1 - stage_t0, wp)/real(clock_rate, wp)
-            else
-                stage_time = real(stage_t1 - stage_t0 + clock_max + 1_8, wp)/real(clock_rate, wp)
-            end if
+            stage_time = f_clock_seconds(stage_t0, stage_t1, clock_rate, clock_max)
             if (t_step - t_step_start < n_warmup) then
                 time_avg = 0._wp
             else if (time_avg <= 0._wp) then
@@ -602,27 +653,33 @@ contains
             end if
         end do
 
-        ! Operator-split reaction: integrate the stiff chemistry ODE per cell after the flow update,
-        ! with sub-stepping, instead of adding the reaction source to the flow RHS (chem_params%reaction_substeps > 0).
-        if (chemistry .and. chem_params%reactions .and. chem_params%reaction_substeps > 0) then
-            call nvtxStartRange("CHEM-REACTION-SUBSTEP")
-            call s_chemistry_reaction_substep(q_cons_ts(1)%vf, q_T_sf, dt, idwint)
-            call nvtxEndRange
-        end if
+        if (.not. amr_sub_on) call s_split_sources()
 
-        ! Operator-split condensed-phase burn: integrate the progress variable per cell after the flow
-        ! update, with sub-stepping, instead of adding the source to the flow RHS (rburn%substeps > 0).
-        if (reactive_burn .and. rburn%substeps > 0) then
-            call nvtxStartRange("BURN-SUBSTEP")
-            call s_reactive_burn_substep(q_cons_ts(1)%vf, dt, idwint)
-            call nvtxEndRange
+        if (amr_sub_on) then
+            call s_amr_subcycle_fine(amr_q0, amr_q0s, rk_coef, q_T_sf, bc_type, pb_ts(1)%sf, rhs_pb, mv_ts(1)%sf, rhs_mv, t_step)
+            ! after the substeps: their coarse ghosts blend the step-start and end states of the flow update alone
+            call s_split_sources()
         end if
+        amr_sub_on = .false.
+        if (amr) call s_amr_split_fine(q_T_sf)
+        if (amr) call s_amr_step_fold(amr_q0)
+        ! after the fine substeps, so their counts land on this step
+        if (chemistry) call s_report_species_cleanup(t_step)
+        call s_report_chem_stiffness(t_step)
 
         if (ib) then
+            ! Before the handoff: ib_heat and the shell are indexed by the patch_ib slots the stages used. AMR: the blocks' shells
+            ! join the sum, and their release is restricted into the covered cells.
+            if (amr .and. ib_mass_relax > 0) call s_amr_ib_mass(.false., amr_q0)
+            if (ib_exchange) call s_update_ib_temperatures(dt, q_cons_ts(1)%vf)
+            if (ib_mass_relax > 0) then
+                call s_conserve_ib_mass(q_cons_ts(1)%vf, .false.)
+                if (amr) call s_amr_ib_mass(.true., amr_q0)
+            end if
             if (moving_immersed_boundary_flag) then
                 call s_wrap_periodic_ibs()  ! wraps the positions of IBs to the local proc
                 call s_handoff_ib_ownership()  ! recomputes which ranks own which IBs and communicate to neighbors
-            else if (ib_state_wrt) then
+            else if (ib_state_wrt .or. ib_force_wrt) then
                 call s_compute_ib_forces()
             end if
         end if
@@ -631,9 +688,9 @@ contains
         if (adap_dt) call s_adaptive_dt_bubble(3)
 
         call nvtxEndRange
-        call cpu_time(finish)
-
-        wall_time = abs(finish - start)
+        ! wall clock: cpu_time also counts host-thread and MPI spin time
+        call system_clock(step_t1, clock_rate, clock_max)
+        wall_time = f_clock_seconds(step_t0, step_t1, clock_rate, clock_max)
 
         if (t_step - t_step_start >= 2) then
             wall_time_avg = (wall_time + (t_step - t_step_start - 2)*wall_time_avg)/(t_step - t_step_start - 1)
@@ -643,12 +700,43 @@ contains
 
     end subroutine s_tvd_rk
 
+    !> Operator splits on the coarse grid after the flow update, over the full step (the fine blocks' are in s_amr_split_fine): the
+    !! stiff chemistry ODE (chem_params%reaction_substeps > 0) and the condensed-phase burn (rburn%substeps > 0), each per cell with
+    !! sub-stepping instead of a source in the flow RHS.
+    impure subroutine s_split_sources()
+
+        if (chemistry .and. chem_params%reactions .and. chem_params%reaction_substeps > 0) then
+            call nvtxStartRange("CHEM-REACTION-SUBSTEP")
+            call s_chemistry_reaction_substep(q_cons_ts(1)%vf, q_T_sf, dt, idwint)
+            call nvtxEndRange
+        end if
+        if (reactive_burn .and. rburn%substeps > 0) then
+            call nvtxStartRange("BURN-SUBSTEP")
+            call s_reactive_burn_substep(q_cons_ts(1)%vf, dt, idwint)
+            call nvtxEndRange
+        end if
+
+    end subroutine s_split_sources
+
+    !> Seconds between two system_clock counts, correcting for the counter wrapping past cmax.
+    pure function f_clock_seconds(t0, t1, rate, cmax) result(sec)
+
+        integer(kind=8), intent(in) :: t0, t1, rate, cmax
+        real(wp)                    :: sec
+
+        sec = real(merge(t1 - t0, t1 - t0 + cmax + 1_8, t1 >= t0), wp)/real(rate, wp)
+
+    end function f_clock_seconds
+
     !> Bubble source part in Strang operator splitting scheme
     impure subroutine s_adaptive_dt_bubble(stage)
 
         integer, intent(in) :: stage
 
-        call s_convert_conservative_to_primitive_variables(q_cons_ts(1)%vf, q_T_sf, q_prim_vf, idwbuff)
+        ! The interior only: before the first RHS the conservative ghosts are unset (a zero bubble number density
+        ! divides by zero there). The Euler source reads no ghost cell; Lagrange refills the primitive ones below.
+
+        call s_convert_conservative_to_primitive_variables(q_cons_ts(1)%vf, q_T_sf, q_prim_vf, idwint)
 
         if (bubbles_euler) then
             call s_compute_bubble_EE_source(q_cons_ts(1)%vf, q_prim_vf, rhs_vf, divu)
@@ -665,36 +753,41 @@ contains
     end subroutine s_adaptive_dt_bubble
 
     !> Compute the global time step size from CFL stability constraints across all cells
-    impure subroutine s_compute_dt()
+    !> Sets dt from the CFL criteria, each limited by the finest cell over the coarse cell under AMR. With dt_cand it only returns
+    !! the global candidates at cfl_target (ICFL, VCFL, CCFL, TCFL, collision cap, WCOL) and leaves dt alone.
+    impure subroutine s_compute_dt(dt_cand)
 
-        real(wp) :: rho  !< Cell-avg. density
+        real(wp), dimension(6), intent(out), optional :: dt_cand
+        real(wp), dimension(6)                        :: dt_candidates_glb
+        real(wp)                                      :: dt_prev
+        real(wp)                                      :: rho  !< Cell-avg. density
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: vel               !< Cell-avg. velocity
-            real(wp), dimension(3) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
+            real(wp), dimension(num_dims_max)       :: vel               !< Cell-avg. velocity
+            real(wp), dimension(amd_num_fluids_max) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
         #:else
             real(wp), dimension(num_vels)   :: vel               !< Cell-avg. velocity
             real(wp), dimension(num_fluids) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
         #:endif
-        real(wp)                         :: vel_sum  !< Cell-avg. velocity sum
-        real(wp)                         :: pres  !< Cell-avg. pressure
-        real(wp)                         :: gamma  !< Cell-avg. sp. heat ratio
-        real(wp)                         :: pi_inf  !< Cell-avg. liquid stiffness function
-        real(wp)                         :: qv  !< Cell-avg. fluid reference energy
-        real(wp)                         :: c  !< Cell-avg. sound speed
-        real(wp), dimension(2)           :: Re  !< Cell-avg. Reynolds numbers
-        real(wp), dimension(4)           :: max_dt  !< Cell dt candidates (inviscid, viscous, capillary, thermal)
-        real(wp)                         :: icfl_dt_local, vcfl_dt_local, ccfl_dt_local, tcfl_dt_local, coll_dt_local
-        real(wp), dimension(5)           :: dt_candidates_loc  !< Rank-local dt candidates (ICFL, VCFL, CCFL, TCFL, collision cap)
-        real(wp), dimension(5)           :: dt_candidates_glb  !< Global dt candidates (ICFL, VCFL, CCFL, TCFL, collision cap)
-        real(wp)                         :: dt_prev
-        real(wp), dimension(num_species) :: Ys  !< Cell mass fractions, for chem_params%transport_dt
-        real(wp), dimension(2)           :: Re_chem  !< Transport-limited Reynolds numbers, for chem_params%transport_dt
-        real(wp)                         :: T_cell  !< Cell temperature, passed as a scalar (array elements are misaddressed)
-        logical                          :: is_fluid_cell  !< Cell lies outside every immersed boundary
-        integer                          :: bad_cell  !< 1 + linear index of a fluid cell with no valid dt, 0 if none
-        integer                          :: j, k, l  !< Generic loop iterators
-        integer                          :: fl  !< Fluid loop iterator
+        real(wp) :: vel_sum                          !< Cell-avg. velocity sum
+        real(wp) :: pres                             !< Cell-avg. pressure
+        real(wp) :: gamma                            !< Cell-avg. sp. heat ratio
+        real(wp) :: pi_inf                           !< Cell-avg. liquid stiffness function
+        real(wp) :: qv                               !< Cell-avg. fluid reference energy
+        real(wp) :: c                                !< Cell-avg. sound speed
+        real(wp), dimension(2) :: Re                 !< Cell-avg. Reynolds numbers
+        real(wp) :: Dth                              !< Cell thermal diffusivity (s_compute_cell_diffusivity)
+        real(wp), dimension(4) :: max_dt             !< Cell dt candidates (inviscid, viscous, capillary, thermal)
+        real(wp) :: icfl_dt_local, vcfl_dt_local, ccfl_dt_local, tcfl_dt_local, coll_dt_local
+        real(wp), dimension(6) :: dt_candidates_loc  !< Rank-local dt candidates (ICFL, VCFL, CCFL, TCFL, collision cap, WCOL)
+        real(wp) :: rf, pw1, pw2, pw3                !< amr_cfl_rf of the cell, amr_cfl_pow (scalars for the kernel)
+        real(wp), dimension(num_species) :: Ys       !< Cell mass fractions, for chem_params%transport_dt
+        real(wp), dimension(2) :: Re_chem            !< Transport-limited Reynolds numbers, for chem_params%transport_dt
+        real(wp) :: T_cell                           !< Cell temperature, passed as a scalar (array elements are misaddressed)
+        logical :: is_fluid_cell                     !< Cell lies outside every immersed boundary
+        integer :: bad_cell                          !< 1 + linear index of a fluid cell with no valid dt, 0 if none
+        integer :: j, k, l                           !< Generic loop iterators
+        integer :: fl                                !< Fluid loop iterator
 
         if (.not. igr) then
             call s_convert_conservative_to_primitive_variables(q_cons_ts(1)%vf, q_T_sf, q_prim_vf, idwint)
@@ -707,71 +800,87 @@ contains
         tcfl_dt_local = huge(1.0_wp)
         coll_dt_local = huge(1.0_wp)
         bad_cell = 0
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[vel, alpha, alpha_rho, Re, rho, vel_sum, pres, gamma, pi_inf, c, qv, fl, &
-                            & max_dt, is_fluid_cell, Ys, Re_chem, T_cell]', reduction='[[icfl_dt_local, vcfl_dt_local, &
-                            & ccfl_dt_local, tcfl_dt_local], [bad_cell]]', reductionOp='[min, max]')
-        do l = 0, p
-            do k = 0, n
-                do j = 0, m
-                    ! Cells inside an immersed boundary hold ghost-derived, non-physical state and must not set the global dt.
-                    is_fluid_cell = .true.
-                    if (ib) is_fluid_cell = (ib_markers%sf(j, k, l) == 0)
+        pw1 = amr_cfl_pow(1); pw2 = amr_cfl_pow(2); pw3 = amr_cfl_pow(3)
+        ! One loop body, two kernels: without amr it is the plain CFL loop, so the non-AMR dt does not depend on the AMR terms
+        #:for ON_AMR in [False, True]
+            if (amr .eqv. ${'.true.' if ON_AMR else '.false.'}$) then
+                $:GPU_PARALLEL_LOOP(collapse=3, firstprivate=('[pw1, pw2, pw3]' if ON_AMR else None), private='[vel, alpha, &
+                                    & alpha_rho, Re, Dth, rho, vel_sum, pres, gamma, pi_inf, c, qv, fl, max_dt, is_fluid_cell, &
+                                    & Ys, Re_chem, T_cell' + (', rf' if ON_AMR else '') + ']', reduction='[[icfl_dt_local, &
+                                    & vcfl_dt_local, ccfl_dt_local, tcfl_dt_local], [bad_cell]]', reductionOp='[min, max]')
+                do l = 0, p
+                    do k = 0, n
+                        do j = 0, m
+                            ! Cells inside an immersed boundary hold ghost-derived, non-physical state and must not set the global
+                            ! dt.
+                            is_fluid_cell = .true.
+                            if (ib) is_fluid_cell = (ib_markers%sf(j, k, l) == 0)
 
-                    if (is_fluid_cell) then
-                        if (igr) then
-                            call s_compute_cell_state(q_cons_ts(1)%vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, &
-                                                      & vel_sum, qv, j, k, l)
-                        else
-                            call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, vel_sum, &
-                                                      & qv, j, k, l)
-                        end if
-
-                        ! Compute mixture sound speed
-                        call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
-
-                        if (any_non_newtonian) then
-                            Re(1) = 0._wp
-                            do fl = 1, num_fluids
-                                if (is_non_newtonian(fl)) then
-                                    Re(1) = Re(1) + alpha(fl)*hb_mu_max(fl)
+                            if (is_fluid_cell) then
+                                if (igr) then
+                                    call s_compute_cell_state(q_cons_ts(1)%vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, &
+                                                              & vel, vel_sum, qv, j, k, l)
                                 else
-                                    Re(1) = Re(1) + alpha(fl)*fluid_inv_re(fl)
+                                    call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, &
+                                                              & vel_sum, qv, j, k, l)
                                 end if
-                            end do
-                            Re(1) = 1._wp/max(Re(1), sgm_eps)
-                        end if
 
-                        if (chemistry .and. chem_params%transport_dt) then
-                            $:GPU_LOOP(parallelism='[seq]')
-                            do fl = 1, num_species
-                                Ys(fl) = q_prim_vf(eqn_idx%species%beg + fl - 1)%sf(j, k, l)
-                            end do
-                            T_cell = q_T_sf%sf(j, k, l)
-                            call s_compute_transport_dt_re(pres, rho, T_cell, Ys, Re_chem)
-                            ! Keep the bounds Cantera does not replace: the HB mu_max in Re(1) and bulk viscosity in Re(2).
-                            ! Without viscous, Re holds dflt_real, not a bound
-                            if (viscous) then
-                                if (any_non_newtonian) Re_chem(1) = min(Re_chem(1), Re(1))
-                                Re_chem(2) = min(Re_chem(2), Re(2))
+                                ! Compute mixture sound speed
+                                call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
+
+                                if (any_non_newtonian) then
+                                    Re(1) = 0._wp
+                                    do fl = 1, num_fluids
+                                        if (is_non_newtonian(fl)) then
+                                            Re(1) = Re(1) + alpha(fl)*hb_mu_max(fl)
+                                        else
+                                            Re(1) = Re(1) + alpha(fl)*fluid_inv_re(fl)
+                                        end if
+                                    end do
+                                    Re(1) = 1._wp/max(Re(1), sgm_eps)
+                                end if
+
+                                if (chemistry .and. chem_params%transport_dt) then
+                                    $:GPU_LOOP(parallelism='[seq]')
+                                    do fl = 1, num_species
+                                        Ys(fl) = q_prim_vf(eqn_idx%species%beg + fl - 1)%sf(j, k, l)
+                                    end do
+                                    T_cell = q_T_sf%sf(j, k, l)
+                                    call s_compute_transport_dt_re(pres, rho, T_cell, Ys, Re_chem)
+                                    ! Keep the bounds Cantera does not replace: the HB mu_max in Re(1) and bulk viscosity in Re(2).
+                                    ! Without viscous, Re holds dflt_real, not a bound
+                                    if (viscous) then
+                                        if (any_non_newtonian) Re_chem(1) = min(Re_chem(1), Re(1))
+                                        Re_chem(2) = min(Re_chem(2), Re(2))
+                                    end if
+                                    Re = Re_chem
+                                end if
+
+                                call s_compute_cell_diffusivity(alpha, alpha_rho, Dth)
+                                call s_compute_dt_from_cfl(vel, c, max_dt, rho, Re, alpha, alpha_rho, Dth, j, k, l)
+                                #:if ON_AMR
+                                    rf = amr_cfl_rf(j, k, l)
+                                    max_dt(1) = max_dt(1)/rf**pw1
+                                    max_dt(2) = max_dt(2)/rf**pw2
+                                    max_dt(3) = max_dt(3)/rf**pw3
+                                    max_dt(4) = max_dt(4)/rf**pw2
+                                #:endif
+
+                                ! min() drops a NaN candidate, so a cell with a NaN or non-positive dt would otherwise vanish from
+                                ! the reduction and dt would come from the cells still valid.
+                                if (.not. (max_dt(1) > 0._wp)) bad_cell = max(bad_cell, 1 + j + (m + 1)*(k + (n + 1)*l))
+
+                                icfl_dt_local = min(icfl_dt_local, max_dt(1))
+                                vcfl_dt_local = min(vcfl_dt_local, max_dt(2))
+                                ccfl_dt_local = min(ccfl_dt_local, max_dt(3))
+                                tcfl_dt_local = min(tcfl_dt_local, max_dt(4))
                             end if
-                            Re = Re_chem
-                        end if
-
-                        call s_compute_dt_from_cfl(vel, c, max_dt, rho, Re, alpha, alpha_rho, j, k, l)
-
-                        ! min() drops a NaN candidate, so a cell with a NaN or non-positive dt would otherwise vanish from
-                        ! the reduction and dt would come from the cells still valid.
-                        if (.not. (max_dt(1) > 0._wp)) bad_cell = max(bad_cell, 1 + j + (m + 1)*(k + (n + 1)*l))
-
-                        icfl_dt_local = min(icfl_dt_local, max_dt(1))
-                        vcfl_dt_local = min(vcfl_dt_local, max_dt(2))
-                        ccfl_dt_local = min(ccfl_dt_local, max_dt(3))
-                        tcfl_dt_local = min(tcfl_dt_local, max_dt(4))
-                    end if
+                        end do
+                    end do
                 end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
+                $:END_GPU_PARALLEL_LOOP()
+            end if
+        #:endfor
 
         if (bad_cell > 0) call s_abort_on_bad_dt_cell(bad_cell - 1)
 
@@ -787,6 +896,8 @@ contains
         dt_candidates_loc(3) = ccfl_dt_local
         dt_candidates_loc(4) = tcfl_dt_local
         dt_candidates_loc(5) = coll_dt_local
+        dt_candidates_loc(6) = huge(1.0_wp)
+        if (ib_wall_col) dt_candidates_loc(6) = f_wall_column_dt(q_prim_vf, q_T_sf)
 
         if (num_procs == 1) then
             dt_candidates_glb = dt_candidates_loc
@@ -794,8 +905,19 @@ contains
             call s_mpi_allreduce_min_vec(dt_candidates_loc, dt_candidates_glb)
         end if
 
+        if (present(dt_cand)) then
+            dt_cand = dt_candidates_glb
+            return
+        end if
+
         dt = minval(dt_candidates_glb)
         dt_limiter = dt_limiter_names(minloc(dt_candidates_glb, dim=1))
+        if (dt_limiter == 'VCFL' .and. cfl_target > visc_dt_cap .and. .not. visc_cap_warned) then
+            visc_cap_warned = .true.
+            if (proc_rank == 0) print '(A,ES11.4,A,F5.2,A,I0,A,F5.2,A)', ' WARNING: viscous step limited to dt = ', dt, &
+                & ' (VCFL = ', visc_dt_cap, ', stability limit of ' // trim(visc_dt_stencil) // ' in ', num_dims, &
+                & 'D); cfl_target = ', cfl_target, ' exceeds it'
+        end if
 
         ! limit how much the time step can grow relative to the previous step
         if (ramp_ratio > 0._wp .and. dt_prev > 0._wp .and. ramp_ratio*dt_prev < dt) then
@@ -806,6 +928,80 @@ contains
         $:GPU_UPDATE(device='[dt]')
 
     end subroutine s_compute_dt
+
+    !> AMR with a fixed dt: abort if dt exceeds the finest level's inviscid limit (ICFL = 1, as s_write_run_time_information).
+    !! reach: test every cell as if refined to amr_max_level, which a regrid may do later, so the failure is at start-up.
+    impure subroutine s_amr_check_fixed_dt(reach)
+
+        logical, intent(in), optional :: reach
+        real(wp), dimension(6)        :: dt_cand
+        real(wp), allocatable         :: rf_save(:,:,:)
+        logical                       :: all_fine
+        character(len=256)            :: msg
+
+        ! the cell state and signal speed behind the candidates are the non-relativistic ones
+
+        if (cfl_dt .or. .not. amr .or. relativity) return
+        all_fine = .false.; if (present(reach)) all_fine = reach
+        if (all_fine) then
+            rf_save = amr_cfl_rf; amr_cfl_rf = real(amr_ref_ratio**amr_max_level, wp)
+            $:GPU_UPDATE(device='[amr_cfl_rf]')
+        end if
+        call s_compute_dt_limits(dt_cand)
+        if (all_fine) then
+            amr_cfl_rf = rf_save
+            $:GPU_UPDATE(device='[amr_cfl_rf]')
+        end if
+        if (dt <= dt_cand(1)) return
+        if (all_fine) then
+            write (msg, '(A,ES11.4,A,I0,A,ES11.4,A)') 'amr: dt = ', dt, &
+                   & ' exceeds the inviscid CFL limit a regrid would set by refining the fastest cells to level ', amr_max_level, &
+                   & '; the largest stable dt (ICFL = 1) there is ', dt_cand(1), '. Reduce dt, or set cfl_adap_dt or amr_subcycle.'
+        else
+            write (msg, '(A,ES11.4,A,ES11.4,A)') 'amr: dt = ', dt, &
+                   & ' exceeds the inviscid CFL limit of the finest cells; the largest ' // 'stable dt (ICFL = 1) is ', &
+                   & dt_cand(1), '. Reduce dt, or set cfl_adap_dt or amr_subcycle.'
+        end if
+        call s_mpi_abort(trim(msg))
+
+    end subroutine s_amr_check_fixed_dt
+
+    !> The dt candidates of s_compute_dt at cfl_target = 1: the stability limits of the current state
+    impure subroutine s_compute_dt_limits(dt_cand)
+
+        real(wp), dimension(6), intent(out) :: dt_cand
+        real(wp)                            :: cfl_save
+
+        cfl_save = cfl_target; cfl_target = 1._wp
+        $:GPU_UPDATE(device='[cfl_target]')
+        call s_compute_dt(dt_cand)
+        cfl_target = cfl_save
+        $:GPU_UPDATE(device='[cfl_target]')
+
+    end subroutine s_compute_dt_limits
+
+    !> Fixed dt with viscosity: warn at start-up if dt exceeds the viscous stability limit (visc_dt_cap) of the stencil. The
+    !! chemistry temperature is the Newton guess of the next conversion, so it is restored and the run stays bitwise unchanged.
+    impure subroutine s_check_fixed_dt_viscous()
+
+        real(wp), dimension(6) :: dt_cand
+        real(stp), allocatable :: T_save(:,:,:)
+
+        if (cfl_dt .or. .not. viscous .or. relativity) return
+        if (chemistry) then
+            $:GPU_UPDATE(host='[q_T_sf%sf]')
+            T_save = q_T_sf%sf
+        end if
+        call s_compute_dt_limits(dt_cand)
+        if (chemistry) then
+            q_T_sf%sf = T_save
+            $:GPU_UPDATE(device='[q_T_sf%sf]')
+        end if
+        if (proc_rank == 0 .and. dt > dt_cand(2)) print '(A,ES11.4,A,F7.3,A,I0,A,ES11.4,A)', ' WARNING: dt = ', dt, ' is ', &
+            & dt/dt_cand(2), ' times the viscous stability limit of ' // trim(visc_dt_stencil) // ' in ', num_dims, &
+            & 'D (stable up to dt = ', dt_cand(2), '); the run may diverge. Reduce dt or set cfl_adap_dt.'
+
+    end subroutine s_check_fixed_dt_viscous
 
     !> Abort with the location of a fluid cell whose state admits no valid time step (NaN or non-positive inviscid dt).
     impure subroutine s_abort_on_bad_dt_cell(idx)
@@ -828,63 +1024,8 @@ contains
 
     end subroutine s_abort_on_bad_dt_cell
 
-    !> Apply the body forces source term at each Runge-Kutta stage
-    subroutine s_apply_bodyforces(q_cons_vf, q_prim_vf_in, rhs_vf_in, ldt)
-
-        type(scalar_field), dimension(1:sys_size), intent(inout) :: q_cons_vf
-        type(scalar_field), dimension(1:sys_size), intent(in)    :: q_prim_vf_in
-        type(scalar_field), dimension(1:sys_size), intent(inout) :: rhs_vf_in
-        real(wp), intent(in)                                     :: ldt  !< local dt
-        integer                                                  :: i, j, k, l
-
-        call nvtxStartRange("RHS-BODYFORCES")
-        call s_compute_body_forces_rhs(q_prim_vf_in, q_cons_vf, rhs_vf_in, idwint)
-
-        $:GPU_PARALLEL_LOOP(collapse=4)
-        do i = eqn_idx%mom%beg, eqn_idx%E
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
-                        q_cons_vf(i)%sf(j, k, l) = q_cons_vf(i)%sf(j, k, l) + ldt*rhs_vf_in(i)%sf(j, k, l)
-                    end do
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-
-        call nvtxEndRange
-
-    end subroutine s_apply_bodyforces
-
-    subroutine s_apply_synthetic_turbulence_force(q_cons_vf, q_prim_vf_in, rhs_vf_in, ldt)
-
-        type(scalar_field), dimension(1:sys_size), intent(inout) :: q_cons_vf
-        type(scalar_field), dimension(1:sys_size), intent(in)    :: q_prim_vf_in
-        type(scalar_field), dimension(1:sys_size), intent(inout) :: rhs_vf_in
-        real(wp), intent(in)                                     :: ldt  !< local dt
-        integer                                                  :: i, j, k, l
-
-        call nvtxStartRange("RHS-SYNTHETICFORCE")
-        call s_compute_synthetic_forces_rhs(q_prim_vf_in, q_cons_vf, rhs_vf_in)
-
-        $:GPU_PARALLEL_LOOP(collapse=4)
-        do i = eqn_idx%mom%beg, eqn_idx%E
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
-                        q_cons_vf(i)%sf(j, k, l) = q_cons_vf(i)%sf(j, k, l) + ldt*rhs_vf_in(i)%sf(j, k, l)
-                    end do
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-
-        call nvtxEndRange
-
-    end subroutine s_apply_synthetic_turbulence_force
-
-    !> Update immersed boundary positions and velocities at the current Runge-Kutta stage
-    subroutine s_propagate_immersed_boundaries(s, t_step)
+    !> Advance the immersed boundary positions and velocities to the current Runge-Kutta stage (forces from this stage's RHS)
+    subroutine s_advance_ib_pose(s, t_step)
 
         integer, intent(in)    :: s, t_step
         integer                :: i
@@ -896,14 +1037,7 @@ contains
 
         if (moving_immersed_boundary_flag) call s_compute_ib_forces()
 
-        if (cfl_dt) then
-            t_stage = mytime + dt
-            if (time_stepper == time_stepper_rk3 .and. s == 2) t_stage = mytime + 0.5_wp*dt
-        else
-            ! The same t_step*dt form a restart evaluates the kinematics at, so a restart sees bitwise the same body
-            t_stage = (t_step + 1)*dt
-            if (time_stepper == time_stepper_rk3 .and. s == 2) t_stage = (t_step + 0.5_wp)*dt
-        end if
+        t_stage = f_step_time(rk_c(s + 1), t_step, dt)
 
         $:GPU_PARALLEL_LOOP(private='[i, gbl_id, vel_new, angular_new]', copyin='[s, t_stage]')
         do i = 1, num_ibs
@@ -949,20 +1083,25 @@ contains
                     patch_ib(i)%vel = vel_new
                     patch_ib(i)%angular_vel = angular_new
 
-                    ! plug in analytic velocities for 1-way coupling, if it exists
+                    ! analytic velocities for 1-way coupling, at t_stage: the time of the state this stage produces
                     if (patch_ib(i)%moving_ibm == 1) then
                         @:mib_analytical()
                     end if
                 end if
             end if
+
+            ! Wall-point acceleration for the ghost pressure: the change over the step, taken at its first stage. Not at step 0:
+            ! step_vel is the unset initial velocity there, so a prescribed velocity nonzero at t = 0 would read as v/dt
+            if (s == 1 .and. t_step > 0 .and. patch_ib(i)%moving_ibm > 0) then
+                patch_ib(i)%accel = (patch_ib(i)%vel - patch_ib(i)%step_vel)/dt
+                patch_ib(i)%angular_accel = (patch_ib(i)%angular_vel - patch_ib(i)%step_angular_vel)/dt
+            end if
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        call s_update_mib(num_ibs)
-
         call nvtxEndRange
 
-    end subroutine s_propagate_immersed_boundaries
+    end subroutine s_advance_ib_pose
 
     !> Save the temporary q_prim_vf vector into q_prim_ts for use in p_main
     subroutine s_time_step_cycling(t_step)
@@ -1036,6 +1175,54 @@ contains
         end if
 
     end subroutine s_time_step_cycling
+
+    !> Explicit reaction source (reaction_substeps = 0): warn once, with step and time, when dt*(max species loss rate), the
+    !! stiffness estimate of the reaction Jacobian, exceeds the real-axis stability limit of the RK scheme.
+    impure subroutine s_report_chem_stiffness(t_step)
+
+        integer, intent(in) :: t_step
+        real(wp)            :: x_loc, x_glb
+
+        if (.not. f_chem_stiffness_tracked()) return
+        x_loc = dt*chem_loss_max
+        chem_loss_max = 0._wp
+        chem_stiff_max = max(chem_stiff_max, x_loc)
+        if (chem_stiff_warned) return
+        call s_mpi_allreduce_max(x_loc, x_glb)
+        if (x_glb <= f_chem_stiffness_limit()) return
+        chem_stiff_warned = .true.
+        if (proc_rank == 0) print '(A,I0,A,ES10.3,A,ES10.3,A,F4.2,A)', &
+            & 'WARNING: explicit chemistry is outside its stability limit at step ', t_step, ' (t = ', mytime, &
+            & ' s): dt*|lambda_max| >= ', x_glb, ' vs ', f_chem_stiffness_limit(), &
+            & '. Set chem_params%reaction_substeps > 0 or reduce dt.'
+
+    end subroutine s_report_chem_stiffness
+
+    !> End-of-run line with the largest dt*|lambda_max| of the explicit reaction source seen on any rank
+    impure subroutine s_report_chem_stiffness_summary()
+
+        real(wp) :: x_glb
+
+        if (.not. f_chem_stiffness_tracked()) return
+        call s_mpi_allreduce_max(chem_stiff_max, x_glb)
+        if (proc_rank == 0) print '(A,ES10.3,A,F4.2,A)', 'Explicit chemistry: max dt*|lambda_max| = ', x_glb, &
+            & ' (stability limit ', f_chem_stiffness_limit(), ')'
+
+    end subroutine s_report_chem_stiffness_summary
+
+    !> True when run_time_info is on and the reaction source is advanced explicitly inside the RK stages
+    logical function f_chem_stiffness_tracked()
+
+        f_chem_stiffness_tracked = run_time_info .and. chemistry .and. chem_params%reactions &
+            & .and. chem_params%reaction_substeps == 0
+
+    end function f_chem_stiffness_tracked
+
+    !> Real-axis stability limit of the SSP-RK scheme (RK3 2.51, RK1 and RK2 2)
+    real(wp) function f_chem_stiffness_limit()
+        f_chem_stiffness_limit = merge(2.51_wp, 2._wp, time_stepper == time_stepper_rk3)
+
+    end function f_chem_stiffness_limit
 
     !> Module deallocation and/or disassociation procedures
     impure subroutine s_finalize_time_steppers_module
@@ -1148,6 +1335,8 @@ contains
 
         @:DEALLOCATE(rhs_vf)
 
+        call s_report_chem_stiffness_summary()
+
         ! Writing the footer of and closing the run-time information file
         if (proc_rank == 0 .and. run_time_info) then
             call s_close_run_time_information_file()
@@ -1171,6 +1360,7 @@ contains
         @:DEALLOCATE(bc_type)
         if (any(time_stepper == (/1, 2, 3/))) then
             @:DEALLOCATE(rk_coef)
+            deallocate (rk_c)
         end if
 
     end subroutine s_finalize_time_steppers_module

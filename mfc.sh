@@ -10,10 +10,15 @@ fi
 # Load utility script
 . "$(pwd)/toolchain/util.sh"
 
-# Auto-install git pre-commit hook (once, silently)
-if [ -d "$(pwd)/.git" ] && [ ! -e "$(pwd)/.git/hooks/pre-commit" ] && [ -f "$(pwd)/.githooks/pre-commit" ]; then
-    ln -sf "$(pwd)/.githooks/pre-commit" "$(pwd)/.git/hooks/pre-commit"
-    log "Installed git pre-commit hook (runs$MAGENTA ./mfc.sh precheck$COLOR_RESET before commits)."
+# Auto-install git pre-commit hook (once, silently). `git rev-parse --git-path hooks`
+# resolves the hooks directory for normal checkouts, worktrees (where .git is a file),
+# and core.hooksPath.
+if cdup=$(git rev-parse --show-cdup 2>/dev/null) && [ -z "$cdup" ] && [ -f "$(pwd)/.githooks/pre-commit" ]; then
+    hooks_dir=$(git rev-parse --git-path hooks)
+    if [ ! -e "$hooks_dir/pre-commit" ]; then
+        mkdir -p "$hooks_dir" && ln -sf "$(pwd)/.githooks/pre-commit" "$hooks_dir/pre-commit"
+        log "Installed git pre-commit hook (runs$MAGENTA ./mfc.sh precheck$COLOR_RESET before commits)."
+    fi
 fi
 
 # Shell completions auto-install/update

@@ -41,7 +41,7 @@ def _extract_function(name):
 
 def _helpers(*names):
     """Return the source of the named functions plus the glob-guard helpers."""
-    return "\n".join(_extract_function(n) for n in ("__noglob_push", "__noglob_pop", *names))
+    return "\n".join(_extract_function(n) for n in ("__noglob_push", "__noglob_pop", "__is_assignment", *names))
 
 
 def _load(entry, preset_env=None):

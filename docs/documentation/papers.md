@@ -1,8 +1,6 @@
 @page papers Papers
 
-# Papers
-
-MFC 5.0: An exascale many-physics flow solver. [<b>Wilfong, B., Le Berre, H., Radhakrishnan, A.,</b> Gupta, A., Vickers, D. J., Vaca-Revelo, D., Adam, D., Yu, H., Lee, H., Chreim, J. R., Carcana Barbosa, M., Zhang, Y., Cisneros-Garibay, E., Gnanaskandan, A., Rodriguez Jr., M., Budiardja, R. D., Abbott, S., Colonius, T., & Bryngelson, S. H. (2026) MFC 5.0: An exascale many-physics flow solver. Computer Physics Communications **322**, 110055. <b>Equal contribution.</b>](https://doi.org/10.1016/j.cpc.2026.110055)
+MFC 5.0: An exascale many-physics flow solver. [<b>Wilfong, B.\*, Le Berre, H.\*, Radhakrishnan, A.\*,</b> Gupta, A., Vickers, D. J., Vaca-Revelo, D., Adam, D., Yu, H., Lee, H., Chreim, J. R., Carcana Barbosa, M., Zhang, Y., Cisneros-Garibay, E., Gnanaskandan, A., Rodriguez Jr., M., Budiardja, R. D., Abbott, S., Colonius, T., & Bryngelson, S. H. (2026) MFC 5.0: An exascale many-physics flow solver. Computer Physics Communications **322**, 110055. \*Equal contribution.](https://doi.org/10.1016/j.cpc.2026.110055)
 
 ```bibtex
 @article{wilfong26,

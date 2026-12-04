@@ -11,7 +11,7 @@ from ..schema import ParamDef, ParamType
 TARGETS = [("pre", "pre_process"), ("sim", "simulation"), ("post", "post_process")]
 TARGET_FROM_DIR = {full: short for short, full in TARGETS}
 
-_HEADER = "! AUTO-GENERATED - do not edit directly. Regenerate: cmake reconfigure\n!\n"
+_HEADER = "! AUTO-GENERATED - do not edit directly. Regenerated at build time from definitions.py (cmake/ParamsCodegen.cmake)\n!\n"
 _MAX_LINE = 130
 _FIRST_PREFIX = "namelist /user_inputs/ "
 _CONT_PREFIX = "    & "
@@ -37,6 +37,9 @@ SIM_GPU_DECL_VARS = {
     "Bx0",
     "Ca",
     "R0ref",
+    "ib_flux_wall",
+    "ib_slip_ccst",
+    "ib_ip_interp",
     "ib_ip_min_dist",
     "ib_second_order_vel",
     "Re_inv",
@@ -46,6 +49,9 @@ SIM_GPU_DECL_VARS = {
     "adap_dt_max_iters",
     "adap_dt_tol",
     "adv_n",
+    "amr_tag_abs",
+    "amr_tag_species",
+    "amr_tag_var",
     "alpha_bar",
     "alt_soundspeed",
     "avg_state",
@@ -54,6 +60,7 @@ SIM_GPU_DECL_VARS = {
     "bubbles_lagrange",
     "particles_lagrange",
     "cfl_target",
+    "coefficient_of_friction",
     "cont_damage",
     "cont_damage_s",
     "cyl_coord",
@@ -67,7 +74,7 @@ SIM_GPU_DECL_VARS = {
     "hypo_hll_interface_rhs",
     "hypoelasticity",
     "ib",
-    "ib_coefficient_of_friction",
+    "ib_friction_slip_eps",
     "ic_beta",
     "ic_eps",
     "igr",
