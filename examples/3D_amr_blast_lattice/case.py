@@ -102,7 +102,7 @@ if args.mode != "uniform":
             "amr_max_grid_size": 64,
             "amr_blocking_factor": 16,
             "amr_cluster_eff": 0.9,
-            "amr_max_blocks": 512 * args.gpus,
+            "amr_max_blocks": min(512 * args.gpus, 2**22),  # bounds the replicated pool on every rank
             "amr_prolong": 1,
             "amr_place_owner": "T",
             "amr_subcycle": "T" if args.mode == "sub" else "F",
