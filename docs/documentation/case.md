@@ -884,8 +884,8 @@ To newly start the simulation, set `n_start = 0`. To restart the simulation from
 | `T_wrt`                 | Logical | Add each fluid's temperature to the database (needs `cv` > 0) |
 | `omega_wrt(i)`          | Logical | Add the $i$-direction vorticity to the database	 |
 | `schlieren_wrt`         | Logical | Add the numerical schlieren to the database|
-| `qm_wrt`                | Logical | Add the Q-criterion to the database|
-| `liutex_wrt`            | Logical | Add the Liutex to the database|
+| `qm_wrt`                | Logical | Add the Q-criterion to the database (3D Cartesian only)|
+| `liutex_wrt`            | Logical | Add the Liutex to the database (3D Cartesian only)|
 | `cf_wrt`                | Logical | Write color function field |
 | `chem_wrt_Y(i)`         | Logical | Write the mass fraction of species $i$ as `Y_<species name>` (chemistry; `prim_vars_wrt` writes all of them) |
 | `chem_wrt_T`            | Logical | Write temperature field for chemistry output |
@@ -1528,9 +1528,13 @@ When ``cyl_coord = 'T'`` is set in 3D, the following constraints must be met:
 
 - `z_domain%%end = 2*math.pi` to set the azimuthal ending point to \f$2\pi\f$ (note, requires `import math` in the case file)
 
+- `y_domain%%beg = 0`  starts the radial direction at the axis (annular 3D domains are not supported)
+
 When ``cyl_coord = 'T'`` is set in 2D, the following constraints must be met:
 
 - `bc_y%%beg = -2` to enable reflective boundary conditions
+
+With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, `ib_force_wrt`, moving immersed boundaries, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
 
 ### 17. Chemistry
 

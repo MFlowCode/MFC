@@ -8,6 +8,7 @@ exercises configurations that are meant to pass).
 """
 
 import fnmatch
+import math
 import unittest
 
 from .case_validator import AMR_VETTED_FLAGS, CaseConstraintError, CaseValidator, _logical_switch_names, amr_unvetted_flags, apply_amr_defaults, validate_case_constraints
@@ -1517,6 +1518,56 @@ class TestCylinderAxis(ConstraintTestCase):
 
     def test_a_lone_length_z_does_not_define_the_axis(self):
         self.assertRejects(self.case(length_z=0.2), self.MSG)
+
+
+class TestCylindricalRejections(ConstraintTestCase):
+    """Combinations that run but give wrong answers in cylindrical coordinates are refused (#2590-#2600)."""
+
+    AXISYM = CYL_2D
+    CYL_3D = CYL_3D
+
+    def test_fixtures_are_valid(self):
+        self.assertAccepts(self.AXISYM)
+        self.assertAccepts(self.CYL_3D)
+
+    def test_3d_theta_must_be_a_full_periodic_turn(self):
+        self.assertRejects({**self.CYL_3D, "z_domain%beg": -math.pi, "z_domain%end": math.pi}, "z_domain must be [0, 2*pi]")
+        self.assertRejects({**self.CYL_3D, "z_domain%end": math.pi}, "z_domain must be [0, 2*pi]")
+        self.assertRejects({**self.CYL_3D, "bc_z%beg": -2, "bc_z%end": -2}, "must be -1 (periodic)")
+
+    def test_3d_annulus_is_rejected_but_2d_annulus_is_not(self):
+        self.assertRejects({**self.CYL_3D, "y_domain%beg": 0.5}, "y_domain%beg must be 0")
+        self.assertAccepts({**self.AXISYM, "y_domain%beg": 0.5, "patch_icpp(1)%y_centroid": 0.75, "patch_icpp(1)%length_y": 0.5})
+
+    def test_mhd(self):
+        self.assertRejects({**self.AXISYM, "mhd": "T"}, "MHD does not support cylindrical coordinates")
+
+    def test_ib(self):
+        ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
+        self.assertAccepts({**self.AXISYM, **ib})
+        self.assertRejects({**self.AXISYM, **ib, "ib_force_wrt": "T"}, "ib_force_wrt requires Cartesian coordinates")
+        self.assertRejects({**self.AXISYM, **ib, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries require Cartesian coordinates")
+        self.assertRejects({**self.CYL_3D, **ib, "patch_ib(1)%z_centroid": 0.5}, "ib does not support 3D cylindrical coordinates")
+
+    def test_bubbles_lagrange_in_3d(self):
+        self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")
+        self.assertNotIn("3D cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T"}))
+
+    def test_post_process_outputs(self):
+        def post_errors(params):
+            try:
+                CaseValidator(dict(params)).validate("post_process")
+            except CaseConstraintError as exc:
+                return str(exc)
+            return ""
+
+        for flag in ("qm_wrt", "liutex_wrt"):
+            self.assertIn(f"{flag} requires Cartesian coordinates", post_errors({**self.CYL_3D, flag: "T"}))
+            self.assertIn(f"{flag} requires p > 0 (3D)", post_errors({**BASE_2D, flag: "T"}))
+        self.assertIn("sim_data requires Cartesian coordinates", post_errors({**self.CYL_3D, "sim_data": "T"}))
+
+    def test_synthetic_turbulence(self):
+        self.assertRejects({**self.AXISYM, "synthetic_turbulence": "T", "num_turbulent_sources": 1}, "synthetic_turbulence requires Cartesian coordinates")
 
 
 class TestAmrVettedFlags(unittest.TestCase):
