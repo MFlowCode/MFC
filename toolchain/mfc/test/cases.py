@@ -27,10 +27,13 @@ from .convergence import (
     run_amp_sweep,
     run_amr_check,
     run_amr_conservation,
+    run_cbc_hoop,
     run_dt_sweep,
     run_h_sweep,
     run_isentropic_release,
     run_lag_axisym,
+    run_lag_axisym_beta_dbetadt,
+    run_lag_axisym_pinf,
     run_lag_beta_integral,
     run_lag_momentum,
     run_mg_hugoniot,
@@ -278,6 +281,69 @@ def add_convergence_cases(cases):
             )
         )
 
+    _cbc_hoop_check(cases)
+
+
+def _cbc_hoop_check(cases):
+    """One forward-Euler step with a characteristic BC at r = R and u_r = 0.01 r (written into the initial state by
+    run_cbc_hoop), 2D axisymmetric (r in [1, 2]) and 3D cylindrical (r in [0, 2], 8 theta cells): the boundary cell's dp/dt
+    and drho/dt must be the 1D LODI rate plus one hoop term."""
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": 0.0,
+        "x_domain%end": 0.2,
+        "y_domain%end": 2.0,
+        "m": 5,
+        "cyl_coord": "T",
+        "dt": 1.0e-6,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "weno_order": 1,
+        "weno_eps": 1.0e-16,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -1,
+        "bc_x%end": -1,
+        "format": 1,
+        "precision": 2,
+        "patch_icpp(1)%x_centroid": 0.1,
+        "patch_icpp(1)%length_x": 1.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 1.0 / (1.4 - 1.0),
+        "fluid_pp(1)%pi_inf": 0.0,
+    }
+    geo = {
+        "2D": {"y_domain%beg": 1.0, "n": 19, "bc_y%beg": -2, "patch_icpp(1)%geometry": 3, "patch_icpp(1)%y_centroid": 1.5, "patch_icpp(1)%length_y": 2.0},
+        "3D": {
+            "y_domain%beg": 0.0,
+            "n": 39,
+            "p": 7,
+            "z_domain%beg": 0.0,
+            "z_domain%end": 2.0 * math.pi,
+            "bc_y%beg": -14,
+            "bc_z%beg": -1,
+            "bc_z%end": -1,
+            "patch_icpp(1)%geometry": 10,
+            "patch_icpp(1)%y_centroid": 0.0,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%radius": 5.0,
+            "patch_icpp(1)%vel(3)": 0.0,
+        },
+    }
+    params = {f"{d} bc_y%end={bc}": {**base, **g, "bc_y%end": bc} for d, g in geo.items() for bc in (-6, -12)}
+    # the CBC cell sees the one-sided first-order stencil of the reshaped flux: 0.3-0.5% from LODI + hoop; doubling the hoop
+    # term moves it 50-70%
+    spec = ConvergenceSpec(runner=run_cbc_hoop, case_path="", expected_order=0.0, tol=1.0e-2, params=params)
+    cases.append(define_convergence_case("Convergence -> Cylindrical -> CBC at r = R -> one hoop term", spec))
+
 
 def _lag_amr_checks(cases, mods: dict, kind: str):
     """A Lagrangian cloud (kind: bubbles or particles, mods: its 2D test stack) under a static block in a quiescent liquid.
@@ -335,6 +401,23 @@ def _lag_axisym_check(cases, mods: dict):
     # the ring kernel's quadrature leaves ~1e-3; folding its negative ghost rows back in left 6e-2 at r = 0.02
     spec = ConvergenceSpec(runner=run_lag_axisym, case_path="", expected_order=0.0, tol=3.0e-3, params=base, files={"input/lag_bubbles.dat": rows})
     cases.append(define_convergence_case("Convergence -> 2D -> Axisymmetric -> Lagrange bubbles -> smeared volume and energy source", spec))
+    # cluster_type 2: a bubble at rest in the axis cell (centred on r = 0) under rows 1-2 at p + 0.1 and row 3 at p - 0.1, which
+    # the stencil's r-weights 1, 2, 3 average to the bubble cell's p
+    one = {**base, "lag_params%cluster_type": 2, "lag_params%coupling": "one_way", "lag_params%nBubs_glb": 1, "num_patches": 3}
+    dy = base["y_domain%end"] / (base["n"] + 0.5)
+    for j, (rows, pres) in ((2, ((1, 2), 1.1)), (3, ((3, 3), 0.9))):
+        one.update({k.replace("(1)", f"({j})", 1): v for k, v in base.items() if k.startswith("patch_icpp(1)%")})
+        one.update({f"patch_icpp({j})%y_centroid": dy * sum(rows) / 2, f"patch_icpp({j})%length_y": dy * (rows[1] - rows[0] + 0.6)})
+        one.update({f"patch_icpp({j})%vel(2)": 0.0, f"patch_icpp({j})%pres": pres, f"patch_icpp({j})%alter_patch(1)": "T"})
+    one["patch_icpp(1)%vel(2)"] = 0.0
+    spec = ConvergenceSpec(runner=run_lag_axisym_pinf, case_path="", expected_order=0.0, tol=1.0e-4, params=one, files={"input/lag_bubbles.dat": lag_cloud_bubbles([0.01], 0.02, r0=2.0e-3)})
+    cases.append(define_convergence_case("Convergence -> 2D -> Axisymmetric -> Lagrange bubbles -> cluster_type 2 p_inf at the axis", spec))
+    # cluster_type 4: a growing bubble off the axis in a liquid at rest
+    four = {**base, "lag_params%cluster_type": 4, "lag_params%nBubs_glb": 1, "patch_icpp(1)%vel(2)": 0.0}
+    spec = ConvergenceSpec(
+        runner=run_lag_axisym_beta_dbetadt, case_path="", expected_order=0.0, tol=1.0e-2, params=four, files={"input/lag_bubbles.dat": lag_cloud_bubbles([0.01], 0.5, rdot=0.1, r0=4.0e-2)}
+    )
+    cases.append(define_convergence_case("Convergence -> 2D -> Axisymmetric -> Lagrange bubbles -> cluster_type 4 smeared V dV/dt", spec))
 
 
 def make_3d_box_patches(

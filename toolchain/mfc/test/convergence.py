@@ -656,6 +656,122 @@ def run_lag_axisym(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def _lag_interface_velocity(run_dir: str) -> float:
+    """The one bubble's dR/dt after the last step: the last row of D/lag_bubble_evol_0.dat."""
+    with open(os.path.join(run_dir, "D", "lag_bubble_evol_0.dat")) as f:
+        rows = [line.split() for line in f if line.strip() and not line.split()[0][0].isalpha()]
+    return float(rows[-1][8])
+
+
+def run_lag_axisym_pinf(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric, cluster_type 2: one bubble at rest at equilibrium in the cell on the axis, one Euler step of spec.params,
+    whose patches 2.. set the pressure of the rows above the axis so that its 7 x 7 p_inf stencil (rows 0-3: ghost rows below
+    the axis mirror rows 1-3) has the bubble cell's pressure as its volume-weighted (2 pi r dr dx) mean. At R = R0, dR/dt = 0,
+    the Keller-Miksis dR/dt after one step, less that of the same case with those patches at the background pressure, is
+    -dt (p_inf - p_cell) / (rho R0): the p_inf it implies must be p_cell within spec.tol of the largest |p_patch - p_cell|.
+    Counting the ghost rows with their negative volumes cancelled rows 1-3, leaving row 3's pressure alone."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1}
+    p1 = params["patch_icpp(1)%pres"]
+    extra = range(2, int(params["num_patches"]) + 1)
+    dp = max(abs(params[f"patch_icpp({j})%pres"] - p1) for j in extra)
+    rho = sum(v for k, v in params.items() if k.startswith("patch_icpp(1)%alpha_rho("))
+    R0 = float(next(iter(spec.files.values())).split()[6])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dirs = {c: os.path.join(tmpdir, c) for c in ("layered", "uniform")}
+        _run_case(spec, params, dirs["layered"])
+        _run_case(spec, {**params, **{f"patch_icpp({j})%pres": p1 for j in extra}}, dirs["uniform"])
+        v = {c: _lag_interface_velocity(d) for c, d in dirs.items()}
+    pinf = p1 - rho * R0 * (v["layered"] - v["uniform"]) / params["dt"]
+    rel = abs(pinf - p1) / dp
+    passed = rel <= spec.tol
+    return passed, (
+        f"  dR/dt after one step: layered {v['layered']:+.10e}, uniform {v['uniform']:+.10e}\n"
+        f"  implied p_inf {pinf:.10f}, bubble cell p {p1}: |difference| / {dp} = {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+    )
+
+
+def run_lag_axisym_beta_dbetadt(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric, cluster_type 4, two-way: one bubble (spec.files, R0 below the cell size so the kernel width is the cell's)
+    growing at dR/dt in a liquid at rest at uniform pressure, one Euler step of spec.params. The only continuity source is then
+    alpha_rho (dbeta/dt + [V dV/dt]), the bracket the smeared V dV/dt; dbeta/dt = (dV/dt / V) beta cell by cell, as both use
+    one kernel. The smeared V dV/dt must use that kernel too: in each cell with beta above 1e-3 of its peak, [V dV/dt] /
+    (dV/dt beta) must be 1 within spec.tol. beta is written after the step (R1 = R0 + dt dR/dt), so it is scaled by
+    (R0/R1)^3."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1}
+    row = list(map(float, next(iter(spec.files.values())).split()))
+    R0, Rdot, dt = row[6], row[7], params["dt"]
+    V, Vdot = 4.0 / 3.0 * math.pi * R0**3, 4.0 * math.pi * R0**2 * Rdot
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_case(spec, params, tmpdir)
+        q0, q1 = (_axisym_field(tmpdir, "cons.1", s)[3] for s in (0, 1))
+        beta = (1.0 - _axisym_field(tmpdir, "beta.*", 1)[3]) * (R0 / (R0 + dt * Rdot)) ** 3
+    src = (q1 - q0) / (dt * q0)
+    near = beta > 1.0e-3 * beta.max()
+    ratio = (src - Vdot / V * beta)[near] / (Vdot * beta[near])
+    worst = float(np.max(np.abs(ratio - 1.0)))
+    passed = worst <= spec.tol
+    return passed, (
+        f"  {int(near.sum())} cells: smeared V dV/dt / (dV/dt beta) in [{ratio.min():.6f}, {ratio.max():.6f}], " f"worst |. - 1| = {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+    )
+
+
+def _write_field(run_dir: str, step: int, var_idx: int, arr: np.ndarray) -> None:
+    """Overwrite the 1-rank serial record p_all/p0/<step>/q_cons_vf<var_idx>.dat with arr."""
+    path = os.path.join(run_dir, "p_all", "p0", str(step), f"q_cons_vf{var_idx}.dat")
+    data = np.ascontiguousarray(arr, dtype=np.float64).tobytes()
+    with open(path, "wb") as f:
+        f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+
+
+def run_cbc_hoop(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Each spec.params[tag] (1 rank, serial I/O): a cylindrical r in [y_domain%beg, y_domain%end] of uniform rho = p = 1, with
+    u_r = 0.01 r written into pre_process's initial state, one forward-Euler step with a characteristic bc_y%end (-6 or -12) at
+    r = R. With u_r = a r the r-derivatives of p and rho vanish and du_r/dr = a, so the boundary cell's dp/dt and drho/dt are
+    the 1D LODI rate plus the hoop term -rho c^2 u_r/r (-rho u_r/r) once, within spec.tol relative; adding the hoop term in
+    the CBC as well as in the geometric source doubled it (#2598 review)."""
+    a = 0.01
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for idx, (tag, case_params) in enumerate(spec.params.items()):
+            params = {**case_params, "parallel_io": "F", "time_stepper": 1, "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1}
+            run_dir = os.path.join(tmpdir, str(idx))
+            os.makedirs(run_dir)
+            case = _write_case(run_dir, spec, params)
+            nd = 3 if int(params.get("p", 0)) > 0 else 2
+            shape = (int(params.get("p", 0)) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+            G = 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+            r0, r1 = params["y_domain%beg"], params["y_domain%end"]
+            dy = (r1 - r0) / shape[1]
+            r = (r0 + dy * (np.arange(shape[1]) + 0.5))[None, :, None] * np.ones(shape)
+            for target in ("pre_process", "simulation"):
+                if target == "simulation":
+                    rho = _read_field(run_dir, 0, 1, 1, r.size).reshape(shape)
+                    _write_field(run_dir, 0, 3, (rho * a * r).ravel())  # radial momentum
+                    _write_field(run_dir, 0, nd + 2, (1.0 / (G - 1.0) + 0.5 * rho * (a * r) ** 2).ravel())  # energy, p = 1
+                run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+                if run.returncode != 0:
+                    raise common.MFCException(f"./mfc.sh run -t {target} failed for {tag}\n{run.stdout[-3000:]}\n{run.stderr}")
+            q = {s: [_read_field(run_dir, s, i, 1, r.size).reshape(shape) for i in range(1, nd + 3)] for s in (0, 1)}
+            pres = {s: (G - 1.0) * (v[-1] - 0.5 * sum(m**2 for m in v[1:-1]) / v[0]) for s, v in q.items()}
+            # boundary-row rates, averaged over x (and theta)
+            dp = float(np.mean((pres[1] - pres[0])[:, -1, :])) / params["dt"]
+            drho = float(np.mean((q[1][0] - q[0][0])[:, -1, :])) / params["dt"]
+            # reshaped frame at r = R: vel_s = -u_r, dvel_s/ds = a, dp/ds = drho/ds = 0
+            R = float(r[0, -1, 0])
+            c, u = math.sqrt(G), a * R
+            L1 = c * a * (c + u)
+            L5 = {-6: 0.0, -12: c * a * (c - u)}[int(params["bc_y%end"])]
+            for name, got, lodi, hoop in (("dp/dt", dp, -0.5 * (L1 + L5), -(c**2) * u / R), ("drho/dt", drho, -0.5 * (L1 + L5) / c**2, -u / R)):
+                rel = abs(got - (lodi + hoop)) / abs(lodi + hoop)
+                ok = rel <= spec.tol
+                passed = passed and ok
+                lines.append(
+                    f"  {tag:<16} {name:<8} at r = R: {got:+.6e}  LODI + hoop {lodi + hoop:+.6e}  (LODI + 2 hoop {lodi + 2 * hoop:+.6e})"
+                    f"  rel. diff {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}"
+                )
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """spec.params (particles across a static block's faces, in a periodic gas): the x momentum of the gas (level 0, which
     holds the restricted blocks) plus the particles' may drift by at most spec.tol of the particles' initial total |m u|."""
