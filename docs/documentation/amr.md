@@ -224,6 +224,34 @@ On the larger domain, the lock-step run matches the uniform fine grid's mean dra
 0.03%. The uniform coarse grid is off by -0.1% and -1.6%. The subcycled run's St matches as well. Its drag is not
 comparable (forces on coarse faces only).
 
+The 3D Sedov blast of `examples/3D_amr_sedov_cost` measures accuracy against cost. It deposits a Gaussian of energy at
+the center of a periodic unit box and runs to t = 0.08 at CFL 0.3 with WENO5, HLL and SSP-RK3. Its `analyze.py` gives
+the L1 error of the density, averaged onto 64^3 cells, relative to the exact solution's L1 deviation from the ambient.
+The runs use 8 MI250X GCDs (one node), and cost is the step loop's time in GPU-seconds. An AMR run on N^3 compares with
+the uniform run on (2N)^3. HLLC carbuncles on this grid-aligned shock at 256^3 + 1 level and at 512^3, so the runs use
+HLL.
+
+The same problem was also run in AMReX CNS, PeleC and AthenaK, with the versions and builds of
+[the scaling comparison](#amr-scaling-codes), each with its own CFL 0.3 time step and the closest settings each code
+offers: tag 0.05, buffer 2, blocking factor 8, max grid 64, regrid every 4 steps. These details differ:
+- **PeleC** ran 256^3 + 1 with GPU-aware MPI off, since with it on, a regrid faulted.
+- **AthenaK** runs lock-step on 16^3 meshblocks with a 1-cell buffer.
+- **Cost** is each code's own time-step timer.
+
+| Code (scheme) | AMR 128^3 + 1 | Uniform 256^3 | AMR 256^3 + 1 | Uniform 512^3 |
+| :--- | ---: | ---: | ---: | ---: |
+| MFC subcycled (WENO5, HLL, RK3) | 0.098, 323 | 0.105, 370 | 0.059, 2193 | 0.060, 4419 |
+| MFC lock-step | 0.098, 470 | | 0.059, 2852 | |
+| AMReX CNS subcycled (PLM, RK2) | 0.109, 125 | 0.108, 120 | 0.061, 852 | 0.060, 1846 |
+| PeleC subcycled (PLM, Godunov) | 0.149, 223 | 0.150, 397 | 0.081, 2492 | 0.081, 5332 |
+| AthenaK lock-step (PLM, HLLC, RK2) | 0.118, 318 | 0.117, 286 | 0.069, 1300 | 0.069, 4216 |
+
+Each cell gives the error, then the GPU-seconds. At the finer pair, every code's AMR run matches the uniform run's
+error at a third to a half of its cost: 2.0 times cheaper in MFC, 2.2 in CNS, 2.1 in PeleC and 3.2 in AthenaK. At the
+coarser pair, AMR is 1.1 times cheaper in MFC and 1.8 times cheaper in PeleC, about even in CNS, and 1.1 times more
+expensive in AthenaK. MFC and CNS have nearly the same error on each grid, but MFC's WENO5 and RK3 cost more per cell
+than CNS's PLM and RK2. At an error near 0.06, CNS is 2.6 times cheaper than MFC.
+
 - **Size.** On a GPU, AMR breaks even near a million cells on the grid it replaces (the subcycled droplet at 1.0 M
   cells, 1.04) and pays well above that size (0.32 at 16.8 M). Below that size, run the uniform grid. A GPU advances
   those cells at little extra cost. On CPUs, AMR paid off from the smallest case above.
@@ -264,6 +292,15 @@ times. Most of this growth is in the fine-level right-hand side, whose work per 
 plan) is replicated on every rank, and each regrid step costs O(blocks) per rank. With `parallel_io`, the solver asks
 MPI-IO to stripe each new file over all Lustre OSTs (`striping_factor = -1`). Without this hint, a site's default
 layout may put a whole restart file on one OST.
+
+A sweep over the AMR settings on 64 GCDs (subcycled, one setting changed at a time) found the defaults close to the best
+on this case. Relative to the 117 s step loop of the benchmark's settings:
+- **Blocking factor** (8 or 32) and **clustering efficiency** (0.7 or 0.95) left the 1,728 blocks and the time unchanged.
+- **`amr_max_grid_size` 32** gave 4.6 times the blocks and 31% more time. At 128, the run ran out of device memory,
+  since every block's store column is sized to the cap.
+- **Regridding** every 10 or 40 steps took 120 s or 107 s.
+- **`amr_buf`** 2 or 8 took 107 s or 131 s, with 46% or 57% coverage. These two settings also change the accuracy,
+  which this case does not measure.
 
 ### Comparison with other AMR codes {#amr-scaling-codes}
 
