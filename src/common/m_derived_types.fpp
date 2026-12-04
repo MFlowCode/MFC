@@ -30,7 +30,8 @@ module m_derived_types
 
     !> Derived type annexing an integer scalar field (SF)
     type integer_field
-        integer(pid_kind), pointer, dimension(:,:,:) :: sf => null()
+        ! Patch encodings, GPU atomics and MPI_INTEGER I/O require default-width integer metadata.
+        integer, pointer, dimension(:,:,:) :: sf => null()
     end type integer_field
 
     !> Derived type for levelset

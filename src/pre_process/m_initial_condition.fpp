@@ -177,7 +177,8 @@ contains
                 do x = bounds(1)%beg, bounds(1)%end
                     call s_compute_species_fraction(q_prim_vf, x, y, z, alpha_rho_K, alpha_K)
                     call s_convert_species_to_mixture_variables_kernel(rho_K, gamma_K, pi_inf_K, qv_K, alpha_K, alpha_rho_K)
-                    q_T_sf%sf(x, y, z) = f_mixture_temperature(alpha_rho_K, q_prim_vf(eqn_idx%E)%sf(x, y, z), gamma_K, pi_inf_K)
+                    q_T_sf%sf(x, y, z) = f_mixture_temperature(alpha_rho_K, real(q_prim_vf(eqn_idx%E)%sf(x, y, z), kind=wp), &
+                              & gamma_K, pi_inf_K)
                 end do
             end do
         end do
