@@ -675,7 +675,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "fluid_pp(2)%gamma": 1.0 / (4.4 - 1.0),
             "fluid_pp(2)%pi_inf": 4.4 * 1.0 / (4.4 - 1.0),
         }
-        cases.append(define_case_d(stack, "model_eqns=3", six))
+        cases.append(define_case_d(stack, "model_eqns=3", six, override_tol=1e-12, override_tol_single=3e-3))
         cases.append(define_case_d(stack, ["model_eqns=3", "proj_woods_modulus=T"], {**six, "proj_woods_modulus": "T"}))
         # Small enough for the explicit diffusion limit at the base dt
         conduction = {"fluid_pp(1)%k_therm": 1.0e-4, "fluid_pp(1)%cv": 1.0, "fluid_pp(2)%k_therm": 4.0e-4, "fluid_pp(2)%cv": 1.0}

@@ -2165,7 +2165,6 @@ class CaseValidator:
             "relax",
             "alt_soundspeed",
             "acoustic_source",
-            "mpp_lim",
             "reactive_burn",
             "cont_damage",
             "bf_spatial_support",
