@@ -12,6 +12,7 @@ import math
 import unittest
 
 from .case_validator import AMR_VETTED_FLAGS, CaseConstraintError, CaseValidator, _logical_switch_names, amr_unvetted_flags, apply_amr_defaults, validate_case_constraints
+from .params.definitions import CONSTRAINTS
 
 # A minimal 1D case that passes simulation validation.
 BASE = {
@@ -1545,6 +1546,7 @@ class TestCylindricalRejections(ConstraintTestCase):
     def test_ib(self):
         ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
         self.assertAccepts({**self.AXISYM, **ib})
+        self.assertAccepts({**self.AXISYM, **ib, "ib_force_wrt": "F"})
         self.assertRejects({**self.AXISYM, **ib, "ib_force_wrt": "T"}, "ib_force_wrt requires Cartesian coordinates")
         self.assertRejects({**self.AXISYM, **ib, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries require Cartesian coordinates")
         self.assertRejects({**self.CYL_3D, **ib, "patch_ib(1)%z_centroid": 0.5}, "ib does not support 3D cylindrical coordinates")
@@ -1552,6 +1554,10 @@ class TestCylindricalRejections(ConstraintTestCase):
     def test_bubbles_lagrange_in_3d(self):
         self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")
         self.assertNotIn("3D cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T"}))
+
+    def test_bubbles_lagrange_two_way_coupling(self):
+        two_way = CONSTRAINTS["lag_params%coupling"]["names"]["two_way"]
+        self.assertRejects({**self.AXISYM, "bubbles_lagrange": "T", "lag_params%coupling": two_way}, "two-way coupling does not support cylindrical coordinates")
 
     def test_post_process_outputs(self):
         def post_errors(params):
