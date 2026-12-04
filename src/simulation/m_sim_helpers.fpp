@@ -54,7 +54,8 @@ contains
         real(wp)            :: fltr_dtheta
         integer             :: Nfq
 
-        if (grid_geometry == 3) then
+        if (grid_geometry == 3 .and. bc_y%beg < 0) then
+            ! Only the rank holding the axis filters its first rings (s_apply_fourier_filter)
             if (k == 0) then
                 fltr_dtheta = 2._wp*pi*y_cb(0)/3._wp
             else if (k <= fourier_rings) then
@@ -63,6 +64,8 @@ contains
             else
                 fltr_dtheta = y_cb(k - 1)*dz(l)
             end if
+        else if (grid_geometry == 3) then
+            fltr_dtheta = y_cb(k - 1)*dz(l)
         else
             fltr_dtheta = 0._wp
         end if

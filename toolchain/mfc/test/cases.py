@@ -1325,6 +1325,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         stack.push("cfl_adap_dt=T", {"cfl_adap_dt": "T", "cfl_target": 0.08, "t_save": 0.1, "n_start": 0, "t_stop": 0.1})
         cases.append(define_case_d(stack, "", {}))
+        # Swirl band 0.5 < r < 0.75 starting at the 2-rank seam: the off-axis rank must not widen its first rings' dtheta (#2593)
+        band = {"num_patches": 5, "n": 63, "t_save": 0.005, "t_stop": 0.005}
+        for i, radius, swirl in ((4, 0.75, 10.0), (5, 0.5, 0.0)):
+            shape = {"geometry": 10, "x_centroid": 2.5, "y_centroid": 0.0, "z_centroid": 0.0, "length_x": 5.0, "length_y": -1e6, "length_z": -1e6}
+            state = {"radius": radius, "pres": 1.0, "vel(1)": 0.0, "vel(2)": 0.0, "vel(3)": swirl, "alpha(1)": 0.5, "alpha(2)": 0.5, "alpha_rho(1)": 0.25, "alpha_rho(2)": 0.25}
+            band.update({f"patch_icpp({i})%{k}": v for k, v in {**shape, **state}.items()})
+            band.update({f"patch_icpp({i})%alter_patch({j})": "T" for j in range(1, i)})
+        cases.append(define_case_d(stack, "swirl band at rank seam", band, ppn=2))
 
         stack.pop()
 
