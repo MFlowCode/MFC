@@ -423,7 +423,12 @@ contains
         do k = 0, g%p
             do j = 0, g%n
                 do i = 0, g%m
-                    myr = sqrt((g%x_cc(i) - x_centroid)**2 + (g%y_cc(j) - y_centroid)**2)
+                    if (grid_geometry == 3) then
+                        call s_convert_cylindrical_to_cartesian_coord(g%y_cc(j), g%z_cc(k))
+                    else
+                        cart_y = g%y_cc(j)
+                    end if
+                    myr = sqrt((g%x_cc(i) - x_centroid)**2 + (cart_y - y_centroid)**2)
 
                     if (myr <= radius + thickness/2._wp .and. myr >= radius - thickness/2._wp &
                         & .and. patch_icpp(patch_id)%alter_patch(patch_id_fp(i, j, k))) then
