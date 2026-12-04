@@ -81,7 +81,7 @@ case = {
 }
 
 if args.mode != "uniform":
-    c = N // 2
+    c, h = N // 2, 4 if args.levels < 3 else 8  # 3+ levels need a wider start block to nest
     case.update(
         {
             "amr": "T",
@@ -96,7 +96,7 @@ if args.mode != "uniform":
             "amr_max_blocks": 8192,
             "amr_subcycle": "T" if args.mode == "sub" else "F",
             # initial block over the deposit, replaced at the first regrid
-            **{f"amr_block_{e}({k})": v for k in (1, 2, 3) for e, v in (("beg", c - 4), ("end", c + 3))},
+            **{f"amr_block_{e}({k})": v for k in (1, 2, 3) for e, v in (("beg", c - h), ("end", c + h - 1))},
         }
     )
 

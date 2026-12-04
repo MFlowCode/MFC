@@ -252,6 +252,10 @@ coarser pair, AMR is 1.1 times cheaper in MFC and 1.8 times cheaper in PeleC, ab
 expensive in AthenaK. MFC and CNS have nearly the same error on each grid, but MFC's WENO5 and RK3 cost more per cell
 than CNS's PLM and RK2. At an error near 0.06, CNS is 2.6 times cheaper than MFC.
 
+A second level (`--levels 2`) on 128^3 reaches the same 512^3 finest resolution. Subcycled, it gives an error of 0.053
+in 2426 GPU-seconds, lower than the uniform 512^3 run's 0.060 at 1.8 times less cost, and close to the cost of
+256^3 + 1 level (2218 GPU-seconds in the same job). Lock-step takes 3050 GPU-seconds for the same error.
+
 - **Size.** On a GPU, AMR breaks even near a million cells on the grid it replaces (the subcycled droplet at 1.0 M
   cells, 1.04) and pays well above that size (0.32 at 16.8 M). Below that size, run the uniform grid. A GPU advances
   those cells at little extra cost. On CPUs, AMR paid off from the smallest case above.
@@ -287,10 +291,13 @@ compare lock-step times with each other, not across columns.
 | 2048 | 55,296 | 124 s | 44 s | 23 s | 27 s |
 | 4096 | 110,592 | 129 s | 47 s | 23 s | 35 s |
 | 8192 | 221,184 | 138 s | 49 s | 23 s | 51 s |
+| 16384 | 442,368 | 153 s | 54 s | 23 s | 90 s |
 
-The uniform grid scales flat. From 512 to 8192 GCDs, the subcycled and lock-step step loops grow 1.16 and 1.17 times. The
-fine-level right-hand side stays flat (subcycled: 80 s to 81 s), and most of the growth is regrid, from 4.4 s to 19 s,
-with the coarse step from 26 s to 30 s. Regrid metadata (the global box list, owners and migration
+The uniform grid scales flat. From 512 to 8192 GCDs, the subcycled and lock-step step loops grow 1.16 and 1.17 times,
+and to 16,384 GCDs 1.28 and 1.29 times. The fine-level right-hand side stays flat (subcycled: 80 s to 81 s at both),
+and most of the growth is regrid, from 4.4 s to 19 s at 8192 GCDs and 32 s at 16,384, with the coarse step from 26 s to
+30 s. Within regrid, the clusterer's bisection and merge grow most (8.0 s and 4.2 s at 8192 GCDs, 12 s and 8.8 s at
+16,384): each rank runs them over the whole level's tags. Regrid metadata (the global box list, owners and migration
 plan) is replicated on every rank, and each regrid step costs O(blocks) per rank. With `parallel_io`, the solver asks
 MPI-IO for `striping_factor = -1`, which Cray MPICH reads as striping each new file over all Lustre OSTs (other MPI
 libraries ignore it). Without this hint, a site's default layout may put a whole restart file on one OST.
@@ -303,6 +310,23 @@ on this case. Relative to the 117 s step loop of the benchmark's settings:
 - **Regridding** every 10 or 40 steps took 120 s or 107 s.
 - **`amr_buf`** 2 or 8 took 107 s or 131 s, with 46% or 57% coverage. These two settings also change the accuracy,
   which this case does not measure.
+
+For strong scaling, the 512-GCD problem (`--gpus 512`) was run on more GCDs. The lattice keeps 512 unit cubes, and
+`amr_max_blocks` still grows with `--gpus`:
+
+| GCDs | Subcycled | Lock-step | Uniform (no AMR) |
+| ---: | ---: | ---: | ---: |
+| 512 | 119 s | 41.9 s | 23.0 s |
+| 1024 | 71.7 s | 26.6 s | 14.8 s |
+| 2048 | 42.0 s | 19.1 s | 7.86 s |
+| 4096 | 33.7 s | 11.5 s | 4.66 s |
+| 8192 | 32.4 s | 10.7 s | 3.32 s |
+
+To 2048 GCDs (2 M coarse cells per GCD), the subcycled run's efficiency is 0.71. Beyond that it levels off: at 8192
+GCDs the 13,824 level-1 blocks give 1.7 per GCD (the busiest GCD holds 2.4 times the mean), and the seam and halo
+exchanges (15 s and 4 s) take as long as the fine right-hand side (18 s). With `amr_max_grid_size = 32` (64,000
+blocks), the subcycled run takes 30.0 s at 8192 GCDs and 39.4 s at 4096: smaller blocks balance the right-hand side
+but add seam work.
 
 ### Comparison with other AMR codes {#amr-scaling-codes}
 
@@ -354,7 +378,11 @@ the full uniform time for subcycled runs, and half of it for lock-step runs, whi
 
 At 512 GCDs, MFC's AMR overhead over its uniform grid is in line with the other codes. From 512 to 8192 GCDs, the
 subcycled time grows 1.16 times in MFC, 1.4 times in CNS and 1.3 times in PeleC. The lock-step time grows 1.17, 1.4 and
-1.4 times. At 2048 GCDs and above, AthenaK's lock-step run aborts partway through on one rank, with a core dump, in each attempt. Its
+1.4 times. The AMReX profiles show the same source of growth as in MFC: from 512 to 8192 GCDs, the right-hand side
+stays flat (CNS 27 s), and grid generation grows from 1.0 s to 17 s in CNS and from 1.3 s to about 40 s in PeleC
+(`AmrMesh::MakeNewGrids` and `Amr::regrid`). AMReX clusters the tags on one rank (15 s in `ClusterList::chop` at 8192
+GCDs) while the others wait, and rebuilding its communication metadata (`FabArrayBase::CPC::define`, `FPinfo`,
+`knapsack`) adds about 5 s. At 2048 GCDs and above, AthenaK's lock-step run aborts partway through on one rank, with a core dump, in each attempt. Its
 uniform run completes.
 
 ## Limitations {#amr-limitations}

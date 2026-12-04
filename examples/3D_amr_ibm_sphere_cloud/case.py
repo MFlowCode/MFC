@@ -140,13 +140,13 @@ if args.mode != "uniform":
             "amr_max_blocks": 16384,
             "amr_prolong": args.prolong,
             "amr_subcycle": "T" if args.mode == "sub" else "F",
-            # initial block on the shock, replaced at the first regrid
+            # initial block on the shock, inside the domain in y and z, replaced at the first regrid
             "amr_block_beg(1)": s - 8,
             "amr_block_end(1)": s + 7,
-            "amr_block_beg(2)": 0,
-            "amr_block_end(2)": 15,
-            "amr_block_beg(3)": 0,
-            "amr_block_end(3)": 15,
+            "amr_block_beg(2)": N // 2 - 8,
+            "amr_block_end(2)": N // 2 + 7,
+            "amr_block_beg(3)": N // 2 - 8,
+            "amr_block_end(3)": N // 2 + 7,
         }
     )
 
