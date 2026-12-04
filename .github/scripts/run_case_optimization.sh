@@ -7,7 +7,7 @@ set -e
 
 source .github/scripts/detect-gpus.sh
 source .github/scripts/gpu-opts.sh
-job_template="$(bash .github/scripts/cluster-template.sh "$job_cluster")"
+job_template="${job_template:-$(bash .github/scripts/cluster-template.sh "$job_cluster")}"
 
 # Default to 1 GPU if detection found none but we're in GPU mode
 if [ "$job_device" = "gpu" ] && [ "$ngpus" -eq 0 ]; then

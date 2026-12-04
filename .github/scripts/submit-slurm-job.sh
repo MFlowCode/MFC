@@ -38,7 +38,8 @@ sbatch_script_contents=$(cat "$script_path")
 node_exclude=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The slug this tree's template loads: a bench run submits master's job from master's tree, whose slugs may predate the PR's
-template_slug() { sed -n 's/.*mfc\.sh load -c \([a-z0-9_-]*\) .*/\1/p' "toolchain/templates/$(bash "$(dirname "${BASH_SOURCE[0]}")/cluster-template.sh" "$1").mako" | head -1; }
+template="$(bash "$(dirname "${BASH_SOURCE[0]}")/cluster-template.sh" "$cluster")"
+template_slug() { sed -n 's/.*mfc\.sh load -c \([a-z0-9_-]*\) .*/\1/p' "toolchain/templates/$template.mako" | head -1; }
 
 # Detect job type from submitted script basename
 script_basename="$(basename "$script_path" .sh)"
@@ -65,7 +66,7 @@ case "$cluster" in
         gpu_partition_dynamic=true
         ;;
     frontier)
-        compiler_flag="$(template_slug frontier)"
+        compiler_flag="$(template_slug)"
         account="CFD154"
         job_prefix="MFC"
         # The hackathon QOS was a temporary grant and is no longer held by
@@ -86,7 +87,7 @@ case "$cluster" in
         gpu_partition_dynamic=false
         ;;
     frontier_amd)
-        compiler_flag="$(template_slug frontier_amd)"
+        compiler_flag="$(template_slug)"
         account="CFD154"
         job_prefix="MFC"
         qos="normal"
@@ -256,6 +257,7 @@ export job_interface="$interface"
 export job_shard="$shard"
 export job_variant="$variant"
 export job_cluster="$cluster"
+export job_template="$template"
 export GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME"
 export MFC_TEST_EXTRA_OPTS="${MFC_TEST_EXTRA_OPTS:-}"
 

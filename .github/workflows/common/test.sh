@@ -73,4 +73,4 @@ fi
 # The whole suite, unless the caller narrows it: a smoke run passes --select-enforce (only the
 # tests whose recorded coverage overlaps the changed files, found by git since the SLURM job
 # does not get the paths-filter list) and --max-tests through MFC_TEST_EXTRA_OPTS.
-./mfc.sh test -v --max-attempts 3 --no-build -a -j $n_test_threads $rdma_opts $device_opts $build_opts $shard_opts ${MFC_TEST_EXTRA_OPTS:-} -- -c "$(bash .github/scripts/cluster-template.sh "$job_cluster")"
+./mfc.sh test -v --max-attempts 3 --no-build -a -j $n_test_threads $rdma_opts $device_opts $build_opts $shard_opts ${MFC_TEST_EXTRA_OPTS:-} -- -c "${job_template:-$(bash .github/scripts/cluster-template.sh "$job_cluster")}"
