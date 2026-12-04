@@ -489,7 +489,6 @@ contains
             patch_icpp(i)%a(7) = dflt_real
             patch_icpp(i)%a(8) = dflt_real
             patch_icpp(i)%a(9) = dflt_real
-            patch_icpp(i)%non_axis_sym = .false.
             patch_icpp(i)%fourier_cos(:) = 0._wp
             patch_icpp(i)%fourier_sin(:) = 0._wp
             patch_icpp(i)%modal_clip_r_to_min = .false.
