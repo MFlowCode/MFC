@@ -652,7 +652,8 @@ def __build_target(target: typing.Union[MFCTarget, str], case: input.MFCInputFil
         _rebuild_dependencies(target, case, history, stale)
 
     target.build(case)
-    target.install(case)
+    if not _install_is_current(target, case):
+        target.install(case)
 
 
 def compiler_fingerprint() -> str:
@@ -714,6 +715,21 @@ def cmake_cache_compilers(staging_dirpath: str) -> typing.Dict[str, str]:
 def compiler_mismatches(ours: typing.Dict[str, str], theirs: typing.Dict[str, str]) -> typing.List[str]:
     # Compare resolved paths: module systems often reach one compiler through several symlinks.
     return [lang for lang in ("Fortran", "C", "CXX") if lang in ours and lang in theirs and os.path.realpath(ours[lang]) != os.path.realpath(theirs[lang])]
+
+
+def _install_is_current(target: MFCTarget, case: input.MFCInputFile) -> bool:
+    """Whether bin/<target> is already a copy of the staged binary (CMake's install gives it the build's mtime).
+
+    cmake --install replaces the binary even when it is unchanged, so a concurrent run exec'ing it
+    fails with ETXTBSY or ENOENT: each convergence test's inner ./mfc.sh run reinstalled the binaries
+    the other tests of a parallel ./mfc.sh test were running.
+    """
+    try:
+        staged = os.stat(os.path.join(target.get_staging_dirpath(case), target.name))
+        installed = os.stat(target.get_install_binpath(case))
+    except OSError:
+        return False
+    return (staged.st_mtime_ns, staged.st_size) == (installed.st_mtime_ns, installed.st_size)
 
 
 def _interrupted_build(target: MFCTarget, case: input.MFCInputFile) -> bool:
