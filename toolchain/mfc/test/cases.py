@@ -30,6 +30,7 @@ from .convergence import (
     run_dt_sweep,
     run_h_sweep,
     run_isentropic_release,
+    run_lag_axisym,
     run_lag_beta_integral,
     run_lag_momentum,
     run_mg_hugoniot,
@@ -319,6 +320,21 @@ def _lag_amr_checks(cases, mods: dict, kind: str):
         spec = ConvergenceSpec(runner=runner, case_path="", expected_order=0.0, tol=tol, params=ex, files=files, num_ranks=ppn)
         name = "beta integral" if kind == "bubbles" else "momentum exchange"
         cases.append(define_convergence_case(f"Convergence -> AMR -> Lagrange {kind} under block -> {name}" + (" -> 2 MPI Ranks" if ppn == 2 else ""), spec, ppn=ppn))
+
+
+def _lag_axisym_check(cases, mods: dict):
+    """The 2D Lagrange bubbles test stack (mods) made axisymmetric: one bubble off the axis and three next to it (issue #2598)."""
+    base = {k: v for k, v in {**BASE_CFG, **mods}.items() if not k.startswith(("amr", "patch_icpp(2)", "patch_icpp(3)", "acoustic"))}
+    base.update({"num_patches": 1, "acoustic_source": "F", "cyl_coord": "T", "m": 39, "n": 39, "x_domain%beg": -1.0, "x_domain%end": 1.0})
+    base.update({"y_domain%beg": 0.0, "y_domain%end": 2.0, "bc_x%beg": -3, "bc_x%end": -3, "bc_y%beg": -2, "bc_y%end": -3, "dt": 1.0e-4})
+    base.update({"lag_params%smooth_type": 1, "lag_params%cluster_type": 1, "lag_params%pressure_corrector": "F", "fd_order": 2})
+    base.update({f"patch_icpp(1)%{k}": v for k, v in (("geometry", 3), ("x_centroid", 0.0), ("y_centroid", 0.0), ("length_x", 10.0), ("length_y", 10.0))})
+    base.update({f"patch_icpp(1)%{k}": v for k, v in (("vel(1)", 0.0), ("vel(2)", 1.0e-3), ("alpha_rho(1)", 1.0), ("alpha(1)", 1.0))})
+    rows = "".join(lag_cloud_bubbles([x], r, r0=2.0e-2) for x, r in ((-0.74, 0.5), (-0.24, 0.1), (0.26, 0.05), (0.76, 0.02)))
+    base["lag_params%nBubs_glb"] = 4
+    # the ring kernel's quadrature leaves ~1e-3; folding its negative ghost rows back in left 6e-2 at r = 0.02
+    spec = ConvergenceSpec(runner=run_lag_axisym, case_path="", expected_order=0.0, tol=3.0e-3, params=base, files={"input/lag_bubbles.dat": rows})
+    cases.append(define_convergence_case("Convergence -> 2D -> Axisymmetric -> Lagrange bubbles -> smeared volume and energy source", spec))
 
 
 def make_3d_box_patches(
@@ -3316,6 +3332,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                                 cases.append(define_case_d(stack, "cloud under block -> 2 MPI Ranks -> RDMA MPI", {**cloud, "rdma_mpi": "T"}, ppn=2))
                             cases.append(define_case_d(stack, "cloud under block -> dynamic regrid", {**cloud, **regrid}))
                             _lag_amr_checks(cases, {k: v for d in stack.mods for k, v in d.items()}, "bubbles")
+                            _lag_axisym_check(cases, {k: v for d in stack.mods for k, v in d.items() if not k.startswith("amr")})
                         # the cloud advances with level 0's stages; the subcycled fine substeps never touch it
                         cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
                         stack.pop()

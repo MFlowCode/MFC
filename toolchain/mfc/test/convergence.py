@@ -613,6 +613,49 @@ def run_lag_beta_integral(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def _axisym_field(run_dir: str, name: str, step: int) -> typing.Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """x_cc, r_cc, dr and the value of the 1-rank 2D text field D/<name>.*.00.<step>.dat (rows x_cb, y_cb, value; r from 0)."""
+    path = glob.glob(os.path.join(run_dir, "D", f"{name}.00.{step:06d}.dat"))[0]
+    a = np.loadtxt(path)
+    xcb, ycb = np.unique(a[:, 0]), np.unique(a[:, 1])
+    xlo = np.concatenate(([2 * xcb[0] - xcb[1]], xcb[:-1])) if len(xcb) > 1 else xcb
+    ylo = np.concatenate(([0.0], ycb[:-1]))
+    ix, iy = np.searchsorted(xcb, a[:, 0]), np.searchsorted(ycb, a[:, 1])
+    return 0.5 * (xcb + xlo)[ix], 0.5 * (ycb + ylo)[iy], (ycb - ylo)[iy], a[:, 2]
+
+
+def run_lag_axisym(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric Lagrangian bubbles (spec.files, at distinct x) at rest in a uniform liquid with a uniform u_r, one Euler
+    step of spec.params. The smeared void volume, beta 2 pi r dr dx summed over x within 0.3 of each bubble, must be its
+    4/3 pi R^3 within spec.tol; and the energy that two-way coupling adds over one-way, at the beta peak of the first bubble
+    (off the axis), must be -beta/(1 - beta) div(p u) = -beta/(1 - beta) p u_r / r within 1e-2 (d(p u_r)/dr alone is zero)."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1}
+    rows = [list(map(float, r.split())) for r in next(iter(spec.files.values())).splitlines() if r.strip()]
+    E = int(params["num_fluids"]) + 3
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dirs = {c: os.path.join(tmpdir, c) for c in ("one_way", "two_way")}
+        for c, d in dirs.items():
+            _run_case(spec, {**params, "lag_params%coupling": c}, d)
+        x, r, dr, alphaf = _axisym_field(dirs["two_way"], "beta.*", 1)
+        dx = float(np.mean(np.diff(np.unique(x))))
+        beta = 1.0 - alphaf
+        for b in rows:
+            near = np.abs(x - b[0]) < 0.3
+            ratio = float(np.sum((beta * 2 * math.pi * r * dr * dx)[near])) / (4.0 / 3.0 * math.pi * b[6] ** 3)
+            ok = abs(ratio - 1.0) <= spec.tol
+            passed = passed and ok
+            lines.append(f"  bubble at r = {b[1]:<6}: smeared volume / V = {ratio:.5f} (need within {spec.tol:.0e} of 1)  {'OK' if ok else 'FAIL'}")
+        e1, e2 = (_axisym_field(d, f"cons.{E}", 1)[3] for d in dirs.values())
+        i = int(np.argmax(np.where(np.abs(x - rows[0][0]) < 0.3, beta, 0.0)))
+        res = (e2[i] - e1[i]) / params["dt"]
+        want = -beta[i] / (1.0 - beta[i]) * params["patch_icpp(1)%pres"] * params["patch_icpp(1)%vel(2)"] / r[i]
+        rel = abs(res - want) / abs(want)
+        passed = passed and rel <= 1.0e-2
+        lines.append(f"  energy source at r = {r[i]:.4f}: {res:.6e}, -beta/(1-beta) p u_r/r = {want:.6e}, rel. diff {rel:.2e} (need <= 1e-02)  {'OK' if rel <= 1.0e-2 else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """spec.params (particles across a static block's faces, in a periodic gas): the x momentum of the gas (level 0, which
     holds the restricted blocks) plus the particles' may drift by at most spec.tol of the particles' initial total |m u|."""
