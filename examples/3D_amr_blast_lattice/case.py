@@ -4,14 +4,14 @@
 # The domain is a box of unit cubes, one per GPU, each 200^3 coarse cells with one Gaussian pressure pulse at its center.
 # Each pulse drives a spherical shock that a 2:1 refined level follows by regridding every 20 steps (density-jump tag),
 # so every rank holds the same work at every GPU count. --gpus sets the box (a power of 2, at least 8); run it with
-# that many ranks. --mode lock advances both levels with the fine dt, sub subcycles the fine level, and uniform turns AMR
+# that many ranks for weak scaling, or keep --gpus and change the rank count for strong scaling. --mode lock advances both levels with the fine dt, sub subcycles the fine level, and uniform turns AMR
 # off (coarse grid only, the cost floor). The step loop's time is the "step-loop wall" line of rank_time_wrt.
 import argparse
 import json
 
 parser = argparse.ArgumentParser(prog="3D_amr_blast_lattice", formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 parser.add_argument("--mfc", type=json.loads, default="{}", metavar="DICT", help="MFC's toolchain's internal state.")
-parser.add_argument("--gpus", type=int, default=8, help="Ranks the run uses: one unit cube each (a power of 2, >= 8).")
+parser.add_argument("--gpus", type=int, default=8, help="Unit cubes in the box, one per rank in weak scaling (a power of 2, >= 8).")
 parser.add_argument("--mode", choices=["sub", "lock", "uniform"], default="sub", help="Subcycled AMR, lock-step AMR or no AMR.")
 parser.add_argument("--steps", type=int, default=240, help="Coarse steps.")
 args = parser.parse_args()

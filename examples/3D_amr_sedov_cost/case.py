@@ -2,9 +2,10 @@
 # Sedov blast for AMR accuracy against cost (see docs/documentation/amr.md#amr-payoff).
 #
 # A Gaussian energy deposit (E = 1, width 0.025) at the center of a periodic unit box of ideal gas, run to t = 0.08
-# (shock radius 0.376) at CFL 0.3 with WENO5, HLL and SSP-RK3. --mode uniform runs N^3 cells; lock and sub add one 2:1
-# level that follows the shock (density jump 0.05, regrid every 4 steps), lock-step or subcycled. Compare an AMR run on
-# N^3 with the uniform run on (2N)^3: the error is that of the density averaged onto 64^3 against the exact solution.
+# (shock radius 0.376) at CFL 0.3 with WENO5, HLL and SSP-RK3. --mode uniform runs N^3 cells; lock and sub add --levels
+# 2:1 levels that follow the shock (density jump 0.05, regrid every 4 steps), lock-step or subcycled. Compare an AMR run
+# on N^3 with the uniform run on (2^levels N)^3: the error is that of the density averaged onto 64^3 against the exact
+# solution.
 # HLLC carbuncles on this grid-aligned shock at 256^3 + 1 level and at 512^3.
 import argparse
 import json
@@ -13,6 +14,7 @@ parser = argparse.ArgumentParser(prog="3D_amr_sedov_cost", formatter_class=argpa
 parser.add_argument("--mfc", type=json.loads, default="{}", metavar="DICT", help="MFC's toolchain's internal state.")
 parser.add_argument("--N", type=int, default=64, help="Base cells per direction.")
 parser.add_argument("--mode", choices=["uniform", "lock", "sub"], default="sub", help="No AMR, lock-step AMR or subcycled AMR.")
+parser.add_argument("--levels", type=int, default=1, help="Refined levels.")
 args = parser.parse_args()
 
 N = args.N
@@ -83,7 +85,7 @@ if args.mode != "uniform":
     case.update(
         {
             "amr": "T",
-            "amr_max_level": 1,
+            "amr_max_level": args.levels,
             "amr_ref_ratio": 2,
             "amr_regrid_int": 4,
             "amr_tag_abs": "T",
