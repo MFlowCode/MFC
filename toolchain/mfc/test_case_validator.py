@@ -1555,9 +1555,9 @@ class TestCylindricalRejections(ConstraintTestCase):
         self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")
         self.assertNotIn("3D cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T"}))
 
-    def test_bubbles_lagrange_two_way_coupling(self):
+    def test_bubbles_lagrange_two_way_coupling_is_allowed_in_2d(self):
         two_way = CONSTRAINTS["lag_params%coupling"]["names"]["two_way"]
-        self.assertRejects({**self.AXISYM, "bubbles_lagrange": "T", "lag_params%coupling": two_way}, "two-way coupling does not support cylindrical coordinates")
+        self.assertNotIn("cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T", "lag_params%coupling": two_way}))
 
     def test_post_process_outputs(self):
         def post_errors(params):

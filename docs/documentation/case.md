@@ -1534,7 +1534,7 @@ When ``cyl_coord = 'T'`` is set in 2D, the following constraints must be met:
 
 - `bc_y%%beg = -2` to enable reflective boundary conditions
 
-With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, `ib_force_wrt`, moving immersed boundaries, two-way coupled `bubbles_lagrange`, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
+With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, `ib_force_wrt`, moving immersed boundaries, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
 
 ### 17. Chemistry
 

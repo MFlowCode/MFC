@@ -2557,11 +2557,6 @@ class CaseValidator:
         p = self.get("p", 0)
         # Smearing, cell volumes and bubble motion treat (x, r, theta) as Cartesian (#2598)
         self.prohibit(self.get("cyl_coord", "F") == "T" and (p or 0) > 0, "bubbles_lagrange does not support 3D cylindrical coordinates")
-        # The two-way energy source lacks the p*u_r/r term of div(p u) (#2598)
-        self.prohibit(
-            self.get("cyl_coord", "F") == "T" and self.get("lag_params%coupling") == CONSTRAINTS["lag_params%coupling"]["names"]["two_way"],
-            "bubbles_lagrange with two-way coupling does not support cylindrical coordinates",
-        )
         file_per_process = self.get("file_per_process", "F") == "T"
         model_eqns = self.get("model_eqns")
         cluster_type = self.get("lag_params%cluster_type")
