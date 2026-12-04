@@ -286,7 +286,10 @@ if [ "$u_c" '=' 'f' ] || [ "$u_c" '=' 't' ]; then
     export CMAKE_PREFIX_PATH="${OLCF_AFAR_ROOT}:${CMAKE_PREFIX_PATH}"
     export FC="${OLCF_AFAR_ROOT}/bin/amdflang"
 
-    unset MPICH_GPU_SUPPORT_ENABLED
+    # Keep a user's MPICH_GPU_SUPPORT_ENABLED (run scripts set it per run). Non-zero aborts MPI_Init in binaries without the GTL.
+    if [ "$cg" '!=' 'gpu' ] && [ "${MPICH_GPU_SUPPORT_ENABLED:-0}" '!=' '0' ]; then
+        warn "MPICH_GPU_SUPPORT_ENABLED=$MPICH_GPU_SUPPORT_ENABLED: CPU builds launched by hand abort in MPI_Init (./mfc.sh run sets 0)."
+    fi
 fi
 
 # AMD HPCFund: AFAR LLVM Flang (amdflang) + system GNU-built OpenMPI, gfx90a.
