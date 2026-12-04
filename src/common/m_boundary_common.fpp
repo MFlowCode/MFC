@@ -275,6 +275,8 @@ contains
                     call s_color_function_reflective(c_divs, bc_dir, bc_loc, k, l, 1)
                 case (BC_CHAR_SLIP_WALL)
                     call s_color_function_reflective(c_divs, bc_dir, bc_loc, k, l, 0)
+                case (BC_AXIS)
+                    if (bc_dir == 2 .and. bc_loc == -1) call s_color_function_axis(c_divs, k, l)
                 case default
                     call s_color_function_ghost_cell_extrapolation(c_divs, bc_dir, bc_loc, k, l)
                 end select

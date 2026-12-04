@@ -1193,6 +1193,28 @@ contains
 
     end subroutine s_color_function_reflective
 
+    !> 3D cylindrical axis: the color gradient's ghost rows from the half-turn partner across the axis, as s_axis. e_r and e_theta
+    !! reverse there, so the r (2) and theta (3) components change sign; the axial component and the magnitude do not.
+    subroutine s_color_function_axis(c_divs, k, l)
+
+        $:GPU_ROUTINE(function_name='s_color_function_axis', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(num_dims + 1), intent(inout) :: c_divs
+        integer, intent(in)                                        :: k, l
+        integer                                                    :: i, j, l_opp
+        real(wp)                                                   :: sgn
+
+        l_opp = l + ((p + 1)/2)
+        if (z_cc(l) >= pi) l_opp = l - ((p + 1)/2)
+        do i = 1, num_dims + 1
+            sgn = 1._wp
+            if (i == 2 .or. i == 3) sgn = -1._wp
+            do j = 1, buff_size
+                c_divs(i)%sf(k, -j, l) = sgn*c_divs(i)%sf(k, j - 1, l_opp)
+            end do
+        end do
+
+    end subroutine s_color_function_axis
+
     !> Extrapolate the color function and its divergence into ghost cells by copying boundary values.
     subroutine s_color_function_ghost_cell_extrapolation(c_divs, bc_dir, bc_loc, k, l)
 
