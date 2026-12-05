@@ -80,6 +80,7 @@ DESCRIPTIONS = {
     "wave_speeds": "Wave speed estimates",
     "avg_state": "Average state for Riemann solver",
     "low_Mach": "Low Mach number correction",
+    "surface_tension_model": "Surface tension model: capillary stress (1) or balanced-force CSF (2)",
     # Boundary conditions
     "bc_x%beg": "Boundary condition at x-begin (-1=periodic, -2=reflective, -3=symmetric, etc.)",
     "bc_x%end": "Boundary condition at x-end",
