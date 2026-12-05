@@ -646,6 +646,13 @@ contains
 
     end subroutine s_split_axis_flux
 
+    !> True on a rank whose bottom y edge is the axis of a cylindrical grid (as m_rhs's axis treatment)
+    logical function f_cyl_axis()
+
+        f_cyl_axis = cyl_coord .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS) .and. .not. amr_in_fine_advance
+
+    end function f_cyl_axis
+
     !> Set up the chosen Riemann solver algorithm for the current direction
     subroutine s_initialize_riemann_solver(norm_dir)
 
@@ -842,10 +849,14 @@ contains
 
         !> Constant bound: amdflang heap-allocates a runtime-sized kernel private on every thread
         real(wp), dimension(num_fluids_max) :: alpha_avg
+        real(wp) :: w_L     !< Weight of the left cell-centre velocity in the face value
+        logical :: axis_wt  !< Cell-centre velocities at the off-centre r = dy/2 face of a 2D axisymmetric axis
+
+        axis_wt = norm_dir == 2 .and. grid_geometry == 2 .and. .not. weno_Re_flux .and. f_cyl_axis()
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[idx_rp, avg_v_int, avg_dvdx_int, avg_dvdy_int, avg_dvdz_int, Re_s, Re_b, &
                             & vel_src_int, r_eff, divergence_cyl, stress_vector_shear, stress_normal_bulk, div_v_term_const, &
-                            & gamma_dot, D_xx, D_yy, D_zz, D_xy, D_xz, D_yz, Re_nn, alpha_avg, alpha_sum, fl, i_vel]')
+                            & gamma_dot, D_xx, D_yy, D_zz, D_xy, D_xz, D_yz, Re_nn, alpha_avg, alpha_sum, fl, i_vel, w_L]')
         ! Bounds from isx/isy/isz (device-updated in s_populate_riemann_states_variables_buffers): the caller's bounds are
         ! not current on the device
         do l = isz%beg, isz%end
@@ -857,9 +868,12 @@ contains
 
                     ! Average velocities and their derivatives at the interface For cylindrical: x-dir ~ axial (z_cyl), y-dir ~
                     ! radial (r_cyl), z-dir ~ azimuthal (theta_cyl)
+                    w_L = 0.5_wp
+                    if (axis_wt .and. k == 0) w_L = (y_cc(1) - y_cb(0))/(y_cc(1) - y_cc(0))
                     $:GPU_LOOP(parallelism='[seq]')
                     do i_vel = 1, num_dims
-                        avg_v_int(i_vel) = 0.5_wp*(velL_vf(i_vel)%sf(j, k, l) + velR_vf(i_vel)%sf(idx_rp(1), idx_rp(2), idx_rp(3)))
+                        avg_v_int(i_vel) = w_L*velL_vf(i_vel)%sf(j, k, l) + (1._wp - w_L)*velR_vf(i_vel)%sf(idx_rp(1), idx_rp(2), &
+                                  & idx_rp(3))
 
                         avg_dvdx_int(i_vel) = 0.5_wp*(dvelL_dx_vf(i_vel)%sf(j, k, l) + dvelR_dx_vf(i_vel)%sf(idx_rp(1), &
                                      & idx_rp(2), idx_rp(3)))
@@ -877,24 +891,28 @@ contains
                         end if
                     end do
 
-                    ! Non-Newtonian effective shear rate from grid-direction strain components.
-                    ! NOTE: curvature corrections to gamma_dot (e.g. hoop strain) are not included
-                    ! here - a documented first-version limitation. The Reynolds override and the
-                    ! Newtonian path below are exact.
+                    ! Face radius: r = y_cb on radial faces, y_cc otherwise. The axis face (r = 0) flux is unused (the axis cell
+                    ! takes the cell-centred stress); a unit radius keeps its divisions finite under FP traps
+                    r_eff = y_cc(k)
+                    if (norm_dir == 2) r_eff = y_cb(k)
+                    if (r_eff <= 0._wp) r_eff = 1._wp
+
+                    ! Non-Newtonian shear rate from the cylindrical strain-rate tensor (z ~ theta, its derivatives per radian)
                     if (any_non_newtonian) then
                         D_xx = avg_dvdx_int(1); D_yy = 0._wp; D_zz = 0._wp
                         D_xy = 0._wp; D_xz = 0._wp; D_yz = 0._wp
                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
                             if (num_dims > 1) then
                                 D_yy = avg_dvdy_int(2)
+                                D_zz = avg_v_int(2)/r_eff
                                 D_xy = 0.5_wp*(avg_dvdy_int(1) + avg_dvdx_int(2))
                             end if
                         #:endif
                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                             if (num_dims > 2) then
-                                D_zz = avg_dvdz_int(3)
-                                D_xz = 0.5_wp*(avg_dvdz_int(1) + avg_dvdx_int(3))
-                                D_yz = 0.5_wp*(avg_dvdz_int(2) + avg_dvdy_int(3))
+                                D_zz = (avg_dvdz_int(3) + avg_v_int(2))/r_eff
+                                D_xz = 0.5_wp*(avg_dvdz_int(1)/r_eff + avg_dvdx_int(3))
+                                D_yz = 0.5_wp*((avg_dvdz_int(2) - avg_v_int(3))/r_eff + avg_dvdy_int(3))
                             end if
                         #:endif
                         gamma_dot = f_compute_shear_rate_from_components(D_xx, D_yy, D_zz, D_xy, D_xz, D_yz)
@@ -926,7 +944,6 @@ contains
                         do i_vel = 1, num_dims
                             vel_src_int(i_vel) = vel_src_rs_vf(j, k, l, i_vel)
                         end do
-                        r_eff = y_cc(k)
                     case (2)  ! y-face (radial face in r_cyl direction)
                         if (any_non_newtonian) then
                             Re_s = Re_nn(1)
@@ -939,7 +956,6 @@ contains
                         do i_vel = 1, num_dims
                             vel_src_int(i_vel) = vel_src_rs_vf(j, k, l, i_vel)
                         end do
-                        r_eff = y_cb(k)
                     case (3)  ! z-face (azimuthal face in theta_cyl direction)
                         if (any_non_newtonian) then
                             Re_s = Re_nn(1)
@@ -952,11 +968,7 @@ contains
                         do i_vel = 1, num_dims
                             vel_src_int(i_vel) = vel_src_rs_vf(j, k, l, i_vel)
                         end do
-                        r_eff = y_cc(k)
                     end select
-                    ! The axis face (r = 0) flux is unused (the axis cell takes the cell-centred stress); a unit radius keeps its
-                    ! divisions finite under FP traps
-                    if (r_eff <= 0._wp) r_eff = 1._wp
 
                     ! Divergence in cylindrical coordinates (vx=vz_cyl, vy=vr_cyl, vz=vtheta_cyl)
                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 1

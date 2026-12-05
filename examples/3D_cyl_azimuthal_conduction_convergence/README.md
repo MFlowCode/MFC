@@ -6,8 +6,9 @@ have no azimuthal direction at all. This case covers it.
 
 Since the third coordinate of 3D cylindrical mode (`grid_geometry == 3`) is the azimuth and `dz` is in **radians**, the
 azimuthal term `(1/r^2) d2T/dtheta2` carries two metric factors, one for the gradient and one for the divergence.
-Because `m_rhs.fpp` divides the conduction flux difference by `dz(l)` alone, both factors have to come out of
-`grid_spacing` in `m_conduction.fpp`, which is why that direction uses `y_cc(y)**2 * (z_cc(z+1) - z_cc(z))`.
+The gradient-side `1/r` is in `grid_spacing` in `m_conduction.fpp`, which uses `y_cc(y) * (z_cc(z+1) - z_cc(z))` in that
+direction, and the divergence-side `1/r` is in `m_rhs.fpp`, which divides the azimuthal flux difference by
+`y_cc(k) * dz(l)`.
 
 ## Exact solution
 
@@ -19,7 +20,9 @@ at uniform pressure gives exactly
 
     T(r, theta) = T0 (1 + A (r/R)^2 cos(theta)),   T0 = P0 / ((Gamma - 1) RHO0 cv),
 
-which is single-valued and smooth on the axis. Its cylindrical Laplacian splits into
+which is single-valued on the axis but only once differentiable there: `r^2 cos(theta) = y sqrt(y^2 + z^2)` in
+Cartesian `(y, z)`, whose second derivatives jump across the axis. The axis cell is therefore not verified by this
+field (it is also excluded from the bulk error below). Its cylindrical Laplacian splits into
 
     (1/r) d/dr (r dT/dr) = +4 A T0 cos(theta) / R^2      (radial half)
     (1/r^2) d2T/dtheta2  = -1 A T0 cos(theta) / R^2      (azimuthal half)
@@ -71,5 +74,5 @@ The ratio is flat across a 20x span in `r` (i.e. a 380x span in `r^2`). Refining
 error unchanged (2.676e-04 at `NR = 32`, 2.656e-04 at `NR = 64`), which confirms that the radial half contributes no
 error and that the table above is a pure azimuthal measurement.
 
-Without the `r^2` in `grid_spacing`, the same `NP = 64` run gives a bulk L2 of 3.542e-01 and a ring-by-ring azimuthal
+Without both `1/r` factors (the one in `grid_spacing` and the one in `m_rhs.fpp`), the same `NP = 64` run gives a bulk L2 of 3.542e-01 and a ring-by-ring azimuthal
 ratio of 0.0088, 0.282, 1.063, 3.397 at those four radii. This ratio is exactly `r^2` and is independent of resolution.

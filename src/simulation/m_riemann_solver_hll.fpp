@@ -677,6 +677,13 @@ contains
                                         do i = 1, eqn_idx%E
                                             flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                         end do
+                                        ! Species are advected like the mixture density, so they take the same -rho Y v/r source
+                                        if (chemistry) then
+                                            $:GPU_LOOP(parallelism='[seq]')
+                                            do i = eqn_idx%species%beg, eqn_idx%species%end
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
+                                            end do
+                                        end if
                                         ! Recalculating the radial momentum geometric source flux
                                         flux_gsrc_rs_vf(${SF('')}$, eqn_idx%cont%end + 2) = flux_rs_vf(${SF('')}$, &
                                                         & eqn_idx%cont%end + 2) - (s_M*pres_R - s_P*pres_L)/(s_M - s_P)

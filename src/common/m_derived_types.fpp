@@ -310,7 +310,6 @@ module m_derived_types
         real(wp), dimension(3) :: radii  !< Elliptical/ellipsoidal patch radii in x, y, z
         real(wp) :: epsilon, beta  !< The isentropic vortex parameters for the amplitude of the disturbance and domain of influence.
         real(wp), dimension(2:9) :: a  !< Used by hardcoded IC and as temporary variables.
-        logical :: non_axis_sym
 
         ! Geometry 13 (2D modal Fourier): fourier_cos(n), fourier_sin(n) for mode n
         real(wp), dimension(1:max_2d_fourier_modes) :: fourier_cos, fourier_sin

@@ -19,8 +19,7 @@ module m_global_parameters
     implicit none
 
     ! Logistics
-    integer :: num_procs     !< Number of processors
-    logical :: non_axis_sym  !< Use existing IC data
+    integer :: num_procs  !< Number of processors
     logical :: cfl_dt
 
     ! Computational Domain Parameters

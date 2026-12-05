@@ -105,25 +105,24 @@ contains
         ! checks it against its own decomposition, catching an ownership pattern that would misalign the concatenated data.
         call MPI_ALLREDUCE(MPI_IN_PLACE, myown_all, amr_restart_blk_own_ints*amr_num_blocks, MPI_INTEGER, MPI_MAX, &
                            & MPI_COMM_WORLD, ierr)
+        ! Every block record is written by its owner alone (an ownerless block's header by rank 0) with independent writes, so all
+        ! ranks write at once; a collective per block would serialize the file over the global block count.
         do k = 1, amr_num_blocks
             cnt = int(my_cnt_vec(k), kind(cnt))
             my_off = my_off_vec(k)
-            if (proc_rank == 0) then
+            if (cnt > 0 .or. (tot_cnt_vec(k) == 0 .and. proc_rank == 0)) then
                 ! block header (layout single-sourced in m_constants): region box (6) + level
                 bhdr(1:3) = amr_region_lo_all(:,k); bhdr(4:6) = amr_region_hi_all(:,k)
                 bhdr(amr_restart_blk_hdr_ints) = amr_block_level(k)
                 call MPI_FILE_WRITE_AT(ifile, disp0, bhdr, amr_restart_blk_hdr_ints, MPI_INTEGER, status, ierr)
-            end if
-            if (proc_rank == 0) then
                 call MPI_FILE_WRITE_AT(ifile, disp0 + int(amr_restart_blk_hdr_ints*ibytes, MPI_OFFSET_KIND), &
                                        & myown_all(amr_restart_blk_own_ints*(k - 1) + 1), amr_restart_blk_own_ints, MPI_INTEGER, &
                                        & status, ierr)
             end if
             ddisp = disp0 + int((amr_restart_blk_hdr_ints + amr_restart_blk_own_ints)*ibytes, MPI_OFFSET_KIND)
-            allocate (buf(max(cnt, 1)))
-            idx = 0
-            ! non-owners have cnt == 0 and an unallocated q_cons, so skip packing; the collective write below still runs
             if (cnt > 0) then
+                allocate (buf(cnt))
+                idx = 0
                 do i = 1, amr_nst
                     do fk = 0, amr_slots(k)%p
                         do fj = 0, amr_slots(k)%n
@@ -134,12 +133,12 @@ contains
                         end do
                     end do
                 end do
-            end if
-            call MPI_FILE_WRITE_AT_ALL(ifile, ddisp + my_off*int(sbytes, MPI_OFFSET_KIND), buf, cnt*mpi_io_type, mpi_io_p, &
+                call MPI_FILE_WRITE_AT(ifile, ddisp + my_off*int(sbytes, MPI_OFFSET_KIND), buf, cnt*mpi_io_type, mpi_io_p, &
                                        & status, ierr)
-            if (ierr /= MPI_SUCCESS) &
-                & call s_mpi_abort('amr restart write: data write failed (disk full/quota?); the file is unusable')
-            deallocate (buf)
+                if (ierr /= MPI_SUCCESS) &
+                    & call s_mpi_abort('amr restart write: data write failed (disk full/quota?); the file is unusable')
+                deallocate (buf)
+            end if
             disp0 = ddisp + tot_cnt_vec(k)*int(sbytes, MPI_OFFSET_KIND)
         end do
         deallocate (my_cnt_vec, my_off_vec, tot_cnt_vec, myown_all)
@@ -372,11 +371,13 @@ contains
                                      & // 'the run that wrote the restart')
                 end if
             end if
-            allocate (buf(max(cnt, 1)))
-            ! collective: every rank calls it, non-owners with count 0
-            call MPI_FILE_READ_AT_ALL(ifile, cat%data_disp(k), buf, cnt*mpi_io_type, mpi_io_p, status, ierr)
-            ! owner only: zero the whole host column (the unpack fills only the interior, the push covers the padded column)
-            if (cnt > 0) amr_cons_st(:,:,:,:,amr_loc_of(k)) = 0._stp
+            ! owner only, independent: a collective per block would serialize the read over the global block count
+            if (cnt == 0) cycle
+            allocate (buf(cnt))
+            call MPI_FILE_READ_AT(ifile, cat%data_disp(k), buf, cnt*mpi_io_type, mpi_io_p, status, ierr)
+            if (ierr /= MPI_SUCCESS) call s_mpi_abort('amr restart read: data read failed for ' // trim(file_loc))
+            ! zero the whole host column (the unpack fills only the interior, the push covers the padded column)
+            amr_cons_st(:,:,:,:,amr_loc_of(k)) = 0._stp
             idx = 0
             do i = 1, amr_nst
                 do fk = 0, amr_slots(k)%p

@@ -1807,6 +1807,13 @@ class CaseValidator:
         for name in self._characteristic_bcs():
             self.prohibit(True, f"Characteristic boundary condition {name} is not compatible with recon_type = 2 (MUSCL)")
 
+        # MUSCL slopes ignore the grid spacing, so the half-width axis cell of the 2D axisymmetric grid gets a wrong slope
+        # (axis-cell rates off by 12.5% on a linear u_r, at any resolution)
+        self.prohibit(
+            self.get("cyl_coord", "F") == "T" and (self.get("p", 0) or 0) == 0,
+            "recon_type = 2 (MUSCL) does not support 2D axisymmetric coordinates (cyl_coord = T, p = 0): its slopes ignore the non-uniform axis cell; use WENO",
+        )
+
         if muscl_order is None:
             return
 
@@ -1896,11 +1903,16 @@ class CaseValidator:
         p = self.get("p", 0) or 0
         self.prohibit(bf_spatial_support and (n == 0 or p != 0), "bf_spatial_support is implemented for 2D only (it forces mom%beg and mom%beg+1)")
 
+        cyl_coord = self.get("cyl_coord", "F") == "T"
         for dir in ["x", "y", "z"]:
             bf = self.get(f"bf_{dir}", "F") == "T"
 
             if not bf:
                 continue
+
+            # In cylindrical coordinates y is r and z is theta: bf_y/bf_z would be a uniform radial/azimuthal acceleration,
+            # singular at the axis, not a Cartesian gravity. bf_x is along the axis and stays valid.
+            self.prohibit(cyl_coord and dir != "x", f"bf_{dir} requires Cartesian coordinates (with cyl_coord it is a radial/azimuthal force); only bf_x (axial) is allowed")
 
             self.prohibit(self.get(f"k_{dir}") is None, f"k_{dir} must be specified if bf_{dir} is true")
             self.prohibit(self.get(f"w_{dir}") is None, f"w_{dir} must be specified if bf_{dir} is true")
@@ -2599,11 +2611,6 @@ class CaseValidator:
         p = self.get("p", 0)
         # Smearing, cell volumes and bubble motion treat (x, r, theta) as Cartesian (#2598)
         self.prohibit(self.get("cyl_coord", "F") == "T" and (p or 0) > 0, "bubbles_lagrange does not support 3D cylindrical coordinates")
-        # The two-way energy source lacks the p*u_r/r term of div(p u) (#2598)
-        self.prohibit(
-            self.get("cyl_coord", "F") == "T" and self.get("lag_params%coupling") == CONSTRAINTS["lag_params%coupling"]["names"]["two_way"],
-            "bubbles_lagrange with two-way coupling does not support cylindrical coordinates",
-        )
         file_per_process = self.get("file_per_process", "F") == "T"
         model_eqns = self.get("model_eqns")
         cluster_type = self.get("lag_params%cluster_type")
@@ -3158,8 +3165,19 @@ class CaseValidator:
         n = self.get("n", 0)
         p = self.get("p", 0)
 
+        cyl_coord = self.get("cyl_coord", "F") == "T"
+
         self.prohibit(mixlayer_vel_profile and n == 0, "mixlayer_vel_profile requires n > 0")
         self.prohibit(mixlayer_perturb and p == 0, "mixlayer_perturb requires p > 0")
+        # The temporal mixing layer is planar about y = 0: in (x, r) the tanh profile has a kink on the axis and the
+        # perturbation's Cartesian wave vectors and velocity components are applied to (r, theta)
+        for flag, on in (("mixlayer_vel_profile", mixlayer_vel_profile), ("mixlayer_perturb", mixlayer_perturb)):
+            self.prohibit(on and cyl_coord, f"{flag} requires Cartesian coordinates (the mixing layer is planar about y = 0)")
+        # Simplex noise is evaluated at (x, r, theta) and its velocity added to (u_x, u_r, u_theta): multivalued at the 3D axis
+        self.prohibit(
+            self.get("simplex_perturb", "F") == "T" and cyl_coord and (p or 0) > 0,
+            "simplex_perturb does not support 3D cylindrical coordinates: the noise is evaluated in (x, r, theta), so it is multivalued at the axis",
+        )
         if elliptic_smoothing and elliptic_smoothing_iters is not None:
             self.prohibit(elliptic_smoothing_iters < 1, "elliptic_smoothing_iters must be positive")
 
@@ -3311,6 +3329,10 @@ class CaseValidator:
                 if direction in [1, 2, 3]:
                     self.prohibit(centroid[direction - 1] is not None, f"Rectangle Patch {i} of Dir {direction} can't have centroid in Dir {direction}")
                     self.prohibit(length[direction - 1] is not None, f"Rectangle Patch {i} of Dir {direction} can't have length in Dir {direction}")
+
+            # The r = 0 face of a cylindrical grid is the axis, not a boundary: a patch there would replace its axis treatment
+            cyl = self.get("cyl_coord", "F") == "T" and (self.get("y_domain%beg") or 0.0) == 0.0
+            self.prohibit(cyl and direction == 2 and self.get(f"patch_bc({i})%loc") == -1, f"patch_bc({i}) cannot be on the axis (dir = 2, loc = -1) with cyl_coord")
 
             # Check for incompatible BC types
             if bc_type is not None:

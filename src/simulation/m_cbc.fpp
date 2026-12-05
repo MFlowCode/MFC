@@ -789,12 +789,9 @@ contains
                                                                 & dYs_ds)
                         end if
 
-                        ! Be careful about the cylindrical coordinate!
-                        if (cyl_coord .and. cbc_dir == 2 .and. cbc_loc == 1) then
-                            dpres_dt = -5.e-1_wp*(L(eqn_idx%adv%end) + L(1)) + rho*c*c*vel(dir_idx(1))/y_cc(n)
-                        else
-                            dpres_dt = -5.e-1_wp*(L(eqn_idx%adv%end) + L(1))
-                        end if
+                        ! 1D LODI rate only: in cylindrical coordinates the hoop term enters through the geometric source in
+                        ! m_rhs, which is also applied to this cell
+                        dpres_dt = -5.e-1_wp*(L(eqn_idx%adv%end) + L(1))
 
                         $:GPU_LOOP(parallelism='[seq]')
                         do i = 1, eqn_idx%cont%end
@@ -820,11 +817,12 @@ contains
                             end do
                         end if
 
-                        ! The treatment of void fraction source is unclear
+                        ! The two branches are identical; merging them makes CCE 19 OpenACC miscompile this kernel (wrong
+                        ! tangential-velocity rates at Cartesian CBC outflows, #2602). Keep the split.
                         if (cyl_coord .and. cbc_dir == 2 .and. cbc_loc == 1) then
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, eqn_idx%adv%end - eqn_idx%E
-                                dadv_dt(i) = -L(eqn_idx%mom%end + i)  ! + adv_local(i) * vel(dir_idx(1))/y_cc(n)
+                                dadv_dt(i) = -L(eqn_idx%mom%end + i)
                             end do
                         else
                             $:GPU_LOOP(parallelism='[seq]')

@@ -17,6 +17,7 @@ module m_amr_cluster
     use m_global_parameters
     use m_amr_state
     use m_amr_distribution
+    use m_phase_timing, only: s_phase_tic, s_phase_toc, PH_RG_BIS, PH_RG_UNI, PH_RG_MRG
 
     implicit none
 
@@ -693,12 +694,19 @@ contains
         ! with reduce, a rank without tags must still walk the tree and enter every collective
         if (.not. reduce .and. ntag_in == 0) return
         allocate (alo(3, amr_max_blocks), ahi(3, amr_max_blocks))
+        ! the cl.* timers split level-1 clustering only (reduce); nested-level calls count under rg.chk
+        if (reduce) call s_phase_tic(PH_RG_BIS)
         call s_cl_bisect(tags, ntag_in, reduce, alo, ahi, nacc, capped)
+        if (reduce) call s_phase_toc(PH_RG_BIS)
 #ifdef MFC_MPI
+        if (reduce) call s_phase_tic(PH_RG_UNI)
         if (reduce .and. num_procs > 1) call s_cl_union(alo, ahi, nacc)
+        if (reduce) call s_phase_toc(PH_RG_UNI)
 #endif
+        if (reduce) call s_phase_tic(PH_RG_MRG)
         call s_cl_morton_sort(alo, ahi, nacc)
         call s_cl_merge(alo, ahi, nacc)
+        if (reduce) call s_phase_toc(PH_RG_MRG)
         if (capped .and. proc_rank == 0) print '(A,I0)', ' [amr] WARNING: tag clustering capped at amr_max_blocks = ', &
             & amr_max_blocks
         if (nacc > amr_max_blocks) then  ! boxes past the cap never refine

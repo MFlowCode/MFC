@@ -72,6 +72,8 @@ class ConvergenceSpec:
     params: dict = dataclasses.field(default_factory=dict)
     # files the case reads, {path relative to the case directory: text}
     files: dict = dataclasses.field(default_factory=dict)
+    # visc_rate cases: the manufactured flows (_VISC_FLOWS) to check
+    flows: typing.List[str] = dataclasses.field(default_factory=list)
 
 
 # Low-level helpers.
@@ -613,6 +615,295 @@ def run_lag_beta_integral(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def _axisym_field(run_dir: str, name: str, step: int) -> typing.Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """x_cc, r_cc, dr and the value of the 1-rank 2D text field D/<name>.*.00.<step>.dat (rows x_cb, y_cb, value; r from 0)."""
+    path = glob.glob(os.path.join(run_dir, "D", f"{name}.00.{step:06d}.dat"))[0]
+    a = np.loadtxt(path)
+    xcb, ycb = np.unique(a[:, 0]), np.unique(a[:, 1])
+    xlo = np.concatenate(([2 * xcb[0] - xcb[1]], xcb[:-1])) if len(xcb) > 1 else xcb
+    ylo = np.concatenate(([0.0], ycb[:-1]))
+    ix, iy = np.searchsorted(xcb, a[:, 0]), np.searchsorted(ycb, a[:, 1])
+    return 0.5 * (xcb + xlo)[ix], 0.5 * (ycb + ylo)[iy], (ycb - ylo)[iy], a[:, 2]
+
+
+def run_lag_axisym(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric Lagrangian bubbles (spec.files, at distinct x) at rest in a uniform liquid with a uniform u_r, one Euler
+    step of spec.params. The smeared void volume, beta 2 pi r dr dx summed over x within 0.3 of each bubble, must be its
+    4/3 pi R^3 within spec.tol; and the energy that two-way coupling adds over one-way, at the beta peak of the first bubble
+    (off the axis), must be -beta/(1 - beta) div(p u) = -beta/(1 - beta) p u_r / r within 1e-2 (d(p u_r)/dr alone is zero)."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1}
+    rows = [list(map(float, r.split())) for r in next(iter(spec.files.values())).splitlines() if r.strip()]
+    E = int(params["num_fluids"]) + 3
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dirs = {c: os.path.join(tmpdir, c) for c in ("one_way", "two_way")}
+        for c, d in dirs.items():
+            _run_case(spec, {**params, "lag_params%coupling": c}, d)
+        x, r, dr, alphaf = _axisym_field(dirs["two_way"], "beta.*", 1)
+        dx = float(np.mean(np.diff(np.unique(x))))
+        beta = 1.0 - alphaf
+        for b in rows:
+            near = np.abs(x - b[0]) < 0.3
+            ratio = float(np.sum((beta * 2 * math.pi * r * dr * dx)[near])) / (4.0 / 3.0 * math.pi * b[6] ** 3)
+            ok = abs(ratio - 1.0) <= spec.tol
+            passed = passed and ok
+            lines.append(f"  bubble at r = {b[1]:<6}: smeared volume / V = {ratio:.5f} (need within {spec.tol:.0e} of 1)  {'OK' if ok else 'FAIL'}")
+        e1, e2 = (_axisym_field(d, f"cons.{E}", 1)[3] for d in dirs.values())
+        i = int(np.argmax(np.where(np.abs(x - rows[0][0]) < 0.3, beta, 0.0)))
+        res = (e2[i] - e1[i]) / params["dt"]
+        want = -beta[i] / (1.0 - beta[i]) * params["patch_icpp(1)%pres"] * params["patch_icpp(1)%vel(2)"] / r[i]
+        rel = abs(res - want) / abs(want)
+        passed = passed and rel <= 1.0e-2
+        lines.append(f"  energy source at r = {r[i]:.4f}: {res:.6e}, -beta/(1-beta) p u_r/r = {want:.6e}, rel. diff {rel:.2e} (need <= 1e-02)  {'OK' if rel <= 1.0e-2 else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def _lag_interface_velocity(run_dir: str) -> float:
+    """The one bubble's dR/dt after the last step: the last row of D/lag_bubble_evol_0.dat."""
+    with open(os.path.join(run_dir, "D", "lag_bubble_evol_0.dat")) as f:
+        rows = [line.split() for line in f if line.strip() and not line.split()[0][0].isalpha()]
+    return float(rows[-1][8])
+
+
+def run_lag_axisym_pinf(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric, cluster_type 2: one bubble at rest at equilibrium in the cell on the axis, one Euler step of spec.params,
+    whose patches 2.. set the pressure of the rows above the axis so that its 7 x 7 p_inf stencil (rows 0-3: ghost rows below
+    the axis mirror rows 1-3) has the bubble cell's pressure as its volume-weighted (2 pi r dr dx) mean. At R = R0, dR/dt = 0,
+    the Keller-Miksis dR/dt after one step, less that of the same case with those patches at the background pressure, is
+    -dt (p_inf - p_cell) / (rho R0): the p_inf it implies must be p_cell within spec.tol of the largest |p_patch - p_cell|.
+    Counting the ghost rows with their negative volumes cancelled rows 1-3, leaving row 3's pressure alone."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1}
+    p1 = params["patch_icpp(1)%pres"]
+    extra = range(2, int(params["num_patches"]) + 1)
+    dp = max(abs(params[f"patch_icpp({j})%pres"] - p1) for j in extra)
+    rho = sum(v for k, v in params.items() if k.startswith("patch_icpp(1)%alpha_rho("))
+    R0 = float(next(iter(spec.files.values())).split()[6])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dirs = {c: os.path.join(tmpdir, c) for c in ("layered", "uniform")}
+        _run_case(spec, params, dirs["layered"])
+        _run_case(spec, {**params, **{f"patch_icpp({j})%pres": p1 for j in extra}}, dirs["uniform"])
+        v = {c: _lag_interface_velocity(d) for c, d in dirs.items()}
+    pinf = p1 - rho * R0 * (v["layered"] - v["uniform"]) / params["dt"]
+    rel = abs(pinf - p1) / dp
+    passed = rel <= spec.tol
+    return passed, (
+        f"  dR/dt after one step: layered {v['layered']:+.10e}, uniform {v['uniform']:+.10e}\n"
+        f"  implied p_inf {pinf:.10f}, bubble cell p {p1}: |difference| / {dp} = {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+    )
+
+
+def run_lag_axisym_beta_dbetadt(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric, cluster_type 4, two-way: one bubble (spec.files, R0 below the cell size so the kernel width is the cell's)
+    growing at dR/dt in a liquid at rest at uniform pressure, one Euler step of spec.params. The only continuity source is then
+    alpha_rho (dbeta/dt + [V dV/dt]), the bracket the smeared V dV/dt; dbeta/dt = (dV/dt / V) beta cell by cell, as both use
+    one kernel. The smeared V dV/dt must use that kernel too: in each cell with beta above 1e-3 of its peak, [V dV/dt] /
+    (dV/dt beta) must be 1 within spec.tol. beta is written after the step (R1 = R0 + dt dR/dt), so it is scaled by
+    (R0/R1)^3."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1}
+    row = list(map(float, next(iter(spec.files.values())).split()))
+    R0, Rdot, dt = row[6], row[7], params["dt"]
+    V, Vdot = 4.0 / 3.0 * math.pi * R0**3, 4.0 * math.pi * R0**2 * Rdot
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_case(spec, params, tmpdir)
+        q0, q1 = (_axisym_field(tmpdir, "cons.1", s)[3] for s in (0, 1))
+        beta = (1.0 - _axisym_field(tmpdir, "beta.*", 1)[3]) * (R0 / (R0 + dt * Rdot)) ** 3
+    src = (q1 - q0) / (dt * q0)
+    near = beta > 1.0e-3 * beta.max()
+    ratio = (src - Vdot / V * beta)[near] / (Vdot * beta[near])
+    worst = float(np.max(np.abs(ratio - 1.0)))
+    passed = worst <= spec.tol
+    return passed, (
+        f"  {int(near.sum())} cells: smeared V dV/dt / (dV/dt beta) in [{ratio.min():.6f}, {ratio.max():.6f}], " f"worst |. - 1| = {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+    )
+
+
+def _write_field(run_dir: str, step: int, var_idx: int, arr: np.ndarray) -> None:
+    """Overwrite the 1-rank serial record p_all/p0/<step>/q_cons_vf<var_idx>.dat with arr."""
+    path = os.path.join(run_dir, "p_all", "p0", str(step), f"q_cons_vf{var_idx}.dat")
+    data = np.ascontiguousarray(arr, dtype=np.float64).tobytes()
+    with open(path, "wb") as f:
+        f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+
+
+def run_cbc_hoop(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Each spec.params[tag] (1 rank, serial I/O): a cylindrical r in [y_domain%beg, y_domain%end] of uniform rho = p = 1, with
+    u_r = 0.01 r written into pre_process's initial state, one forward-Euler step with a characteristic bc_y%end (-6 or -12) at
+    r = R. With u_r = a r the r-derivatives of p and rho vanish and du_r/dr = a, so the boundary cell's dp/dt and drho/dt are
+    the 1D LODI rate plus the hoop term -rho c^2 u_r/r (-rho u_r/r) once, within spec.tol relative; adding the hoop term in
+    the CBC as well as in the geometric source doubled it (#2598 review)."""
+    a = 0.01
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for idx, (tag, case_params) in enumerate(spec.params.items()):
+            params = {**case_params, "parallel_io": "F", "time_stepper": 1, "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1}
+            run_dir = os.path.join(tmpdir, str(idx))
+            os.makedirs(run_dir)
+            case = _write_case(run_dir, spec, params)
+            nd = 3 if int(params.get("p", 0)) > 0 else 2
+            shape = (int(params.get("p", 0)) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+            G = 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+            r0, r1 = params["y_domain%beg"], params["y_domain%end"]
+            dy = (r1 - r0) / shape[1]
+            r = (r0 + dy * (np.arange(shape[1]) + 0.5))[None, :, None] * np.ones(shape)
+            for target in ("pre_process", "simulation"):
+                if target == "simulation":
+                    rho = _read_field(run_dir, 0, 1, 1, r.size).reshape(shape)
+                    _write_field(run_dir, 0, 3, (rho * a * r).ravel())  # radial momentum
+                    _write_field(run_dir, 0, nd + 2, (1.0 / (G - 1.0) + 0.5 * rho * (a * r) ** 2).ravel())  # energy, p = 1
+                run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+                if run.returncode != 0:
+                    raise common.MFCException(f"./mfc.sh run -t {target} failed for {tag}\n{run.stdout[-3000:]}\n{run.stderr}")
+            q = {s: [_read_field(run_dir, s, i, 1, r.size).reshape(shape) for i in range(1, nd + 3)] for s in (0, 1)}
+            pres = {s: (G - 1.0) * (v[-1] - 0.5 * sum(m**2 for m in v[1:-1]) / v[0]) for s, v in q.items()}
+            # boundary-row rates, averaged over x (and theta)
+            dp = float(np.mean((pres[1] - pres[0])[:, -1, :])) / params["dt"]
+            drho = float(np.mean((q[1][0] - q[0][0])[:, -1, :])) / params["dt"]
+            # reshaped frame at r = R: vel_s = -u_r, dvel_s/ds = a, dp/ds = drho/ds = 0
+            R = float(r[0, -1, 0])
+            c, u = math.sqrt(G), a * R
+            L1 = c * a * (c + u)
+            L5 = {-6: 0.0, -12: c * a * (c - u)}[int(params["bc_y%end"])]
+            for name, got, lodi, hoop in (("dp/dt", dp, -0.5 * (L1 + L5), -(c**2) * u / R), ("drho/dt", drho, -0.5 * (L1 + L5) / c**2, -u / R)):
+                rel = abs(got - (lodi + hoop)) / abs(lodi + hoop)
+                ok = rel <= spec.tol
+                passed = passed and ok
+                lines.append(
+                    f"  {tag:<16} {name:<8} at r = R: {got:+.6e}  LODI + hoop {lodi + hoop:+.6e}  (LODI + 2 hoop {lodi + 2 * hoop:+.6e})"
+                    f"  rel. diff {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}"
+                )
+    return passed, "\n".join(lines) + "\n"
+
+
+def _run_targets(case: str, targets: typing.List[str], num_ranks: int) -> None:
+    run = subprocess.run([MFC, "run", case, "-t", *targets, "-n", str(num_ranks)] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+    if run.returncode != 0:
+        raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+
+
+def _rank_record(run_dir: str, rank: int, step: int, name: str) -> np.ndarray:
+    """The one record of the serial (parallel_io = F) file p_all/p<rank>/<step>/<name>.dat."""
+    with open(os.path.join(run_dir, "p_all", f"p{rank}", str(step), f"{name}.dat"), "rb") as f:
+        rec_len = struct.unpack("i", f.read(4))[0]
+        return np.frombuffer(f.read(rec_len), dtype=np.float64).copy()
+
+
+def run_cyl_wall_swirl(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """3D cylinder (one fluid, model_eqns 2) in solid-body rotation u_theta = A r with the balancing p = 1 + A^2 r^2 / 2, one
+    Euler step of spec.params, whose bc_y%end is the wall at r = R. The flow is an exact steady state of both the Euler and the
+    Navier-Stokes equations: the viscous torque per unit length on the fluid (viscous minus inviscid run), and the inviscid
+    wall-ring radial momentum and density rates, must vanish within spec.tol."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1, "parallel_io": "F"}
+    A, gam = 0.1, 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+    shape = (int(params["p"]) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+    q = {}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for visc in ("T", "F"):
+            run_dir = os.path.join(tmpdir, visc)
+            os.makedirs(run_dir)
+            run = {**params, "viscous": visc} if visc == "T" else {k: v for k, v in params.items() if not k.startswith("fluid_pp(1)%Re")}
+            case = _write_case(run_dir, spec, run)
+            _run_targets(case, ["pre_process"], 1)
+            yb = _rank_record(run_dir, 0, 0, "y_cb")
+            r = np.broadcast_to((0.5 * (yb[1:] + yb[:-1]))[None, :, None], shape)
+            ut, pres = A * r, 1.0 + 0.5 * A * A * r * r
+            ic = [np.ones(shape), np.zeros(shape), np.zeros(shape), ut, pres / (gam - 1.0) + 0.5 * ut * ut, np.ones(shape)]
+            for i, v in enumerate(ic, 1):
+                data = np.ascontiguousarray(v, dtype=np.float64).tobytes()
+                with open(os.path.join(run_dir, "p_all", "p0", "0", f"q_cons_vf{i}.dat"), "wb") as f:
+                    f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+            _run_targets(case, ["simulation"], 1)
+            q[visc] = [np.array([_rank_record(run_dir, 0, s, f"q_cons_vf{i}").reshape(shape) for i in range(1, 6)]) for s in (0, 1)]
+    dt = params["dt"]
+    rc, dr = 0.5 * (yb[1:] + yb[:-1]), np.diff(yb)
+    dvol = (rc * dr)[None, :, None] * (2.0 * math.pi / shape[0]) * ((params["x_domain%end"] - params["x_domain%beg"]) / shape[2])
+    torque = float(np.sum((q["T"][1][3] - q["F"][1][3]) / dt * rc[None, :, None] * dvol)) / (params["x_domain%end"] - params["x_domain%beg"])
+    rate = (q["F"][1] - q["F"][0]) / dt
+    mom_r, rho = float(np.abs(rate[2][:, -1, :]).max()), float(np.abs(rate[0][:, -1, :]).max())
+    ok_t, ok_p = abs(torque) <= spec.tol, max(mom_r, rho) <= spec.tol
+    lines = [
+        f"  viscous torque per length on the fluid: {torque:+.4e} (exact 0, need |.| <= {spec.tol:.0e})  {'OK' if ok_t else 'FAIL'}",
+        f"  inviscid wall-ring max |d(rho u_r)/dt| {mom_r:.3e}, max |d rho/dt| {rho:.3e} (exact 0, need <= {spec.tol:.0e})  {'OK' if ok_p else 'FAIL'}",
+    ]
+    return ok_t and ok_p, "\n".join(lines) + "\n"
+
+
+def run_patch_bc_cells(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """pre_process of spec.params (3D cylindrical, serial I/O, 1 rank) with circle patch_bc on the x faces and on r = R: the
+    face cells each patch tags must be those whose centre lies in the disk, (y, z) = r (sin theta, cos theta) on an x face and
+    (x, R (theta - theta_c)) on r = R, with theta - theta_c wrapped to [-pi, pi)."""
+    params = {**spec.params, "parallel_io": "F"}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_targets(_write_case(tmpdir, spec, params), ["pre_process"], 1)
+        xb, yb, zb = (_rank_record(tmpdir, 0, 0, f"{d}_cb") for d in "xyz")
+        recs = []
+        with open(os.path.join(tmpdir, "p_all", "p0", "0", "bc_type.dat"), "rb") as f:
+            while head := f.read(4):
+                rec_len = struct.unpack("i", head)[0]
+                recs.append(np.frombuffer(f.read(rec_len), dtype=np.int32).copy())
+                f.read(4)
+    x, r, th = (0.5 * (b[1:] + b[:-1]) for b in (xb, yb, zb))
+    lines, passed = [], True
+    for i in range(1, int(params["num_bc_patches"]) + 1):
+        pb = {k.split("%", 1)[1]: v for k, v in params.items() if k.startswith(f"patch_bc({i})%")}
+        c, rad, loc = [pb.get(f"centroid({d})", 0.0) for d in (1, 2, 3)], pb["radius"], (pb["loc"] + 1) // 2
+        if pb["dir"] == 1:
+            face = recs[loc].reshape(th.size, r.size)
+            R2, T2 = np.meshgrid(r, th)
+            want = (R2 * np.sin(T2) - c[1]) ** 2 + (R2 * np.cos(T2) - c[2]) ** 2 <= rad**2
+        else:
+            face = recs[2 + loc].reshape(th.size, -1)
+            pad = (face.shape[1] - x.size) // 2
+            face = face[:, pad : pad + x.size]
+            X2, T2 = np.meshgrid(x, th)
+            want = (X2 - c[0]) ** 2 + (yb[-1] * (np.mod(T2 - c[2] + math.pi, 2 * math.pi) - math.pi)) ** 2 <= rad**2
+        got = face == pb["type"]
+        ok = bool(np.array_equal(got, want))
+        passed = passed and ok
+        lines.append(f"  patch_bc({i}) (dir {pb['dir']}, loc {pb['loc']}): {int(got.sum())} cells tagged, {int(want.sum())} in the disk, {int((got != want).sum())} differ  {'OK' if ok else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def _assemble_2d(run_dir: str, num_ranks: int, step: int, num_vars: int) -> typing.Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Global x_cb, y_cb and the conserved fields (vars, y, x) of a 2D serial-I/O run, placed by each rank's own grid."""
+    xs, ys = {}, {}
+    blocks = []
+    for rank in range(num_ranks):
+        xb, yb = (_rank_record(run_dir, rank, step, f"{d}_cb") for d in "xy")
+        q = np.array([_rank_record(run_dir, rank, step, f"q_cons_vf{i}").reshape(yb.size - 1, xb.size - 1) for i in range(1, num_vars + 1)])
+        xs.update(zip(np.round(xb, 12), xb))
+        ys.update(zip(np.round(yb, 12), yb))
+        blocks.append((xb, yb, q))
+    xg, yg = np.array([xs[k] for k in sorted(xs)]), np.array([ys[k] for k in sorted(ys)])
+    out = np.full((num_vars, yg.size - 1, xg.size - 1), np.nan)
+    for xb, yb, q in blocks:
+        i, j = int(np.argmin(np.abs(xg - xb[0]))), int(np.argmin(np.abs(yg - yb[0])))
+        out[:, j : j + yb.size - 1, i : i + xb.size - 1] = q
+    return xg, yg, out
+
+
+def run_rank_invariance(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """spec.params (2D) on 1 rank and on spec.num_ranks ranks with serial I/O (each rank builds its own grid): the cell
+    boundaries and the conserved fields at the last save must agree within spec.tol, relative."""
+    params = {**spec.params, "parallel_io": "F"}
+    nv = int(params["num_fluids"]) + 4 if int(params["model_eqns"]) == 2 else 4
+    res = {}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for ranks in (1, spec.num_ranks):
+            run_dir = os.path.join(tmpdir, str(ranks))
+            os.makedirs(run_dir)
+            _run_targets(_write_case(run_dir, spec, params), ["pre_process", "simulation"], ranks)
+            res[ranks] = _assemble_2d(run_dir, ranks, int(params["t_step_stop"]), nv)
+    lines, worst = [], 0.0
+    for name, a, b in zip(("x_cb", "y_cb", "q"), res[1], res[spec.num_ranks]):
+        rel = float(np.max(np.abs(a - b)) / max(float(np.max(np.abs(a))), 1e-300)) if a.shape == b.shape else math.inf
+        rel = rel if math.isfinite(rel) else math.inf  # a gap between the ranks' grids leaves NaN cells
+        worst = max(worst, rel)
+        lines.append(f"  {name:<5}: 1 vs {spec.num_ranks} ranks max relative difference {rel:.2e}")
+    passed = worst <= spec.tol
+    lines.append(f"  worst {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """spec.params (particles across a static block's faces, in a periodic gas): the x momentum of the gas (level 0, which
     holds the restricted blocks) plus the particles' may drift by at most spec.tol of the particles' initial total |m u|."""
@@ -668,6 +959,149 @@ def run_transpose_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     rel = max(float(np.max(np.abs(q["x"][v] - qt[v])) / max(float(np.max(np.abs(q["x"][v]))), 1e-300)) for v in range(q["x"].shape[0]))
     passed = rel <= spec.tol
     return passed, f"  max relative difference of x and transposed y: {rel:.3e} (need <= {spec.tol:.1e})  {'OK' if passed else 'FAIL'}\n"
+
+
+def run_capillary_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric, spec.params on x in [-1, 1], r in [0, 1] with 2N x N cells for each N in spec.resolutions: a uniform
+    mixture at rest at uniform pressure, its color function replaced by a drop c = (1 - tanh((rho - R)/d))/2 centred on the
+    axis, one forward-Euler step. The momentum rate must be the continuum capillary force -2 sigma |grad c|/rho e_rho. On the
+    axis row (half-width cells) the interface's |grad c| has a radial part growing from zero with r; its largest error in the
+    interface band, relative to the largest force, must converge at spec.expected_order within spec.tol."""
+    R, d = 0.5, 0.06
+    lines = [_table_line(["N", "axis row err", "row 1 err"], [5, 13, 13])]
+    errs = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for N in spec.resolutions:
+            params = {**spec.params, "m": 2 * N - 1, "n": N - 1, "parallel_io": "F", "time_stepper": 1, "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1}
+            run_dir = os.path.join(tmpdir, str(N))
+            os.makedirs(run_dir)
+            case = _write_case(run_dir, spec, params)
+            # MFC's axisymmetric grid (pre_process m_grid): a half-width cell on the axis
+            h = 1.0 / (2 * N - 1)
+            x = -1.0 + (np.arange(2 * N) + 0.5) / N
+            r = np.concatenate(([0.5 * h], 2.0 * h * np.arange(1, N)))
+            X, Rr = np.meshgrid(x, r)  # (r, x), as the serial record
+            rho = np.hypot(X, Rr)
+            for target in ("pre_process", "simulation"):
+                if target == "simulation":
+                    last = len(glob.glob(os.path.join(run_dir, "p_all", "p0", "0", "q_cons_vf*.dat")))
+                    data = (0.5 - 0.5 * np.tanh((rho - R) / d)).astype(np.float64).tobytes()
+                    with open(os.path.join(run_dir, "p_all", "p0", "0", f"q_cons_vf{last}.dat"), "wb") as f:
+                        f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+                run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+                if run.returncode != 0:
+                    raise common.MFCException(f"./mfc.sh run -t {target} failed for N = {N}\n{run.stdout[-3000:]}\n{run.stderr}")
+            mom = int(params["num_fluids"]) + 1
+            fx, fr = (_read_field(run_dir, 1, mom + i, 1, rho.size).reshape(rho.shape) / params["dt"] for i in (0, 1))
+            g = 0.5 / d / np.cosh((rho - R) / d) ** 2
+            ex, er = -2.0 * params["sigma"] * g * X / rho**2, -2.0 * params["sigma"] * g * Rr / rho**2
+            err = np.hypot(fx - ex, fr - er) / np.max(np.hypot(ex, er))
+            band = np.abs(rho - R) < 4 * d + 2.0 / N
+            row = [float(np.max(err[k][band[k]])) for k in (0, 1)]
+            errs.append(row[0])
+            lines.append(_table_line([str(N), f"{row[0]:.4e}", f"{row[1]:.4e}"], [5, 13, 13]))
+    order = _fit_slope(errs, [1.0 / N for N in spec.resolutions])
+    passed = order >= spec.expected_order - spec.tol
+    lines.append(f"\n  axis row order {order:.2f} (need >= {spec.expected_order - spec.tol:.2f})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def _write_record(path: str, a: np.ndarray) -> None:
+    """Write a as one Fortran-unformatted float64 record (the serial-I/O format _read_field reads)."""
+    b = np.ascontiguousarray(a, dtype=np.float64).tobytes()
+    with open(path, "wb") as f:
+        f.write(struct.pack("i", len(b)) + b + struct.pack("i", len(b)))
+
+
+def _record(path: str) -> np.ndarray:
+    with open(path, "rb") as f:
+        return np.frombuffer(f.read(struct.unpack("i", f.read(4))[0]), dtype=np.float64).copy()
+
+
+# Manufactured flows for run_visc_rate, in cylindrical (x, r, theta) or Cartesian (x, y) coordinates: velocity (u_x, u_r, u_theta)
+# and the exact viscous rates (rate minus that of the inviscid run) of (x, r, theta momentum, energy) over a cell [rm, rp] of
+# viscosity mu (None: not checked). Power-law cases (non_newtonian) pass mu = K gamma_dot^(nn - 1) of the flow's uniform gamma_dot.
+_C, _A, _G = 0.1, 0.1, 0.1
+_VISC_FLOWS = {
+    # Poiseuille u_x = c r^2: div tau = 4 mu c; energy u div tau + mu (du/dr)^2 = 8 mu c^2 r^2, averaged over r dr
+    "poiseuille": (lambda X, R, T: (_C * R**2, 0 * X, 0 * X), None, lambda mu, rm, rp: (4 * mu * _C + 0 * rm, 0 * rm, 0 * rm, 4 * mu * _C**2 * (rm**2 + rp**2))),
+    # u_x = c r^4: div tau = 16 mu c r^2; energy 32 mu c^2 r^6
+    "quartic": (lambda X, R, T: (_C * R**4, 0 * X, 0 * X), None, lambda mu, rm, rp: (8 * mu * _C * (rm**2 + rp**2), 0 * rm, 0 * rm, 8 * mu * _C**2 * (rp**8 - rm**8) / (rp**2 - rm**2))),
+    # pure radial expansion u_r = a r: tau_rr = tau_tt, no force; dissipation tau:grad u = 4/3 mu a^2
+    "radial": (lambda X, R, T: (0 * X, _A * R, 0 * X), 2 * _A, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, 4.0 / 3.0 * mu * _A**2 + 0 * rm)),
+    # solid-body rotation u_theta = a r: no strain
+    "rotation": (lambda X, R, T: (0 * X, 0 * X, _A * R), 0.0, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, 0 * rm)),
+    # Cartesian simple shears seen in cylindrical coordinates (u_y' = G z', u_x = G y'): gamma_dot = G, dissipation mu G^2
+    "cross_shear": (lambda X, R, T: (0 * X, _G * R * np.sin(T) * np.cos(T), -_G * R * np.sin(T) ** 2), _G, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, mu * _G**2 + 0 * rm)),
+    "axial_shear": (lambda X, R, T: (_G * R * np.cos(T), 0 * X, 0 * X), _G, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, mu * _G**2 + 0 * rm)),
+    # Cartesian u = G y
+    "shear": (lambda X, R, T: (_G * R, 0 * X, 0 * X), _G, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, mu * _G**2 + 0 * rm)),
+}
+
+
+def _visc_rate(spec: ConvergenceSpec, params: dict, flow: str, run_dir: str) -> typing.Tuple[np.ndarray, np.ndarray]:
+    """One forward-Euler step of params from the flow's velocity at uniform density and pressure: (q(dt) - q(0))/dt per
+    conserved variable on (theta, r, x), and the y cell boundaries."""
+    os.makedirs(run_dir, exist_ok=True)
+    case = _write_case(run_dir, spec, {**params, "parallel_io": "F", "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1, "time_stepper": 1})
+    p0 = os.path.join(run_dir, "p_all", "p0", "0")
+    for target in ("pre_process", "simulation"):
+        if target == "simulation":
+            cb = [_record(os.path.join(p0, f"{d}_cb.dat")) for d in "xyz"[: 2 + (int(params.get("p", 0)) > 0)]]
+            cc = [0.5 * (b[1:] + b[:-1]) for b in cb] + [np.zeros(1)]
+            T, R, X = np.meshgrid(cc[2], cc[1], cc[0], indexing="ij")
+            vel = _VISC_FLOWS[flow][0](X, R, T)[: len(cb)]
+            nf = int(params["num_fluids"])
+            rho = sum(float(params[f"patch_icpp(1)%alpha_rho({i})"]) for i in range(1, nf + 1)) + 0 * X
+            # 5-equation model: E = Gamma p + Pi_inf + kinetic, Gamma and Pi_inf the alpha-weighted fluid_pp values
+            gam = sum(float(params[f"patch_icpp(1)%alpha({i})"]) * float(params[f"fluid_pp({i})%gamma"]) for i in range(1, nf + 1))
+            pinf = sum(float(params[f"patch_icpp(1)%alpha({i})"]) * float(params[f"fluid_pp({i})%pi_inf"]) for i in range(1, nf + 1))
+            q = [float(params[f"patch_icpp(1)%alpha_rho({i})"]) + 0 * X for i in range(1, nf + 1)] + [rho * v for v in vel]
+            q += [gam * float(params["patch_icpp(1)%pres"]) + pinf + 0.5 * rho * sum(v * v for v in vel)]
+            q += [float(params[f"patch_icpp(1)%alpha({i})"]) + 0 * X for i in range(1, nf + 1)]
+            for i, a in enumerate(q):
+                _write_record(os.path.join(p0, f"q_cons_vf{i + 1}.dat"), np.broadcast_to(a, X.shape).ravel())
+        run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+    q0, q1 = ([_record(os.path.join(run_dir, "p_all", "p0", str(s), f"q_cons_vf{i + 1}.dat")) for i in range(len(q))] for s in (0, 1))
+    return (np.array(q1) - np.array(q0)).reshape((len(q),) + X.shape) / float(params["dt"]), cb[1]
+
+
+def run_visc_rate(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """For each flow in spec.flows (_VISC_FLOWS), the one-step rates of the viscous case spec.params minus those of its inviscid
+    copy, averaged over x and theta, must match the flow's exact viscous momentum and energy rates at every radius off the
+    extrapolated y boundaries, to spec.tol of the largest exact rate of each equation (momentum: of the momentum rates and
+    mu A / dy, A the flow's amplitude)."""
+    params = spec.params
+    nf = int(params["num_fluids"])
+    non_newtonian = params.get("fluid_pp(1)%non_newtonian", "F") == "T"
+    inviscid = {k: v for k, v in params.items() if not k.startswith(("fluid_pp(1)%Re", "weno_Re_flux", "fluid_pp(1)%non_newtonian"))}
+    inviscid.update({"viscous": "F", **{f"fluid_pp(1)%{k}": None for k in ("K", "nn", "mu_min", "mu_max", "hb_m", "tau0")}})
+    inviscid = {k: v for k, v in inviscid.items() if v is not None}
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for flow in spec.flows:
+            gamma_dot = _VISC_FLOWS[flow][1]
+            mu = float(params["fluid_pp(1)%K"]) * gamma_dot ** (float(params["fluid_pp(1)%nn"]) - 1) if non_newtonian else 1.0 / float(params["fluid_pp(1)%Re(1)"])
+            rv, ycb = _visc_rate(spec, params, flow, os.path.join(tmpdir, f"{flow}_v"))
+            ri, _ = _visc_rate(spec, inviscid, flow, os.path.join(tmpdir, f"{flow}_i"))
+            # cells off the extrapolated y boundaries (the outer three, and on a Cartesian grid also the lower three)
+            lo = 0 if params.get("cyl_coord", "F") == "T" else 3
+            d = (rv - ri)[nf : rv.shape[0] - nf][..., lo:-3, :]
+            rm, rp = ycb[:-1][lo:-3], ycb[1:][lo:-3]
+            exact = _VISC_FLOWS[flow][2](mu, rm, rp)
+            neq = d.shape[0] - 1
+            mom_scale = max([float(np.max(np.abs(e))) for e in exact[:neq]] + [mu * _A / float(np.min(rp - rm))])
+            for e, name in enumerate(["x momentum", "r momentum", "theta momentum"][:neq] + ["energy"]):
+                ex = exact[e] if e < neq else exact[3]
+                scale = mom_scale if e < neq else max(float(np.max(np.abs(ex))), 1e-300)
+                err = np.abs(np.mean(d[e], axis=(0, 2)) - ex) / scale
+                k = int(np.argmax(err))
+                ok = float(np.max(err)) <= spec.tol
+                passed = passed and ok
+                lines.append(f"  {flow:<12} {name:<15}: worst |rate - exact| / {scale:.3e} = {err[k]:.2e} at r = {0.5 * (rm[k] + rp[k]):.4f} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
 
 
 def run_case(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
