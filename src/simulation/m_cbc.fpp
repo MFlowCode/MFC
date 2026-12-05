@@ -817,10 +817,19 @@ contains
                             end do
                         end if
 
-                        $:GPU_LOOP(parallelism='[seq]')
-                        do i = 1, eqn_idx%adv%end - eqn_idx%E
-                            dadv_dt(i) = -L(eqn_idx%mom%end + i)
-                        end do
+                        ! The two branches are identical; merging them makes CCE 19 OpenACC miscompile this kernel (wrong
+                        ! tangential-velocity rates at Cartesian CBC outflows, #2602). Keep the split.
+                        if (cyl_coord .and. cbc_dir == 2 .and. cbc_loc == 1) then
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do i = 1, eqn_idx%adv%end - eqn_idx%E
+                                dadv_dt(i) = -L(eqn_idx%mom%end + i)
+                            end do
+                        else
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do i = 1, eqn_idx%adv%end - eqn_idx%E
+                                dadv_dt(i) = -L(eqn_idx%mom%end + i)
+                            end do
+                        end if
 
                         drho_dt = 0._wp; dgamma_dt = 0._wp; dpi_inf_dt = 0._wp; dqv_dt = 0._wp
 
