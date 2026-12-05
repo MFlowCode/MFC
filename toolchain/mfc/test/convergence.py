@@ -566,11 +566,18 @@ def run_amr_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
 
 
 def _cyl_weights(run_dir: str, num_ranks: int) -> np.ndarray:
-    """Per-cell r dr of a 2D cylindrical run (the volume the cylindrical flux form conserves), all ranks in rank order."""
+    """Per-cell r dr (2D) or r dr dtheta (3D) of a cylindrical run (the volume the cylindrical flux form conserves), all ranks in
+    rank order."""
     out = []
     for rank in range(num_ranks):
-        xcb, ycb = (_read_record(os.path.join(run_dir, "p_all", f"p{rank}", "0", f"{d}_cb.dat")) for d in "xy")
-        out.append(np.tile(0.5 * (ycb[1:] ** 2 - ycb[:-1] ** 2), (len(xcb) - 1, 1)).T.ravel())
+        d0 = os.path.join(run_dir, "p_all", f"p{rank}", "0")
+        xcb, ycb = (_read_record(os.path.join(d0, f"{d}_cb.dat")) for d in "xy")
+        rdr = 0.5 * (ycb[1:] ** 2 - ycb[:-1] ** 2)
+        if os.path.exists(os.path.join(d0, "z_cb.dat")):
+            dth = np.diff(_read_record(os.path.join(d0, "z_cb.dat")))
+            out.append(np.einsum("k,j,i->kji", dth, rdr, np.ones(len(xcb) - 1)).ravel())
+        else:
+            out.append(np.tile(rdr, (len(xcb) - 1, 1)).T.ravel())
     return np.concatenate(out)
 
 

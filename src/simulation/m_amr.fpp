@@ -86,7 +86,8 @@ contains
         integer :: code_loc, code_glb
 
         code_loc = 0
-        if (amr_cyl .and. p_glb == 0 .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) then
+        ! 3D cylindrical: the axis is BC_AXIS (the theta+pi partner); 2D axisymmetric: BC_REFLECTIVE or BC_AXIS
+        if (amr_cyl .and. (bc_y%beg == BC_AXIS .or. (p_glb == 0 .and. bc_y%beg == BC_REFLECTIVE))) then
             if (abs(y_cb(-1)) <= epsilon(1._wp)*abs(y_cb(n))) code_loc = -bc_y%beg
         end if
         call s_mpi_allreduce_integer_max(code_loc, code_glb)
@@ -128,10 +129,16 @@ contains
 
         call s_amr_compute_isect(amr_block_beg, amr_block_end)
 
-        ! the fine ghost shell and reflux outside cells must stay inside the global domain; a block may rest on the axis
+        ! the fine ghost shell and reflux outside cells must stay inside the global domain; a block may rest on the axis, and a 3D
+        ! cylindrical block spans the whole (periodic) azimuth
+        if (amr_cyl3 .and. (amr_block_beg(3) /= 0 .or. amr_block_end(3) /= p_glb)) then
+            call s_mpi_abort('amr with 3D cylindrical coordinates: the block must span the whole azimuth (amr_block_beg(3) = 0, ' &
+                             & // 'amr_block_end(3) = p)')
+        end if
         if (amr_block_beg(1) < buff_size .or. amr_block_end(1) > m_glb - buff_size .or. (n_glb > 0 .and. ((amr_block_beg(2) &
             & < buff_size .and. .not. (amr_axis_bc /= 0 .and. amr_block_beg(2) == 0)) .or. amr_block_end(2) > n_glb - buff_size)) &
-            & .or. (p_glb > 0 .and. (amr_block_beg(3) < buff_size .or. amr_block_end(3) > p_glb - buff_size))) then
+            & .or. (p_glb > 0 .and. .not. amr_cyl3 .and. (amr_block_beg(3) < buff_size .or. amr_block_end(3) > p_glb - buff_size)) &
+            & ) then
             call s_mpi_abort('amr block must lie at least buff_size cells inside the domain boundaries')
         end if
 
@@ -164,6 +171,10 @@ contains
                 amr_maxc_fit(d) = min(amr_maxc(d), fit_d)
             end if
         end do
+        ! 3D cylindrical: blocks are never split in theta (one rank holds the whole azimuth: num_procs_z = 1)
+        if (amr_cyl3) then
+            amr_maxc(3) = p_glb + 1; amr_maxc_fit(3) = p_glb + 1
+        end if
         ! a static immersed-body block is never tiled, so the cap holds it (the check above bounds it by every local grid)
         if (ib .and. amr_regrid_int == 0) amr_maxc_fit = max(amr_maxc_fit, merge(amr_block_end - amr_block_beg + 1, 1, amr_dim))
 

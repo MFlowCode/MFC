@@ -8163,6 +8163,39 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             uni.update({"patch_icpp(1)%vel(1)": u, "patch_icpp(2)%vel(1)": u})
             spec = ConvergenceSpec(runner=run_amr_uniform, case_path="", expected_order=0.0, tol=1.0e-13, params=uni)
             cases.append(define_convergence_case(f"Convergence -> 2D -> Axisymmetric -> AMR -> {label}", spec))
+        # 3D cylindrical: an off-axis pressure sphere across the axis (periodic x and theta, bc_y%beg = -14 the axis), a static
+        # block on the axis spanning the whole azimuth, so the theta seam and the theta+pi axis partner lie inside it
+        cyl3 = {**{k: v for k, v in axi.items() if not k.startswith("patch_icpp")}, "p": 31, "n": 31, "m": 31, "dt": 2.0e-3}
+        cyl3.update({"z_domain%beg": 0.0, "z_domain%end": 2.0 * 3.141592653589793, "bc_y%beg": -14, "bc_y%end": -3, "bc_z%beg": -1, "bc_z%end": -1})
+        cyl3.update({f"amr_block_{e}({d})": v for d, e, v in ((1, "beg", 8), (1, "end", 23), (2, "beg", 0), (2, "end", 11), (3, "beg", 0), (3, "end", 31))})
+        cyl3.update({f"patch_icpp(1)%{k}": v for k, v in (("geometry", 10), ("x_centroid", 1.0), ("y_centroid", 0.0), ("z_centroid", 0.0), ("radius", 1.0))})
+        cyl3.update({"patch_icpp(1)%length_x": 2.0, "patch_icpp(1)%length_y": -1e6, "patch_icpp(1)%length_z": -1e6})
+        cyl3.update({f"patch_icpp(2)%{k}": v for k, v in (("geometry", 8), ("x_centroid", 1.0), ("y_centroid", 0.12), ("z_centroid", 0.05), ("radius", 0.3))})
+        cyl3.update({"patch_icpp(2)%alter_patch(1)": "T", "patch_icpp(2)%pres": 2.0, "patch_icpp(2)%alpha_rho(1)": 1.5})
+        cyl3.update({f"patch_icpp({i})%vel({d})": 0.0 for i in (1, 2) for d in (1, 2, 3)})
+        cyl3_regrid = {"amr_regrid_int": 5, "amr_tag_eps": 0.05, "amr_max_blocks": 16}
+        stack.push("AMR -> 3D -> Cylindrical -> block on the axis", cyl3)
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "off the axis", {"amr_block_beg(2)": 6, "amr_block_end(2)": 17}))
+        cases.append(define_case_d(stack, "regrid", cyl3_regrid))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "quartic regrid", {**cyl3_regrid, "amr_prolong": 2}))
+        # each rank holds the whole azimuth (num_procs_z = 1): 64 axial cells give two ranks the WENO5 minimum of 25 each
+        cyl3_wide = {"m": 63, "amr_block_beg(1)": 16, "amr_block_end(1)": 47}
+        cases.append(define_case_d(stack, "2 MPI Ranks", cyl3_wide, ppn=2))
+        stack.pop()
+        # r dr dtheta-weighted mass, axial momentum and energy to round-off
+        cyl3_cons = {**BASE_CFG, **cyl3, "t_step_stop": 30, "t_step_save": 5}
+        for label, mods, ppn in (("static", {}, 1), ("regrid", cyl3_regrid, 1), ("subcycle", {"amr_subcycle": "T"}, 1), ("regrid np=2", {**cyl3_regrid, **cyl3_wide}, 2)):
+            spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params={**cyl3_cons, **mods}, num_ranks=ppn)
+            spec.cons_vars = [("mass", 1), ("x-momentum", 2), ("energy", 5)]
+            cases.append(define_convergence_case(f"Convergence -> conservation -> 3D -> Cylindrical -> block on the axis -> {label}", spec, ppn=ppn))
+        # a uniform axial stream and quiescent fluid stay exact on level 0 and on every block cell, the axis rows included
+        for label, u in (("uniform axial flow", 0.3), ("quiescent", 0.0)):
+            uni = {**BASE_CFG, **cyl3, "t_step_stop": 20, "t_step_save": 5, "patch_icpp(2)%pres": 1.0, "patch_icpp(2)%alpha_rho(1)": 1.0}
+            uni.update({"patch_icpp(1)%vel(1)": u, "patch_icpp(2)%vel(1)": u})
+            spec = ConvergenceSpec(runner=run_amr_uniform, case_path="", expected_order=0.0, tol=1.0e-13, params=uni)
+            cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> {label}", spec))
         # amr_check on an annulus r in [0.5, 1.5] (the half-width axis cell keeps a uniform fine grid from nesting the coarse
         # cells): a square on coarse faces inside the block core, which restricts r dr-weighted
         ann = {**BASE_CFG, **axi, "y_domain%beg": 0.5, "y_domain%end": 1.5, "bc_x%beg": -3, "bc_x%end": -3, "dt": 2.0e-3, "t_step_stop": 6}

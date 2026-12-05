@@ -338,7 +338,9 @@ PHYSICS_DOCS = {
             "With cyl_coord = T, AMR supports 2D axisymmetric runs (p = 0) on any number of levels with "
             "model_eqns = 2 and either amr_prolong. Blocks may rest on the axis. Restriction, prolongation and the reflux are weighted "
             "by the cell volume r dr, so the r dr-weighted mass, axial momentum and energy are conserved to round-off, "
-            "the capillary flux included. Not with alt_soundspeed, chemistry, ib, bubbles_lagrange, hypoelasticity or "
+            "the capillary flux included. 3D cylindrical runs (p > 0) take one refined level (amr_max_level = 1), a periodic "
+            "azimuth and blocks spanning it (amr_block_beg(3) = 0, amr_block_end(3) = p), without surface_tension, viscous or "
+            "heat conduction. Not with alt_soundspeed, chemistry, ib, bubbles_lagrange, hypoelasticity or "
             "acoustic_source. See "
             "docs/documentation/amr.md."
         ),
@@ -2333,11 +2335,28 @@ class CaseValidator:
         """AMR in cylindrical coordinates: 2D axisymmetric only, on the verified subset (docs/documentation/amr.md)"""
         if self.get("cyl_coord", "F") != "T":
             return
-        # the 3D cylindrical theta seam and the axis partner across blocks are not implemented
-        self.prohibit((self.get("p", 0) or 0) > 0, "amr with cyl_coord requires 2D axisymmetric coordinates (p = 0); 3D cylindrical is not supported")
         self.prohibit(self.get("model_eqns") != 2, "amr with cyl_coord requires model_eqns = 2")
         for flag in ("alt_soundspeed", "chemistry", "ib", "bubbles_lagrange", "hypoelasticity", "acoustic_source"):
             self.prohibit(self.get(flag, "F") == "T", f"amr with cyl_coord does not support {flag} (not verified)")
+        p = self.get("p", 0) or 0
+        if p == 0:
+            return
+        # 3D cylindrical: every block spans the whole periodic azimuth, so the theta seam and the theta+pi axis partner lie
+        # inside it; one refined level, inviscid, verified so far
+        self.prohibit(self.get("amr_max_level", 1) != 1, "amr with 3D cylindrical coordinates requires amr_max_level = 1")
+        self.prohibit(
+            self.get("bc_z%beg") != -1 or self.get("bc_z%end") != -1,
+            "amr with 3D cylindrical coordinates requires a periodic azimuth (bc_z%beg = bc_z%end = -1)",
+        )
+        self.prohibit(
+            self.get("amr_block_beg(3)") != 0 or self.get("amr_block_end(3)") != p,
+            "amr with 3D cylindrical coordinates: the block spans the whole azimuth (amr_block_beg(3) = 0, amr_block_end(3) = p)",
+        )
+        for flag in ("surface_tension", "viscous"):
+            self.prohibit(self.get(flag, "F") == "T", f"amr with 3D cylindrical coordinates does not support {flag} (not verified)")
+        # heat conduction is derived (any fluid_pp(i)%k_therm > 0), not a case-file parameter
+        k_therm = [self.get(f"fluid_pp({i})%k_therm") for i in range(1, (self.get("num_fluids") or 1) + 1)]
+        self.prohibit(any(k is not None and k > 0 for k in k_therm), "amr with 3D cylindrical coordinates does not support heat conduction (not verified)")
 
     def check_amr(self):
         """Checks AMR parameter constraints (simulation)"""
@@ -2459,8 +2478,10 @@ class CaseValidator:
                 (end or 0) <= (beg or 0),
                 "amr_block_end must exceed amr_block_beg on each active axis (both default to 0, so an amr run must set " "the initial block)",
             )
+            # 3D cylindrical: the block spans the whole azimuth, and the scratch is sized for it (m_global_parameters)
+            cyl3_theta = d == 3 and self.get("cyl_coord", "F") == "T"
             self.prohibit(
-                beg is not None and end is not None and glb[d] is not None and rr * (end - beg + 1) - 1 > glb[d],
+                not cyl3_theta and beg is not None and end is not None and glb[d] is not None and rr * (end - beg + 1) - 1 > glb[d],
                 "amr fine extent exceeds the base grid (module scratch is sized to the base)",
             )
         if ib:

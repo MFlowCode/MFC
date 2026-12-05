@@ -119,6 +119,7 @@ contains
         bc_y%beg = proc_rank
         if (amr_axis_bc /= 0 .and. amr_region_lo_all(2, amr_cur) == 0) bc_y%beg = amr_axis_bc
         $:GPU_UPDATE(device='[bc_y]')
+        amr_cyl_rl = amr_ref_ratio**amr_block_level(amr_cur); amr_cyl_j0 = amr_cyl_rl*amr_region_lo_all(2, amr_cur)
         call s_weno_update_coefficients_y()
 
     end subroutine s_amr_cyl_frame
@@ -187,7 +188,7 @@ contains
         if (sync) call s_amr_sync_grid_state_to_device()
         if (hypoelasticity) call s_hypoelastic_update_fd_coeffs()
         if (amr_cyl) then
-            bc_y%beg = sw_bc_y_beg
+            bc_y%beg = sw_bc_y_beg; amr_cyl_j0 = 0; amr_cyl_rl = 1
             $:GPU_UPDATE(device='[bc_y]')
             if (sync) call s_weno_update_coefficients_y()
         end if

@@ -868,6 +868,10 @@ contains
                                 #:if ON_AMR
                                     rf = amr_cfl_rf(j, k, l)
                                     max_dt(1) = max_dt(1)/rf**pw1
+                                    ! 3D cylindrical: the fine rings' own azimuthal widths (a subcycled level also takes dt/rf)
+                                    if (grid_geometry == 3 .and. rf > 1._wp) then
+                                        max_dt(1) = cfl_target*f_amr_cyl3_fine_tlim(vel, c, j, k, l, rf)*rf**(1._wp - pw1)
+                                    end if
                                     max_dt(2) = max_dt(2)/rf**pw2
                                     max_dt(3) = max_dt(3)/rf**pw3
                                     max_dt(4) = max_dt(4)/rf**pw2

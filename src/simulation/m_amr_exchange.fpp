@@ -406,6 +406,45 @@ contains
 
     end subroutine s_amr_axis_mirror_cons
 
+    !> 3D cylindrical: the coarse conserved ghost layers a whole-azimuth patch reads, which the solver fills for the primitives
+    !! only: the theta ghosts as the periodic images (every rank holds the whole azimuth) and, on the axis ranks, the rows below the
+    !! axis as the rows above at theta+pi (radial and azimuthal momentum negated), as s_axis does for the primitives.
+    impure subroutine s_amr_cyl3_ghost_cons(q)
+
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer                                               :: i, j, k, l, ivr, ivt, np, nh
+        real(wp)                                              :: sg
+
+        np = p + 1; nh = np/2
+        $:GPU_PARALLEL_LOOP(collapse=4, firstprivate='[np]')
+        do i = 1, amr_nst
+            do l = 1, buff_size
+                do k = idwbuff(2)%beg, idwbuff(2)%end
+                    do j = idwbuff(1)%beg, idwbuff(1)%end
+                        q(i)%sf(j, k, -l) = q(i)%sf(j, k, np - l)
+                        q(i)%sf(j, k, p + l) = q(i)%sf(j, k, l - 1)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (.not. amr_axis_rank) return
+        ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr, ivt, np, nh]')
+        do i = 1, amr_nst
+            do l = idwbuff(3)%beg, idwbuff(3)%end
+                do k = 1, buff_size
+                    do j = idwbuff(1)%beg, idwbuff(1)%end
+                        sg = 1._wp; if (i == ivr .or. i == ivt) sg = -1._wp
+                        q(i)%sf(j, -k, l) = real(sg*real(q(i)%sf(j, k - 1, modulo(l + nh, np)), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_cyl3_ghost_cons
+
     !> Axisymmetric: the parent patch rows below the axis (parent-fine row amr_cpat_off(2) + g2 < 0) as the mirror of the rows above
     !! (radial momentum negated), so a child near the axis prolongs as from s_amr_axis_mirror_cons on level 0.
     impure subroutine s_amr_axis_mirror_patch(w1, w3)
@@ -443,7 +482,11 @@ contains
 
         amr_wcur = 1
         if (amr_num_blocks <= 0) return
-        if (amr_axis_rank) call s_amr_axis_mirror_cons(q_cons_coarse)
+        if (amr_cyl3) then
+            call s_amr_cyl3_ghost_cons(q_cons_coarse)
+        else if (amr_axis_rank) then
+            call s_amr_axis_mirror_cons(q_cons_coarse)
+        end if
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
         call s_amr_wave_open(amr_wave, amr_band_stage_fill)
 
