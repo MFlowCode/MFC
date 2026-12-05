@@ -86,6 +86,7 @@ print(
             "patch_ib(1)%inj_radius": 0.3 * R,
             "patch_ib(1)%inj_center(2)": R,
             "fluid_pp(1)%gamma": 1.0 / (gam_a - 1.0),
+            "fluid_pp(1)%eos": "ideal_gas",
             "fluid_pp(2)%gamma": 1.0 / (gam_w - 1.0),
             "fluid_pp(2)%pi_inf": gam_w * pinf_w / (gam_w - 1.0),
         }
