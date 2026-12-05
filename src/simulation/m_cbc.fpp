@@ -12,10 +12,11 @@ module m_cbc
     use m_derived_types
     use m_global_parameters
     use m_variables_conversion
+    use m_eos
     use m_compute_cbc
-    use m_riemann_state, only: flux_rsx_vf, flux_src_rsx_vf
+    use m_riemann_state, only: flux_rs_vf, flux_src_rs_vf
     use m_boundary_primitives, only: f_vel_ramp
-    use m_constants, only: riemann_solver_hll, model_eqns_gamma_law, recon_type_weno, recon_type_muscl
+    use m_constants, only: riemann_solver_hll, model_eqns_gamma_law, model_eqns_6eq, recon_type_weno, recon_type_muscl
     use m_thermochem, only: gas_constant, get_mixture_molecular_weight, get_species_enthalpies_rt, molecular_weights, &
         & get_mole_fractions
     use m_thermochem_state, only: get_mixture_caloric_state
@@ -95,6 +96,8 @@ contains
 
         if (chemistry) then
             flux_cbc_index = sys_size
+        else if (model_eqns == model_eqns_6eq) then
+            flux_cbc_index = eqn_idx%int_en%end  ! the phase internal energies follow the waves too
         else
             flux_cbc_index = eqn_idx%adv%end
         end if
@@ -204,7 +207,7 @@ contains
             idx2%end = muscl_order - 1
         end if
         ! Allocating/Computing CBC Coefficients in x-direction
-        if (all((/bc_x%beg, bc_x%end/) <= -5) .and. all((/bc_x%beg, bc_x%end/) >= -13)) then
+        if (all((/bc_x%beg, bc_x%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_x%beg, bc_x%end/) >= BC_NULL)) then
             @:ALLOCATE(fd_coef_x(0:buff_size, -1:1))
 
             if (weno_order > 1 .or. muscl_order > 1) then
@@ -213,7 +216,7 @@ contains
 
             call s_compute_cbc_coefficients(1, -1)
             call s_compute_cbc_coefficients(1, 1)
-        else if (bc_x%beg <= -5 .and. bc_x%beg >= -13) then
+        else if (bc_x%beg <= BC_CHAR_SLIP_WALL .and. bc_x%beg >= BC_NULL) then
             @:ALLOCATE(fd_coef_x(0:buff_size, -1:-1))
 
             if (weno_order > 1 .or. muscl_order > 1) then
@@ -221,7 +224,7 @@ contains
             end if
 
             call s_compute_cbc_coefficients(1, -1)
-        else if (bc_x%end <= -5 .and. bc_x%end >= -13) then
+        else if (bc_x%end <= BC_CHAR_SLIP_WALL .and. bc_x%end >= BC_NULL) then
             @:ALLOCATE(fd_coef_x(0:buff_size, 1:1))
 
             if (weno_order > 1 .or. muscl_order > 1) then
@@ -233,7 +236,7 @@ contains
 
         ! Allocating/Computing CBC Coefficients in y-direction
         if (n > 0) then
-            if (all((/bc_y%beg, bc_y%end/) <= -5) .and. all((/bc_y%beg, bc_y%end/) >= -13)) then
+            if (all((/bc_y%beg, bc_y%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_y%beg, bc_y%end/) >= BC_NULL)) then
                 @:ALLOCATE(fd_coef_y(0:buff_size, -1:1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -242,7 +245,7 @@ contains
 
                 call s_compute_cbc_coefficients(2, -1)
                 call s_compute_cbc_coefficients(2, 1)
-            else if (bc_y%beg <= -5 .and. bc_y%beg >= -13) then
+            else if (bc_y%beg <= BC_CHAR_SLIP_WALL .and. bc_y%beg >= BC_NULL) then
                 @:ALLOCATE(fd_coef_y(0:buff_size, -1:-1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -250,7 +253,7 @@ contains
                 end if
 
                 call s_compute_cbc_coefficients(2, -1)
-            else if (bc_y%end <= -5 .and. bc_y%end >= -13) then
+            else if (bc_y%end <= BC_CHAR_SLIP_WALL .and. bc_y%end >= BC_NULL) then
                 @:ALLOCATE(fd_coef_y(0:buff_size, 1:1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -263,7 +266,7 @@ contains
 
         ! Allocating/Computing CBC Coefficients in z-direction
         if (p > 0) then
-            if (all((/bc_z%beg, bc_z%end/) <= -5) .and. all((/bc_z%beg, bc_z%end/) >= -13)) then
+            if (all((/bc_z%beg, bc_z%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_z%beg, bc_z%end/) >= BC_NULL)) then
                 @:ALLOCATE(fd_coef_z(0:buff_size, -1:1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -272,7 +275,7 @@ contains
 
                 call s_compute_cbc_coefficients(3, -1)
                 call s_compute_cbc_coefficients(3, 1)
-            else if (bc_z%beg <= -5 .and. bc_z%beg >= -13) then
+            else if (bc_z%beg <= BC_CHAR_SLIP_WALL .and. bc_z%beg >= BC_NULL) then
                 @:ALLOCATE(fd_coef_z(0:buff_size, -1:-1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -280,7 +283,7 @@ contains
                 end if
 
                 call s_compute_cbc_coefficients(3, -1)
-            else if (bc_z%end <= -5 .and. bc_z%end >= -13) then
+            else if (bc_z%end <= BC_CHAR_SLIP_WALL .and. bc_z%end >= BC_NULL) then
                 @:ALLOCATE(fd_coef_z(0:buff_size, 1:1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -300,7 +303,7 @@ contains
         @:ALLOCATE(alpha_rho_in(1:num_fluids, 1:num_dims), alpha_in(1:num_fluids, 1:num_dims))
 
         ! Assign and update GRCBC inputs
-        #:for CBC_DIR, XYZ in [(1, 'x'), (2, 'y'), (3, 'z')]
+        #:for CBC_DIR, XYZ, MNP in [(1, 'x', 'm'), (2, 'y', 'n'), (3, 'z', 'p')]
             if (${CBC_DIR}$ <= num_dims) then
                 vel_in(${CBC_DIR}$, 1) = bc_${XYZ}$%vel_in(1)
                 vel_out(${CBC_DIR}$, 1) = bc_${XYZ}$%vel_out(1)
@@ -312,8 +315,9 @@ contains
                         vel_out(${CBC_DIR}$, 3) = bc_${XYZ}$%vel_out(3)
                     end if
                 end if
-                Del_in(${CBC_DIR}$) = maxval(d${XYZ}$)
-                Del_out(${CBC_DIR}$) = maxval(d${XYZ}$)
+                ! the grid's own cells: with AMR, d${XYZ}$ is allocated to the largest block and the rest is unset
+                Del_in(${CBC_DIR}$) = maxval(d${XYZ}$(-buff_size:${MNP}$ + buff_size))
+                Del_out(${CBC_DIR}$) = Del_in(${CBC_DIR}$)
                 pres_in(${CBC_DIR}$) = bc_${XYZ}$%pres_in
                 pres_out(${CBC_DIR}$) = bc_${XYZ}$%pres_out
                 do i = 1, num_fluids
@@ -418,8 +422,6 @@ contains
         ! Associating CBC Coefficients in x-direction
 
         if (cbc_dir_in == 1) then
-            ! fd_coef => fd_coef_x; if (weno_order > 1) pi_coef => pi_coef_x
-
             if (cbc_loc_in == -1) then
                 do i = 0, buff_size
                     ds(i) = dx(i)
@@ -432,8 +434,6 @@ contains
 
             ! Associating CBC Coefficients in y-direction
         else if (cbc_dir_in == 2) then
-            ! fd_coef => fd_coef_y; if (weno_order > 1) pi_coef => pi_coef_y
-
             if (cbc_loc_in == -1) then
                 do i = 0, buff_size
                     ds(i) = dy(i)
@@ -446,8 +446,6 @@ contains
 
             ! Associating CBC Coefficients in z-direction
         else
-            ! fd_coef => fd_coef_z; if (weno_order > 1) pi_coef => pi_coef_z
-
             if (cbc_loc_in == -1) then
                 do i = 0, buff_size
                     ds(i) = dz(i)
@@ -483,12 +481,12 @@ contains
             real(wp), dimension(sys_size) :: L
         #:endif
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: alpha_rho, dalpha_rho_ds, mf
-            real(wp), dimension(3) :: vel, dvel_ds
-            real(wp), dimension(3) :: adv_local, dadv_ds
-            real(wp), dimension(3) :: dadv_dt
-            real(wp), dimension(3) :: dvel_dt
-            real(wp), dimension(3) :: dalpha_rho_dt
+            real(wp), dimension(amd_num_fluids_max) :: alpha_rho, dalpha_rho_ds, mf
+            real(wp), dimension(num_dims_max)       :: vel, dvel_ds
+            real(wp), dimension(amd_num_fluids_max) :: adv_local, dadv_ds
+            real(wp), dimension(amd_num_fluids_max) :: dadv_dt
+            real(wp), dimension(num_dims_max)       :: dvel_dt
+            real(wp), dimension(amd_num_fluids_max) :: dalpha_rho_dt
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, dalpha_rho_ds, mf
             real(wp), dimension(num_vels)   :: vel, dvel_ds
@@ -500,22 +498,26 @@ contains
         real(wp), dimension(${NUM_SPECIES}$) :: Ys, h_k, dYs_dt, dYs_ds, Xs, Gamma_i, Cp_i
         real(wp), dimension(2)               :: Re_cbc
         real(wp), dimension(3)               :: lambda
-        real(wp)                             :: rho         !< Cell averaged density
-        real(wp)                             :: pres        !< Cell averaged pressure
-        real(wp)                             :: E           !< Cell averaged energy
-        real(wp)                             :: gamma       !< Cell averaged specific heat ratio
-        real(wp)                             :: pi_inf      !< Cell averaged liquid stiffness
-        real(wp)                             :: qv          !< Cell averaged fluid reference energy
+        real(wp)                             :: rho                                        !< Cell averaged density
+        real(wp)                             :: pres                                       !< Cell averaged pressure
+        real(wp)                             :: E                                          !< Cell averaged energy
+        real(wp)                             :: gamma                                      !< Cell averaged specific heat ratio
+        real(wp)                             :: pi_inf                                     !< Cell averaged liquid stiffness
+        real(wp)                             :: qv                                         !< Cell averaged fluid reference energy
         real(wp)                             :: c
         real(wp)                             :: Ma
         real(wp)                             :: T, sum_Enthalpies
         real(wp)                             :: Cv, Cp, e_mix, Mw, R_gas
         real(wp)                             :: vel_K_sum, vel_dv_dt_sum
-        integer                              :: i, j, k, r  !< Generic loop iterators
-        !> Host copies; amdflang reads Re_size stale cross-TU
-        integer :: Re_size_loc1, Re_size_loc2
+        real(wp)                             :: alpha_rho_k, alpha_k                       !< state of phase k (6-eq)
+        real(wp)                             :: rho_k, gamma_k, pi_inf_k, dpi_k, dgamma_k  !< coefficients of phase k (6-eq)
+        integer                              :: i, j, k, r                                 !< Generic loop iterators
         ! Reshaping of inputted data and association of the FD and PI coefficients, or CBC coefficients, respectively, hinging on
         ! selected CBC coordinate direction
+
+        ! An AMR fine frame's edges are coarse/fine faces (blocks stay buff_size cells inside the domain): its ghosts come from the
+        ! coarse level, and the coarse grid applies the CBC at the real boundary.
+        if (amr_in_fine_advance) return
 
         cbc_dir = cbc_dir_norm
         cbc_loc = cbc_loc_norm
@@ -596,17 +598,16 @@ contains
                 end if
 
                 ! FD2 or FD4 of RHS at j = 0
-                Re_size_loc1 = Re_size(1); Re_size_loc2 = Re_size(2)
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[r, k, alpha_rho, vel, adv_local, mf, dvel_ds, dadv_ds, Re_cbc, &
                                     & dalpha_rho_ds, dpres_ds, dvel_dt, dadv_dt, dalpha_rho_dt, L, lambda, Ys, dYs_dt, dYs_ds, &
                                     & h_k, Cp_i, Gamma_i, Xs, drho_dt, dpres_dt, dpi_inf_dt, dqv_dt, dgamma_dt, rho, pres, E, &
                                     & gamma, pi_inf, qv, c, Ma, T, sum_Enthalpies, Cv, Cp, e_mix, Mw, R_gas, vel_K_sum, &
-                                    & vel_dv_dt_sum, i, j, ramp]', copyin='[dir_idx]', firstprivate='[Re_size_loc1, Re_size_loc2]')
+                                    & vel_dv_dt_sum, i, j, ramp, alpha_rho_k, alpha_k, rho_k, gamma_k, pi_inf_k, dpi_k, &
+                                    & dgamma_k]', copyin='[dir_idx]')
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
-                        ! Ramp factor for a smoothly starting inflow, evaluated here from mytime rather than
-                        ! computed on the host and copied every Runge-Kutta stage. Unity unless a ramp is set.
-                        ramp = f_vel_ramp(bc_${XYZ}$%vel_in_ramp, bc_${XYZ}$%vel_in_t0, bc_${XYZ}$%vel_in_frac0, mytime)
+                        ! Ramp factor for a smoothly starting inflow at this RK stage's time. Unity unless a ramp is set.
+                        ramp = f_vel_ramp(bc_${XYZ}$%vel_in_ramp, bc_${XYZ}$%vel_in_t0, bc_${XYZ}$%vel_in_frac0, t_rhs)
 
                         ! Transferring the Primitive Variables
                         $:GPU_LOOP(parallelism='[seq]')
@@ -632,8 +633,7 @@ contains
                             adv_local(i) = q_prim_rs${XYZ}$_vf(0, k, r, eqn_idx%E + i)
                         end do
 
-                        call s_convert_species_to_mixture_variables_kernel(rho, gamma, pi_inf, qv, adv_local, alpha_rho, Re_cbc, &
-                            & Re_size_loc1=Re_size_loc1, Re_size_loc2=Re_size_loc2)
+                        call s_convert_species_to_mixture_variables_kernel(rho, gamma, pi_inf, qv, adv_local, alpha_rho, Re_cbc)
 
                         $:GPU_LOOP(parallelism='[seq]')
                         do i = 1, eqn_idx%cont%end
@@ -789,12 +789,9 @@ contains
                                                                 & dYs_ds)
                         end if
 
-                        ! Be careful about the cylindrical coordinate!
-                        if (cyl_coord .and. cbc_dir == 2 .and. cbc_loc == 1) then
-                            dpres_dt = -5.e-1_wp*(L(eqn_idx%adv%end) + L(1)) + rho*c*c*vel(dir_idx(1))/y_cc(n)
-                        else
-                            dpres_dt = -5.e-1_wp*(L(eqn_idx%adv%end) + L(1))
-                        end if
+                        ! 1D LODI rate only: in cylindrical coordinates the hoop term enters through the geometric source in
+                        ! m_rhs, which is also applied to this cell
+                        dpres_dt = -5.e-1_wp*(L(eqn_idx%adv%end) + L(1))
 
                         $:GPU_LOOP(parallelism='[seq]')
                         do i = 1, eqn_idx%cont%end
@@ -820,11 +817,12 @@ contains
                             end do
                         end if
 
-                        ! The treatment of void fraction source is unclear
+                        ! The two branches are identical; merging them makes CCE 19 OpenACC miscompile this kernel (wrong
+                        ! tangential-velocity rates at Cartesian CBC outflows, #2602). Keep the split.
                         if (cyl_coord .and. cbc_dir == 2 .and. cbc_loc == 1) then
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, eqn_idx%adv%end - eqn_idx%E
-                                dadv_dt(i) = -L(eqn_idx%mom%end + i)  ! + adv_local(i) * vel(dir_idx(1))/y_cc(n)
+                                dadv_dt(i) = -L(eqn_idx%mom%end + i)
                             end do
                         else
                             $:GPU_LOOP(parallelism='[seq]')
@@ -880,6 +878,22 @@ contains
                             flux_rs${XYZ}$_vf_l(-1, k, r, eqn_idx%E) = flux_rs${XYZ}$_vf_l(0, k, r, &
                                                 & eqn_idx%E) + ds(0)*(pres*dgamma_dt + gamma*dpres_dt + dpi_inf_dt + dqv_dt &
                                                 & + rho*vel_dv_dt_sum + 5.e-1_wp*drho_dt*vel_K_sum)
+                        end if
+
+                        ! 6-eq: each phase's energy alpha (Gamma p + Pi) + alpha_rho qv changes at the same rates, so the phase
+                        ! energies keep summing to the mixture's. The boundary face's interface velocity is the interior one, so
+                        ! the alpha p div(u) source adds nothing here.
+                        if (model_eqns == model_eqns_6eq) then
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do i = 1, num_fluids
+                                alpha_rho_k = alpha_rho(i)
+                                alpha_k = adv_local(i)
+                                call s_phase_coefficients(alpha_rho_k, alpha_k, i, rho_k, gamma_k, pi_inf_k, dpi_k, dgamma_k)
+                                flux_rs${XYZ}$_vf_l(-1, k, r, eqn_idx%int_en%beg + i - 1) = flux_rs${XYZ}$_vf_l(0, k, r, &
+                                                    & eqn_idx%int_en%beg + i - 1) + ds(0)*(gamma_k*(adv_local(i)*dpres_dt &
+                                                    & + pres*dadv_dt(i)) + pi_inf_k*dadv_dt(i) + (pres*dgamma_k + dpi_k) &
+                                                    & *(dalpha_rho_dt(i) - rho_k*dadv_dt(i)) + qvs(i)*dalpha_rho_dt(i))
+                            end do
                         end if
 
                         ! Only HLL Method 1 uses per-fluid alpha source traces. HLL Method 2 carries a shared interface velocity and
@@ -980,7 +994,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_rsx_vf_l(j, k, r, i) = flux_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_rsx_vf_l(j, k, r, i) = flux_rs_vf(dj*((m - 1) - 2*j) + j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -991,7 +1005,7 @@ contains
             do r = is3%beg, is3%end
                 do k = is2%beg, is2%end
                     do j = -1, buff_size
-                        flux_rsx_vf_l(j, k, r, eqn_idx%mom%beg) = flux_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, eqn_idx%mom%beg)
+                        flux_rsx_vf_l(j, k, r, eqn_idx%mom%beg) = flux_rs_vf(dj*((m - 1) - 2*j) + j, k, r, eqn_idx%mom%beg)
                     end do
                 end do
             end do
@@ -1003,7 +1017,7 @@ contains
                     do r = is3%beg, is3%end
                         do k = is2%beg, is2%end
                             do j = -1, buff_size
-                                flux_src_rsx_vf_l(j, k, r, i) = flux_src_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, i)
+                                flux_src_rsx_vf_l(j, k, r, i) = flux_src_rs_vf(dj*((m - 1) - 2*j) + j, k, r, i)
                             end do
                         end do
                     end do
@@ -1014,7 +1028,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_src_rsx_vf_l(j, k, r, eqn_idx%adv%beg) = flux_src_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, &
+                            flux_src_rsx_vf_l(j, k, r, eqn_idx%adv%beg) = flux_src_rs_vf(dj*((m - 1) - 2*j) + j, k, r, &
                                               & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
@@ -1054,7 +1068,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_rsy_vf_l(j, k, r, i) = flux_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, i)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_rsy_vf_l(j, k, r, i) = flux_rs_vf(k, dj*((n - 1) - 2*j) + j, r, i)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1065,7 +1079,7 @@ contains
             do r = is3%beg, is3%end
                 do k = is2%beg, is2%end
                     do j = -1, buff_size
-                        flux_rsy_vf_l(j, k, r, eqn_idx%mom%beg + 1) = flux_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, eqn_idx%mom%beg + 1)
+                        flux_rsy_vf_l(j, k, r, eqn_idx%mom%beg + 1) = flux_rs_vf(k, dj*((n - 1) - 2*j) + j, r, eqn_idx%mom%beg + 1)
                     end do
                 end do
             end do
@@ -1077,7 +1091,7 @@ contains
                     do r = is3%beg, is3%end
                         do k = is2%beg, is2%end
                             do j = -1, buff_size
-                                flux_src_rsy_vf_l(j, k, r, i) = flux_src_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, i)
+                                flux_src_rsy_vf_l(j, k, r, i) = flux_src_rs_vf(k, dj*((n - 1) - 2*j) + j, r, i)
                             end do
                         end do
                     end do
@@ -1088,7 +1102,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_src_rsy_vf_l(j, k, r, eqn_idx%adv%beg) = flux_src_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, &
+                            flux_src_rsy_vf_l(j, k, r, eqn_idx%adv%beg) = flux_src_rs_vf(k, dj*((n - 1) - 2*j) + j, r, &
                                               & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
@@ -1128,7 +1142,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_rsz_vf_l(j, k, r, i) = flux_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, i)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_rsz_vf_l(j, k, r, i) = flux_rs_vf(r, k, dj*((p - 1) - 2*j) + j, i)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1139,7 +1153,7 @@ contains
             do r = is3%beg, is3%end
                 do k = is2%beg, is2%end
                     do j = -1, buff_size
-                        flux_rsz_vf_l(j, k, r, eqn_idx%mom%end) = flux_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, eqn_idx%mom%end)
+                        flux_rsz_vf_l(j, k, r, eqn_idx%mom%end) = flux_rs_vf(r, k, dj*((p - 1) - 2*j) + j, eqn_idx%mom%end)
                     end do
                 end do
             end do
@@ -1151,7 +1165,7 @@ contains
                     do r = is3%beg, is3%end
                         do k = is2%beg, is2%end
                             do j = -1, buff_size
-                                flux_src_rsz_vf_l(j, k, r, i) = flux_src_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, i)
+                                flux_src_rsz_vf_l(j, k, r, i) = flux_src_rs_vf(r, k, dj*((p - 1) - 2*j) + j, i)
                             end do
                         end do
                     end do
@@ -1162,7 +1176,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_src_rsz_vf_l(j, k, r, eqn_idx%adv%beg) = flux_src_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, &
+                            flux_src_rsz_vf_l(j, k, r, eqn_idx%adv%beg) = flux_src_rs_vf(r, k, dj*((p - 1) - 2*j) + j, &
                                               & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
@@ -1193,7 +1207,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, i) = flux_rsx_vf_l(j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_rs_vf(dj*((m - 1) - 2*j) + j, k, r, i) = flux_rsx_vf_l(j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1203,7 +1217,7 @@ contains
             do r = is3%beg, is3%end
                 do k = is2%beg, is2%end
                     do j = -1, buff_size
-                        flux_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, eqn_idx%mom%beg) = flux_rsx_vf_l(j, k, r, eqn_idx%mom%beg)
+                        flux_rs_vf(dj*((m - 1) - 2*j) + j, k, r, eqn_idx%mom%beg) = flux_rsx_vf_l(j, k, r, eqn_idx%mom%beg)
                     end do
                 end do
             end do
@@ -1215,7 +1229,7 @@ contains
                     do r = is3%beg, is3%end
                         do k = is2%beg, is2%end
                             do j = -1, buff_size
-                                flux_src_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, i) = flux_src_rsx_vf_l(j, k, r, i)
+                                flux_src_rs_vf(dj*((m - 1) - 2*j) + j, k, r, i) = flux_src_rsx_vf_l(j, k, r, i)
                             end do
                         end do
                     end do
@@ -1226,8 +1240,8 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_src_rsx_vf(dj*((m - 1) - 2*j) + j, k, r, eqn_idx%adv%beg) = flux_src_rsx_vf_l(j, k, r, &
-                                            & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_src_rs_vf(dj*((m - 1) - 2*j) + j, k, r, eqn_idx%adv%beg) = flux_src_rsx_vf_l(j, k, r, &
+                                           & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1242,7 +1256,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, i) = flux_rsy_vf_l(j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_rs_vf(k, dj*((n - 1) - 2*j) + j, r, i) = flux_rsy_vf_l(j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1253,7 +1267,7 @@ contains
             do r = is3%beg, is3%end
                 do k = is2%beg, is2%end
                     do j = -1, buff_size
-                        flux_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, eqn_idx%mom%beg + 1) = flux_rsy_vf_l(j, k, r, eqn_idx%mom%beg + 1)
+                        flux_rs_vf(k, dj*((n - 1) - 2*j) + j, r, eqn_idx%mom%beg + 1) = flux_rsy_vf_l(j, k, r, eqn_idx%mom%beg + 1)
                     end do
                 end do
             end do
@@ -1265,7 +1279,7 @@ contains
                     do r = is3%beg, is3%end
                         do k = is2%beg, is2%end
                             do j = -1, buff_size
-                                flux_src_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, i) = flux_src_rsy_vf_l(j, k, r, i)
+                                flux_src_rs_vf(k, dj*((n - 1) - 2*j) + j, r, i) = flux_src_rsy_vf_l(j, k, r, i)
                             end do
                         end do
                     end do
@@ -1276,8 +1290,8 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_src_rsx_vf(k, dj*((n - 1) - 2*j) + j, r, eqn_idx%adv%beg) = flux_src_rsy_vf_l(j, k, r, &
-                                            & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_src_rs_vf(k, dj*((n - 1) - 2*j) + j, r, eqn_idx%adv%beg) = flux_src_rsy_vf_l(j, k, r, &
+                                           & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1293,7 +1307,7 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, i) = flux_rsz_vf_l(j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_rs_vf(r, k, dj*((p - 1) - 2*j) + j, i) = flux_rsz_vf_l(j, k, r, i)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1304,7 +1318,7 @@ contains
             do r = is3%beg, is3%end
                 do k = is2%beg, is2%end
                     do j = -1, buff_size
-                        flux_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, eqn_idx%mom%end) = flux_rsz_vf_l(j, k, r, eqn_idx%mom%end)
+                        flux_rs_vf(r, k, dj*((p - 1) - 2*j) + j, eqn_idx%mom%end) = flux_rsz_vf_l(j, k, r, eqn_idx%mom%end)
                     end do
                 end do
             end do
@@ -1316,7 +1330,7 @@ contains
                     do r = is3%beg, is3%end
                         do k = is2%beg, is2%end
                             do j = -1, buff_size
-                                flux_src_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, i) = flux_src_rsz_vf_l(j, k, r, i)
+                                flux_src_rs_vf(r, k, dj*((p - 1) - 2*j) + j, i) = flux_src_rsz_vf_l(j, k, r, i)
                             end do
                         end do
                     end do
@@ -1327,8 +1341,8 @@ contains
                 do r = is3%beg, is3%end
                     do k = is2%beg, is2%end
                         do j = -1, buff_size
-                            flux_src_rsx_vf(r, k, dj*((p - 1) - 2*j) + j, eqn_idx%adv%beg) = flux_src_rsz_vf_l(j, k, r, &
-                                            & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
+                            flux_src_rs_vf(r, k, dj*((p - 1) - 2*j) + j, eqn_idx%adv%beg) = flux_src_rsz_vf_l(j, k, r, &
+                                           & eqn_idx%adv%beg)*sign(1._wp, -1._wp*cbc_loc)
                         end do
                     end do
                 end do
@@ -1346,7 +1360,8 @@ contains
 
         toggle = .false.
 
-        #:for BC in [-5, -6, -7, -8, -9, -10, -11, -12, -13]
+        #:for BC in ['BC_CHAR_SLIP_WALL', 'BC_CHAR_NR_SUB_BUFFER', 'BC_CHAR_NR_SUB_INFLOW', 'BC_CHAR_NR_SUB_OUTFLOW', &
+                  & 'BC_CHAR_FF_SUB_OUTFLOW', 'BC_CHAR_CP_SUB_OUTFLOW', 'BC_CHAR_SUP_INFLOW', 'BC_CHAR_SUP_OUTFLOW', 'BC_NULL']
             if (any((/bc_x%beg, bc_x%end, bc_y%beg, bc_y%end, bc_z%beg, bc_z%end/) == ${BC}$)) then
                 toggle = .true.
             end if
@@ -1392,8 +1407,9 @@ contains
         @:DEALLOCATE(vel_in, vel_out, pres_in, pres_out, Del_in, Del_out, alpha_rho_in, alpha_in)
 
         ! Deallocating CBC Coefficients in x-direction
-        if (all((/bc_x%beg, bc_x%end/) <= -5) .and. all((/bc_x%beg, &
-            & bc_x%end/) >= -13) .or. bc_x%beg <= -5 .and. bc_x%beg >= -13 .or. bc_x%end <= -5 .and. bc_x%end >= -13) then
+        if (all((/bc_x%beg, bc_x%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_x%beg, &
+            & bc_x%end/) >= BC_NULL) .or. bc_x%beg <= BC_CHAR_SLIP_WALL .and. bc_x%beg >= BC_NULL &
+            & .or. bc_x%end <= BC_CHAR_SLIP_WALL .and. bc_x%end >= BC_NULL) then
             @:DEALLOCATE(fd_coef_x)
             if (weno_order > 1 .or. muscl_order > 1) then
                 @:DEALLOCATE(pi_coef_x)
@@ -1402,8 +1418,9 @@ contains
 
         ! Deallocating CBC Coefficients in y-direction
         if (n > 0) then
-            if (all((/bc_y%beg, bc_y%end/) <= -5) .and. all((/bc_y%beg, &
-                & bc_y%end/) >= -13) .or. bc_y%beg <= -5 .and. bc_y%beg >= -13 .or. bc_y%end <= -5 .and. bc_y%end >= -13) then
+            if (all((/bc_y%beg, bc_y%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_y%beg, &
+                & bc_y%end/) >= BC_NULL) .or. bc_y%beg <= BC_CHAR_SLIP_WALL .and. bc_y%beg >= BC_NULL &
+                & .or. bc_y%end <= BC_CHAR_SLIP_WALL .and. bc_y%end >= BC_NULL) then
                 @:DEALLOCATE(fd_coef_y)
                 if (weno_order > 1 .or. muscl_order > 1) then
                     @:DEALLOCATE(pi_coef_y)
@@ -1413,8 +1430,9 @@ contains
 
         ! Deallocating CBC Coefficients in z-direction
         if (p > 0) then
-            if (all((/bc_z%beg, bc_z%end/) <= -5) .and. all((/bc_z%beg, &
-                & bc_z%end/) >= -13) .or. bc_z%beg <= -5 .and. bc_z%beg >= -13 .or. bc_z%end <= -5 .and. bc_z%end >= -13) then
+            if (all((/bc_z%beg, bc_z%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_z%beg, &
+                & bc_z%end/) >= BC_NULL) .or. bc_z%beg <= BC_CHAR_SLIP_WALL .and. bc_z%beg >= BC_NULL &
+                & .or. bc_z%end <= BC_CHAR_SLIP_WALL .and. bc_z%end >= BC_NULL) then
                 @:DEALLOCATE(fd_coef_z)
                 if (weno_order > 1 .or. muscl_order > 1) then
                     @:DEALLOCATE(pi_coef_z)

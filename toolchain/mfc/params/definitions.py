@@ -1,7 +1,7 @@
 """
 MFC Parameter Definitions (Compact).
 
-Single file containing all ~3,300 parameter definitions using loops.
+Single file containing all parameter definitions using loops.
 """
 
 import re
@@ -12,9 +12,9 @@ from .namelist_parser import get_fortran_constants
 from .registry import REGISTRY, IndexedFamily
 from .schema import ParamDef, ParamType
 
-# Index limits — sourced from Fortran compile-time constants (m_constants.fpp).
+# Index limits - sourced from Fortran compile-time constants (m_constants.fpp).
 # Falls back to the inline default when src/ is unavailable (e.g. Homebrew).
-# Default must match src/common/m_constants.fpp — enforced by test_definitions.py.
+# Default must match src/common/m_constants.fpp - enforced by test_definitions.py.
 _FC = get_fortran_constants()
 
 
@@ -120,7 +120,7 @@ HINTS = {
     },
 }
 
-# Tag → display name for docs. Dict order = priority when a param has multiple tags.
+# Tag -> display name for docs. Dict order = priority when a param has multiple tags.
 TAG_DISPLAY_NAMES = {
     "bubbles": "Bubble model",
     "mhd": "MHD",
@@ -143,7 +143,7 @@ TAG_DISPLAY_NAMES = {
     "particles": "Lagrangian particle model",
 }
 
-# Prefix → hint for untagged simple params
+# Prefix -> hint for untagged simple params
 PREFIX_HINTS = {
     "mixlayer_": "Mixing layer parameter",
     "nv_uvm_": "GPU memory management",
@@ -161,15 +161,15 @@ def _lookup_hint(name):
         return ""
     # Compound name: extract family and attribute
     prefix, attr_full = name.split("%", 1)
-    # Normalize family: "bc_x" → "bc", "patch_bc(1)" → "patch"
+    # Normalize family: "bc_x" -> "bc", "patch_bc(1)" -> "patch"
     family = re.sub(r"[_(].*", "", prefix)
     if family not in HINTS:
-        # Fallback: keep underscores — "patch_bc" → "patch_bc", "simplex_params" → "simplex_params"
+        # Fallback: keep underscores - "patch_bc" -> "patch_bc", "simplex_params" -> "simplex_params"
         m = re.match(r"^[a-zA-Z_]+", prefix)
         family = m.group(0) if m else ""
     if family not in HINTS:
         return ""
-    # Strip index from attr: "vel_in(1)" → "vel_in"
+    # Strip index from attr: "vel_in(1)" -> "vel_in"
     m = re.match(r"^[a-zA-Z_0-9]+", attr_full)
     if not m:
         return ""
@@ -287,7 +287,7 @@ def get_value_label(param_name: str, value: int) -> str:
     """Look up the human-readable label for a parameter's integer code.
 
     Returns the label string, or ``str(value)`` when no label is defined.
-    This is the single source of truth for value ↔ label mappings.
+    This is the single source of truth for value <-> label mappings.
     """
     constraint = CONSTRAINTS.get(param_name)
     if constraint is None:
@@ -370,12 +370,13 @@ CONSTRAINTS = {
         "value_labels": {1: "single", 2: "double"},
         "names": {"single": 1, "double": 2},
     },
-    # Euler-Lagrange coupling (emitted once as coupling_one_way, coupling_two_way)
+    # Euler-Lagrange coupling (emitted once as coupling_one_way, coupling_two_way, coupling_four_way); four-way is two-way plus
+    # particle collisions
     **{
         f"{pp}%coupling": {
-            "choices": [1, 2],
-            "value_labels": {1: "one-way", 2: "two-way"},
-            "names": {"one_way": 1, "two_way": 2},
+            "choices": [1, 2, 4],
+            "value_labels": {1: "one-way", 2: "two-way", 4: "four-way"},
+            "names": {"one_way": 1, "two_way": 2, "four_way": 4},
             "fortran_prefix": "coupling",
         }
         for pp in ("lag_params", "particle_params")
@@ -401,8 +402,11 @@ CONSTRAINTS = {
     "num_patches": {"min": 0, "max": NUM_PATCHES_MAX},
     "num_ibs": {"min": 0},
     "ib_neighborhood_radius": {"min": 0},
-    "ib_wall_order": {"choices": [1, 2], "value_labels": {1: "default ghost treatment", 2: "two-probe quadratic wall-normal ghost velocity at no-slip walls"}},
-    "ib_ip_interp": {"choices": [1, 2], "value_labels": {1: "inverse-distance weights, 2x2(x2) cells", 2: "triangular-shaped-cloud weights, 3x3(x3) cells"}},
+    "num_local_ibs_max": {"min": 1},
+    "face_bound": {"choices": [0, 1, 2], "value_labels": {0: "off", 1: "positivity bound on face states", 2: "Zhang-Shu positivity bound on face states, 5- and 6-equation models"}},
+    "ib_wall_order": {"choices": [1, 2], "value_labels": {1: "wall-value ghost fill", 2: "two-probe quadratic wall-normal ghost velocity at no-slip walls (default)"}},
+    "ib_mass_relax": {"min": -1},
+    "ib_ip_interp": {"choices": [1, 2], "value_labels": {1: "inverse-distance weights, 2x2(x2) cells", 2: "triangular-shaped-cloud weights, 3x3(x3) cells (default)"}},
     "num_source": {"min": 1},
     "num_probes": {"min": 1},
     "nb": {"min": 1},
@@ -456,7 +460,7 @@ DEPENDENCIES = {
     },
     "collision_model": {
         "when_set": {
-            "requires": ["ib", "coefficient_of_restitution", "collision_time"],
+            "requires": ["coefficient_of_restitution", "collision_time"],
         }
     },
     "collision_temporal_resolution": {
@@ -644,6 +648,7 @@ def _load():
     for n in ["mapped_weno", "wenoz", "teno", "weno_avg", "mp_weno", "null_weights"]:
         _r(n, LOG, {"weno"})
     _r("weno_Re_flux", LOG, {"weno", "viscosity"})
+    _r("weno_Re_flux_compact", LOG, {"weno", "viscosity"})
 
     # Riemann solver
     for n in ["riemann_solver", "wave_speeds", "avg_state", "low_Mach"]:
@@ -704,17 +709,25 @@ def _load():
     _r("num_stl_models", INT, {"ib"})
     _r("num_particle_clouds", INT, {"ib"})
     _r("ib_neighborhood_radius", INT, {"ib"})
+    _r("num_local_ibs_max", INT, {"ib"})
     _r("ib", LOG, {"ib"})
-    _r("collision_model", INT, {"ib"})
-    _r("collision_temporal_resolution", INT, {"ib"})
-    _r("coefficient_of_restitution", REAL, {"ib"})
-    _r("collision_time", REAL, {"ib"})
-    _r("ib_coefficient_of_friction", REAL, {"ib"})
+    _r("collision_model", INT, {"ib", "particles"})
+    _r("collision_temporal_resolution", INT, {"ib", "particles"})
+    _r("coefficient_of_restitution", REAL, {"ib", "particles"})
+    _r("collision_time", REAL, {"ib", "particles"})
+    _r("coefficient_of_friction", REAL, {"ib", "particles"})
+    _r("ib_friction_slip_eps", REAL, {"ib"})
     _r("many_ib_patch_parallelism", LOG, {"ib"})
     _r("ib_second_order_vel", LOG, {"ib"})
     _r("ib_ip_min_dist", REAL, {"ib"})
+    _r("ib_flux_wall", LOG, {"ib"})
+    _r("ib_slip_ccst", LOG, {"ib"})
     _r("ib_ip_interp", INT, {"ib"})
     _r("ib_wall_order", INT, {"ib"})
+    _r("ib_mass_relax", INT, {"ib"})
+    _r("wall_column_dt_frac", REAL, {"ib"})
+    _r("ib_visc_compact", LOG, {"ib", "viscosity"})
+    _r("ib_uncover_fill", LOG, {"ib"})
 
     # Probes
     _r("num_probes", INT, {"probes"})
@@ -724,8 +737,35 @@ def _load():
     _r("precision", INT, {"output"})
     _r("format", INT, {"output"})
     _r("ib_force_stride", INT, {"output", "ib"})
-    for n in ["parallel_io", "file_per_process", "run_time_info", "prim_vars_wrt", "cons_vars_wrt", "fft_wrt", "ib_state_wrt", "ib_force_wrt", "ib_surface_wrt"]:
+    for n in ["parallel_io", "file_per_process", "run_time_info", "prim_vars_wrt", "cons_vars_wrt", "fft_wrt", "ib_state_wrt", "ib_force_wrt", "ib_surface_wrt", "ib_heat_wrt"]:
         _r(n, LOG, {"output"})
+
+    # AMR (rank_time_wrt is a diagnostic)
+    for n in [
+        "rank_time_wrt",
+        "amr",
+    ]:
+        _r(n, LOG, {"output"})
+    for j in range(1, 4):
+        for a in ["amr_block_beg", "amr_block_end"]:
+            _r(f"{a}({j})", INT)
+    _r("amr_regrid_int", INT)
+    _r("amr_tag_eps", REAL)
+    _r("amr_tag_abs", LOG)
+    _r("amr_tag_var", INT)
+    _r("amr_tag_species", INT)
+    _r("amr_place_owner", LOG)
+    _r("amr_buf", INT)
+    _r("amr_snap", INT)
+    _r("amr_device_pack", LOG)
+    _r("amr_subcycle", LOG)
+    _r("amr_prolong", INT)
+    _r("amr_max_blocks", INT)
+    _r("amr_max_grid_size", INT)
+    _r("amr_max_level", INT)
+    _r("amr_cluster_eff", REAL)
+    _r("amr_blocking_factor", INT)
+    _r("amr_ref_ratio", INT)
     for n in [
         "schlieren_wrt",
         "alpha_wrt",
@@ -847,6 +887,7 @@ def _load():
     ]:
         _r(n, LOG)
     _r("int_comp", INT)
+    _r("face_bound", INT)
     _r("case_dir", STR, str_len="path_len")
     _r("file_extension", STR, str_len="path_len")
     _r("files_dir", STR, str_len="path_len")
@@ -868,6 +909,7 @@ def _load():
     _r("mean_qdot", REAL, math=r"\f$\dot q\f$")
     _r("mean_temp", REAL, math=r"\f$T_b^\ast\f$")
     _r("mean_temp_gain", REAL)
+    _r("mean_temp_wall", REAL, math=r"\f$T_s\f$")
 
     # Interfacial flow inputs
     _r("normMag", REAL)
@@ -905,13 +947,13 @@ def _load():
     # patch_icpp (10 patches)
     for i in range(1, NP + 1):
         px = f"patch_icpp({i})%"
-        for a in ["geometry", "smooth_patch_id", "hcid", "model_id"]:
+        for a in ["geometry", "smooth_patch_id", "hcid", "model_id", "airfoil_id"]:
             _r(f"{px}{a}", INT)
         for a in ["smoothen", "alter_patch"] if i >= 2 else ["smoothen"]:
             _r(f"{px}{a}", LOG)
         for a, sym in [("rho", r"\f$\rho\f$"), ("gamma", r"\f$\gamma\f$"), ("pi_inf", r"\f$\pi_\infty\f$"), ("cv", r"\f$c_v\f$"), ("qv", r"\f$q_v\f$"), ("qvp", r"\f$q'_v\f$")]:
             _r(f"{px}{a}", REAL, math=sym)
-        for a in ["radius", "radii", "epsilon", "beta", "normal", "alpha_rho", "non_axis_sym", "smooth_coeff", "vel", "alpha"]:
+        for a in ["radius", "radii", "epsilon", "beta", "normal", "alpha_rho", "smooth_coeff", "vel", "alpha"]:
             _r(f"{px}{a}", REAL)
         # Bubble fields
         for a in ["r0", "v0", "p0", "m0"]:
@@ -962,7 +1004,7 @@ def _load():
     # fluid_pp (10 fluids)
     # Members present in physical_parameters: gamma, pi_inf, Re, cv, qv, qvp, G.
     # mul0/ss/pv/gamma_v/M_v/mu_v/k_v/cp_v/D_v were removed from the Fortran type
-    # by upstream #1085/#1093 — they must NOT be registered (namelist read would crash).
+    # by upstream #1085/#1093 - they must NOT be registered (namelist read would crash).
     for f in range(1, NF + 1):
         px = f"fluid_pp({f})%"
         CONSTRAINTS[f"fluid_pp({f})%eos"] = {"choices": _EOS_CHOICES, "value_labels": _EOS_VALUE_LABELS, "names": _EOS_NAMES, "fortran_prefix": "eos"}
@@ -978,14 +1020,14 @@ def _load():
         _r(f"{px}Re(1)", REAL, {"viscosity"}, math=r"\f$\mathrm{Re}_k\f$ (shear)")
         _r(f"{px}Re(2)", REAL, {"viscosity"}, math=r"\f$\mathrm{Re}_k\f$ (bulk)")
         _r(f"{px}k_therm", REAL, {"heat_conduction"}, math=r"\f$k_k\f$")
-        _r(f"{px}non_newtonian", LOG, {"viscosity"}, math=r"\mathrm{non\text{-}Newtonian}_k")
-        _r(f"{px}K", REAL, {"viscosity"}, math=r"K_k")
-        _r(f"{px}nn", REAL, {"viscosity"}, math=r"n_k")
-        _r(f"{px}tau0", REAL, {"viscosity"}, math=r"\tau_{0,k}")
-        _r(f"{px}hb_m", REAL, {"viscosity"}, math=r"m_k")
-        _r(f"{px}mu_min", REAL, {"viscosity"}, math=r"\mu_{\min,k}")
-        _r(f"{px}mu_max", REAL, {"viscosity"}, math=r"\mu_{\max,k}")
-        _r(f"{px}mu_bulk", REAL, {"viscosity"}, math=r"\mu_{\mathrm{bulk},k}")
+        _r(f"{px}non_newtonian", LOG, {"viscosity"}, math=r"\f$\mathrm{non\text{-}Newtonian}_k\f$")
+        _r(f"{px}K", REAL, {"viscosity"}, math=r"\f$K_k\f$")
+        _r(f"{px}nn", REAL, {"viscosity"}, math=r"\f$n_k\f$")
+        _r(f"{px}tau0", REAL, {"viscosity"}, math=r"\f$\tau_{0,k}\f$")
+        _r(f"{px}hb_m", REAL, {"viscosity"}, math=r"\f$m_k\f$")
+        _r(f"{px}mu_min", REAL, {"viscosity"}, math=r"\f$\mu_{\min,k}\f$")
+        _r(f"{px}mu_max", REAL, {"viscosity"}, math=r"\f$\mu_{\max,k}\f$")
+        _r(f"{px}mu_bulk", REAL, {"viscosity"}, math=r"\f$\mu_{\mathrm{bulk},k}\f$")
 
     # bub_pp (bubble properties)
     for a, sym in [
@@ -1026,14 +1068,30 @@ def _load():
             _r(f"particle_params%{a}({f})", REAL, {"particles"})
     _r("particle_params%input_path", STR, {"particles"})
 
-    # patch_ib (immersed boundaries) — registered as indexed family for O(1) lookup.
+    # patch_ib (immersed boundaries) - registered as indexed family for O(1) lookup.
     # max_index=NIB enforces the namelist limit (num_ib_patches_max_namelist); particle beds can
     # grow patch_ib beyond this at runtime, but those entries are never in the namelist.
     _ib_tags = {"ib"}
     _ib_attrs: Dict[str, tuple] = {}
     for a in ["geometry", "moving_ibm", "airfoil_id", "model_id", "inj_species", "thermal_bc", "surface_reaction"]:
         _ib_attrs[a] = (INT, _ib_tags)
-    for a, pt in [("radius", REAL), ("slip", LOG), ("mass", REAL), ("Twall", REAL), ("thermal_layer", REAL), ("v_blow", REAL), ("burn_rate_exp", REAL), ("burn_rate_pref", REAL)]:
+    for a, pt in [
+        ("radius", REAL),
+        ("slip", LOG),
+        ("mass", REAL),
+        ("Twall", REAL),
+        ("thermal_layer", REAL),
+        ("rho_solid", REAL),
+        ("cp_solid", REAL),
+        ("emissivity", REAL),
+        ("T_rad", REAL),
+        ("heat_power", REAL),
+        ("wall_column", LOG),
+        ("wall_column_len", REAL),
+        ("v_blow", REAL),
+        ("burn_rate_exp", REAL),
+        ("burn_rate_pref", REAL),
+    ]:
         _ib_attrs[a] = (pt, _ib_tags)
     for j in range(1, 4):
         _ib_attrs[f"angles({j})"] = (REAL, _ib_tags)
@@ -1059,7 +1117,7 @@ def _load():
         )
     )
 
-    # ib_airfoil — NACA 4-digit airfoil parameters, referenced by patch_ib(i)%airfoil_id
+    # ib_airfoil - NACA 4-digit airfoil parameters, referenced by patch_ib(i)%airfoil_id
     _af_tags = {"ib"}
     _af_attrs: Dict[str, tuple] = {}
     for a in ["c", "p", "t", "m"]:
@@ -1073,7 +1131,7 @@ def _load():
         )
     )
 
-    # stl_models — STL/OBJ model parameters, referenced by patch_ib(i)%model_id
+    # stl_models - STL/OBJ model parameters, referenced by patch_ib(i)%model_id
     _sm_attrs: Dict[str, tuple] = {}
     _sm_attrs["model_filepath"] = (STR, set())
     _sm_attrs["model_threshold"] = (REAL, set())
@@ -1089,7 +1147,7 @@ def _load():
         )
     )
 
-    # particle_cloud — compact bed specification that expands into individual patch_ib spheres/circles at startup
+    # particle_cloud - compact bed specification that expands into individual patch_ib spheres/circles at startup
     _pb_tags = {"ib"}
     _pb_attrs: Dict[str, tuple] = {}
     for _d in ["x", "y", "z"]:
@@ -1140,6 +1198,7 @@ def _load():
             "rotate_angle",
             "bb_bandwidth",
             "bb_lowest_freq",
+            "support_width",
         ]:
             _r(f"{px}{a}", REAL, {"acoustic"})
         for j in range(1, 4):
@@ -1198,7 +1257,7 @@ def _load():
     # pressure_corrector, smooth_type, heatTransfer_model, massTransfer_model,
     # write_bubbles, write_bubbles_stats, write_void_evol, pressure_force,
     # gravity_force, nBubs_glb, epsilonb, charwidth, valmaxvoid. T0/Thost/c0/rho0/x0
-    # were removed from the Fortran type by upstream #1085/#1093 — they must NOT be
+    # were removed from the Fortran type by upstream #1085/#1093 - they must NOT be
     # registered (namelist read would crash).
     for a in ["heatTransfer_model", "massTransfer_model", "pressure_corrector", "write_bubbles", "write_bubbles_stats", "pressure_force", "gravity_force", "write_void_evol", "kahan_summation"]:
         _r(f"lag_params%{a}", LOG, {"bubbles"})
@@ -1259,9 +1318,9 @@ _init_registry()
 # namelist it appears in. Used by fortran_gen.py to generate per-target .fpp files.
 #
 # When adding a new parameter:
-#   1. Add to definitions.py (type, constraints, etc.) — you are here
+#   1. Add to definitions.py (type, constraints, etc.) - you are here
 #   2. Add the namelist root variable to NAMELIST_VARS with its target set
-#   3. Re-run cmake to regenerate the .fpp files (cmake reconfigure)
+#   3. Rebuild: the .fpp files are regenerated at build time (cmake/ParamsCodegen.cmake)
 
 NAMELIST_VARS: dict[str, set[str]] = {}
 
@@ -1286,6 +1345,8 @@ FORTRAN_ARRAY_DIMS: dict[str, str] = {
     "vel_wrt": "3",
     "mean_dpdx": "3",
     "mean_mflux": "3",
+    "amr_block_beg": "3",
+    "amr_block_end": "3",
 }
 
 # Derived-type namelist variables whose Fortran declarations come from generated_decls.fpp.
@@ -1413,11 +1474,13 @@ _nv(
     "t_save",
     "cfl_target",
     "prim_vars_wrt",
+    "rank_time_wrt",
     "fd_order",
     "ib_state_wrt",
     "ib_force_wrt",
     "ib_force_stride",
     "ib_surface_wrt",
+    "ib_heat_wrt",
     "avg_state",
     "alt_soundspeed",
     "mixture_err",
@@ -1435,10 +1498,17 @@ _nv(
     "patch_ib",
     "pi_fac",
 )
-_nv(_PRE_POST, "num_fluids", "weno_order", "recon_type", "muscl_order", "mhd", "nb", "igr", "igr_order", "sigR")
+_nv(_PRE_POST, "num_fluids", "weno_order", "recon_type", "muscl_order", "mhd", "nb", "igr", "igr_order")
+# sigR: the QBMM moment initialization, which simulation also runs on AMR blocks
+_nv(_ALL, "sigR")
 _nv(_ALL, "reactive_burn", "rburn")
 _nv(_PRE_SIM, "ib_airfoil")
 _nv(_PRE_SIM, "stl_models", "num_stl_models")
+# Initial condition patch inputs: read by pre_process and simulation, declared
+# everywhere because their defaults and broadcast live in common modules
+_IC_PATCH_INPUTS = ("num_patches", "patch_icpp", "sigV", "dist_type", "rhoRV", "mixlayer_vel_profile", "mixlayer_vel_coef", "files_dir", "file_extension")
+_nv(_PRE_SIM, *_IC_PATCH_INPUTS)
+_decl(_ALL, *_IC_PATCH_INPUTS)
 _nv(
     _SIM,
     "dt",
@@ -1453,9 +1523,11 @@ _nv(
     "mp_weno",
     "weno_avg",
     "weno_Re_flux",
+    "weno_Re_flux_compact",
     "null_weights",
     "muscl_eps",
     "int_comp",
+    "face_bound",
     "ic_eps",
     "ic_beta",
     "riemann_hypo_ADC",
@@ -1487,6 +1559,7 @@ _nv(
     "mean_qdot",
     "mean_temp",
     "mean_temp_gain",
+    "mean_temp_wall",
     "k_x",
     "k_y",
     "k_z",
@@ -1514,17 +1587,45 @@ _nv(
     "ramp_ratio",
     "coefficient_of_restitution",
     "collision_time",
-    "ib_coefficient_of_friction",
+    "coefficient_of_friction",
+    "ib_friction_slip_eps",
     "ib_neighborhood_radius",
+    "num_local_ibs_max",
     "many_ib_patch_parallelism",
     "ib_second_order_vel",
     "ib_ip_min_dist",
+    "ib_flux_wall",
+    "ib_slip_ccst",
     "ib_ip_interp",
     "ib_wall_order",
+    "ib_mass_relax",
+    "wall_column_dt_frac",
+    "ib_visc_compact",
+    "ib_uncover_fill",
     "tau_star",
     "cont_damage_s",
     "alpha_bar",
     "rdma_mpi",
+    "amr",
+    "amr_block_beg",
+    "amr_block_end",
+    "amr_regrid_int",
+    "amr_tag_eps",
+    "amr_tag_abs",
+    "amr_tag_var",
+    "amr_tag_species",
+    "amr_place_owner",
+    "amr_buf",
+    "amr_snap",
+    "amr_device_pack",
+    "amr_subcycle",
+    "amr_prolong",
+    "amr_max_blocks",
+    "amr_max_grid_size",
+    "amr_max_level",
+    "amr_cluster_eff",
+    "amr_blocking_factor",
+    "amr_ref_ratio",
     "alf_factor",
     "num_igr_iters",
     "num_igr_warm_start_iters",
@@ -1535,6 +1636,9 @@ _nv(
     "nv_uvm_pref_gpu",
     "riemann_solver",
 )
+# post_process reads the `amr` flag (only) to overlay the refined fine blocks on the coarse
+# mesh; the fine-block geometry is recovered from the AMR restart file, not from these params.
+_nv(_SIM_POST, "amr")
 _nv(
     _PRE,
     "x_domain",
@@ -1556,12 +1660,7 @@ _nv(
     "loops_y",
     "loops_z",
     "n_start_old",
-    "num_patches",
-    "patch_icpp",
     "patch_bc",
-    "sigV",
-    "dist_type",
-    "rhoRV",
     "old_grid",
     "old_ic",
     "perturb_flow",
@@ -1570,8 +1669,6 @@ _nv(
     "perturb_sph",
     "perturb_sph_fluid",
     "fluid_rho",
-    "mixlayer_vel_profile",
-    "mixlayer_vel_coef",
     "mixlayer_perturb",
     "mixlayer_perturb_nk",
     "mixlayer_perturb_k0",
@@ -1579,8 +1676,6 @@ _nv(
     "elliptic_smoothing_iters",
     "simplex_perturb",
     "simplex_params",
-    "files_dir",
-    "file_extension",
     "viscous",
 )
 _nv(

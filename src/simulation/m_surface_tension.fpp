@@ -16,12 +16,12 @@ module m_surface_tension
     use m_muscl
     use m_helper
     use m_boundary_common
-    use m_riemann_state, only: flux_src_rsx_vf
+    use m_riemann_state, only: flux_src_rs_vf, s_split_axis_flux
 
     implicit none
 
     private; public :: s_initialize_surface_tension_module, s_compute_capillary_source_flux, s_get_capillary, &
-        & s_finalize_surface_tension_module
+        & s_compute_capillary_axis_source, s_compute_capillary_hoop_source, s_finalize_surface_tension_module, f_capillary_face_mom
 
     !> @name color function gradient components and magnitude
     !> @{
@@ -48,12 +48,15 @@ contains
         @:ALLOCATE(c_divs(1:num_dims + 1))
 
         do j = 1, num_dims + 1
-            @:ALLOCATE(c_divs(j)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
+            @:ALLOCATE(c_divs(j)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                       & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(c_divs(j))
         end do
 
-        @:ALLOCATE(gL_x(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end, num_dims + 1))
-        @:ALLOCATE(gR_x(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end, num_dims + 1))
+        @:ALLOCATE(gL_x(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                   & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, num_dims + 1))
+        @:ALLOCATE(gR_x(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                   & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, num_dims + 1))
 
     end subroutine s_initialize_surface_tension_module
 
@@ -66,7 +69,7 @@ contains
 
         real(wp), intent(in) :: sigma_c, w1, w2, w3, normW
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3, 3), intent(inout) :: Omega
+            real(wp), dimension(num_dims_max, num_dims_max), intent(inout) :: Omega
         #:else
             real(wp), dimension(num_dims, num_dims), intent(inout) :: Omega
         #:endif
@@ -93,19 +96,85 @@ contains
 
     end subroutine s_compute_capillary_stress_tensor
 
-    subroutine s_compute_capillary_source_flux(vSrc_rsx_vf, id, isx, isy, isz)
+    !> Derivative at a cell centre from the neighbours hl below and hr above it. Second order on the axisymmetric grid's uneven
+    !! stencil about the half-width axis cell, where the plain (fp - fm)/(hl + hr) is first order.
+    pure function f_dw_diff(fm, f0, fp, hl, hr) result(d)
 
-        real(wp), dimension(-1:,-1:,-1:,1:), intent(in) :: vSrc_rsx_vf
+        $:GPU_ROUTINE(function_name='f_dw_diff', parallelism='[seq]', cray_inline=True)
+
+        real(wp), intent(in) :: fm, f0, fp, hl, hr
+        real(wp)             :: d
+
+        d = ((f0 - fm)*hr/hl + (fp - f0)*hl/hr)/(hl + hr)
+
+    end function f_dw_diff
+
+    !> Weight of cell k + 1 when a cell-centred value is interpolated to the y-face k + 1/2: one half, except on an axisymmetric
+    !! grid, whose half-width axis cell puts face 1/2 a third of the way from y_cc(0) to y_cc(1).
+    pure function f_face_wt_y(k) result(t)
+
+        $:GPU_ROUTINE(function_name='f_face_wt_y', parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in) :: k
+        real(wp)            :: t
+
+        t = 0.5_wp
+        if (grid_geometry == 2) t = (y_cb(k) - y_cc(k))/(y_cc(k + 1) - y_cc(k))
+
+    end function f_face_wt_y
+
+    !> Capillary momentum flux (component i) on face (j, k, l) normal to id, as s_compute_capillary_source_flux adds it: entry (id,
+    !! i) of s_compute_capillary_stress_tensor from the interpolated face gradient, in the same operation order. The AMR registers
+    !! capture it apart from the viscous flux that shares flux_src_rs_vf. (Calling a shared face-gradient routine from those kernels
+    !! instead of their inline copy crashes NVHPC 25.5 -mp: fort2 signal 11.)
+    function f_capillary_face_mom(id, j, k, l, i) result(om)
+
+        $:GPU_ROUTINE(function_name='f_capillary_face_mom', parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in) :: id, j, k, l, i
+        real(wp)            :: om, w1, w2, w3, normW, wa, wb, t
+        integer             :: jr, kr, lr, inw
+
+        inw = 2 + min(n, 1) + min(p, 1)  ! num_dims + 1 (num_dims is not on the device)
+        jr = j; kr = k; lr = l; t = 0.5_wp
+        if (id == 1) jr = j + 1
+        if (id == 2) then
+            kr = k + 1; t = f_face_wt_y(k)
+        end if
+        if (id == 3) lr = l + 1
+        w1 = (1._wp - t)*gL_x(j, k, l, 1) + t*gR_x(jr, kr, lr, 1)
+        w2 = (1._wp - t)*gL_x(j, k, l, 2) + t*gR_x(jr, kr, lr, 2)
+        w3 = 0._wp
+        if (p > 0) w3 = (1._wp - t)*gL_x(j, k, l, 3) + t*gR_x(jr, kr, lr, 3)
+        normW = (1._wp - t)*gL_x(j, k, l, inw) + t*gR_x(jr, kr, lr, inw)
+        om = 0._wp
+        if (normW <= capillary_cutoff) return
+        if (i == id) then
+            if (id == 1) om = -sigma*(w2*w2 + w3*w3)/normW
+            if (id == 2) om = -sigma*(w1*w1 + w3*w3)/normW
+            if (id == 3) om = -sigma*(w1*w1 + w2*w2)/normW
+        else
+            ! off-diagonal: the lower index's component first, as the tensor routine
+            wa = w1; if (min(id, i) == 2) wa = w2
+            wb = w3; if (max(id, i) == 2) wb = w2
+            om = sigma*wa*wb/normW
+        end if
+
+    end function f_capillary_face_mom
+
+    subroutine s_compute_capillary_source_flux(vSrc_rs_vf, id, isx, isy, isz)
+
+        real(wp), dimension(-1:,-1:,-1:,1:), intent(in) :: vSrc_rs_vf
         integer, intent(in)                             :: id
         type(int_bounds_info), intent(in)               :: isx, isy, isz
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3, 3) :: Omega
+            real(wp), dimension(num_dims_max, num_dims_max) :: Omega
         #:else
             real(wp), dimension(num_dims, num_dims) :: Omega
         #:endif
         real(wp) :: w1L, w1R, w2L, w2R, w3L, w3R, w1, w2, w3
-        real(wp) :: normWL, normWR, normW
+        real(wp) :: normWL, normWR, normW, t
         integer  :: j, k, l, i
 
         if (id == 1) then
@@ -135,16 +204,16 @@ contains
                             call s_compute_capillary_stress_tensor(sigma, w1, w2, w3, normW, Omega)
 
                             do i = 1, num_dims
-                                flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rsx_vf(j, k, l, &
-                                                & eqn_idx%mom%beg + i - 1) + Omega(1, i)
+                                flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rs_vf(j, k, l, &
+                                               & eqn_idx%mom%beg + i - 1) + Omega(1, i)
 
-                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, eqn_idx%E) + Omega(1, &
-                                                & i)*vSrc_rsx_vf(j, k, l, i)
+                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, eqn_idx%E) + Omega(1, &
+                                               & i)*vSrc_rs_vf(j, k, l, i)
                             end do
 
                             ! Continuum surface force capillary stress, Schmidmayer et al. JCP (2017)
-                            flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                            & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rsx_vf(j, k, l, 1)
+                            flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                           & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rs_vf(j, k, l, 1)
                         end if
                     end do
                 end do
@@ -152,7 +221,10 @@ contains
             $:END_GPU_PARALLEL_LOOP()
         else if (id == 2) then
             #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-                $:GPU_PARALLEL_LOOP(collapse=3, private='[Omega, w1L, w2L, w3L, w1R, w2R, w3R, w1, w2, w3, normWL, normWR, normW]')
+                ! The 3D cylindrical axis cell takes this face flux in face form
+                if (p > 0) call s_split_axis_flux(-1._wp)
+                $:GPU_PARALLEL_LOOP(collapse=3, &
+                                    & private='[Omega, w1L, w2L, w3L, w1R, w2R, w3R, w1, w2, w3, normWL, normWR, normW, t]')
                 do l = isz%beg, isz%end
                     do k = isy%beg, isy%end
                         do j = isx%beg, isx%end
@@ -169,29 +241,31 @@ contains
                             normWL = gL_x(j, k, l, num_dims + 1)
                             normWR = gR_x(j, k + 1, l, num_dims + 1)
 
-                            w1 = (w1L + w1R)/2._wp
-                            w2 = (w2L + w2R)/2._wp
-                            w3 = (w3L + w3R)/2._wp
-                            normW = (normWL + normWR)/2._wp
+                            t = f_face_wt_y(k)
+                            w1 = (1._wp - t)*w1L + t*w1R
+                            w2 = (1._wp - t)*w2L + t*w2R
+                            w3 = (1._wp - t)*w3L + t*w3R
+                            normW = (1._wp - t)*normWL + t*normWR
 
                             if (normW > capillary_cutoff) then
                                 call s_compute_capillary_stress_tensor(sigma, w1, w2, w3, normW, Omega)
 
                                 do i = 1, num_dims
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%mom%beg + i - 1) + Omega(2, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%mom%beg + i - 1) + Omega(2, i)
 
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, eqn_idx%E) + Omega(2, &
-                                                    & i)*vSrc_rsx_vf(j, k, l, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, eqn_idx%E) + Omega(2, &
+                                                   & i)*vSrc_rs_vf(j, k, l, i)
                                 end do
 
-                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rsx_vf(j, k, l, 2)
+                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                               & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rs_vf(j, k, l, 2)
                             end if
                         end do
                     end do
                 end do
                 $:END_GPU_PARALLEL_LOOP()
+                if (p > 0) call s_split_axis_flux(1._wp)
             #:endif
         else if (id == 3) then
             #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
@@ -221,15 +295,15 @@ contains
                                 call s_compute_capillary_stress_tensor(sigma, w1, w2, w3, normW, Omega)
 
                                 do i = 1, num_dims
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%mom%beg + i - 1) + Omega(3, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%mom%beg + i - 1) + Omega(3, i)
 
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, eqn_idx%E) + Omega(3, &
-                                                    & i)*vSrc_rsx_vf(j, k, l, i)
+                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, eqn_idx%E) + Omega(3, &
+                                                   & i)*vSrc_rs_vf(j, k, l, i)
                                 end do
 
-                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rsx_vf(j, k, l, 3)
+                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                               & eqn_idx%E) + sigma*c_divs(num_dims + 1)%sf(j, k, l)*vSrc_rs_vf(j, k, l, 3)
                             end if
                         end do
                     end do
@@ -240,19 +314,109 @@ contains
 
     end subroutine s_compute_capillary_source_flux
 
+    !> Capillary source of the axis cell of an axisymmetric grid, whose face fluxes m_rhs skips: -d(Omega_r.)/dr - Omega_r./r from
+    !! the cell-centred stress at k = -1, 0, 1, and the hoop term Omega_thetatheta/r, on the momenta and energy.
+    subroutine s_compute_capillary_axis_source(q_prim_vf, rhs_vf)
+
+        type(scalar_field), dimension(sys_size), intent(in)    :: q_prim_vf
+        type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
+
+        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            real(wp), dimension(num_dims_max, num_dims_max) :: Omega
+        #:else
+            real(wp), dimension(num_dims, num_dims) :: Omega
+        #:endif
+        real(wp), dimension(-1:1) :: tx, tr, te  !< radial fluxes of axial and radial momentum and energy
+        real(wp)                  :: w1, w2, normW, hoop, hl, hr
+        integer                   :: j, k, l
+
+        #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
+            $:GPU_PARALLEL_LOOP(collapse=2, private='[Omega, tx, tr, te, w1, w2, normW, hoop, hl, hr, k]')
+            do l = 0, p
+                do j = 0, m
+                    hl = y_cc(0) - y_cc(-1); hr = y_cc(1) - y_cc(0)
+                    hoop = 0._wp
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do k = -1, 1
+                        tx(k) = 0._wp; tr(k) = 0._wp; te(k) = 0._wp
+                        w1 = c_divs(1)%sf(j, k, l)
+                        w2 = c_divs(2)%sf(j, k, l)
+                        normW = c_divs(num_dims + 1)%sf(j, k, l)
+                        if (normW > capillary_cutoff) then
+                            call s_compute_capillary_stress_tensor(sigma, w1, w2, 0._wp, normW, Omega)
+                            tx(k) = Omega(2, 1); tr(k) = Omega(2, 2)
+                            te(k) = Omega(2, 1)*q_prim_vf(eqn_idx%mom%beg)%sf(j, k, l) + Omega(2, &
+                               & 2)*q_prim_vf(eqn_idx%mom%beg + 1)%sf(j, k, l) + sigma*normW*q_prim_vf(eqn_idx%mom%beg + 1)%sf(j, &
+                               & k, l)
+                            if (k == 0) hoop = sigma*normW  ! -Omega_thetatheta
+                        end if
+                    end do
+
+                    rhs_vf(eqn_idx%mom%beg)%sf(j, 0, l) = rhs_vf(eqn_idx%mom%beg)%sf(j, 0, l) - f_dw_diff(tx(-1), tx(0), tx(1), &
+                           & hl, hr) - tx(0)/y_cc(0)
+                    rhs_vf(eqn_idx%mom%beg + 1)%sf(j, 0, l) = rhs_vf(eqn_idx%mom%beg + 1)%sf(j, 0, l) - f_dw_diff(tr(-1), tr(0), &
+                           & tr(1), hl, hr) - (tr(0) + hoop)/y_cc(0)
+                    rhs_vf(eqn_idx%E)%sf(j, 0, l) = rhs_vf(eqn_idx%E)%sf(j, 0, l) - f_dw_diff(te(-1), te(0), te(1), hl, &
+                           & hr) - te(0)/y_cc(0)
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        #:endif
+
+    end subroutine s_compute_capillary_axis_source
+
+    !> Azimuthal capillary stress Omega_thetatheta/r = -sigma*|grad c|/r on the radial momentum of an axisymmetric grid. The face
+    !! fluxes and the geometric source in m_rhs already carry the other cylindrical terms of div(Omega). |grad c| is averaged over
+    !! the same two faces as that geometric source, so -(Omega_rr - Omega_thetatheta)/r stays a per-face normal force.
+    subroutine s_compute_capillary_hoop_source(rhs_vf)
+
+        type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
+        real(wp)                                               :: normW, hoop, t
+        integer                                                :: j, k, l, k_beg
+
+        ! The axis cell's hoop term is in s_compute_capillary_axis_source. Same condition as m_rhs's axis branch
+        ! (s_compute_additional_physics_rhs, idir == 2).
+
+        k_beg = 0
+        if ((.not. amr_in_fine_advance) .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) k_beg = 1
+
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[normW, hoop, t]')
+        do l = 0, p
+            do k = k_beg, n
+                do j = 0, m
+                    hoop = 0._wp
+
+                    t = f_face_wt_y(k - 1)
+                    normW = (1._wp - t)*c_divs(num_dims + 1)%sf(j, k - 1, l) + t*c_divs(num_dims + 1)%sf(j, k, l)
+                    if (normW > capillary_cutoff) hoop = hoop + normW
+
+                    t = f_face_wt_y(k)
+                    normW = (1._wp - t)*c_divs(num_dims + 1)%sf(j, k, l) + t*c_divs(num_dims + 1)%sf(j, k + 1, l)
+                    if (normW > capillary_cutoff) hoop = hoop + normW
+
+                    rhs_vf(eqn_idx%mom%beg + 1)%sf(j, k, l) = rhs_vf(eqn_idx%mom%beg + 1)%sf(j, k, l) - 5.e-1_wp*sigma*hoop/y_cc(k)
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_compute_capillary_hoop_source
+
     !> Compute color-function gradients and reconstruct them at cell boundaries
     impure subroutine s_get_capillary(q_prim_vf, bc_type)
 
         type(scalar_field), dimension(sys_size), intent(in)        :: q_prim_vf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
-        integer                                                    :: j, k, l, i
+        integer                                                    :: j, k, l, i, g, gy, gz
+
+        g = merge(1, 0, amr_in_fine_advance); gy = g*min(n, 1); gz = g*min(p, 1)  ! ghost layers to compute
 
         ! compute gradient components
 
         $:GPU_PARALLEL_LOOP(collapse=3)
-        do l = 0, p
-            do k = 0, n
-                do j = 0, m
+        do l = -gz, p + gz
+            do k = -gy, n + gy
+                do j = -g, m + g
                     c_divs(1)%sf(j, k, l) = 1._wp/(x_cc(j + 1) - x_cc(j - 1))*(q_prim_vf(eqn_idx%c)%sf(j + 1, k, &
                            & l) - q_prim_vf(eqn_idx%c)%sf(j - 1, k, l))
                 end do
@@ -261,11 +425,16 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         $:GPU_PARALLEL_LOOP(collapse=3)
-        do l = 0, p
-            do k = 0, n
-                do j = 0, m
-                    c_divs(2)%sf(j, k, l) = 1._wp/(y_cc(k + 1) - y_cc(k - 1))*(q_prim_vf(eqn_idx%c)%sf(j, k + 1, &
-                           & l) - q_prim_vf(eqn_idx%c)%sf(j, k - 1, l))
+        do l = -gz, p + gz
+            do k = -gy, n + gy
+                do j = -g, m + g
+                    if (grid_geometry == 2) then
+                        c_divs(2)%sf(j, k, l) = f_dw_diff(q_prim_vf(eqn_idx%c)%sf(j, k - 1, l), q_prim_vf(eqn_idx%c)%sf(j, k, l), &
+                               & q_prim_vf(eqn_idx%c)%sf(j, k + 1, l), y_cc(k) - y_cc(k - 1), y_cc(k + 1) - y_cc(k))
+                    else
+                        c_divs(2)%sf(j, k, l) = 1._wp/(y_cc(k + 1) - y_cc(k - 1))*(q_prim_vf(eqn_idx%c)%sf(j, k + 1, &
+                               & l) - q_prim_vf(eqn_idx%c)%sf(j, k - 1, l))
+                    end if
                 end do
             end do
         end do
@@ -273,11 +442,13 @@ contains
 
         if (p > 0) then
             $:GPU_PARALLEL_LOOP(collapse=3)
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
+            do l = -gz, p + gz
+                do k = -gy, n + gy
+                    do j = -g, m + g
                         c_divs(3)%sf(j, k, l) = 1._wp/(z_cc(l + 1) - z_cc(l - 1))*(q_prim_vf(eqn_idx%c)%sf(j, k, &
                                & l + 1) - q_prim_vf(eqn_idx%c)%sf(j, k, l - 1))
+                        ! 3D cylindrical: z is theta, so the gradient is (1/r) dc/dtheta
+                        if (grid_geometry == 3) c_divs(3)%sf(j, k, l) = c_divs(3)%sf(j, k, l)/y_cc(k)
                     end do
                 end do
             end do
@@ -285,9 +456,9 @@ contains
         end if
 
         $:GPU_PARALLEL_LOOP(collapse=3)
-        do l = 0, p
-            do k = 0, n
-                do j = 0, m
+        do l = -gz, p + gz
+            do k = -gy, n + gy
+                do j = -g, m + g
                     c_divs(num_dims + 1)%sf(j, k, l) = 0._wp
                     $:GPU_LOOP(parallelism='[seq]')
                     do i = 1, num_dims
@@ -300,7 +471,9 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        call s_populate_capillary_buffers(c_divs, bc_type, bc_xyz_info(bc_x, bc_y, bc_z))
+        ! an AMR fine frame's ghost primitives hold the block's own data, so its first ghost layer was computed above; the coarse
+        ! grid's boundary fill would apply at the block faces
+        if (.not. amr_in_fine_advance) call s_populate_capillary_buffers(c_divs, bc_type, bc_xyz_info(bc_x, bc_y, bc_z))
 
         iv%beg = 1; iv%end = num_dims + 1
 

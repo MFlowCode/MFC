@@ -22,7 +22,7 @@ module m_data_output
     use m_boundary_io
     use m_thermochem, only: species_names
     use m_helper
-    use m_constants, only: model_eqns_5eq, precision_single
+    use m_constants, only: model_eqns_5eq, precision_single, ib_state_nfields
 
     implicit none
 
@@ -60,7 +60,6 @@ contains
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         logical                                                    :: file_exist
         character(LEN=15)                                          :: FMT
-        character(LEN=3)                                           :: status
         character(LEN=int(floor(log10(real(sys_size, wp)))) + 1)   :: file_num
         character(LEN=len_trim(t_step_dir) + name_len)             :: file_loc
         integer                                                    :: i, j, k, l, r, c
@@ -80,35 +79,29 @@ contains
 
         t_step = 0
 
-        if (old_grid) then
-            status = 'old'
-        else
-            status = 'new'
-        end if
-
         if (bc_io) then
             if (igr) then
                 call s_pack_boundary_condition_buffers(q_cons_vf)
             else
                 call s_pack_boundary_condition_buffers(q_prim_vf, q_T_sf)
             end if
-            call s_write_serial_boundary_condition_files(bc_type, t_step_dir, old_grid)
+            call s_write_serial_boundary_condition_files(bc_type, t_step_dir)
         end if
 
         file_loc = trim(t_step_dir) // '/x_cb.dat'
-        open (1, FILE=trim(file_loc), form='unformatted', STATUS=status)
+        open (1, FILE=trim(file_loc), form='unformatted', STATUS='replace')
         write (1) x_cb(-1:m)
         close (1)
 
         if (n > 0) then
             file_loc = trim(t_step_dir) // '/y_cb.dat'
-            open (1, FILE=trim(file_loc), form='unformatted', STATUS=status)
+            open (1, FILE=trim(file_loc), form='unformatted', STATUS='replace')
             write (1) y_cb(-1:n)
             close (1)
 
             if (p > 0) then
                 file_loc = trim(t_step_dir) // '/z_cb.dat'
-                open (1, FILE=trim(file_loc), form='unformatted', STATUS=status)
+                open (1, FILE=trim(file_loc), form='unformatted', STATUS='replace')
                 write (1) z_cb(-1:p)
                 close (1)
             end if
@@ -117,7 +110,7 @@ contains
         do i = 1, sys_size
             write (file_num, '(I0)') i
             file_loc = trim(t_step_dir) // '/q_cons_vf' // trim(file_num) // '.dat'
-            open (1, FILE=trim(file_loc), form='unformatted', STATUS=status)
+            open (1, FILE=trim(file_loc), form='unformatted', STATUS='replace')
             write (1) q_cons_vf(i)%sf(0:m,0:n,0:p)
             close (1)
         end do
@@ -136,7 +129,7 @@ contains
                     end do
                 end do
                 write (beta_file_loc, '(A,I0,A)') trim(t_step_dir) // '/q_cons_vf', sys_size + 1, '.dat'
-                open (1, FILE=trim(beta_file_loc), form='unformatted', STATUS=status)
+                open (1, FILE=trim(beta_file_loc), form='unformatted', STATUS='replace')
                 write (1) beta_ones
                 close (1)
                 deallocate (beta_ones)
@@ -148,7 +141,7 @@ contains
                 do r = 1, nnode
                     write (file_num, '(I0)') r + (i - 1)*nnode + sys_size
                     file_loc = trim(t_step_dir) // '/pb' // trim(file_num) // '.dat'
-                    open (1, FILE=trim(file_loc), form='unformatted', STATUS=status)
+                    open (1, FILE=trim(file_loc), form='unformatted', STATUS='replace')
                     write (1) pb%sf(:,:,:,r, i)
                     close (1)
                 end do
@@ -158,7 +151,7 @@ contains
                 do r = 1, nnode
                     write (file_num, '(I0)') r + (i - 1)*nnode + sys_size
                     file_loc = trim(t_step_dir) // '/mv' // trim(file_num) // '.dat'
-                    open (1, FILE=trim(file_loc), form='unformatted', STATUS=status)
+                    open (1, FILE=trim(file_loc), form='unformatted', STATUS='replace')
                     write (1) mv%sf(:,:,:,r, i)
                     close (1)
                 end do
@@ -220,10 +213,8 @@ contains
                                 write (2, FMT) x_cb(j), q_cons_vf(eqn_idx%mom%beg + 1)%sf(j, 0, 0)/rho
                             else if (i == eqn_idx%mom%beg + 2) then  ! w
                                 write (2, FMT) x_cb(j), q_cons_vf(eqn_idx%mom%beg + 2)%sf(j, 0, 0)/rho
-                            else if (i == eqn_idx%B%beg) then  ! By
-                                write (2, FMT) x_cb(j), q_cons_vf(eqn_idx%B%beg)%sf(j, 0, 0)/rho
-                            else if (i == eqn_idx%B%beg + 1) then  ! Bz
-                                write (2, FMT) x_cb(j), q_cons_vf(eqn_idx%B%beg + 1)%sf(j, 0, 0)/rho
+                            else if (i == eqn_idx%B%beg .or. i == eqn_idx%B%beg + 1) then  ! By, Bz: conserved = primitive
+                                write (2, FMT) x_cb(j), q_cons_vf(i)%sf(j, 0, 0)
                             end if
                         else if ((i >= eqn_idx%bub%beg) .and. (i <= eqn_idx%bub%end) .and. bubbles_euler) then
                             if (qbmm) then
@@ -411,7 +402,7 @@ contains
         integer, dimension(MPI_STATUS_SIZE)  :: status
         integer(KIND=MPI_OFFSET_KIND)        :: disp
         integer(KIND=MPI_OFFSET_KIND)        :: m_MOK, n_MOK, p_MOK
-        integer(KIND=MPI_OFFSET_KIND)        :: WP_MOK, var_MOK, str_MOK
+        integer(KIND=MPI_OFFSET_KIND)        :: STP_MOK, var_MOK, str_MOK
         integer(KIND=MPI_OFFSET_KIND)        :: NVARS_MOK
         integer(KIND=MPI_OFFSET_KIND)        :: MOK
         character(LEN=path_len + 2*name_len) :: file_loc
@@ -486,7 +477,7 @@ contains
             m_MOK = int(m_glb_save, MPI_OFFSET_KIND)
             n_MOK = int(n_glb_save, MPI_OFFSET_KIND)
             p_MOK = int(p_glb_save, MPI_OFFSET_KIND)
-            WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+            STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
             MOK = int(1._wp, MPI_OFFSET_KIND)
             str_MOK = int(name_len, MPI_OFFSET_KIND)
             NVARS_MOK = int(sys_size, MPI_OFFSET_KIND)
@@ -560,7 +551,7 @@ contains
             m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
             n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
             p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-            WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+            STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
             MOK = int(1._wp, MPI_OFFSET_KIND)
             str_MOK = int(name_len, MPI_OFFSET_KIND)
             NVARS_MOK = int(sys_size, MPI_OFFSET_KIND)
@@ -569,7 +560,7 @@ contains
                 do i = 1, sys_size
                     var_MOK = int(i, MPI_OFFSET_KIND)
 
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                     call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                     call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -578,7 +569,7 @@ contains
                     do i = sys_size + 1, sys_size + 2*nb*nnode
                         var_MOK = int(i, MPI_OFFSET_KIND)
 
-                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                         call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                         call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -588,7 +579,7 @@ contains
                 do i = 1, sys_size
                     var_MOK = int(i, MPI_OFFSET_KIND)
 
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                     call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                     call MPI_FILE_WRITE_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -608,7 +599,7 @@ contains
                         end do
                     end do
                     var_MOK = int(sys_size + 1, MPI_OFFSET_KIND)
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
                     call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(1), 'native', mpi_info_int, ierr)
                     call MPI_FILE_WRITE_ALL(ifile, beta_ones, data_size*mpi_io_type, mpi_io_p, status, ierr)
                     deallocate (beta_ones)
@@ -713,9 +704,9 @@ contains
         close (iu)
 
         if (down_sample) then
-            m_ds = int((m + 1)/3) - 1
-            n_ds = int((n + 1)/3) - 1
-            p_ds = int((p + 1)/3) - 1
+            m_ds = int((m + 1)/down_sample_factor) - 1
+            n_ds = int((n + 1)/down_sample_factor) - 1
+            p_ds = int((p + 1)/down_sample_factor) - 1
 
             allocate (q_cons_temp(1:sys_size))
             do i = 1, sys_size
@@ -782,21 +773,15 @@ contains
 
     contains
 
-        !> Writes one 20-field IB state record, prefixed by its global id under file_per_process.
+        !> Writes one IB state record, prefixed by its global id under file_per_process.
         subroutine s_write_ib_state_record(ib_patch, gbl_id)
 
             type(ib_patch_parameters), intent(in) :: ib_patch
             integer, intent(in)                   :: gbl_id
-            real(wp), dimension(20)               :: ib_buf
+            real(wp), dimension(ib_state_nfields) :: ib_buf
 
-            ib_buf = 0._wp
-            ib_buf(8:10) = ib_patch%vel
-            ib_buf(11:13) = ib_patch%angular_vel
-            ib_buf(14:16) = ib_patch%angles
-            ib_buf(17) = ib_patch%x_centroid
-            ib_buf(18) = ib_patch%y_centroid
-            ib_buf(19) = ib_patch%z_centroid
-            ib_buf(20) = ib_patch%radius
+            call s_pack_ib_state(ib_patch, 0._wp, ib_buf)
+            ib_buf(2:7) = 0._wp  ! no force or torque before the first step
 
             if (file_per_process) write (file_unit) gbl_id
             write (file_unit) ib_buf

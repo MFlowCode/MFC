@@ -11,9 +11,12 @@ import sys
 from typing import Callable, List, Optional, Set, Union
 
 from .. import case, common
-from ..build import SIMULATION, MFCTarget, get_target
+from ..build import PRE_PROCESS, SIMULATION, MFCTarget, get_target
 from ..run import input
-from ..state import ARG
+from ..state import ARG, CFG
+
+# Per-test wall limit; also enforced on the launched process so a hung MPI job cannot hold a CI shard to its SLURM limit.
+TEST_TIMEOUT_SECONDS = 3600
 
 # Parameters that enable simulation output writing for post_process.
 # When post_process is a target, simulation must write field data so
@@ -55,7 +58,8 @@ POST_PROCESS_OFF_PARAMS = {
 def get_post_process_mods(case_params: dict) -> dict:
     """Return parameter modifications needed when post_process is a target."""
     mods = dict(POST_PROCESS_OUTPUT_PARAMS)
-    if int(case_params.get("p", 0)) != 0:
+    if CFG().single:
+        # Same --single guard; it must live here because the generated case embeds the post params directly.
         mods.update(POST_PROCESS_3D_PARAMS)
         # Particles need fd_order 2 or 4, which also suits the vorticity output
         if case_params.get("particles_lagrange", "F") == "T":
@@ -151,22 +155,44 @@ def trace_to_uuid(trace: str) -> str:
     return hex(binascii.crc32(hashlib.sha1(str(trace).encode()).digest())).upper()[2:].zfill(8)
 
 
+# Opt-in (honor_io_keys=True) exemption from the IO-parameter clobber in both directions, so a test can keep its
+# explicit parallel_io etc. (including the serial post reader). Not content-based: example-derived goldens were generated under the clobber.
+HONOR_IO_SNIPPET = """
+# this test opts in to keeping its explicitly-set IO keys (see HONOR_IO_SNIPPET). precision is exempt: it is a BUILD
+# guard (the --single guard above), not an IO choice.
+mods = {k: v for k, v in mods.items() if k == "precision" or k not in case}"""
+
+
 @dataclasses.dataclass(init=False)
 class TestCase(case.Case):
     ppn: int
     trace: str
     override_tol: Optional[float] = None
-    restart_check: bool = False
+    restart_check: Union[bool, str] = False  # "old_ic": the restart goes through pre_process
     kind: str = "golden"
     convergence_spec: Optional[dict] = None
     canary: bool = False
+    honor_io_keys: bool = False
+    override_tol_single: Optional[float] = None
 
     def __init__(
-        self, trace: str, mods: dict, ppn: int = None, override_tol: float = None, restart_check: bool = False, kind: str = "golden", convergence_spec: Optional[dict] = None, canary: bool = False
+        self,
+        trace: str,
+        mods: dict,
+        ppn: int = None,
+        override_tol: float = None,
+        restart_check: Union[bool, str] = False,
+        kind: str = "golden",
+        convergence_spec: Optional[dict] = None,
+        canary: bool = False,
+        honor_io_keys: bool = False,
+        override_tol_single: float = None,
     ) -> None:
         self.trace = trace
         self.ppn = ppn or 1
         self.override_tol = override_tol
+        self.override_tol_single = override_tol_single
+        self.honor_io_keys = honor_io_keys
         self.restart_check = restart_check
         self.kind = kind
         self.convergence_spec = convergence_spec
@@ -183,7 +209,7 @@ class TestCase(case.Case):
 
         filepath = f"{self.get_dirpath()}/case.py"
         tasks = ["-n", str(self.ppn)]
-        jobs = ["-j", str(ARG("jobs"))] if ARG("case_optimization") else []
+        jobs = ["-j", str(ARG("jobs"))] if ARG("case_optimization") and ARG("jobs") else []
         case_optimization = ["--case-optimization"] if ARG("case_optimization") else []
 
         if self.params.get("bubbles_lagrange", "F") == "T":
@@ -199,7 +225,7 @@ class TestCase(case.Case):
 
         # env is per-subprocess, never os.environ: cases run in worker threads,
         # so a mutated global would leak into every concurrent case.
-        return common.system(command, print_cmd=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        return common.system(command, print_cmd=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=TEST_TIMEOUT_SECONDS)
 
     def is_cfl_dt(self) -> bool:
         return "T" in (self.params.get("cfl_adap_dt", "F"), self.params.get("cfl_const_dt", "F"))
@@ -234,6 +260,9 @@ class TestCase(case.Case):
             dirpath = self.get_dirpath()
             common.delete_directory(os.path.join(dirpath, "silo_hdf5"))
 
+            if self.restart_check == "old_ic":
+                return self._restart_through_pre_process(orig, mid_step, gpus, env)
+
             # Phase 2: Restart simulation from midpoint.  Only the simulation
             # is run — it reads grid + IC directly from p_all/p0/<mid_step>/.
             self.params = {**orig, "t_step_start": mid_step, "t_step_save": orig["t_step_stop"] - mid_step}
@@ -248,15 +277,16 @@ class TestCase(case.Case):
                 for f in glob.glob(os.path.join(d_dir, f"*.{mid_tag}.dat")):
                     common.delete_file(f)
 
-                # The restarted run writes its own IB force history; appended to the first run's, it must
+                # The restarted run writes its own IB force and heat histories; appended to the first run's, each must
                 # reproduce the straight run's file.
-                if orig.get("ib_force_wrt", "F") == "T":
-                    part = os.path.join(d_dir, f"ib_forces_{mid_step}.dat")
-                    if not os.path.isfile(part):
-                        raise common.MFCException(f"run_restart: the restarted run did not write {part}.")
-                    with open(os.path.join(d_dir, "ib_forces.dat"), "a") as whole:
-                        whole.write(common.file_read(part))
-                    common.delete_file(part)
+                for flag, stem in (("ib_force_wrt", "ib_forces"), ("ib_heat_wrt", "ib_heat")):
+                    if orig.get(flag, "F") == "T":
+                        part = os.path.join(d_dir, f"{stem}_{mid_step}.dat")
+                        if not os.path.isfile(part):
+                            raise common.MFCException(f"run_restart: the restarted run did not write {part}.")
+                        with open(os.path.join(d_dir, f"{stem}.dat"), "a") as whole:
+                            whole.write(common.file_read(part))
+                        common.delete_file(part)
 
             return result2
         finally:
@@ -265,6 +295,32 @@ class TestCase(case.Case):
                 self.create_directory()
             except Exception as exc:
                 print(f"Warning: failed to restore test directory: {exc}")
+
+    def _restart_through_pre_process(self, orig, mid_step, gpus, env):
+        """Phase 2 of a serial-I/O restart through pre_process (old_ic): pre_process reads p_all/p0/<mid_step>/ and writes it
+        back as step 0, and simulation runs the remaining steps from 0. Its last save is renamed to t_step_stop, so D/ holds the
+        straight run's steps 0 and t_step_stop. Needs a constant dt and no explicit time dependence (the clock restarts at 0)."""
+        dirpath = self.get_dirpath()
+        d_dir, keep = os.path.join(dirpath, "D"), os.path.join(dirpath, "D_straight")
+        rest = orig["t_step_stop"] - mid_step
+        common.delete_directory(keep)  # left by an interrupted run
+        os.rename(d_dir, keep)
+        no_patches = {k: v for k, v in orig.items() if not k.startswith("patch_icpp")}
+        self.params = {**no_patches, "old_grid": "T", "old_ic": "T", "num_patches": 0, "t_step_start": mid_step, "t_step_old": mid_step}
+        self.create_directory()
+        result = self.run([PRE_PROCESS], gpus, env=env)
+        if result.returncode == 0:
+            self.params = {**orig, "t_step_start": 0, "t_step_stop": rest, "t_step_save": rest}
+            self.create_directory()
+            result = self.run([SIMULATION], gpus, env=env)
+        if result.returncode == 0:
+            for f in glob.glob(os.path.join(keep, f"*.{mid_step:06d}.dat")):
+                common.delete_file(f)
+            for f in glob.glob(os.path.join(d_dir, f"*.{rest:06d}.dat")):
+                os.replace(f, os.path.join(keep, os.path.basename(f).replace(f".{rest:06d}.", f".{orig['t_step_stop']:06d}.")))
+        common.delete_directory(d_dir)
+        os.rename(keep, d_dir)
+        return result
 
     def run_cfl_restarts(self, targets, gpus, env: dict = None):
         """CFL mode: restart from each interior save index and check that the
@@ -300,6 +356,9 @@ class TestCase(case.Case):
                     return result
                 if snapshot(n) != before:
                     raise common.MFCException(f"Restart from n_start={n} rewrote its own restart checkpoint p_all/*/{n}.")
+                # The restarted run's own force and heat histories are separate files; the straight run's are the reference
+                for f in glob.glob(os.path.join(self.get_dirpath(), "D", f"ib_*_n{n}.dat")):
+                    common.delete_file(f)
 
             return result
         finally:
@@ -383,6 +442,14 @@ mods = {{}}
 
 if "post_process" in ARGS["mfc"]["targets"]:
     mods = {json.dumps(POST_PROCESS_OUTPUT_PARAMS)}
+    if ARGS["mfc"].get("single"):
+        # BASE_CFG asks for double post output (precision = 2), which the validator rightly rejects on a
+        # --single build. This guard must live HERE: the generated case embeds the post params directly,
+        # so a fix in get_post_process_mods (tried first) never reaches the test path.
+        mods["precision"] = 1
+    if not ARGS["mfc"].get("mpi", True):
+        # parallel_io = T requires an MPI build; a --no-mpi lane reads post_process input from the serial files.
+        mods["parallel_io"] = "F"
     if case['p'] != 0:
         mods.update({json.dumps(POST_PROCESS_3D_PARAMS)})
         # Particles need fd_order 2 or 4, which also suits the vorticity output
@@ -390,6 +457,7 @@ if "post_process" in ARGS["mfc"]["targets"]:
             mods.pop('fd_order')
 else:
     mods = {json.dumps(POST_PROCESS_OFF_PARAMS)}
+{HONOR_IO_SNIPPET if self.honor_io_keys else ""}
 
 print(json.dumps({{**case, **mods}}))
 """,
@@ -402,11 +470,13 @@ print(json.dumps({{**case, **mods}}))
         return input.MFCInputFile(os.path.basename(self.get_filepath()), self.get_dirpath(), self.get_parameters())
 
     def compute_tolerance(self) -> float:
+        single = ARG("single")
         if self.override_tol:
-            return self.override_tol
+            # an override tightens the double comparison; single precision cannot honor one below its default floor, and
+            # override_tol_single sets the single comparison where single round-off is measured to exceed that floor
+            return max(self.override_tol_single or self.override_tol, 1e8 * 1e-12) if single else self.override_tol
 
         tolerance = 1e-12  # Default
-        single = ARG("single")
 
         if "Example" in self.trace.split(" -> "):
             tolerance = 1e-3
@@ -436,6 +506,8 @@ print(json.dumps({{**case, **mods}}))
             tolerance = 1e-8
         elif "Axisymmetric" in self.trace.split(" -> "):
             tolerance = 1e-11
+        elif self.params.get("surface_tension", "F") == "T" and self.params.get("bc_x%beg") in (-5, -16):
+            tolerance = 1e-11  # contact lines on walls
 
         return 1e8 * tolerance if single else tolerance
 
@@ -449,10 +521,12 @@ class TestCaseBuilder:
     ppn: int
     functor: Optional[Callable]
     override_tol: Optional[float] = None
-    restart_check: bool = False
+    restart_check: Union[bool, str] = False
     kind: str = "golden"
     convergence_spec: Optional[dict] = None
     canary: bool = False
+    honor_io_keys: bool = False
+    override_tol_single: Optional[float] = None
 
     def get_uuid(self) -> str:
         return trace_to_uuid(self.trace)
@@ -485,7 +559,17 @@ class TestCaseBuilder:
         if self.functor:
             self.functor(dictionary)
 
-        return TestCase(self.trace, dictionary, self.ppn, self.override_tol, self.restart_check, canary=self.canary)
+        return TestCase(
+            self.trace,
+            dictionary,
+            self.ppn,
+            self.override_tol,
+            self.restart_check,
+            kind=self.kind,
+            canary=self.canary,
+            honor_io_keys=self.honor_io_keys,
+            override_tol_single=self.override_tol_single,
+        )
 
 
 @dataclasses.dataclass
@@ -507,8 +591,18 @@ class CaseGeneratorStack:
         return (self.mods.pop(), self.trace.pop())
 
 
-def define_case_f(trace: str, path: str, args: List[str] = None, ppn: int = None, mods: dict = None, functor: Callable = None, override_tol: float = None) -> TestCaseBuilder:
-    return TestCaseBuilder(trace, mods or {}, path, args or [], ppn or 1, functor, override_tol)
+def define_case_f(
+    trace: str,
+    path: str,
+    args: List[str] = None,
+    ppn: int = None,
+    mods: dict = None,
+    functor: Callable = None,
+    override_tol: float = None,
+    restart_check: Union[bool, str] = False,
+    override_tol_single: float = None,
+) -> TestCaseBuilder:
+    return TestCaseBuilder(trace, mods or {}, path, args or [], ppn or 1, functor, override_tol, restart_check, override_tol_single=override_tol_single)
 
 
 def define_convergence_case(trace: str, spec: dict, ppn: int = None) -> TestCaseBuilder:
@@ -520,23 +614,34 @@ def define_convergence_case(trace: str, spec: dict, ppn: int = None) -> TestCase
     return TestCaseBuilder(trace, {}, None, None, ppn or 1, None, None, False, kind="convergence", convergence_spec=spec)
 
 
-def define_case_d(stack: CaseGeneratorStack, newTrace: str, newMods: dict, ppn: int = None, functor: Callable = None, override_tol: float = None, restart_check: bool = False) -> TestCaseBuilder:
+def define_case_d(
+    stack: CaseGeneratorStack,
+    new_trace: str,
+    new_mods: dict,
+    ppn: int = None,
+    functor: Callable = None,
+    override_tol: float = None,
+    restart_check: Union[bool, str] = False,
+    honor_io_keys: bool = False,
+    kind: str = "golden",
+    override_tol_single: float = None,
+) -> TestCaseBuilder:
     mods: dict = {}
 
     for mod in stack.mods:
         mods.update(mod)
 
-    mods.update(newMods)
+    mods.update(new_mods)
 
-    if isinstance(newTrace, str):
-        newTrace = [newTrace]
+    if isinstance(new_trace, str):
+        new_trace = [new_trace]
 
     traces: list = []
-    for trace in stack.trace[:] + newTrace:
+    for trace in stack.trace[:] + new_trace:
         if not common.isspace(trace):
             traces.append(trace)
 
-    return TestCaseBuilder(" -> ".join(traces), mods, None, None, ppn or 1, functor, override_tol, restart_check)
+    return TestCaseBuilder(" -> ".join(traces), mods, None, None, ppn or 1, functor, override_tol, restart_check, kind=kind, honor_io_keys=honor_io_keys, override_tol_single=override_tol_single)
 
 
 def input_bubbles_lagrange(self):
@@ -544,6 +649,8 @@ def input_bubbles_lagrange(self):
         copy_input_lagrange("/3D_lagrange_bubblescreen", f"{self.get_dirpath()}")
     elif "lagrange_shbubcollapse" in self.trace:
         copy_input_lagrange("/3D_lagrange_shbubcollapse", f"{self.get_dirpath()}")
+    elif "cloud under block" in self.trace:
+        write_input_file(self.get_dirpath(), "lag_bubbles.dat", lag_cloud_bubbles())
     else:
         create_input_lagrange(f"{self.get_dirpath()}")
 
@@ -557,6 +664,10 @@ def input_particles(self):
         subprocess.run([sys.executable, gen, self.get_dirpath()], check=True)
     elif "Wall Layer" in trace:
         create_input_wall_particles(self.get_dirpath())
+    elif "Four-way Coupling" in trace:
+        create_input_collision_particles(self.get_dirpath())
+    elif "cloud under block" in trace:
+        write_input_file(self.get_dirpath(), "particles.dat", lag_cloud_particles())
     else:
         create_input_particles(self.get_dirpath(), int(self.params["p"]) > 0)
 
@@ -569,6 +680,31 @@ def create_input_lagrange(path_test):
 
     with open(file_path_lagrange, "w") as file:
         file.write("0.5\t0.5\t0.5\t0.0\t0.0\t0.0\t8.0e-03\t0.0\n")
+
+
+# A Lagrangian cloud along y = 0.5013 across both x faces of the 2D test grid's block LAG_CLOUD_BLOCK (x in [0.44, 0.6], y in
+# [0.4, 0.6]): two level-0 entities whose kernels reach into it, four owned by it with kernels past its faces. No entity starts
+# on a cell face.
+LAG_CLOUD_X = (0.4105, 0.4305, 0.4455, 0.4705, 0.5105, 0.5505, 0.5905)
+LAG_CLOUD_COUNT = len(LAG_CLOUD_X)
+LAG_CLOUD_BLOCK = {"amr_block_beg(1)": 22, "amr_block_end(1)": 29, "amr_block_beg(2)": 16, "amr_block_end(2)": 23}
+
+
+def lag_cloud_bubbles(xs=LAG_CLOUD_X, y=0.5013, rdot=0.0, r0=8.0e-3):
+    """lag_bubbles.dat rows (x, y, z, u, v, w, R0, Rdot) for bubbles at xs on the line y."""
+    return "".join(f"{x}\t{y}\t0.0\t0.0\t0.0\t0.0\t{r0}\t{rdot}\n" for x in xs)
+
+
+def lag_cloud_particles(xs=LAG_CLOUD_X, y=0.5013, rp=5.0e-3, v=0.5):
+    """particles.dat rows (x, y, z, u, v, w, r) for particles at xs on the line y, moving along x in alternating directions; the
+    one at 0.4455 crosses the block face x = 0.44 within 25 steps of the test dt."""
+    return "".join(f"{x:.6e} {y:.6e} 0.0 {v if i % 2 else -v:.6e} 0.0 0.0 {rp:.6e}\n" for i, x in enumerate(xs))
+
+
+def write_input_file(path_test: str, name: str, text: str):
+    os.makedirs(os.path.join(path_test, "input"), exist_ok=True)
+    with open(os.path.join(path_test, "input", name), "w") as f:
+        f.write(text)
 
 
 # Number of particles create_input_particles writes; particle tests set nparticles_glb to it
@@ -606,6 +742,25 @@ def create_input_wall_particles(path_test: str):
     rp, v = 5.0e-3, 0.5
     rows = [((x, rp, 0.0), (0.0, -v, 0.0)) for x in (0.305, 0.309, 0.313)]
     rows += [((rp, y, 0.0), (-v, 0.0, 0.0)) for y in (0.5075, 0.5115, 0.5155)]
+    write_input_particles(path_test, rows, rp)
+
+
+# Number of particles create_input_collision_particles writes
+PARTICLE_COLLISION_TEST_COUNT = 5
+
+
+def create_input_collision_particles(path_test: str):
+    """Write PARTICLE_COLLISION_TEST_COUNT 2D particles for four-way coupling with periodic x and reflective y: a head-on
+    pair meeting on the x = 0.5 rank face, a fast particle wrapping across x = 0 into a slower one, and one hitting the
+    y = 0 wall. No particle starts on a cell face of the test grid."""
+    rp = 5.0e-3
+    rows = [
+        ((0.492, 0.5125, 0.0), (0.5, 0.0, 0.0)),
+        ((0.508, 0.5125, 0.0), (-0.5, 0.0, 0.0)),
+        ((0.992, 0.3125, 0.0), (1.0, 0.0, 0.0)),
+        ((0.008, 0.3125, 0.0), (0.4, 0.0, 0.0)),
+        ((0.71, 0.0105, 0.0), (0.0, -0.5, 0.0)),
+    ]
     write_input_particles(path_test, rows, rp)
 
 

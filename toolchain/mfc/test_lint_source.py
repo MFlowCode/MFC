@@ -5,6 +5,7 @@ from mfc.lint_source import (
     check_amd_species_array_sizes,
     check_device_routine_element_args,
     check_double_precision,
+    check_gpu_attach,
     check_integer_wp,
     check_manual_registry_bcasts,
     check_stage_guards,
@@ -332,3 +333,14 @@ def test_a_non_species_array_is_not_flagged(tmp_path):
     (src / "m_x.fpp").write_text("\n".join(_amd_block("real(wp), dimension(3) :: alpha_rho_IP")), encoding="utf-8")
 
     assert check_amd_species_array_sizes(tmp_path) == []
+
+
+def test_gpu_attach_flagged_outside_enter_data(tmp_path):
+    _write_src(tmp_path, "simulation/m_a.fpp", "        $:GPU_PARALLEL_LOOP(collapse=3, &\n            & attach='[q%sf]')\n")
+    errors = check_gpu_attach(tmp_path)
+    assert len(errors) == 1 and "GPU_PARALLEL_LOOP" in errors[0] and ":1 " in errors[0]
+
+
+def test_gpu_attach_allowed_in_enter_data(tmp_path):
+    _write_src(tmp_path, "simulation/m_b.fpp", "        $:GPU_ENTER_DATA(attach='[q%sf]')\n        $:GPU_DATA(copyin='[x]')\n        ! $:GPU_DATA(attach='[q]')\n")
+    assert check_gpu_attach(tmp_path) == []

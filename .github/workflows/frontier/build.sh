@@ -7,8 +7,8 @@ trap '' HUP
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cluster_name="$(basename "$SCRIPT_DIR")"
 case "$cluster_name" in
-    frontier)     compiler_flag="f" ;;
-    frontier_amd) compiler_flag="famd" ;;
+    frontier)     compiler_flag="fcce" ;;
+    frontier_amd) compiler_flag="f" ;;
     *) echo "ERROR: Unknown cluster '$cluster_name'"; exit 1 ;;
 esac
 
@@ -21,6 +21,12 @@ build_opts="$gpu_opts"
 
 source .github/scripts/clean-build.sh
 clean_build
+
+# Reuse the dependencies another job already built for this compiler, these
+# modules and these pinned versions; the toolchain then skips them below.
+source .github/scripts/deps-cache.sh
+deps_cache_init "$cluster_name" "$build_opts"
+deps_cache_restore
 
 source .github/scripts/retry-build.sh
 
@@ -37,6 +43,7 @@ deps_rc=${PIPESTATUS[0]}
 if [ "$deps_rc" -ne 0 ]; then
     exit 1
 fi
+deps_cache_save
 
 # syscheck too: it links in seconds, and building it here leaves the concurrent
 # compute-node build variants (common/build.sh) nothing to race over installing.

@@ -27,7 +27,7 @@ ${helpers.template_prologue()}
 
 ok ":) Loading modules:\n"
 cd "${MFC_ROOT_DIR}"
-. ./mfc.sh load -c t -m ${'g' if gpu_enabled else 'c'}
+. ./mfc.sh load -c turing -m ${'g' if gpu_enabled else 'c'}
 cd - > /dev/null
 echo
 

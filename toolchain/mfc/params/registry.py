@@ -109,6 +109,13 @@ class IndexedFamily:
             raise ValueError(f"max_index must be >= 1 or None, got {self.max_index}")
 
 
+def _family_param_def(name: str, ptype: ParamType, tags) -> ParamDef:
+    """ParamDef for one member of an indexed family, with its pattern description."""
+    from .descriptions import get_description  # pylint: disable=import-outside-toplevel
+
+    return ParamDef(name=name, param_type=ptype, tags=set(tags), description=get_description(name))
+
+
 class _FamilyAwareMapping(Mapping):
     """
     Read-only mapping that combines scalar params with indexed family lookups.
@@ -139,7 +146,7 @@ class _FamilyAwareMapping(Mapping):
         for fam in families.values():
             for attr_name, (ptype, tags) in fam.attrs.items():
                 key = f"{fam.base_name}(1)%{attr_name}"
-                self._examples[key] = ParamDef(name=key, param_type=ptype, tags=set(tags))
+                self._examples[key] = _family_param_def(key, ptype, tags)
 
     def _make_param_def(self, name: str) -> Optional[ParamDef]:
         """Build a ParamDef from a family match, or return None."""
@@ -147,7 +154,7 @@ class _FamilyAwareMapping(Mapping):
         if result is None:
             return None
         ptype, tags = result
-        return ParamDef(name=name, param_type=ptype, tags=set(tags))
+        return _family_param_def(name, ptype, tags)
 
     def __getitem__(self, key: str) -> ParamDef:
         try:
@@ -320,7 +327,7 @@ class ParamRegistry:
         if result is None:
             return None
         ptype, tags = result
-        return ParamDef(name=name, param_type=ptype, tags=set(tags))
+        return _family_param_def(name, ptype, tags)
 
     def get_params_by_tag(self, tag: str) -> Dict[str, ParamDef]:
         """

@@ -89,10 +89,21 @@ def __get_template() -> Template:
         cons.print(f"Using template from [magenta]{computer}[/magenta].")
         return Template(file_read(computer), lookup=lookup)
 
+    renamed = {"frontier_amd": "frontier", "tamd": "tuo"}  # templates are named after the compiler; Cray CCE's take _cce
+    if computer in renamed:
+        raise MFCException(f"The {computer} template is now '{renamed[computer]}' (Cray CCE is '{renamed[computer]}_cce').")
+
     raise MFCException(f"Failed to find a template for --computer '{computer}'. Baked-in templates are: {format_list_to_string(list(baked.keys()), 'magenta')}.")
 
 
-def __generate_job_script(targets, case: input.MFCInputFile):
+def __apply_template_defaults(template: Template, case: input.MFCInputFile) -> None:
+    # A template that sets rdma_mpi_default (<%! rdma_mpi_default = True %>) runs on GPU-aware MPI unless the case says otherwise
+    if ARG("gpu") != gpuConfigOptions.NONE.value and "rdma_mpi" not in case.params and getattr(template.module, "rdma_mpi_default", False):
+        cons.print("Template enables GPU-aware MPI: [magenta]rdma_mpi = T[/magenta] (set rdma_mpi in the case to override).")
+        case.params["rdma_mpi"] = "T"
+
+
+def __generate_job_script(targets, case: input.MFCInputFile, template: Template):
     env = {}
     if ARG("gpus") is not None:
         gpu_ids = ",".join([str(_) for _ in ARG("gpus")])
@@ -110,7 +121,7 @@ def __generate_job_script(targets, case: input.MFCInputFile):
     gpu_acc = gpu_mode == gpuConfigOptions.ACC.value
     gpu_mp = gpu_mode == gpuConfigOptions.MP.value
 
-    content = __get_template().render(
+    content = template.render(
         **{**ARGS(), "targets": targets},
         ARG=ARG,
         env=env,
@@ -201,8 +212,10 @@ def run(targets=None, case=None):
         if ARG("nodes") > 1 or ARG("tasks_per_node") > 1:
             cons.print(f"  [dim]MPI: {ARG('nodes')} nodes × {ARG('tasks_per_node')} tasks/node = {ARG('nodes') * ARG('tasks_per_node')} total ranks[/dim]")
 
-    __generate_job_script(targets, case)
+    template = __get_template()
+    __apply_template_defaults(template, case)
     __validate_job_options()
+    __generate_job_script(targets, case, template)
     __generate_input_files(targets, case)
 
     if verbosity >= 2:

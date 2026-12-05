@@ -63,7 +63,7 @@ module m_global_parameters
     $:GPU_DECLARE(create='[glb_bounds]')
 
     logical :: cfl_dt
-    ! Simulation Algorithm Parameters generated_case_opt_decls.fpp: now in m_global_parameters_common
+    ! Simulation Algorithm Parameters (generated_case_opt_decls.fpp) live in m_global_parameters_common
 
     !> Hypoelastic NC velocity-coupling mode; exactly one value, derived from riemann_solver + hypo_hll_interface_rhs.
     integer, parameter :: hypo_nc_mode_none = 0         !< no hypoelastic NC velocity coupling
@@ -163,6 +163,14 @@ module m_global_parameters
     ! idwint are the same otherwise. Stands for "InDices With BUFFer".
     type(int_bounds_info) :: idwbuff(1:3)
     $:GPU_DECLARE(create='[idwbuff]')
+    !> ALLOCATION bounds for the solver working set, as distinct from the RUNTIME bounds in idwbuff: the AMR fine advance rewrites
+    !! m/idwint/idwbuff to a block but the arrays stay as allocated, so they must hold the largest grid seen (coarse subdomain or
+    !! refined block). Equal to idwbuff unless amr_max_grid_size pins a cap larger than the subdomain.
+    type(int_bounds_info) :: idwbuff_alloc(1:3)
+
+    !> Interior allocation extents, the m/n/p counterpart of idwbuff_alloc, for scratch sized on bare m/n/p (m_riemann_solvers,
+    !! m_weno, the x/y/z_cb family). Equal to m/n/p unless amr_max_grid_size pins a cap larger than the subdomain.
+    integer :: m_alloc, n_alloc, p_alloc
 
     !> @name Herschel-Bulkley non-Newtonian viscosity: per-fluid flags and parameter arrays.
     !> @{
@@ -175,6 +183,12 @@ module m_global_parameters
 
     $:GPU_DECLARE(create='[any_non_newtonian, is_non_newtonian, hb_tau0, hb_K, hb_nn, hb_m_arr, hb_mu_min, hb_mu_max, fluid_inv_re]')
 
+    !> Cap on the VCFL of the adaptive step: the measured SSP-RK3 limit of the viscous stencil in num_dims dimensions with a margin
+    !! (s_set_visc_dt_cap); visc_dt_stencil names the stencil for messages
+    real(wp)          :: visc_dt_cap
+    character(len=40) :: visc_dt_stencil
+    $:GPU_DECLARE(create='[visc_dt_cap]')
+
     ! WENO averaging flag: use arithmetic mean or unaltered WENO-reconstructed cell-boundary values
     !> @{
     real(wp) :: wa_flg
@@ -185,8 +199,8 @@ module m_global_parameters
     !> @name The coordinate direction indexes and flags (flg), respectively, for which the configurations will be determined with
     !! respect to a working direction and that will be used to isolate the contributions, in that direction, in the dimensionally
     !! split system of equations. Declared here rather than in m_global_parameters_common so the hot dimensionally-split kernels
-    !! (Riemann solvers) read them from their own module: use-associating them from common costs ~18 kB/work-item of register spill
-    !! on AMD OpenMP offload. Common code takes the mapping as explicit arguments instead.
+    !! (Riemann solvers) read them from their own module: use-associating them from common causes heavy register spill on AMD OpenMP
+    !! offload. Common code takes the mapping as explicit arguments instead.
     !> @{
     integer, dimension(3)  :: dir_idx
     real(wp), dimension(3) :: dir_flg
@@ -197,7 +211,8 @@ module m_global_parameters
     $:GPU_DECLARE(create='[dir_idx, dir_flg, dir_idx_tau, stress_perm]')
 
     integer :: buff_size  !< Number of ghost cells for boundary condition storage
-    $:GPU_DECLARE(create='[buff_size]')
+    integer :: gp_layers  !< Depth of the solid shell the IBM fills with ghost points
+    $:GPU_DECLARE(create='[buff_size, gp_layers]')
 
     ! shear_num, shear_indices, shear_BC_flip_num, shear_BC_flip_indices: in m_global_parameters_common
 
@@ -223,7 +238,7 @@ module m_global_parameters
     !> @name Immersed Boundaries
     !> patch_ib, ib_airfoil, stl_models, particle_cloud: auto-generated in generated_decls.fpp
     !> @{
-    integer, dimension(num_local_ibs_max) :: local_ib_patch_ids  !< lookup table of IBs in the local compute domain
+    integer, allocatable, dimension(:) :: local_ib_patch_ids  !< lookup table of IBs in the local compute domain
     integer, allocatable, dimension(:,:,:) :: ib_neighbor_ranks  !< MPI ranks of neighborhood domains, indexed (-N:N,-N:N,-N:N)
     type(ib_airfoil_grid), dimension(num_ib_airfoils_max) :: ib_airfoil_grids  !< Per-airfoil computed surface grids
 
@@ -287,11 +302,16 @@ module m_global_parameters
     !> @{
     !> @}
 
-    real(wp)                                    :: mytime  !< Current simulation time
+    real(wp)                                    :: mytime  !< Current simulation time (start of the step)
+    real(wp)                                    :: t_rhs   !< Time of the state the current RHS evaluates (its RK stage time)
     type(pres_field), allocatable, dimension(:) :: pb_ts
+    !> AMR fields per block: sys_size conserved variables, then with non-polytropic QBMM each R0 bin's pb then mv node values
+    !! (amr_npb columns, in the pb/mv file order). Store, patch, waves and restart move amr_nst; reflux and diagnostics sys_size.
+    integer                                     :: amr_npb = 0, amr_nst = 0
     type(pres_field), allocatable, dimension(:) :: mv_ts
 
-    $:GPU_DECLARE(create='[mytime, pb_ts, mv_ts]')
+    $:GPU_DECLARE(create='[t_rhs, pb_ts, mv_ts]')
+    $:GPU_DECLARE(create='[amr_npb, amr_nst]')
 
     !> @name lagrangian subgrid bubble parameters
     !> lag_params: auto-generated in generated_decls.fpp
@@ -301,8 +321,13 @@ module m_global_parameters
     integer :: n_el_bubs_loc, n_el_bubs_glb  !< Number of Lagrangian bubbles (local and global)
     logical :: moving_lag_bubbles
     logical :: lag_pressure_force
-    logical :: lag_gravity_force
-    integer :: lag_vel_model, lag_drag_model
+    ! subcycled AMR advance state (amr_subcycle)
+    logical  :: amr_sub_on = .false.     !< a subcycled step is in progress (flux captures accumulate rk3_w * the level dt)
+    logical  :: amr_sub_first = .false.  !< the fine substep is its parent step's first (stage 1 restarts the fine registers)
+    integer  :: amr_adv_level = 0        !< the level the batched fine advance is restricted to (0: every refined level)
+    real(wp) :: amr_par_theta = 1._wp    !< subcycled level>=2 fills read (1-theta)*parent backup + theta*parent (1: current only)
+    logical  :: lag_gravity_force
+    integer  :: lag_vel_model, lag_drag_model
     $:GPU_DECLARE(create='[n_el_bubs_loc, n_el_bubs_glb]')
     $:GPU_DECLARE(create='[moving_lag_bubbles, lag_vel_model, lag_drag_model]')
     type(bub_q_idx_info) :: bub_q_idx  !< Lagrangian bubble projected-field indices
@@ -324,7 +349,116 @@ module m_global_parameters
     !> @{!
     !> @}
 
+    !> Coarse CONS ghosts at internal faces are already valid for this stage (the AMR cons halo ran before the coarse RHS), so
+    !! s_compute_rhs converts over the buffered domain and skips the PRIM MPI exchange (byte-identical: the conversion is
+    !! pointwise).
+    logical :: amr_cons_ghosts_valid = .false.
+    !> true on the current block's single owner rank: amr_block_owner(amr_cur) == proc_rank; kept by s_set_amr_fine_geometry
+    logical :: amr_rank_owns_block = .true.
+
+    !> Current AMR fine-block box in level-0 cell indices (kept by s_set_amr_fine_geometry); lives here so m_amr_registers can read
+    !! it without a use-cycle through m_amr.
+    integer :: amr_region_lo(3) = 0, amr_region_hi(3) = 0
+    !> The active dimensions, and this rank's coarse subdomain origin and extent padded to 3-vectors (0 in collapsed dims), so
+    !! per-dimension geometry is one masked vector expression.
+    logical :: amr_dim(3) = .true.
+    integer :: amr_sidx(3) = 0, amr_ext(3) = 0
+
+    !> The block's coarse footprint driving the coarse<->fine gather/scatter, per dim (collapsed dims 0:0): the entire block on its
+    !! owner, empty (lo > hi) elsewhere. Level-dependent frame: a level-1 block records global level-0 cell indices; a level>=2
+    !! owner records its parent's fine-cell frame, amr_ref_ratio*(region - parent_region_lo). Local fine index 0 maps to footprint
+    !! cell amr_isect_lo. Kept by s_set_amr_fine_geometry.
+    integer :: amr_isect_lo(3) = 0, amr_isect_hi(3) = 0
+
+    !> Number of active AMR fine-block slots (>= 1) and the working slot index selecting which one the per-block machinery operates
+    !! on. Lives here so m_amr and m_amr_registers share it without a use-cycle.
+    integer :: amr_num_blocks = 1, amr_cur = 1
+
+    !> Per-slot mirrors (allocated 1:amr_max_blocks by m_amr): region box, rank intersection and ownership flag of every block.
+    !! s_set_amr_fine_geometry writes the current slot's entry; s_amr_select_slot copies a slot's entry into the working mirrors.
+    integer, allocatable :: amr_region_lo_all(:,:), amr_region_hi_all(:,:)
+    !> Spacing ratio of the finest cell over each coarse cell (1 where uncovered), and the powers of it by which that cell's
+    !! inviscid, diffusive and capillary CFL numbers exceed the coarse cell's (a subcycled level also takes dt/ratio). Rebuilt by
+    !! s_amr_build_cfl_map whenever the block set changes.
+    real(wp), allocatable :: amr_cfl_rf(:,:,:)
+    real(wp)              :: amr_cfl_pow(3) = 0._wp
+    $:GPU_DECLARE(create='[amr_cfl_rf]')
+    integer, allocatable :: amr_isect_lo_all(:,:), amr_isect_hi_all(:,:)
+    logical, allocatable :: amr_owns_all(:)
+    !> Refinement level of each active block (1..amr_max_level) and the deepest level populated. A level-l block refines a
+    !! level-(l-1) region (L0 for l==1); regions stay in L0 cell indices at every level (fine extent per dim is amr_ref_ratio**level
+    !! * region-width - 1).
+    integer, allocatable :: amr_block_level(:)
+    integer              :: amr_num_levels = 1
+
+    !> Fine-level distribution map: SFC/work-balanced single-owner rank per active block, giving amr_rank_owns_block =
+    !! (amr_block_owner(amr_cur) == proc_rank).
+    integer, allocatable :: amr_block_owner(:)
+
+    !> Monotone mesh epoch, incremented wherever amr_seam_pairs_dirty is set and at the end of each slot reconciliation (exchange
+    !! plans bake local slot indices). The boolean cannot serve as plan staleness: the first lazy seam-cache rebuild consumes it and
+    !! ownership can change with no regrid. Lives here so m_amr_registers can key on it without a use-cycle.
+    integer(8) :: amr_mesh_epoch = 0
+
+    !> Participation-local flux-register index (m_amr_registers): global block slot -> dense register slot, 0 when this rank neither
+    !! owns block g, owns g's parent, nor reflux-face-participates in it. The flux-register arrays are sized by amr_reg_n, not
+    !! amr_num_blocks. Rebuilt by s_amr_reg_prepare on every mesh-epoch change. Host-only.
+    integer, allocatable :: amr_reg_of(:)
+    integer              :: amr_reg_n = 0
+    !> Dense register slot of the working block (amr_reg_of(amr_cur), 0 if unmapped); kept by s_amr_select_slot
+    integer :: amr_reg_cur = 0
+    !> Batched fine advance: amr_bat_n members (0 outside a batch), their block ids, shared extents, the stacking dimension (the
+    !! last active one) and the stack stride (block width + two ghost shells). Member i sits at offset amr_bat_off(:, i) =
+    !! (i-1)*amr_bat_w along amr_bat_sd in the bridge and every solver scratch array. amr_bat_lim = members per batch, amr_bat_max =
+    !! table capacity.
+    integer, parameter :: amr_bat_max = 256
+    integer            :: amr_bat_lim = 8
+    integer            :: amr_bat_n = 0, amr_bat_blk(amr_bat_max) = 0, amr_bat_ext(3) = 0, amr_bat_sd = 3, amr_bat_w = 0
+    !> A block may join a batch led by a larger block when padding it to the leader's extent wastes at most amr_bat_pad of its own
+    !! cells. amr_bat_mext holds each member's own extents: the bridge load clamps to its buffered region, and the RK update and
+    !! flux capture touch only its own cells.
+    real(wp), parameter :: amr_bat_pad = 0.1_wp
+    integer             :: amr_bat_mext(3, amr_bat_max) = 0, amr_bat_off(3, amr_bat_max) = 0
+    $:GPU_DECLARE(create='[amr_bat_mext, amr_bat_off]')
+    !> For the IB face forces on a fine frame: each batch member's origin minus the leader's (members read the leader's coordinate
+    !! arrays), and the boxes of the frame's cells that a finer level covers (lo(1:3), hi(1:3) in the frame's indices), where the
+    !! finer level takes the faces. The coarse frame uses the cell map amr_cfl_rf instead.
+    real(wp)             :: amr_bat_xsh(3, amr_bat_max) = 0._wp
+    integer              :: amr_cov_n = 0
+    integer, allocatable :: amr_cov_box(:,:)
+    $:GPU_DECLARE(create='[amr_bat_xsh, amr_cov_box]')
+
 contains
+
+    !> Make block slot islot the working slot: set amr_cur and copy its stored mirrors (region, intersection, ownership) into the
+    !! working globals the per-block machinery reads.
+    subroutine s_amr_select_slot(islot)
+
+        integer, intent(in) :: islot
+
+        amr_cur = islot
+        amr_region_lo = amr_region_lo_all(:,islot); amr_region_hi = amr_region_hi_all(:,islot)
+        amr_isect_lo = amr_isect_lo_all(:,islot); amr_isect_hi = amr_isect_hi_all(:,islot)
+        amr_rank_owns_block = amr_owns_all(islot)
+        if (allocated(amr_reg_of)) amr_reg_cur = amr_reg_of(islot)
+
+    end subroutine s_amr_select_slot
+
+    !> Time at the fraction c of the step of length dt_step that starts at mytime. A fixed dt uses the t_step*dt form a restart
+    !! resumes from (m_start_up), so a restarted run sees bitwise the same times.
+    pure function f_step_time(c, t_step, dt_step) result(t)
+
+        real(wp), intent(in) :: c, dt_step
+        integer, intent(in)  :: t_step
+        real(wp)             :: t
+
+        if (cfl_dt) then
+            t = mytime + c*dt_step
+        else
+            t = (t_step + c)*dt_step
+        end if
+
+    end function f_step_time
 
     !> Assigns default values to the user inputs before reading them in. This enables for an easier consistency check of these
     !! parameters once they are read from the input file.
@@ -390,6 +524,7 @@ contains
         mp_weno = .false.
         weno_avg = .false.
         weno_Re_flux = .false.
+        weno_Re_flux_compact = .true.
         riemann_hypo_ADC = .false.
         ADC_kappa = 1.0_wp
         hll_u_interface = .false.
@@ -404,6 +539,7 @@ contains
         palpha_eps = dflt_real
         ptgalpha_eps = dflt_real
         int_comp = 0
+        face_bound = 0
         ic_eps = dflt_ic_eps
         ic_beta = dflt_ic_beta
         rdma_mpi = .false.
@@ -433,6 +569,8 @@ contains
         chem_params%adap_substeps = .false.
         chem_params%reaction_substeps_max = 0
         chem_params%transport_dt = .false.
+
+        call s_assign_ic_patch_defaults
 
         num_bc_patches = 0
         bc_io = .false.
@@ -541,20 +679,54 @@ contains
 
         ! Immersed Boundaries (sim-specific extras)
         ib_neighborhood_radius = 0
+        num_local_ibs_max = 30000
         collision_model = 0
         collision_temporal_resolution = 0
         coefficient_of_restitution = dflt_real
         collision_time = dflt_real
-        ib_coefficient_of_friction = dflt_real
+        coefficient_of_friction = 0._wp
+        ib_friction_slip_eps = 0._wp
         ib_state_wrt = .false.
+        rank_time_wrt = .false.
+        amr = .false.
+        amr_block_beg(:) = 0
+        amr_block_end(:) = 0
+        amr_regrid_int = 0
+        amr_tag_eps = 0.1_wp
+        amr_tag_abs = .false.
+        amr_tag_var = 1
+        amr_tag_species = 1
+        amr_place_owner = .false.
+        amr_buf = 3
+        amr_snap = 0
+        amr_device_pack = .false.
+        amr_subcycle = .false.
+        amr_prolong = 1
+        ! A small default would cap the global box count and silently truncate the refined region. amr_max_blocks sizes replicated
+        ! metadata only (slots are allocated lazily for owned blocks), so a large pool is cheap.
+        amr_max_blocks = 1024
+        amr_max_grid_size = 0  ! 0 = derive the cap from the decomposition (rank-dependent)
+        amr_max_level = 1
+        amr_cluster_eff = 0.7_wp
+        ! 4, not 1: at 1 the bisection does not converge on its own and splits until amr_max_blocks stops it, which blocks scoped
+        ! clustering; 4 is the smallest value that stops the saturation (8/16 would distort small test grids)
+        amr_blocking_factor = 4
+        amr_ref_ratio = 2
         ib_force_wrt = .false.
         ib_surface_wrt = .false.
+        ib_heat_wrt = .false.
         ib_force_stride = 1
         many_ib_patch_parallelism = .false.
         ib_second_order_vel = .false.
         ib_ip_min_dist = 0._wp
-        ib_ip_interp = 1
-        ib_wall_order = 1
+        ib_flux_wall = .false.
+        ib_slip_ccst = .false.
+        ib_ip_interp = -1  ! auto (s_initialize_ibm_module): 2, or 1 with ib_second_order_vel
+        ib_wall_order = -1  ! auto (s_initialize_ibm_module): 2, or 1 with ib_second_order_vel
+        ib_mass_relax = -1
+        wall_column_dt_frac = 0.1_wp
+        ib_visc_compact = .true.
+        ib_uncover_fill = .false.
 
         ! Bubble modeling (sim-specific)
         bubble_model = 1
@@ -590,6 +762,7 @@ contains
         mean_qdot = 0._wp
         mean_temp = dflt_real
         mean_temp_gain = dflt_real
+        mean_temp_wall = dflt_real
         !> amplitude, frequency, and phase shift sinusoid in each direction
         #:for dir in ['x', 'y', 'z']
             #:for param in ['k', 'w', 'p', 'g']
@@ -634,6 +807,7 @@ contains
             acoustic(j)%element_on = dflt_int
             acoustic(j)%bb_num_freq = dflt_int
             acoustic(j)%bb_lowest_freq = dflt_real
+            acoustic(j)%support_width = dflt_real
             acoustic(j)%bb_bandwidth = dflt_real
         end do
 
@@ -737,11 +911,19 @@ contains
             patch_ib(i)%thermal_bc = 0
             patch_ib(i)%Twall = 0._wp
             patch_ib(i)%thermal_layer = 0._wp
+            patch_ib(i)%rho_solid = 0._wp
+            patch_ib(i)%cp_solid = 0._wp
+            patch_ib(i)%emissivity = 0._wp
+            patch_ib(i)%T_rad = 0._wp
+            patch_ib(i)%heat_power = 0._wp
+            patch_ib(i)%wall_column = .false.
+            patch_ib(i)%wall_column_len = 0._wp
             patch_ib(i)%surface_reaction = 0
 
             patch_ib(i)%v_blow = 0._wp
             patch_ib(i)%inj_species = 0
             patch_ib(i)%burn_rate_exp = 0._wp
+            patch_ib(i)%mass_bank = 0._wp
             patch_ib(i)%burn_rate_pref = 0._wp
 
             ! Variables to handle moving immersed boundaries, defaulting to no movement
@@ -848,10 +1030,18 @@ contains
 
             if (qbmm) then
                 @:ALLOCATE(qbmm_idx%moms(nb, nmom))
+                ! fullmom: read by the patch routines that fill AMR blocks
+                @:ALLOCATE(qbmm_idx%fullmom(nb, 0:nmom, 0:nmom))
                 do i = 1, nb
                     do j = 1, nmom
                         qbmm_idx%moms(i, j) = eqn_idx%bub%beg + (j - 1) + (i - 1)*nmom
                     end do
+                    qbmm_idx%fullmom(i, 0, 0) = qbmm_idx%moms(i, 1)
+                    qbmm_idx%fullmom(i, 1, 0) = qbmm_idx%moms(i, 2)
+                    qbmm_idx%fullmom(i, 0, 1) = qbmm_idx%moms(i, 3)
+                    qbmm_idx%fullmom(i, 2, 0) = qbmm_idx%moms(i, 4)
+                    qbmm_idx%fullmom(i, 1, 1) = qbmm_idx%moms(i, 5)
+                    qbmm_idx%fullmom(i, 0, 2) = qbmm_idx%moms(i, 6)
                     qbmm_idx%rs(i) = qbmm_idx%moms(i, 2)
                     qbmm_idx%vs(i) = qbmm_idx%moms(i, 3)
                 end do
@@ -908,6 +1098,18 @@ contains
                 end do
             end if
         end if
+        ! weno_Re_flux_compact (default T) applies to Cartesian weno_Re_flux runs only
+        weno_Re_flux_compact = weno_Re_flux_compact .and. weno_Re_flux .and. .not. cyl_coord
+        ! ib_visc_compact (default T) applies to Cartesian viscous weno_Re_flux runs with a body: the wide WENO gradient would read
+        ! solid cells past the filled ghost layers, which hold the frozen wall velocity, not the ghost fill (#2041)
+        ib_visc_compact = ib_visc_compact .and. ib .and. viscous .and. weno_Re_flux .and. .not. cyl_coord
+        ! Without it and without weno_Re_flux_compact (cylindrical, or both opted out) the WENO-chain face-normal viscous gradient
+        ! reads 2*weno_polyn + 2 cells into the solid: fill them all
+        gp_layers = 3
+        if (ib .and. viscous .and. weno_Re_flux .and. .not. (ib_visc_compact .or. weno_Re_flux_compact)) then
+            gp_layers = max(gp_layers, 2*weno_polyn + 2)
+        end if
+        call s_set_visc_dt_cap()
 
         ! Herschel-Bulkley non-Newtonian viscosity: gather per-fluid parameters into device arrays
         @:ALLOCATE(is_non_newtonian(1:num_fluids))
@@ -943,6 +1145,7 @@ contains
             allocate (MPI_IO_DATA%view(1:sys_size))
             allocate (MPI_IO_DATA%var(1:sys_size))
         end if
+        if (ib) allocate (local_ib_patch_ids(num_local_ibs_max))
 
         ! Configure WENO averaging flag (arithmetic mean vs. unaltered values)
         wa_flg = 0._wp; if (weno_avg) wa_flg = 1._wp
@@ -986,12 +1189,45 @@ contains
         end if
 
         call s_configure_coordinate_bounds(recon_type, weno_polyn, muscl_polyn, igr_order, buff_size, idwint, idwbuff, viscous, &
-                                           & euler_lagrange, m, n, p, num_dims, igr, ib, fd_number)
+                                           & euler_lagrange, m, n, p, num_dims, igr, ib, fd_number, gp_layers)
         $:GPU_UPDATE(device='[idwint, idwbuff]')
+
+        ! Allocation bounds: the coarse subdomain, widened to hold a refined block when amr_max_grid_size pins one larger than it.
+        ! A pinned cap of C coarse cells is amr_ref_ratio*C - 1 fine cells plus the same ghost shell.
+        idwbuff_alloc = idwbuff
+        if (amr .and. amr_max_grid_size > 0) then
+            do i = 1, num_dims
+                idwbuff_alloc(i)%end = max(idwbuff(i)%end, amr_ref_ratio*amr_max_grid_size - 1 - idwbuff(i)%beg)
+            end do
+        end if
+
+        if (amr) then
+            ! the batched fine advance runs one s_compute_rhs over up to amr_bat_lim same-extent blocks stacked along the last
+            ! active dimension, each with its ghost shell: the scratch must hold that slab. A block is bounded by amr_maxc_fit
+            ! (m_amr), bounded in turn by this rank's half-extent, so the slab is sized from it without the reduction.
+            block
+                integer :: sd, cap
+                sd = num_dims
+                select case (sd)
+                case (1); cap = m
+                case (2); cap = n
+                case default; cap = p
+                end select
+                cap = (cap + 1)/amr_ref_ratio
+                if (amr_max_grid_size > 0) cap = min(cap, amr_max_grid_size)
+                idwbuff_alloc(sd)%end = max(idwbuff_alloc(sd)%end, amr_bat_lim*(amr_ref_ratio*cap + 2*buff_size) - buff_size - 1)
+            end block
+        end if
+
+        ! inverts idwbuff's definition (end = m - beg): the interior extent the allocation bound implies (0 for a collapsed dim)
+        m_alloc = idwbuff_alloc(1)%end + idwbuff_alloc(1)%beg
+        n_alloc = idwbuff_alloc(2)%end + idwbuff_alloc(2)%beg
+        p_alloc = idwbuff_alloc(3)%end + idwbuff_alloc(3)%beg
 
         ! Configuring Coordinate Direction Indexes
         if (bubbles_euler) then
-            @:ALLOCATE(ptil( idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
+            @:ALLOCATE(ptil( idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                       & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
         end if
 
         $:GPU_UPDATE(device='[fd_order, fd_number]')
@@ -1014,7 +1250,7 @@ contains
         use_nc_iface_vel = hypo_nc_mode == hypo_nc_mode_interface .or. (hypo_nc_mode == hypo_nc_mode_dual_pass &
             & .and. grid_geometry == 2) .or. (adv_src_mode == adv_src_mode_alpha_iface .and. alt_soundspeed)
 
-        $:GPU_UPDATE(device='[sys_size, buff_size, eqn_idx, adv_n, adap_dt, pi_fac, adap_dt_tol, adap_dt_max_iters]')
+        $:GPU_UPDATE(device='[sys_size, buff_size, gp_layers, eqn_idx, adv_n, adap_dt, pi_fac, adap_dt_tol, adap_dt_max_iters]')
         $:GPU_UPDATE(device='[cfl_target, m, n, p]')
 
         $:GPU_UPDATE(device='[alt_soundspeed, acoustic_source, num_source]')
@@ -1022,7 +1258,7 @@ contains
                      & avg_state, model_eqns, mixture_err, grid_geometry, cyl_coord, mp_weno, weno_eps, teno_CT, low_Mach, ib]')
         $:GPU_UPDATE(device='[riemann_hypo_ADC, ADC_kappa, hll_u_interface, hypo_hll_interface_rhs, hypo_nc_mode]')
 
-        $:GPU_UPDATE(device='[Bx0]')
+        $:GPU_UPDATE(device='[Bx0, amr_tag_var, amr_tag_species, amr_tag_abs]')
 
         $:GPU_UPDATE(device='[chem_params]')
 
@@ -1058,31 +1294,54 @@ contains
             $:GPU_UPDATE(device='[turb_pos, synth_L]')
         end if
 
-        ! Allocating grid variables for the x-, y- and z-directions
-        @:ALLOCATE(x_cb(-1 - buff_size:m + buff_size))
-        @:ALLOCATE(x_cc(-buff_size:m + buff_size))
-        @:ALLOCATE(dx(-buff_size:m + buff_size))
+        ! Allocating grid variables for the x-, y- and z-directions. Sized on *_alloc: s_amr_swap_to_fine writes a block's
+        ! coordinates into these arrays, so they must hold the largest block.
+        @:ALLOCATE(x_cb(-1 - buff_size:m_alloc + buff_size))
+        @:ALLOCATE(x_cc(-buff_size:m_alloc + buff_size))
+        @:ALLOCATE(dx(-buff_size:m_alloc + buff_size))
         @:PREFER_GPU(x_cb)
         @:PREFER_GPU(x_cc)
         @:PREFER_GPU(dx)
 
         if (n == 0) return
-        @:ALLOCATE(y_cb(-1 - buff_size:n + buff_size))
-        @:ALLOCATE(y_cc(-buff_size:n + buff_size))
-        @:ALLOCATE(dy(-buff_size:n + buff_size))
+        @:ALLOCATE(y_cb(-1 - buff_size:n_alloc + buff_size))
+        @:ALLOCATE(y_cc(-buff_size:n_alloc + buff_size))
+        @:ALLOCATE(dy(-buff_size:n_alloc + buff_size))
         @:PREFER_GPU(y_cb)
         @:PREFER_GPU(y_cc)
         @:PREFER_GPU(dy)
 
         if (p == 0) return
-        @:ALLOCATE(z_cb(-1 - buff_size:p + buff_size))
-        @:ALLOCATE(z_cc(-buff_size:p + buff_size))
-        @:ALLOCATE(dz(-buff_size:p + buff_size))
+        @:ALLOCATE(z_cb(-1 - buff_size:p_alloc + buff_size))
+        @:ALLOCATE(z_cc(-buff_size:p_alloc + buff_size))
+        @:ALLOCATE(dz(-buff_size:p_alloc + buff_size))
         @:PREFER_GPU(z_cb)
         @:PREFER_GPU(z_cc)
         @:PREFER_GPU(dz)
 
     end subroutine s_initialize_global_parameters_module
+
+    !> visc_dt_cap: about 0.9 of the largest VCFL, (4/3 mu + mu_b)/rho*dt*sum(dx_d^-2), measured stable with SSP-RK3 (periodic box,
+    !! seeded noise, uniform grid, no bulk viscosity) for the stencil in 1D/2D/3D. Bulk viscosity raises the VCFL faster than the
+    !! stiffest mode's rate, so the cap stays conservative with it. chem_params%transport_dt and igr keep their own limits (no cap).
+    impure subroutine s_set_visc_dt_cap()
+
+        real(wp), dimension(3), parameter :: cap_face = [0.56_wp, 0.61_wp, 0.64_wp]  !< weno_Re_flux = F or compact
+        real(wp), dimension(3), parameter :: cap_ibvc = [0.56_wp, 0.67_wp, 0.72_wp]  !< ib_visc_compact (needs 2D+)
+        ! WENO chain of weno_Re_flux: stable to about 1.6 (2D), capped at 1 to stay within run_time_info's VCFL <= 1 abort
+        real(wp), dimension(3), parameter :: cap_weno = [1._wp, 1._wp, 1._wp]
+
+        if (.not. weno_Re_flux .or. weno_Re_flux_compact) then
+            visc_dt_cap = cap_face(num_dims); visc_dt_stencil = 'the face-difference viscous gradient'
+        else if (ib_visc_compact) then
+            visc_dt_cap = cap_ibvc(num_dims); visc_dt_stencil = 'ib_visc_compact'
+        else
+            visc_dt_cap = cap_weno(num_dims); visc_dt_stencil = 'the weno_Re_flux viscous gradient'
+        end if
+        if (igr .or. chem_params%transport_dt) visc_dt_cap = huge(1._wp)
+        $:GPU_UPDATE(device='[visc_dt_cap]')
+
+    end subroutine s_set_visc_dt_cap
 
     !> Initialize the Lagrangian bubble projected-field indices (bub_q_idx).
     impure subroutine s_initialize_bubble_idx
@@ -1114,7 +1373,7 @@ contains
 
         logical :: two_way, qs_fluct, added_mass
 
-        two_way = particle_params%coupling == coupling_two_way
+        two_way = particle_params%coupling /= coupling_one_way  ! four-way also projects sources onto the fluid
         qs_fluct = particle_params%qs_fluct_force
         added_mass = particle_params%added_mass_force > 0
 
@@ -1190,7 +1449,7 @@ contains
             @:DEALLOCATE(ptil)
             @:DEALLOCATE(qbmm_idx%rs, qbmm_idx%vs, qbmm_idx%ps, qbmm_idx%ms)
             if (qbmm) then
-                @:DEALLOCATE(qbmm_idx%moms)
+                @:DEALLOCATE(qbmm_idx%moms, qbmm_idx%fullmom)
             end if
         end if
 
@@ -1202,6 +1461,7 @@ contains
         deallocate (MPI_IO_DATA%var, MPI_IO_DATA%view)
 
         if (ib) MPI_IO_IB_DATA%var%sf => null()
+        if (allocated(local_ib_patch_ids)) deallocate (local_ib_patch_ids)
 
         if (allocated(neighbor_ranks)) then
             @:DEALLOCATE(neighbor_ranks)

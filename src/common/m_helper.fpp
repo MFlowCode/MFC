@@ -10,18 +10,18 @@ module m_helper
 
     use m_derived_types
     use m_global_parameters
-    use m_constants, only: BC_PERIODIC, seed_kind
+    use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields, down_sample_factor
     use m_helper_basic, only: f_is_finite_gpu
     use ieee_arithmetic  !< For checking NaN
 
     implicit none
 
     private
-    public :: s_comp_n_from_prim, s_comp_n_from_cons, s_initialize_bubbles_model, s_initialize_nonpoly, s_simpson, s_transcoeff, &
-        & s_int_to_str, s_transform_vec, s_transform_triangle, s_transform_model, s_swap, f_cross, f_create_transform_matrix, &
-        & f_create_bbox, s_print_2D_array, f_xor, f_logical_to_int, associated_legendre, real_ylm, double_factorial, factorial, &
-        & f_cut_on, f_cut_off, s_downsample_data, s_upsample_data, s_cross_product, f_unit_vector, s_prng, modmul, &
-        & s_prng_splitmix32, f_local_rank_owns_location, s_sort_int_key_value, f_finite_vec
+    public :: s_pack_ib_state, s_comp_n_from_prim, s_comp_n_from_cons, s_initialize_bubbles_model, s_initialize_nonpoly, &
+        & s_simpson, s_transcoeff, s_int_to_str, s_transform_vec, s_transform_triangle, s_transform_model, s_swap, f_cross, &
+        & f_create_transform_matrix, f_create_bbox, s_print_2D_array, f_xor, f_logical_to_int, associated_legendre, real_ylm, &
+        & double_factorial, factorial, f_cut_on, f_cut_off, s_downsample_data, s_upsample_data, s_cross_product, f_unit_vector, &
+        & s_prng, modmul, s_prng_splitmix32, f_local_rank_owns_location, s_locate_cell, s_sort_int_key_value, f_finite_vec
 
 contains
 
@@ -101,11 +101,10 @@ contains
             ! Compute quadrature weights and nodes for polydisperse simulations
             if (nb > 1) then
                 call s_simpson(weight, R0)
-            else if (nb == 1) then
+            else
+                ! nb == 1 (nb < 1 is rejected by case_validator.py)
                 R0 = 1._wp
                 weight = 1._wp
-            else
-                stop 'Invalid value of nb'
             end if
             R0 = R0*bub_pp%R0ref
         end if
@@ -634,7 +633,7 @@ contains
     elemental function double_factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 
@@ -646,7 +645,7 @@ contains
     elemental function factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 
@@ -700,13 +699,13 @@ contains
         integer                :: ix, iy, iz, x_id, y_id, z_id
         integer, intent(inout) :: m_ds, n_ds, p_ds, m_glb_ds, n_glb_ds, p_glb_ds
 
-        m_ds = int((m + 1)/3) - 1
-        n_ds = int((n + 1)/3) - 1
-        p_ds = int((p + 1)/3) - 1
+        m_ds = int((m + 1)/down_sample_factor) - 1
+        n_ds = int((n + 1)/down_sample_factor) - 1
+        p_ds = int((p + 1)/down_sample_factor) - 1
 
-        m_glb_ds = int((m_glb + 1)/3) - 1
-        n_glb_ds = int((n_glb + 1)/3) - 1
-        p_glb_ds = int((p_glb + 1)/3) - 1
+        m_glb_ds = int((m_glb + 1)/down_sample_factor) - 1
+        n_glb_ds = int((n_glb + 1)/down_sample_factor) - 1
+        p_glb_ds = int((p_glb + 1)/down_sample_factor) - 1
 
         do l = -1, p_ds + 1
             do k = -1, n_ds + 1
@@ -803,6 +802,10 @@ contains
                         else if (glb_bounds_in(${ID}$)%end < location(${ID}$)) then
                             projected_location(${ID}$) = glb_bounds_in(${ID}$)%end - 1.0e-10_wp
                         end if
+                    else
+                        ! a periodic image (e.g. the contact point of a pair across the edge) is owned where it wraps to
+                        projected_location(${ID}$) = glb_bounds_in(${ID}$)%beg + modulo(location(${ID}$) &
+                                           & - glb_bounds_in(${ID}$)%beg, glb_bounds_in(${ID}$)%end - glb_bounds_in(${ID}$)%beg)
                     end if
                     owns_location = owns_location .and. ${X}$_cb(-1) <= projected_location(${ID}$) &
                         & .and. projected_location(${ID}$) < ${X}$_cb(${DIM}$)
@@ -812,5 +815,62 @@ contains
 #endif
 
     end function f_local_rank_owns_location
+
+    !> Locate the cell holding pos by bisection on the cell boundaries, and its computational coordinates scoord (cell index plus
+    !! the fraction of the cell width). Positions beyond the buffer region clamp to its edge cell.
+    subroutine s_locate_cell(pos, cell, scoord)
+
+        $:GPU_ROUTINE(function_name='s_locate_cell',parallelism='[seq]', cray_inline=True)
+
+        real(wp), dimension(3), intent(in)  :: pos
+        real(wp), dimension(3), intent(out) :: scoord
+        integer, dimension(3), intent(out)  :: cell
+        integer                             :: lo, hi, mid
+
+        cell(3) = 0
+        scoord(3) = 0._wp
+        #:for D, CB, N in [(1, 'x_cb', 'm'), (2, 'y_cb', 'n'), (3, 'z_cb', 'p')]
+            if (${D}$ < 3 .or. num_dims == 3) then
+                ! Smallest cell in the buffered range whose right boundary exceeds pos
+                lo = -buff_size; hi = ${N}$ + buff_size
+                do while (lo < hi)
+                    mid = lo + (hi - lo)/2
+                    if (pos(${D}$) >= ${CB}$(mid)) then
+                        lo = mid + 1
+                    else
+                        hi = mid
+                    end if
+                end do
+                cell(${D}$) = lo
+                ! Cell 0 starts at the domain boundary, so the center of cell i is at scoord = i + 1/2
+                scoord(${D}$) = cell(${D}$) + (pos(${D}$) - ${CB}$(cell(${D}$) - 1))/(${CB}$(cell(${D}$)) - ${CB}$(cell(${D}$) - 1))
+            end if
+        #:endfor
+
+    end subroutine s_locate_cell
+
+    !> One IB's restart_data/ib_state record; see ib_state_nfields for the layout.
+    pure subroutine s_pack_ib_state(ib_patch, time, buf, mass_bank)
+
+        type(ib_patch_parameters), intent(in)              :: ib_patch
+        real(wp), intent(in)                               :: time
+        real(wp), dimension(ib_state_nfields), intent(out) :: buf
+        real(wp), optional, intent(in)                     :: mass_bank  !< ib_mass_relax bank; 0 when absent
+
+        buf(1) = time
+        buf(2:4) = ib_patch%force(1:3)
+        buf(5:7) = ib_patch%torque(1:3)
+        buf(8:10) = ib_patch%vel(1:3)
+        buf(11:13) = ib_patch%angular_vel(1:3)
+        buf(14:16) = ib_patch%angles(1:3)
+        buf(17) = ib_patch%x_centroid
+        buf(18) = ib_patch%y_centroid
+        buf(19) = ib_patch%z_centroid
+        buf(20) = ib_patch%radius
+        buf(21) = ib_patch%Twall
+        buf(22) = 0._wp
+        if (present(mass_bank)) buf(22) = mass_bank
+
+    end subroutine s_pack_ib_state
 
 end module m_helper

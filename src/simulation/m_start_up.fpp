@@ -8,6 +8,7 @@
 !> @brief Reads input files, loads initial conditions and grid data, and orchestrates solver initialization and finalization
 module m_start_up
 
+    use m_phase_timing, only: s_phase_tic, s_phase_toc, s_phase_step_tic, s_phase_step_toc, s_phase_report, PH_REGRID
     use m_derived_types
     use m_global_parameters
     use m_mpi_proxy
@@ -54,16 +55,29 @@ module m_start_up
     use m_body_forces
     use m_sim_helpers
     use m_igr
-    use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, recon_type_weno, recon_type_muscl
+    use m_amr, only: amr_maxc_fit, s_initialize_amr_module, s_populate_amr_fine, s_finalize_amr_module, s_amr_setup_ib, &
+        & s_amr_ib_tcond_restart
+    use m_amr_regrid, only: s_amr_regrid
+    use m_amr_state, only: amr_q0, s_amr_bind_coarse
+    use m_amr_stage, only: s_amr_relax_fine, s_amr_apply_ic_patches, s_amr_acoustic_rows, s_amr_lag_init, s_amr_lag_refresh
+    use m_amr_restart, only: s_write_amr_restart, s_read_amr_restart
+    use m_amr_registers, only: s_initialize_amr_registers, s_finalize_amr_registers
+    use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, recon_type_weno, &
+        & recon_type_muscl, ib_state_nfields, coupling_four_way
 
     implicit none
 
     private; public :: s_read_input_file, s_check_input_file, s_read_data_files, s_read_serial_data_files, &
         & s_read_parallel_data_files, s_initialize_internal_energy_equations, s_initialize_modules, s_initialize_gpu_vars, &
-        & s_initialize_mpi_domain, s_finalize_modules, s_perform_time_step, s_save_data, s_save_performance_metrics
+        & s_amr_start_fresh_blocks, s_initialize_mpi_domain, s_finalize_modules, s_perform_time_step, s_save_data, &
+        & s_save_performance_metrics
 
     type(scalar_field), allocatable, dimension(:) :: q_cons_temp
     real(wp)                                      :: dt_init
+
+    !> AMR: the fine level was prolonged from level 0 at start-up (no restart file), so the first step regrids onto the initial
+    !! features
+    logical :: amr_fresh_start = .false.
 
 contains
 
@@ -280,7 +294,7 @@ contains
         integer, dimension(MPI_STATUS_SIZE)  :: status
         integer(KIND=MPI_OFFSET_KIND)        :: disp
         integer(KIND=MPI_OFFSET_KIND)        :: m_MOK, n_MOK, p_MOK
-        integer(KIND=MPI_OFFSET_KIND)        :: WP_MOK, var_MOK
+        integer(KIND=MPI_OFFSET_KIND)        :: STP_MOK, var_MOK
         integer(KIND=MPI_OFFSET_KIND)        :: MOK
         character(LEN=path_len + 2*name_len) :: file_loc
         logical                              :: file_exist
@@ -291,7 +305,6 @@ contains
         ! Downsampled data variables
         integer :: m_ds, n_ds, p_ds
         integer :: m_glb_ds, n_glb_ds, p_glb_ds
-        integer :: m_glb_read, n_glb_read, p_glb_read  !< data size of read
 
         allocate (x_cb_glb(-1:m_glb))
         allocate (y_cb_glb(-1:n_glb))
@@ -301,13 +314,13 @@ contains
         inquire (FILE=trim(file_loc), EXIST=file_exist)
 
         if (down_sample) then
-            m_ds = int((m + 1)/3) - 1
-            n_ds = int((n + 1)/3) - 1
-            p_ds = int((p + 1)/3) - 1
+            m_ds = int((m + 1)/down_sample_factor) - 1
+            n_ds = int((n + 1)/down_sample_factor) - 1
+            p_ds = int((p + 1)/down_sample_factor) - 1
 
-            m_glb_ds = int((m_glb + 1)/3) - 1
-            n_glb_ds = int((n_glb + 1)/3) - 1
-            p_glb_ds = int((p_glb + 1)/3) - 1
+            m_glb_ds = int((m_glb + 1)/down_sample_factor) - 1
+            n_glb_ds = int((n_glb + 1)/down_sample_factor) - 1
+            p_glb_ds = int((p_glb + 1)/down_sample_factor) - 1
         end if
 
         if (file_exist) then
@@ -390,49 +403,29 @@ contains
 
                 if (down_sample) then
                     data_size = (m_ds + 3)*(n_ds + 3)*(p_ds + 3)
-                    m_glb_read = m_glb_ds + 1
-                    n_glb_read = n_glb_ds + 1
-                    p_glb_read = p_glb_ds + 1
                 else
                     data_size = (m + 1)*(n + 1)*(p + 1)
-                    m_glb_read = m_glb + 1
-                    n_glb_read = n_glb + 1
-                    p_glb_read = p_glb + 1
                 end if
                 call s_check_restart_file_size(ifile, file_loc, int(data_size, MPI_OFFSET_KIND)*int(storage_size(0._stp)/8, &
                                                & MPI_OFFSET_KIND)*nvars_MOK)
 
-                m_MOK = int(m_glb_read + 1, MPI_OFFSET_KIND)
-                n_MOK = int(m_glb_read + 1, MPI_OFFSET_KIND)
-                p_MOK = int(m_glb_read + 1, MPI_OFFSET_KIND)
-                WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
-                MOK = int(1._wp, MPI_OFFSET_KIND)
-
                 if (bubbles_euler .or. hypoelasticity) then
                     do i = 1, sys_size
-                        var_MOK = int(i, MPI_OFFSET_KIND)
-
                         call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                     end do
                     ! Read pb and mv for non-polytropic qbmm
                     if (qbmm .and. .not. polytropic) then
                         do i = sys_size + 1, sys_size + 2*nb*nnode
-                            var_MOK = int(i, MPI_OFFSET_KIND)
-
                             call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                         end do
                     end if
                 else
                     if (down_sample) then
                         do i = 1, sys_size
-                            var_MOK = int(i, MPI_OFFSET_KIND)
-
                             call MPI_FILE_READ(ifile, q_cons_temp(i)%sf, data_size*mpi_io_type, mpi_io_p, status, ierr)
                         end do
                     else
                         do i = 1, sys_size
-                            var_MOK = int(i, MPI_OFFSET_KIND)
-
                             call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                         end do
                     end if
@@ -469,14 +462,14 @@ contains
                 m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
                 n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
                 p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-                WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+                STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
                 MOK = int(1._wp, MPI_OFFSET_KIND)
-                call s_check_restart_file_size(ifile, file_loc, m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*nvars_MOK)
+                call s_check_restart_file_size(ifile, file_loc, m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*nvars_MOK)
 
                 if (bubbles_euler .or. hypoelasticity) then
                     do i = 1, sys_size
                         var_MOK = int(i, MPI_OFFSET_KIND)
-                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                         call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                         call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -485,7 +478,7 @@ contains
                     if (qbmm .and. .not. polytropic) then
                         do i = sys_size + 1, sys_size + 2*nb*nnode
                             var_MOK = int(i, MPI_OFFSET_KIND)
-                            disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                            disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                             call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                             call MPI_FILE_READ(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -495,7 +488,7 @@ contains
                     do i = 1, sys_size
                         var_MOK = int(i, MPI_OFFSET_KIND)
 
-                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                        disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
                         call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                         call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
@@ -614,6 +607,12 @@ contains
         real(wp)                :: dt_floor
         character(len=8)        :: lim_str  !< Time-step limiter tag, e.g. ' (ICFL)'
 
+        call s_phase_step_tic()
+        if (t_step == t_step_start) then
+            call s_amr_check_fixed_dt()
+            call s_check_fixed_dt_viscous()
+            if (amr_regrid_int > 0) call s_amr_check_fixed_dt(reach=.true.)
+        end if
         if (cfl_dt) then
             if (cfl_const_dt .and. t_step == 0) call s_compute_dt()
 
@@ -683,18 +682,33 @@ contains
         end if
 
         ! Advance time after RK so source terms see current-step time. With a fixed dt, use the same t_step*dt a restart
-        ! starts from (p_main): a running sum drifts from it (1290 ulps by step 27000), so a restarted run would see the
+        ! starts from (p_main): a running sum drifts from it, so a restarted run would see the
         ! prescribed IB kinematics, inflow ramps and forcing at slightly different times than the run it continues
         if (cfl_dt) then
             mytime = mytime + dt
         else
-            mytime = (t_step + 1)*dt
+            mytime = real(t_step + 1, wp)*dt
         end if
 
-        if (relax) call s_infinite_relaxation_k(q_cons_ts(1)%vf)
+        if (relax) then
+            call s_infinite_relaxation_k(q_cons_ts(1)%vf)
+            if (amr) call s_amr_relax_fine(amr_q0)
+        end if
 
         ! Time-stepping loop controls
         t_step = t_step + 1
+
+        if (amr .and. amr_regrid_int > 0) then
+            if (mod(t_step, amr_regrid_int) == 0) then
+                call s_phase_tic(PH_REGRID)
+                call s_amr_regrid(amr_q0)
+                call s_amr_check_fixed_dt()
+                call s_amr_lag_refresh(bc_type)
+                call s_phase_toc(PH_REGRID)
+            end if
+        end if
+
+        call s_phase_step_toc()
 
     end subroutine s_perform_time_step
 
@@ -712,9 +726,9 @@ contains
         call s_mpi_barrier()
 
         if (num_procs > 1) then
-            call mpi_bcast_time_step_values(proc_time, time_avg)
+            call s_mpi_gather_time_step_values(proc_time, time_avg)
 
-            call mpi_bcast_time_step_values(io_proc_time, io_time_avg)
+            call s_mpi_gather_time_step_values(io_proc_time, io_time_avg)
         end if
 
         if (proc_rank == 0) then
@@ -737,7 +751,7 @@ contains
                 open (1, file='time_data.dat', position='append', status='old')
             else
                 open (1, file='time_data.dat', status='new')
-                ! time_final is the fastest single RK stage (one RHS evaluation), not a whole step; see s_tvd_rk
+                ! time_final: max over ranks of each rank's fastest RK stage (one RHS evaluation), not a whole step; see s_tvd_rk
                 write (1, '(A10, A15, A15)') "Ranks", "s/rhs", "ns/gp/eq/rhs"
             end if
 
@@ -750,7 +764,7 @@ contains
                 open (1, file='io_time_data.dat', position='append', status='old')
             else
                 open (1, file='io_time_data.dat', status='new')
-                ! io_time_final is the mean time of one s_save_data call
+                ! io_time_final is the max over ranks of each rank's mean s_save_data time
                 write (1, '(A10, A15)') "Ranks", "s/save"
             end if
 
@@ -832,9 +846,13 @@ contains
             call s_write_data_files(q_cons_ts(stor)%vf, q_T_sf, q_prim_vf, save_count, bc_type)
         end if
 
-        ! Write IB kinematic state for restart
+        if (cfl_dt .and. .not. ib) call s_write_restart_time(save_count)
+        ! Write IB kinematic state for restart (its records carry the time)
         if (ib) call s_write_ib_state_file(save_count)
+        if (ib .and. amr .and. chemistry .and. chem_params%diffusion) call s_amr_ib_tcond_restart(save_count, .true.)
         if (ib .and. ib_surface_wrt) call s_write_ib_surface(save_count)
+        ! Fine-level AMR restart file (current box + intersection-local fine state) alongside the level-0 restart
+        if (amr) call s_write_amr_restart(save_count)
 
         call nvtxEndRange
         call cpu_time(finish)
@@ -861,11 +879,13 @@ contains
         real(wp)                              :: qtime
         real(wp), allocatable, dimension(:,:) :: lag_rows  !< Lagrangian input-file or restart rows
         integer, allocatable, dimension(:)    :: lag_ids   !< Their global IDs on a fresh start
+        logical                               :: amr_restored
 
         call s_initialize_global_parameters_module()
-        ! Start time; a CFL-mode restart replaces the nominal t_save*n_start with the saved time (s_read_ib_restart_data)
+        ! Start time; a CFL-mode restart replaces the nominal t_save*n_start with the saved time (IB runs: s_read_ib_restart_data)
         if (cfl_dt) then
             mytime = t_save*n_start
+            if (n_start > 0 .and. .not. ib) call s_read_restart_time()
         else
             mytime = t_step_start*dt
         end if
@@ -882,7 +902,8 @@ contains
         if (bubbles_euler .or. bubbles_lagrange) then
             call s_initialize_bubbles_model()
         end if
-        call s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in=.false., use_rdma_transport_in=rdma_mpi, &
+        ! AMR needs the temperature ghost as the cons->prim Newton guess when a fine block's conversion widens over the ghost shell
+        call s_initialize_mpi_common_module(exchange_all_chemistry_temperatures_in=amr, use_rdma_transport_in=rdma_mpi, &
                                             & num_beta_vars_in=max(merge(bub_q_idx%num, 0, bubbles_lagrange), &
                                             & merge(part_q_idx%num, 0, particles_lagrange)))
         call s_initialize_mpi_proxy_module()
@@ -893,6 +914,9 @@ contains
         if (bubbles_euler) call s_initialize_bubbles_EE_module()
         if (ib) then
             call s_initialize_ibm_module()
+        end if
+        if (collision_model > 0 .and. (ib .or. particle_params%coupling == coupling_four_way)) then
+            call s_initialize_collisions_module()
         end if
         if (qbmm) call s_initialize_qbmm_module()
 
@@ -914,12 +938,12 @@ contains
         call s_initialize_derived_variables_module()
         call s_initialize_time_steppers_module()
 
-        call s_initialize_boundary_common_module(use_dirichlet_buffers=.true.)
+        call s_initialize_boundary_common_module(use_dirichlet_buffers=.true., primitive_ghosts=.true.)
 
         if (down_sample) then
-            m_ds = int((m + 1)/3) - 1
-            n_ds = int((n + 1)/3) - 1
-            p_ds = int((p + 1)/3) - 1
+            m_ds = int((m + 1)/down_sample_factor) - 1
+            n_ds = int((n + 1)/down_sample_factor) - 1
+            p_ds = int((p + 1)/down_sample_factor) - 1
 
             allocate (q_cons_temp(1:sys_size))
             do i = 1, sys_size
@@ -958,13 +982,29 @@ contains
             end if
         end block
         $:GPU_UPDATE(device='[glb_bounds]')
-        dx_min = minval(dx)
-        if (n > 0) dy_min = minval(dy)
-        if (p > 0) dz_min = minval(dz)
+        ! the grid arrays are allocated to the _alloc extents (a pinned block cap can exceed the subdomain) but filled only over
+        ! the buffered range: take the minima there
+        dx_min = minval(dx(-buff_size:m + buff_size))
+        if (n > 0) dy_min = minval(dy(-buff_size:n + buff_size))
+        if (p > 0) dz_min = minval(dz(-buff_size:p + buff_size))
+
+        ! the initial blocks contain each body's box (s_amr_init_first_blocks): an STL box needs the model and its orientation
+        if (ib) then
+            call s_instantiate_STL_models()
+            do i = 1, num_ibs
+                call s_update_ib_rotation_matrix(i)
+            end do
+        end if
+        call s_initialize_amr_module()
+        if (amr) call s_amr_bind_coarse(q_cons_ts(1)%vf, q_cons_ts(size(q_cons_ts))%vf)
+        call s_initialize_amr_registers(amr_maxc_fit)
+        ! restarts restore the saved fine state; otherwise prolong from coarse
+        call s_read_amr_restart(amr_restored)
+        if (amr .and. .not. amr_restored) call s_populate_amr_fine(amr_q0)
+        amr_fresh_start = amr .and. .not. amr_restored
 
         if (model_eqns == model_eqns_6eq) call s_initialize_internal_energy_equations(q_cons_ts(1)%vf)
         if (ib) then
-            call s_instantiate_STL_models()
             call s_initialize_ib_airfoils()
             call s_get_neighbor_bounds()
             if (cfl_dt .and. n_start > 0) then
@@ -976,11 +1016,19 @@ contains
             end if
             call s_build_ib_neighborhood()
             call s_ibm_setup()
+            ! the wall conduction temperature of the last stage, which the saved state cannot reproduce
+            if (chemistry .and. chem_params%diffusion .and. merge(n_start, t_step_start, &
+                & cfl_dt) > 0) call s_read_ib_conduction_temperature(merge(n_start, t_step_start, cfl_dt))
+            ! resolve the body on each fine block from the geometry
+            if (amr) call s_amr_setup_ib()
+            if (amr .and. chemistry .and. chem_params%diffusion .and. merge(n_start, t_step_start, &
+                & cfl_dt) > 0) call s_amr_ib_tcond_restart(merge(n_start, t_step_start, cfl_dt), .false.)
             ! a CFL-mode run keeps t_step_start = 0, so only n_start tells a restart apart
             if (merge(n_start, t_step_start, cfl_dt) == 0) call s_write_ib_data_file(0)
         end if
         if (bodyForces .or. synthetic_turbulence) call s_initialize_body_forces_module()
         if (acoustic_source) call s_precalculate_acoustic_spatial_sources()
+        if (acoustic_source .and. amr) call s_amr_acoustic_rows()
 
         ! Initialize the Temperature cache.
         if (chemistry) call s_compute_q_T_sf(q_T_sf, q_cons_ts(1)%vf, idwint)
@@ -1008,6 +1056,7 @@ contains
             if (bubbles_lagrange) call s_initialize_bubbles_EL_module(q_cons_ts(1)%vf, bc_type, lag_rows, lag_ids, n_lag_loc)
             if (particles_lagrange) call s_initialize_particles_EL_module(bc_type, lag_rows, lag_ids, n_lag_loc)
             call s_initialize_lag_output(save_count, qtime)
+            call s_amr_lag_init()
         end if
 
         if (hypoelasticity) call s_initialize_hypoelastic_module()
@@ -1054,6 +1103,9 @@ contains
         call omp_set_default_device(dev)
 #endif
 #endif
+
+        ! After the device is bound: the update in s_mpi_initialize went to the default device
+        $:GPU_UPDATE(device='[num_procs, proc_rank]')
 
         if (proc_rank == 0) then
             call s_assign_default_values_to_user_inputs()
@@ -1127,7 +1179,7 @@ contains
             end if
         end if
 
-        $:GPU_UPDATE(device='[adv_n, adap_dt, adap_dt_tol, adap_dt_max_iters, pi_fac, low_Mach]')
+        $:GPU_UPDATE(device='[adv_n, adap_dt, adap_dt_tol, adap_dt_max_iters, pi_fac, low_Mach, ib_flux_wall]')
 
         $:GPU_UPDATE(device='[acoustic_source, num_source]')
         $:GPU_UPDATE(device='[sigma, surface_tension]')
@@ -1166,6 +1218,25 @@ contains
         #:endif
 
     end subroutine s_initialize_gpu_vars
+
+    !> Before the first save. Fresh AMR run: put the initial condition patches on the blocks and, under dynamic regrid, regrid once
+    !! per level, so each level is tagged on the one above it. Then project the Lagrangian entities over the blocks.
+    impure subroutine s_amr_start_fresh_blocks
+
+        integer :: i
+
+        if (amr_fresh_start) then
+            call s_amr_apply_ic_patches(amr_q0)
+            if (amr_regrid_int > 0) then
+                do i = 1, amr_max_level
+                    call s_amr_regrid(amr_q0)
+                    call s_amr_apply_ic_patches(amr_q0)
+                end do
+            end if
+        end if
+        call s_amr_lag_refresh(bc_type)
+
+    end subroutine s_amr_start_fresh_blocks
 
     !> Read the Lagrangian bubbles or particles this rank starts with: the input-file rows (and their global IDs) on a fresh start,
     !! otherwise the restart-file rows, which also reset mytime and dt.
@@ -1365,11 +1436,15 @@ contains
     !> Finalize and deallocate all simulation sub-modules in reverse initialization order
     impure subroutine s_finalize_modules
 
-        if (ib .and. ib_force_wrt) call s_close_ib_force_history()
+        if (ib) call s_close_ib_history()
 
         if (model_eqns == model_eqns_6eq) call s_report_pressure_relaxation()
-        if (ib .and. chemistry) call s_report_ibm_surface()
+        if (ib .and. (chemistry .or. ib_wall_order == 2)) call s_report_ibm_surface()
 
+        if (ib) call s_ibm_note_fine_memory()
+        call s_finalize_amr_registers()
+        call s_finalize_amr_module()
+        call s_phase_report()
         call s_finalize_time_steppers_module()
         if (hypoelasticity) call s_finalize_hypoelastic_module()
         call s_finalize_derived_variables_module()
@@ -1404,6 +1479,9 @@ contains
         if (surface_tension) call s_finalize_surface_tension_module()
         if (bodyForces .or. synthetic_turbulence) call s_finalize_body_forces_module()
         if (ib) call s_finalize_ibm_module()
+        if (collision_model > 0 .and. (ib .or. particle_params%coupling == coupling_four_way)) then
+            call s_finalize_collisions_module()
+        end if
 
         call s_mpi_finalize()
 
@@ -1425,13 +1503,15 @@ contains
             idx_in_cloud = idx_in_cloud - particle_cloud(cloud_idx)%num_particles
         end do
 
-        ib_patch%geometry = merge(2, 8, num_dims < 3)
+        ib_patch%geometry = merge(ib_circle, ib_sphere, num_dims < 3)
         ib_patch%step_x_centroid = 0._wp
         ib_patch%step_y_centroid = 0._wp
         ib_patch%step_z_centroid = 0._wp
         ib_patch%step_angles(:) = 0._wp
         ib_patch%step_vel(:) = 0._wp
         ib_patch%step_angular_vel(:) = 0._wp
+        ib_patch%accel(:) = 0._wp
+        ib_patch%angular_accel(:) = 0._wp
         ib_patch%force(:) = 0._wp
         ib_patch%torque(:) = 0._wp
         ib_patch%centroid_offset(:) = 0._wp
@@ -1449,10 +1529,18 @@ contains
         ib_patch%thermal_bc = 0
         ib_patch%Twall = 0._wp
         ib_patch%thermal_layer = 0._wp
+        ib_patch%rho_solid = 0._wp
+        ib_patch%cp_solid = 0._wp
+        ib_patch%emissivity = 0._wp
+        ib_patch%T_rad = 0._wp
+        ib_patch%heat_power = 0._wp
+        ib_patch%wall_column = .false.
+        ib_patch%wall_column_len = 0._wp
         ib_patch%surface_reaction = 0
         ib_patch%v_blow = 0._wp
         ib_patch%inj_species = 0
         ib_patch%burn_rate_exp = 0._wp
+        ib_patch%mass_bank = 0._wp
         ib_patch%burn_rate_pref = 0._wp
         ! Selector for the prescribed-kinematics block; zero leaves the eleven kin_* reals unread.
         ib_patch%kin_model = 0
@@ -1462,21 +1550,24 @@ contains
     !> @brief Loads the IBs this rank owns from the IB state file for t_step into patch_ib(1:num_ibs), all of which are local. Under
     !! file_per_process the rank reads only its own restart_data/lustre_<t_step>/ib_state_<t_step>_<rank>.dat, which holds exactly
     !! its IBs; otherwise every rank reads every record of restart_data/ib_state_<t_step>.dat and keeps the ones
-    !! f_local_rank_owns_location assigns it. Records carry kinematics, position and radius; every other property comes from the
-    !! namelist patch (global id <= num_ibs) or the particle cloud the IB was generated from. Written by pre_process at t_step = 0
-    !! (src/pre_process/m_data_output.fpp:s_write_ib_state_0_file) and by s_write_ib_state_file on later steps.
+    !! f_local_rank_owns_location assigns it. Records carry kinematics, position, radius and the lumped wall temperature (read for
+    !! thermal_bc = 3 only); every other property comes from the namelist patch (global id <= num_ibs) or the particle cloud the IB
+    !! was generated from. Written by pre_process at t_step = 0 (src/pre_process/m_data_output.fpp:s_write_ib_state_0_file) and by
+    !! s_write_ib_state_file on later steps.
     impure subroutine s_read_ib_restart_data(t_step)
 
         integer, intent(in)                                  :: t_step
         type(ib_patch_parameters), allocatable, dimension(:) :: namelist_ibs
         character(len=path_len + 2*name_len)                 :: file_loc
-        integer                                              :: i, ios, file_unit, gbl_id, n_records
-        integer, parameter                                   :: NFIELDS_PER_IB = 20
-        real(wp)                                             :: ib_buf(NFIELDS_PER_IB), t_rst, t_rst_glb
+        integer                                              :: i, ios, file_unit, gbl_id, n_records, rec_bytes
+        integer(kind=8)                                      :: file_size
+        real(wp)                                             :: ib_buf(ib_state_nfields), t_rst
         character(len=10)                                    :: t_step_string
 
         moving_immersed_boundary_flag = any(patch_ib(1:num_ibs)%moving_ibm /= 0) &
                                             & .or. any(particle_cloud(1:num_particle_clouds)%moving_ibm /= 0)
+
+        call s_resolve_ib_mass_relax()
 
         allocate (namelist_ibs(num_ibs))
         namelist_ibs(:) = patch_ib(1:num_ibs)
@@ -1500,6 +1591,15 @@ contains
             if (ios /= 0) call s_mpi_abort('Error reading IB state file header: ' // trim(file_loc))
         end if
 
+        ! A file from before the ib_mass_relax bank joined the record has one real fewer per body, and its records would shift
+        inquire (unit=file_unit, size=file_size)
+        rec_bytes = (ib_state_nfields - 1)*storage_size(0._wp)/8
+        if (file_per_process) rec_bytes = rec_bytes + storage_size(0)/8
+        if (file_size == int(n_records, 8)*rec_bytes + merge(int(storage_size(0)/8, 8), 0_8, file_per_process)) then
+            call s_mpi_abort('IB state file ' // trim(file_loc) // ' predates the ib_mass_relax bank (one real per body ' &
+                             & // 'fewer) and cannot be restarted; rerun from t_step_start = 0')
+        end if
+
         num_ibs = 0
         t_rst = -huge(1._wp)
         do i = 1, n_records
@@ -1515,7 +1615,7 @@ contains
 
             num_ibs = num_ibs + 1
             @:PROHIBIT(num_ibs > num_local_ibs_max, &
-                       & "Too many IBs on a single processor rank. Modify case file or increase limit of num_local_ibs_max to resolve.")
+                       & "Too many IBs on a single processor rank. Modify case file or increase num_local_ibs_max to resolve.")
             if (gbl_id <= size(namelist_ibs)) then
                 patch_ib(num_ibs) = namelist_ibs(gbl_id)
             else
@@ -1531,6 +1631,8 @@ contains
             patch_ib(num_ibs)%y_centroid = ib_buf(18)
             patch_ib(num_ibs)%z_centroid = ib_buf(19)
             patch_ib(num_ibs)%radius = ib_buf(20)
+            if (patch_ib(num_ibs)%thermal_bc == 3) patch_ib(num_ibs)%Twall = ib_buf(21)
+            patch_ib(num_ibs)%mass_bank = ib_buf(22)
             local_ib_patch_ids(num_ibs) = num_ibs
         end do
 
@@ -1540,15 +1642,80 @@ contains
         num_local_ibs = num_ibs
 
         ! A CFL-mode save lands past t_save*n_start; resume from the time it was written at (ranks may hold no record)
-        if (cfl_dt .and. t_step > 0) then
-            t_rst_glb = t_rst
-#ifdef MFC_MPI
-            call s_mpi_allreduce_max(t_rst, t_rst_glb)
-#endif
-            if (t_rst_glb > 0._wp) mytime = t_rst_glb
-        end if
+        if (cfl_dt .and. t_step > 0) call s_set_restart_time(t_rst)
 
     end subroutine s_read_ib_restart_data
+
+    !> CFL mode: rank 0 records the time a save was written at, which lands past t_save*save_count
+    impure subroutine s_write_restart_time(save_count)
+
+        integer, intent(in)     :: save_count
+        character(len=path_len) :: file_loc
+        integer                 :: file_unit
+
+        if (proc_rank /= 0) return
+        call s_create_directory(trim(case_dir) // '/restart_data')
+        write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/time_', save_count, '.dat'
+        open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status='replace')
+        write (file_unit) mytime
+        close (file_unit)
+
+    end subroutine s_write_restart_time
+
+    !> CFL mode: resume from the time save n_start was written at (s_write_restart_time)
+    impure subroutine s_read_restart_time()
+
+        character(len=path_len) :: file_loc
+        integer                 :: file_unit, ios
+        real(wp)                :: t_rst
+
+        t_rst = -huge(1._wp)
+        if (proc_rank == 0) then
+            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/time_', n_start, '.dat'
+            open (newunit=file_unit, file=trim(file_loc), form='unformatted', access='stream', status='old', action='read', &
+                  & iostat=ios)
+            if (ios == 0) then
+                read (file_unit, iostat=ios) t_rst
+                close (file_unit)
+            end if
+            if (ios /= 0) then
+                t_rst = -huge(1._wp)
+                print '(A)', 'WARNING: ' // trim(file_loc) // ' not found; restarting from t = t_save*n_start'
+            end if
+        end if
+        call s_set_restart_time(t_rst)
+
+    end subroutine s_read_restart_time
+
+    !> Set mytime to the largest saved time over ranks (-huge on a rank holding no record); none keeps t_save*n_start
+    impure subroutine s_set_restart_time(t_rst)
+
+        real(wp), intent(in) :: t_rst
+        real(wp)             :: t_glb
+
+        t_glb = t_rst
+#ifdef MFC_MPI
+        call s_mpi_allreduce_max(t_rst, t_glb)
+#endif
+        if (t_glb > 0._wp) mytime = t_glb
+
+    end subroutine s_set_restart_time
+
+    !> ib_mass_relax = -1 (default): N = 30 for a moving body, else 0 (a fixed body leaks little, and the slip-wall N = 1 costs too
+    !! much on some GPUs to be a default). It is 0 wherever an explicit value is refused (cyl_coord, igr, bubbles, model_eqns /= 2,
+    !! a blowing body), with a surface reaction (ib_flux_wall conserves there), and with hypoelasticity or mhd (their extra
+    !! variables are not scaled), so the default never invalidates a case. Explicit values are unchanged. Called while patch_ib
+    !! still holds the case-file patches (particle-cloud bodies carry no blowing or reaction), so every rank resolves alike.
+    impure subroutine s_resolve_ib_mass_relax()
+
+        if (ib_mass_relax >= 0) return
+        ib_mass_relax = 0
+        if (cyl_coord .or. igr .or. bubbles_euler .or. model_eqns /= 2 .or. hypoelasticity .or. mhd) return
+        if (any(patch_ib(1:num_ibs)%v_blow > 0._wp) .or. any(patch_ib(1:num_ibs)%inj_species > 0)) return
+        if (any(patch_ib(1:num_ibs)%surface_reaction /= 0)) return
+        if (moving_immersed_boundary_flag) ib_mass_relax = 30
+
+    end subroutine s_resolve_ib_mass_relax
 
     !> @brief Completes this rank's IB neighborhood once s_read_ib_restart_data has loaded only the IBs it owns: every rank sends
     !! its own IBs to, and receives the owned IBs of, each distinct rank in ib_neighbor_ranks, appending them to patch_ib after its
@@ -1606,6 +1773,8 @@ contains
             do i = 1, n_nbrs
                 @:PROHIBIT(num_ibs + recv_counts(i) > num_ib_patches_max_namelist, &
                            & "IB neighborhood exceeds patch_ib capacity. Increase num_ib_patches_max_namelist.")
+                @:PROHIBIT(num_ibs + recv_counts(i) > num_local_ibs_max, &
+                           & "Owned plus neighboring IBs on a rank exceed num_local_ibs_max, which sizes ib_box and ib_face_ft. Use more ranks or increase num_local_ibs_max.")
                 patch_ib(num_ibs + 1:num_ibs + recv_counts(i)) = recv_ibs(1:recv_counts(i),i)
                 patch_ib(num_ibs + 1:num_ibs + recv_counts(i))%owner_rank = nbr_ranks(i)
                 num_ibs = num_ibs + recv_counts(i)
@@ -1777,8 +1946,9 @@ contains
 
     subroutine s_get_neighbor_bounds()
 
-        real(wp) :: beg_val, end_val, recv_val, bound, max_ib_bound, local_rank_width, min_rank_width
-        integer  :: k, send_neighbor, recv_neighbor, ierr, temporary_radius
+        real(wp)           :: beg_val, end_val, recv_val, bound, max_ib_bound, min_rank_width
+        integer            :: k, send_neighbor, recv_neighbor, ierr, hops_auto, hops_min
+        character(len=256) :: radius_msg
 
         ! Default: unbounded in all directions (covers single-rank and no-MPI cases)
 
@@ -1790,34 +1960,39 @@ contains
         neighbor_domain_z%end = huge(0._wp)
 
 #ifdef MFC_MPI
-        ! perform setup if we are doing automatic radius checking
+        ! Hops the largest body needs in each decomposed direction: its half-extent over that direction's thinnest rank (a
+        ! direction with one rank never hops). The radius is a count of rank hops, so the hop that needs the most is the one
+        ! across the thinnest rank. The automatic choice adds a 1.1 margin; a radius from the case file must reach the bare count,
+        ! or a rank the body covers drops it and silently runs without it.
+        max_ib_bound = -1._wp
+        do k = 1, num_ibs
+            call s_get_ib_bound(patch_ib(k), bound)
+            max_ib_bound = max(max_ib_bound, bound)
+        end do
+        do k = 1, num_particle_clouds
+            max_ib_bound = max(max_ib_bound, particle_cloud(k)%radius)
+        end do
+
+        hops_auto = 1
+        hops_min = 1
+        #:for X, ID, DIM in [('x', 1, 'm'), ('y', 2, 'n'), ('z', 3, 'p')]
+            if (num_dims >= ${ID}$) then
+                call s_mpi_allreduce_min(abs(${X}$_cb(${DIM}$) - ${X}$_cb(-1)), min_rank_width)
+                if (num_procs_${X}$ > 1 .and. max_ib_bound > 0._wp) then
+                    hops_auto = max(hops_auto, ceiling(1.1_wp*max_ib_bound/min_rank_width))
+                    hops_min = max(hops_min, ceiling(max_ib_bound/min_rank_width))
+                end if
+            end if
+        #:endfor
+
         if (ib_neighborhood_radius < 1) then
-            ib_neighborhood_radius = 0  ! ensure we are starting with 0 neighborhood radius
-
-            ! determine the maximum length of space that needs to be contained by the neighborhood
-            max_ib_bound = -1._wp
-            do k = 1, num_ibs
-                call s_get_ib_bound(patch_ib(k), bound)
-                max_ib_bound = max(max_ib_bound, bound)
-            end do
-            do k = 1, num_particle_clouds
-                max_ib_bound = max(max_ib_bound, particle_cloud(k)%radius)
-            end do
-
-            ! Narrowest rank extent, over every direction as well as every rank. The radius is a count of rank
-            ! hops, so the distance one hop covers is the extent of the rank it steps over, and the direction
-            ! needing the most hops to span the body is the one whose ranks are thinnest. Reducing over each
-            ! rank's widest extent first reports the wrong number whenever ranks are anisotropic, which is the
-            ! norm on a stretched grid or an elongated domain.
-            local_rank_width = huge(0._wp)
-            #:for X, ID, DIM in [('x', 1, 'm'), ('y', 2, 'n'), ('z', 3, 'p')]
-                if (num_dims >= ${ID}$) local_rank_width = min(local_rank_width, abs(${X}$_cb(${DIM}$) - ${X}$_cb(-1)))
-            #:endfor
-            call s_mpi_allreduce_min(local_rank_width, min_rank_width)
-
-            ! approximate the size of the neighborhood with a local 1.1x fudge factor for safety, lower bound of 1
-            ib_neighborhood_radius = max(1, ceiling(1.1_wp*max_ib_bound/(min_rank_width)))
+            ib_neighborhood_radius = hops_auto
             if (proc_rank == 0) print *, "Automatic choice of ib_neighborhood_radius selected: ", ib_neighborhood_radius
+        else if (ib_neighborhood_radius < hops_min) then
+            write (radius_msg, '(A,I0,A,I0,A)') 'ib_neighborhood_radius = ', ib_neighborhood_radius, &
+                   & ' is too small: the largest immersed body spans ', hops_min, &
+                   & ' rank hops in a decomposed direction. Raise it, or leave it at 0 to choose it automatically.'
+            call s_mpi_abort(trim(radius_msg))
         end if
 
         ! For each direction, propagate the left/right boundary edges outward ib_neighborhood_radius hops. After k rounds: beg_val =

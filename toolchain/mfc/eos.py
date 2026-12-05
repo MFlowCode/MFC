@@ -1,6 +1,7 @@
 """The Mie-Gruneisen reference curves as m_variables_conversion computes them, for tests and validation cases."""
 
 import math
+import sys
 
 
 def mg_reference(rho, rho0, c0, s, s2=0.0, s3=0.0):
@@ -91,6 +92,27 @@ def rk4(slope, x0, y0, x1, steps):
 def isentrope_rk4(coefficients, rho_from, p_from, rho_to, steps=8):
     """p after an isentropic density change, dp/drho = c^2: what s_phase_pressure_on_isentrope does."""
     return rk4(lambda r, p: sound_speed(r, p, *coefficients(r)) ** 2, rho_from, p_from, rho_to, steps)
+
+
+ISENTROPE_RTOL = 1.0e4 * sys.float_info.epsilon  # eos_isentrope_rtol in m_constants.fpp (double precision)
+ISENTROPE_MAX_ITER = 16  # eos_isentrope_max_iter
+
+
+def density_on_isentrope(coefficients, rho_from, p_from, p_to, max_iter=ISENTROPE_MAX_ITER):
+    """Density at p_to on the isentrope through (rho_from, p_from): what s_phase_density_on_isentrope does.
+
+    Returns (rho, last relative step, steps taken); on the cap the last iterate comes back with its step above ISENTROPE_RTOL.
+    """
+    rho, resid = rho_from, 0.0
+    for it in range(1, max_iter + 1):
+        p_at = isentrope_rk4(coefficients, rho_from, p_from, rho)
+        drho = (p_at - p_to) / sound_speed(rho, p_at, *coefficients(rho)) ** 2
+        drho = max(min(drho, rho / 3.0), -0.5 * rho)  # density changes by at most a factor 1.5 per step
+        rho -= drho
+        resid = abs(drho) / rho
+        if resid <= ISENTROPE_RTOL:
+            break
+    return rho, resid, it
 
 
 def reference_temperature(reference, gruneisen, rho0, t0, cv, rho, steps=16):
