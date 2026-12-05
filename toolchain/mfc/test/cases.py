@@ -29,6 +29,7 @@ from .convergence import (
     run_amr_conservation,
     run_capillary_axis,
     run_cbc_hoop,
+    run_cyl_wall_swirl,
     run_dt_sweep,
     run_h_sweep,
     run_isentropic_release,
@@ -465,6 +466,26 @@ def _cbc_hoop_check(cases):
     # term moves it 50-70%
     spec = ConvergenceSpec(runner=run_cbc_hoop, case_path="", expected_order=0.0, tol=1.0e-2, params=params)
     cases.append(define_convergence_case("Convergence -> Cylindrical -> CBC at r = R -> one hoop term", spec))
+
+    _cyl_wall_checks(cases)
+
+
+def _cyl_wall_checks(cases):
+    """3D cylindrical walls at r = R and patch_bc circles on cylindrical faces, and the 2D axisymmetric serial-I/O grid on
+    several ranks (exact checks, see the runners in convergence.py)."""
+    one_fluid = {"model_eqns": 2, "num_fluids": 1, "fluid_pp(1)%gamma": 2.5, "fluid_pp(1)%pi_inf": 0.0, "num_patches": 1}
+    one_fluid.update({"time_stepper": 3, "weno_order": 5, "weno_eps": 1.0e-16, "mapped_weno": "T", "riemann_solver": 2, "wave_speeds": 1, "avg_state": 2})
+    one_fluid.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(1)%alpha_rho(1)": 1.0, "patch_icpp(1)%alpha(1)": 1.0, "dt": 1.0e-8})
+    one_fluid.update({"t_step_start": 0, "t_step_stop": 1, "t_step_save": 1, "format": 1, "precision": 2, "x_domain%beg": 0.0, "x_domain%end": 1.0})
+    cyl = {**one_fluid, "cyl_coord": "T", "m": 25, "n": 25, "p": 25, "y_domain%beg": 0.0, "y_domain%end": 1.0, "z_domain%beg": 0.0}
+    cyl.update({"z_domain%end": 2.0 * math.pi, "bc_x%beg": -1, "bc_x%end": -1, "bc_y%beg": -14, "bc_z%beg": -1, "bc_z%end": -1})
+    cyl.update({"patch_icpp(1)%geometry": 10, "patch_icpp(1)%x_centroid": 0.5, "patch_icpp(1)%y_centroid": 0.0, "patch_icpp(1)%z_centroid": 0.0})
+    cyl.update({"patch_icpp(1)%length_x": 1.0, "patch_icpp(1)%radius": 5.0, **{f"patch_icpp(1)%vel({d})": 0.0 for d in (1, 2, 3)}})
+    cyl.update({"fluid_pp(1)%Re(1)": 1.0, "weno_Re_flux": "F"})
+    # Solid-body rotation is steady with or without viscosity: no shear stress on a free-slip wall, radial equilibrium at every wall
+    for label, wall in (("slip", {"bc_y%end": -15}), ("reflective", {"bc_y%end": -2}), ("no-slip", {"bc_y%end": -16, "bc_y%ve3": 0.1})):
+        spec = ConvergenceSpec(runner=run_cyl_wall_swirl, case_path="", expected_order=0.0, tol=1.0e-10, params={**cyl, **wall})
+        cases.append(define_convergence_case(f"Convergence -> 3D Cylindrical -> {label} wall at r = R -> solid-body rotation", spec))
 
 
 def _lag_amr_checks(cases, mods: dict, kind: str):
@@ -1569,6 +1590,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         swirl = {f"patch_icpp({i})%vel(3)": 0.1 for i in range(1, 4)}
         wedge = {**theta_wedge, **swirl, "patch_icpp(4)%z_centroid": 0.13, "patch_icpp(4)%vel(2)": 0.05}
         cases.append(define_case_d(stack, "Azimuthal", {**wedge, "weno_Re_flux": "F"}))
+        # The swirling flow against a wall at r = R: the u_theta/r ghost (slip, reflective) and the radial-equilibrium pressure ghost
+        for code, extra in ((-15, {}), (-2, {}), (-16, {"bc_y%ve3": 0.1})):
+            cases.append(define_case_d(stack, f"Azimuthal -> bc_y%end={code}", {**wedge, "weno_Re_flux": "F", "bc_y%end": code, **extra}))
         for weno_Re_flux in ["T"]:
             stack.push("weno_Re_flux" if weno_Re_flux == "T" else "", {"weno_Re_flux": "T"})
             cases.append(define_case_d(stack, "weno_avg", {"weno_avg": "T"}))

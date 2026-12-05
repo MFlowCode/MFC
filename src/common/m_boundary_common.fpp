@@ -34,15 +34,18 @@ module m_boundary_common
 contains
 
     !> Allocate and set up boundary condition buffer arrays for all coordinate directions.
-    impure subroutine s_initialize_boundary_common_module(use_dirichlet_buffers, nvar_io)
+    impure subroutine s_initialize_boundary_common_module(use_dirichlet_buffers, nvar_io, primitive_ghosts)
 
         integer                       :: i, j, sys_size_alloc
         logical, intent(in), optional :: use_dirichlet_buffers
-        integer, intent(in), optional :: nvar_io  !< variables per BC-file record (default sys_size)
+        integer, intent(in), optional :: nvar_io           !< variables per BC-file record (default sys_size)
+        logical, intent(in), optional :: primitive_ghosts  !< the ghost fill acts on primitive variables
 
         dirichlet_from_buffers = .false.
         if (present(use_dirichlet_buffers)) dirichlet_from_buffers = use_dirichlet_buffers
-        $:GPU_UPDATE(device='[dirichlet_from_buffers]')
+        bc_wall_swirl_p = .false.
+        if (present(primitive_ghosts)) bc_wall_swirl_p = primitive_ghosts .and. grid_geometry == 3
+        $:GPU_UPDATE(device='[dirichlet_from_buffers, bc_wall_swirl_p]')
 
         @:ALLOCATE(bc_buffers(1:3, 1:2))
 

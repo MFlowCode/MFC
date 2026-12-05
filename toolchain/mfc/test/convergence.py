@@ -774,6 +774,59 @@ def run_cbc_hoop(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def _run_targets(case: str, targets: typing.List[str], num_ranks: int) -> None:
+    run = subprocess.run([MFC, "run", case, "-t", *targets, "-n", str(num_ranks)] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+    if run.returncode != 0:
+        raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+
+
+def _rank_record(run_dir: str, rank: int, step: int, name: str) -> np.ndarray:
+    """The one record of the serial (parallel_io = F) file p_all/p<rank>/<step>/<name>.dat."""
+    with open(os.path.join(run_dir, "p_all", f"p{rank}", str(step), f"{name}.dat"), "rb") as f:
+        rec_len = struct.unpack("i", f.read(4))[0]
+        return np.frombuffer(f.read(rec_len), dtype=np.float64).copy()
+
+
+def run_cyl_wall_swirl(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """3D cylinder (one fluid, model_eqns 2) in solid-body rotation u_theta = A r with the balancing p = 1 + A^2 r^2 / 2, one
+    Euler step of spec.params, whose bc_y%end is the wall at r = R. The flow is an exact steady state of both the Euler and the
+    Navier-Stokes equations: the viscous torque per unit length on the fluid (viscous minus inviscid run), and the inviscid
+    wall-ring radial momentum and density rates, must vanish within spec.tol."""
+    params = {**spec.params, "time_stepper": 1, "t_step_stop": 1, "t_step_save": 1, "parallel_io": "F"}
+    A, gam = 0.1, 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+    shape = (int(params["p"]) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+    q = {}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for visc in ("T", "F"):
+            run_dir = os.path.join(tmpdir, visc)
+            os.makedirs(run_dir)
+            run = {**params, "viscous": visc} if visc == "T" else {k: v for k, v in params.items() if not k.startswith("fluid_pp(1)%Re")}
+            case = _write_case(run_dir, spec, run)
+            _run_targets(case, ["pre_process"], 1)
+            yb = _rank_record(run_dir, 0, 0, "y_cb")
+            r = np.broadcast_to((0.5 * (yb[1:] + yb[:-1]))[None, :, None], shape)
+            ut, pres = A * r, 1.0 + 0.5 * A * A * r * r
+            ic = [np.ones(shape), np.zeros(shape), np.zeros(shape), ut, pres / (gam - 1.0) + 0.5 * ut * ut, np.ones(shape)]
+            for i, v in enumerate(ic, 1):
+                data = np.ascontiguousarray(v, dtype=np.float64).tobytes()
+                with open(os.path.join(run_dir, "p_all", "p0", "0", f"q_cons_vf{i}.dat"), "wb") as f:
+                    f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+            _run_targets(case, ["simulation"], 1)
+            q[visc] = [np.array([_rank_record(run_dir, 0, s, f"q_cons_vf{i}").reshape(shape) for i in range(1, 6)]) for s in (0, 1)]
+    dt = params["dt"]
+    rc, dr = 0.5 * (yb[1:] + yb[:-1]), np.diff(yb)
+    dvol = (rc * dr)[None, :, None] * (2.0 * math.pi / shape[0]) * ((params["x_domain%end"] - params["x_domain%beg"]) / shape[2])
+    torque = float(np.sum((q["T"][1][3] - q["F"][1][3]) / dt * rc[None, :, None] * dvol)) / (params["x_domain%end"] - params["x_domain%beg"])
+    rate = (q["F"][1] - q["F"][0]) / dt
+    mom_r, rho = float(np.abs(rate[2][:, -1, :]).max()), float(np.abs(rate[0][:, -1, :]).max())
+    ok_t, ok_p = abs(torque) <= spec.tol, max(mom_r, rho) <= spec.tol
+    lines = [
+        f"  viscous torque per length on the fluid: {torque:+.4e} (exact 0, need |.| <= {spec.tol:.0e})  {'OK' if ok_t else 'FAIL'}",
+        f"  inviscid wall-ring max |d(rho u_r)/dt| {mom_r:.3e}, max |d rho/dt| {rho:.3e} (exact 0, need <= {spec.tol:.0e})  {'OK' if ok_p else 'FAIL'}",
+    ]
+    return ok_t and ok_p, "\n".join(lines) + "\n"
+
+
 def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """spec.params (particles across a static block's faces, in a periodic gas): the x momentum of the gas (level 0, which
     holds the restricted blocks) plus the particles' may drift by at most spec.tol of the particles' initial total |m u|."""
