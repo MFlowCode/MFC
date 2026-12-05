@@ -15,7 +15,7 @@ module m_helper_basic
 
     private
     public :: f_approx_equal, f_approx_in_array, f_is_default, f_all_default, f_is_integer, f_optional_true, f_is_finite_gpu, &
-        & s_configure_coordinate_bounds, s_update_cell_bounds, f_save_index
+        & s_configure_coordinate_bounds, s_update_cell_bounds, f_save_index, f_cyl_to_cart, f_cyl_vec_to_cart, f_cart_vec_to_cyl
 
 contains
 
@@ -129,6 +129,43 @@ contains
         is_finite = val == val .and. abs(val) <= huge(val)
 
     end function f_is_finite_gpu
+
+    !> Cartesian point (x, y, z) = (x, r sin(theta), r cos(theta)) of the cylindrical point (x, r, theta), the convention of the 3D
+    !! cylindrical patches. A negative r is the point across the axis, (|r|, theta + pi).
+    pure function f_cyl_to_cart(cyl) result(cart)
+
+        $:GPU_ROUTINE(function_name='f_cyl_to_cart', parallelism='[seq]', cray_inline=True)
+        real(wp), dimension(3), intent(in) :: cyl
+        real(wp), dimension(3)             :: cart
+
+        cart(1) = cyl(1); cart(2) = cyl(2)*sin(cyl(3)); cart(3) = cyl(2)*cos(cyl(3))
+
+    end function f_cyl_to_cart
+
+    !> Cartesian components of the vector (v_x, v_r, v_theta) held in the basis at azimuth theta: e_r = (0, sin, cos), e_theta = (0,
+    !! cos, -sin)
+    pure function f_cyl_vec_to_cart(v, theta) result(c)
+
+        $:GPU_ROUTINE(function_name='f_cyl_vec_to_cart', parallelism='[seq]', cray_inline=True)
+        real(wp), dimension(3), intent(in) :: v
+        real(wp), intent(in)               :: theta
+        real(wp), dimension(3)             :: c
+
+        c(1) = v(1); c(2) = v(2)*sin(theta) + v(3)*cos(theta); c(3) = v(2)*cos(theta) - v(3)*sin(theta)
+
+    end function f_cyl_vec_to_cart
+
+    !> (v_x, v_r, v_theta) at azimuth theta of the Cartesian vector c, the inverse of f_cyl_vec_to_cart
+    pure function f_cart_vec_to_cyl(c, theta) result(v)
+
+        $:GPU_ROUTINE(function_name='f_cart_vec_to_cyl', parallelism='[seq]', cray_inline=True)
+        real(wp), dimension(3), intent(in) :: c
+        real(wp), intent(in)               :: theta
+        real(wp), dimension(3)             :: v
+
+        v(1) = c(1); v(2) = c(2)*sin(theta) + c(3)*cos(theta); v(3) = c(2)*cos(theta) - c(3)*sin(theta)
+
+    end function f_cart_vec_to_cyl
 
     !> Index of the save written at t_step: t_step itself under CFL-based stepping (the caller passes the save count), else
     !! t_step/t_step_save.

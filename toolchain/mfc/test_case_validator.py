@@ -1573,7 +1573,19 @@ class TestCylindricalRejections(ConstraintTestCase):
         ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
         self.assertAccepts({**self.AXISYM, **ib})
         self.assertAccepts({**self.AXISYM, **ib, "ib_force_wrt": "F"})
-        self.assertRejects({**self.CYL_3D, **ib, "patch_ib(1)%z_centroid": 0.5}, "ib does not support 3D cylindrical coordinates")
+
+    def test_ib_3d_cylindrical(self):
+        # 3D cylindrical: fixed bodies of the analytic shapes, placed in Cartesian space, with TSC image points (#2592)
+        ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
+        sphere = {**self.CYL_3D, **ib, "patch_ib(1)%geometry": 8, "patch_ib(1)%radius": 0.2, "patch_ib(1)%z_centroid": 0.5, "ib_force_wrt": "T"}
+        self.assertAccepts(sphere)
+        for geometry in (9, 10, 13):
+            self.assertAccepts({**sphere, "patch_ib(1)%geometry": geometry, "patch_ib(1)%length_x": 0.2, "patch_ib(1)%length_y": 0.2, "patch_ib(1)%length_z": 0.2})
+        for geometry in (11, 12):
+            self.assertRejects({**sphere, "patch_ib(1)%geometry": geometry}, "patch_ib(1)%geometry must be 8, 9, 10 or 13")
+        self.assertRejects({**sphere, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries are not supported in 3D cylindrical coordinates")
+        self.assertRejects({**sphere, "ib_ip_interp": 1}, "3D cylindrical immersed boundaries require TSC image points")
+        self.assertRejects({**sphere, "ib_second_order_vel": "T"}, "3D cylindrical immersed boundaries require TSC image points")
 
     def test_ib_axisymmetric_forces_and_axial_motion(self):
         # 2D axisymmetric: r-weighted force sums, and bodies that translate along the axis (#2592)

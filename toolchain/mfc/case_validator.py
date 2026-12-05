@@ -1018,11 +1018,21 @@ class CaseValidator:
         self.prohibit(ib and (ib_heat_wrt or lumped) and self.get("cyl_coord", "F") == "T", "ib_heat_wrt and thermal_bc = 3 require Cartesian coordinates")
         self.prohibit(ib and ib_heat_wrt and moving and self.get("amr", "F") == "T", "ib_heat_wrt with a moving immersed boundary is not supported with amr")
 
-        # 3D cylindrical: body geometry and image points are Cartesian (#2592). 2D axisymmetric: the force and mass sums are
-        # r-weighted, and a body must stay a body of revolution, so it moves along the axis only and does not spin
+        # 3D cylindrical: bodies are placed, and image points found, in Cartesian space and the face sums rotated to it; fixed
+        # bodies of the analytic shapes, with TSC image points (#2592). 2D axisymmetric: the force and mass sums are r-weighted,
+        # and a body must stay a body of revolution, so it moves along the axis only and does not spin
         cyl_coord = self.get("cyl_coord", "F") == "T"
-        self.prohibit(ib and cyl_coord and (self.get("p", 0) or 0) > 0, "ib does not support 3D cylindrical coordinates")
-        if ib and cyl_coord:
+        cyl_3d = cyl_coord and (self.get("p", 0) or 0) > 0
+        if ib and cyl_3d:
+            for i in range(1, (num_ibs or 0) + 1):
+                geometry = self.get(f"patch_ib({i})%geometry")
+                self.prohibit(geometry not in (None, 8, 9, 10, 13), f"patch_ib({i})%geometry must be 8, 9, 10 or 13 (sphere, cuboid, cylinder, ellipsoid) in 3D cylindrical coordinates")
+                self.prohibit((self.get(f"patch_ib({i})%moving_ibm", 0) or 0) != 0, "moving immersed boundaries are not supported in 3D cylindrical coordinates")
+            self.prohibit(num_particle_clouds > 0, "particle clouds are not supported in 3D cylindrical coordinates")
+            self.prohibit(
+                self.get("ib_ip_interp") == 1 or self.get("ib_second_order_vel", "F") == "T", "3D cylindrical immersed boundaries require TSC image points (ib_ip_interp = 2, no ib_second_order_vel)"
+            )
+        if ib and cyl_coord and not cyl_3d:
             for i in range(1, (num_ibs or 0) + 1):
                 if (self.get(f"patch_ib({i})%moving_ibm", 0) or 0) == 0:
                     continue

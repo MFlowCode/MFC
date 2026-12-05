@@ -178,7 +178,7 @@ contains
         z_max = lz/2
         z_min = -lz/2
 
-        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = z_cc(l) - center(3)
+        xyz_local = f_ib_cell_xyz(i, j, l) - center
         xyz_local = matmul(inverse_rotation, xyz_local)  ! rotate the frame into the IB's coordinates
         xyz_local = xyz_local - offset  ! airfoils are a patch that require a centroid offset
 
@@ -367,8 +367,7 @@ contains
         center(2) = patch_ib(ib_patch_id)%y_centroid + real(gp%y_periodicity, wp)*(glb_bounds(2)%end - glb_bounds(2)%beg)
         center(3) = patch_ib(ib_patch_id)%z_centroid + real(gp%z_periodicity, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg)
 
-        xyz_local(1) = x_cc(gp%loc(1)) - center(1); xyz_local(2) = y_cc(gp%loc(2)) - center(2)
-        xyz_local(3) = z_cc(gp%loc(3)) - center(3)
+        xyz_local = f_ib_cell_xyz(gp%loc(1), gp%loc(2), gp%loc(3)) - center
         xyz_local = matmul(patch_ib(ib_patch_id)%rotation_matrix_inverse, xyz_local)
 
         nrm = xyz_local/semi**2
@@ -424,7 +423,7 @@ contains
         Front = length_z/2
         Back = -length_z/2
 
-        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = z_cc(k) - center(3)  ! IB frame
+        xyz_local = f_ib_cell_xyz(i, j, k) - center  ! IB frame
         xyz_local = matmul(inverse_rotation, xyz_local)  ! rotate the frame into the IB's coordinate
 
         dist_left = Left - xyz_local(1)
@@ -496,9 +495,7 @@ contains
         center(3) = patch_ib(ib_patch_id)%z_centroid
         center = center + periodicity
 
-        dist_vec(1) = x_cc(i) - center(1)
-        dist_vec(2) = y_cc(j) - center(2)
-        dist_vec(3) = z_cc(k) - center(3)
+        dist_vec = f_ib_cell_xyz(i, j, k) - center
         dist = sqrt(sum(dist_vec**2))
         gp%levelset = dist - radius
         if (f_approx_equal(dist, 0._wp)) then
@@ -558,7 +555,7 @@ contains
             dist_surface_vec = 1._wp; dist_surface_vec(3) = 0._wp
         end if
 
-        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = z_cc(k) - center(3)  ! IB frame
+        xyz_local = f_ib_cell_xyz(i, j, k) - center  ! IB frame
         xyz_local = matmul(inverse_rotation, xyz_local)  ! rotate the frame into the IB's coordinates
 
         ! get distance to flat edge of cylinder
@@ -620,10 +617,7 @@ contains
         rotation(:,:) = patch_ib(patch_id)%rotation_matrix(:,:)
 
         ! determine where we are located in space
-        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2); xyz_local(3) = 0._wp
-        if (p > 0) then
-            xyz_local(3) = z_cc(k) - center(3)
-        end if
+        xyz_local = f_ib_cell_xyz(i, j, k) - center
         xyz_local = matmul(inverse_rotation, xyz_local)
         ! match the marker test in s_apply_ib_patches, which subtracts the offset too
         xyz_local = xyz_local - patch_ib(patch_id)%centroid_offset
