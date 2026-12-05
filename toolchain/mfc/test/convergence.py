@@ -1091,6 +1091,87 @@ def run_drop_mode2(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def _drop_fields(run_dir: str, params: dict, step: int) -> dict:
+    """Cell volumes, coordinates, velocity, pressure and color function of a two-fluid surface tension run's save (serial I/O,
+    1 rank): planar 2D, axisymmetric 2D (x, r) or 3D Cartesian, stiffened-gas fluids."""
+    nf, nd = int(params["num_fluids"]), 2 + int(int(params.get("p", 0)) > 0)
+    p0 = os.path.join(run_dir, "p_all", "p0")
+    cb = [_record(os.path.join(p0, "0", f"{d}_cb.dat")) for d in "xyz"[:nd]]
+    cc = [0.5 * (b[1:] + b[:-1]) for b in cb]
+    grids = np.meshgrid(*cc[::-1], indexing="ij")[::-1]  # x, y(, z) as (z,) y, x arrays
+    vol = np.ones(grids[0].shape)
+    for d, b in enumerate(cb):
+        w = np.pi * np.diff(b**2) if (d == 1 and params.get("cyl_coord", "F") == "T") else np.diff(b)
+        vol = vol * w.reshape([-1 if nd - 1 - k == d else 1 for k in range(nd)])
+    q = [_read_field(run_dir, step, i, 1, vol.size).reshape(vol.shape) for i in range(1, 2 * nf + nd + 3)]
+    rho = sum(q[:nf])
+    vel = [q[nf + d] / rho for d in range(nd)]
+    alpha = q[nf + nd + 1 : 2 * nf + nd + 1]
+    gam = sum(a * params[f"fluid_pp({i + 1})%gamma"] for i, a in enumerate(alpha))
+    pinf = sum(a * params.get(f"fluid_pp({i + 1})%pi_inf", 0.0) for i, a in enumerate(alpha))
+    pres = (q[nf + nd] - 0.5 * rho * sum(v**2 for v in vel) - pinf) / gam
+    return {"x": grids, "vol": vol, "vel": vel, "p": pres, "c": q[2 * nf + nd + 1], "rho": rho}
+
+
+def run_csf_static_drop(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Each spec.params[tag]: a drop of radius patch_icpp(2)%radius at rest, started at its Laplace pressure (1 rank, serial I/O).
+    The largest speed over the saves must stay below spec.tol times the capillary velocity sqrt(sigma/(rho_drop R)), and the
+    pressure jump between the drop's core and the far field must stay within 2% of sigma*kappa (kappa = 1/R planar, 2/R
+    axisymmetric or 3D). The capillary stress model drives currents of 0.2 times the capillary velocity in the planar drop; the
+    balanced-force model 0.02, and none (1e-7) when its curvature is exact."""
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for tag, case_params in spec.params.items():
+            params = {**case_params, "parallel_io": "F"}
+            run_dir = os.path.join(tmpdir, tag)
+            os.makedirs(run_dir)
+            _run_case(spec, params, run_dir)
+            R, sigma = params["patch_icpp(2)%radius"], params["sigma"]
+            nd = 2 + int(int(params.get("p", 0)) > 0)
+            kappa = (1.0 if (nd == 2 and params.get("cyl_coord", "F") != "T") else 2.0) / R
+            umax = 0.0
+            for step in _saves(params):
+                f = _drop_fields(run_dir, params, step)
+                umax = max(umax, float(np.max(np.sqrt(sum(v**2 for v in f["vel"])))))
+            centre = [params.get(f"patch_icpp(2)%{a}_centroid", 0.0) for a in "xyz"[:nd]]
+            dist = np.sqrt(sum((g - c0) ** 2 for g, c0 in zip(f["x"], centre)))
+            core, far = dist < 0.4 * R, dist > 1.6 * R
+            dp = float(np.sum((f["p"] * f["vol"])[core]) / np.sum(f["vol"][core]) - np.sum((f["p"] * f["vol"])[far]) / np.sum(f["vol"][far]))
+            u_cap = math.sqrt(sigma / (float(np.max(f["rho"])) * R))
+            ok_u, ok_p = umax <= spec.tol * u_cap, abs(dp / (sigma * kappa) - 1.0) <= 0.02
+            passed = passed and ok_u and ok_p
+            lines.append(f"  {tag:<10} max speed {umax / u_cap:.2e} of sqrt(sigma/(rho R)) (need <= {spec.tol:.0e})  {'OK' if ok_u else 'FAIL'}")
+            lines.append(f"  {tag:<10} core - far pressure {dp / (sigma * kappa):.4f} of sigma kappa (need 1 +- 0.02)  {'OK' if ok_p else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def run_csf_drop_period(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """spec.params: a planar 2D drop of radius R = patch_icpp(2)%radius started in a mode-2 shape (1 rank, serial I/O). Its
+    deformation D = (<x^2> - <y^2>)/(<x^2> + <y^2>) over the color function oscillates with Rayleigh's period 2 pi/omega,
+    omega^2 = 6 sigma/((rho_in + rho_out) R^3); the period from D's first two zero crossings must be within spec.tol of it."""
+    params = {**spec.params, "parallel_io": "F"}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_case(spec, params, tmpdir)
+        t, D = [], []
+        for step in _saves(params):
+            f = _drop_fields(tmpdir, params, step)
+            X, Y = f["x"][0] - params.get("patch_icpp(2)%x_centroid", 0.0), f["x"][1] - params.get("patch_icpp(2)%y_centroid", 0.0)
+            a, b = float(np.sum(f["c"] * f["vol"] * X**2)), float(np.sum(f["c"] * f["vol"] * Y**2))
+            t.append(step * params["dt"])
+            D.append((a - b) / (a + b))
+        rho_in, rho_out = float(np.max(f["rho"])), float(np.min(f["rho"]))
+    zeros = [t[i] - D[i] * (t[i + 1] - t[i]) / (D[i + 1] - D[i]) for i in range(len(D) - 1) if D[i] * D[i + 1] < 0]
+    period = 2.0 * (zeros[1] - zeros[0]) if len(zeros) > 1 else float("nan")
+    exact = 2.0 * np.pi / math.sqrt(6.0 * params["sigma"] / ((rho_in + rho_out) * params["patch_icpp(2)%radius"] ** 3))
+    err = abs(period / exact - 1.0)
+    passed = bool(err <= spec.tol)
+    lines = [
+        f"  D(0) {D[0]:+.4f}, zero crossings at t = {', '.join(f'{z:.3f}' for z in zeros[:3])}",
+        f"  period {period:.4f}, Rayleigh {exact:.4f}: rel. diff {err:.3f} (need <= {spec.tol:.2f})  {'OK' if passed else 'FAIL'}",
+    ]
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_capillary_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """2D axisymmetric, spec.params on x in [-1, 1], r in [0, 1] with 2N x N cells for each N in spec.resolutions: a uniform
     mixture at rest at uniform pressure, its color function replaced by a drop c = (1 - tanh((rho - R)/d))/2 centred on the

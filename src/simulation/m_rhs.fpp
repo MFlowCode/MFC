@@ -1031,7 +1031,10 @@ contains
 
         call nvtxStartRange("RHS-RECONSTRUCTION")
 
-        if (.not. surface_tension) then
+        ! The capillary stress model reconstructs the pressure at first order. The balanced-force model needs it at the order of
+        ! the colour function: its flux takes p - sigma*kappa_f*c, uniform at a drop's equilibrium only if p and c are
+        ! reconstructed alike.
+        if (.not. surface_tension .or. surface_tension_model == surface_tension_model_csf) then
             if ((.not. weno_Re_flux) .or. int_comp > 0) then
                 ! Reconstruct densitiess
                 iv%beg = 1; iv%end = sys_size
@@ -2275,7 +2278,13 @@ contains
             end if
         end if
 
-        if (surface_tension) call s_compute_capillary_work(idir, q_prim_vf, rhs_vf)
+        if (surface_tension) then
+            if (surface_tension_model == surface_tension_model_csf) then
+                call s_compute_csf_source(idir, q_prim_vf, rhs_vf)
+            else
+                call s_compute_capillary_work(idir, q_prim_vf, rhs_vf)
+            end if
+        end if
 
     end subroutine s_compute_additional_physics_rhs
 
