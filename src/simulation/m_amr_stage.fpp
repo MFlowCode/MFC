@@ -593,6 +593,8 @@ contains
         g%dy_cell = 0._wp; g%dz_cell = 0._wp
         if (n > 0) then
             g%y_cc = y_cc; g%dy_cell = minval(dy(0:n)); g%dy_min = rl*g%dy_cell
+            ! 2D axisymmetric: smooth over the regular level-0 cells, not the half-width axis cell (as pre_process does)
+            if (amr_cyl) g%dy_min = minval(amr_gycb(1:n_glb) - amr_gycb(0:n_glb - 1))
         end if
         if (p > 0) then
             g%z_cc = z_cc; g%dz_cell = minval(dz(0:p)); g%dz_min = rl*g%dz_cell
