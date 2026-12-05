@@ -271,7 +271,7 @@ PHYSICS_DOCS = {
         "category": "Feature Compatibility",
         "explanation": (
             "Requires model_eqns 2 or 3, num_fluids = 2, and the HLLC solver. The balanced-force model (surface_tension_model = 2) "
-            "requires model_eqns = 2 and wave_speeds = 1, and does not yet support cylindrical coordinates, AMR or characteristic boundaries."
+            "requires model_eqns = 2 and wave_speeds = 1, and does not yet support 3D cylindrical coordinates, AMR or characteristic boundaries."
         ),
     },
     "check_hypoelasticity": {
@@ -1606,7 +1606,7 @@ class CaseValidator:
         self.prohibit(not surface_tension, f"{bf} requires surface_tension = T")
         self.prohibit(model_eqns != 2, f"{bf} requires model_eqns = 2: the 6-equation HLLC flux does not take the capillary pressure")
         self.prohibit(self.get("wave_speeds") != 1, f"{bf} requires wave_speeds = 1: the pressure-based estimate reads the reconstructed pressure")
-        self.prohibit(self.get("cyl_coord", "F") == "T", f"{bf} does not support cylindrical coordinates yet")
+        self.prohibit(self.get("cyl_coord", "F") == "T" and (self.get("p") or 0) > 0, f"{bf} does not support 3D cylindrical coordinates yet")
         self.prohibit(self.get("amr", "F") == "T", f"{bf} does not support AMR yet")
         for feat in ["hypoelasticity", "bubbles_euler", "alt_soundspeed", "ib", "igr", "mhd", "chemistry"]:
             self.prohibit(self.get(feat, "F") == "T", f"{bf} does not support {feat}")

@@ -483,7 +483,14 @@ contains
 
         g1 = (csf_cs(1)%sf(j + 1, k, l) - csf_cs(1)%sf(j - 1, k, l))/(x_cc(j + 1) - x_cc(j - 1))
         g2 = 0._wp; g3 = 0._wp
-        if (n > 0) g2 = (csf_cs(1)%sf(j, k + 1, l) - csf_cs(1)%sf(j, k - 1, l))/(y_cc(k + 1) - y_cc(k - 1))
+        if (n > 0) then
+            if (grid_geometry == 2) then
+                g2 = f_dw_diff(csf_cs(1)%sf(j, k - 1, l), csf_cs(1)%sf(j, k, l), csf_cs(1)%sf(j, k + 1, l), &
+                               & y_cc(k) - y_cc(k - 1), y_cc(k + 1) - y_cc(k))
+            else
+                g2 = (csf_cs(1)%sf(j, k + 1, l) - csf_cs(1)%sf(j, k - 1, l))/(y_cc(k + 1) - y_cc(k - 1))
+            end if
+        end if
         if (p > 0) g3 = (csf_cs(1)%sf(j, k, l + 1) - csf_cs(1)%sf(j, k, l - 1))/(z_cc(l + 1) - z_cc(l - 1))
         g = sqrt(g1*g1 + g2*g2 + g3*g3)
         nrm = 0._wp
@@ -519,7 +526,7 @@ contains
     end function f_csf_face_kappa
 
     !> Interface curvature kappa = -div(n) for surface_tension_model = 2. The normals n = grad c~/|grad c~| come from c~, the colour
-    !! function after csf_smooth_passes passes of the (1, 2, 1) filter in each direction: from c itself the curvature of a WENO-
+    !! function after csf_smooth_passes passes of the (1, 2, 1)/4 filter in each direction: from c itself the curvature of a WENO-
     !! advected interface carries grid-scale noise, which the capillary force feeds. Then kappa is averaged over the (2 csf_avg_rad
     !! + 1)^d neighbourhood with |grad c| weights, which makes it near uniform across the diffuse interface. The ghost cells come
     !! from the boundary conditions (and the MPI halo).
@@ -527,7 +534,8 @@ contains
 
         type(scalar_field), dimension(sys_size), intent(in)        :: q_prim_vf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
-        real(wp)                                                   :: kap, w, ws
+        real(wp)                                                   :: kap, w, ws, hl, hr, h2
+        real(wp), dimension(-1:1)                                  :: wy
         integer                                                    :: j, k, l, jj, kk, ll, inw, it, ry, rz
 
         inw = num_dims + 1
@@ -544,10 +552,17 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         do it = 1, csf_smooth_passes
-            $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, jj, kk, ll, w, ws]')
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, jj, kk, ll, w, ws, hl, hr, h2, wy]')
             do l = 0, p
                 do k = 0, n
                     do j = 0, m
+                        wy(-1) = 1._wp; wy(0) = 2._wp; wy(1) = 1._wp
+                        if (grid_geometry == 2) then
+                            ! r weights of c + h^2/4 c'' on the non-uniform cells about the half-width axis cell, h the full cell
+                            ! width: the (1, 2, 1) weights flatten c~ there and bias the curvature at the poles
+                            hl = y_cc(k) - y_cc(k - 1); hr = y_cc(k + 1) - y_cc(k); h2 = max(dy(k), dy(k + 1))**2
+                            wy(-1) = 2._wp*h2/(hl*(hl + hr)); wy(1) = 2._wp*h2/(hr*(hl + hr)); wy(0) = 4._wp - wy(-1) - wy(1)
+                        end if
                         ws = 0._wp
                         $:GPU_LOOP(parallelism='[seq]')
                         do ll = -min(p, 1), min(p, 1)
@@ -555,12 +570,14 @@ contains
                             do kk = -min(n, 1), min(n, 1)
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do jj = -1, 1
-                                    w = real((2 - abs(jj))*(2 - abs(kk)*min(n, 1))*(2 - abs(ll)*min(p, 1)), wp)
+                                    w = real(2 - abs(jj), wp)
+                                    if (n > 0) w = w*wy(kk)
+                                    if (p > 0) w = w*real(2 - abs(ll), wp)
                                     ws = ws + w*csf_cs(1)%sf(j + jj, k + kk, l + ll)
                                 end do
                             end do
                         end do
-                        csf_kappa_raw(1)%sf(j, k, l) = ws/real(4*(1 + 3*min(n, 1))*(1 + 3*min(p, 1)), wp)
+                        csf_kappa_raw(1)%sf(j, k, l) = ws/real(4**num_dims, wp)
                     end do
                 end do
             end do
@@ -585,7 +602,14 @@ contains
                 do j = 0, m
                     kap = -(f_csf_normal(1, j + 1, k, l) - f_csf_normal(1, j - 1, k, l))/(x_cc(j + 1) - x_cc(j - 1))
                     if (n > 0) then
-                        kap = kap - (f_csf_normal(2, j, k + 1, l) - f_csf_normal(2, j, k - 1, l))/(y_cc(k + 1) - y_cc(k - 1))
+                        if (grid_geometry == 2) then
+                            ! axisymmetric: div(n) = dn_x/dx + dn_r/dr + n_r/r, the r derivative second order about the axis cell
+                            kap = kap - f_dw_diff(f_csf_normal(2, j, k - 1, l), f_csf_normal(2, j, k, l), f_csf_normal(2, j, &
+                                                  & k + 1, l), y_cc(k) - y_cc(k - 1), y_cc(k + 1) - y_cc(k)) - f_csf_normal(2, j, &
+                                                  & k, l)/y_cc(k)
+                        else
+                            kap = kap - (f_csf_normal(2, j, k + 1, l) - f_csf_normal(2, j, k - 1, l))/(y_cc(k + 1) - y_cc(k - 1))
+                        end if
                     end if
                     if (p > 0) then
                         kap = kap - (f_csf_normal(3, j, k, l + 1) - f_csf_normal(3, j, k, l - 1))/(z_cc(l + 1) - z_cc(l - 1))
