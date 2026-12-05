@@ -28,6 +28,7 @@ from .convergence import (
     run_amr_check,
     run_amr_conservation,
     run_capillary_axis,
+    run_capillary_work,
     run_cbc_hoop,
     run_cyl_wall_swirl,
     run_drop_mode2,
@@ -411,6 +412,7 @@ def _visc_rate_cases(cases):
     _cbc_hoop_check(cases)
     _rest_step_check(cases)
     _drop_mode2_check(cases)
+    _capillary_work_check(cases)
 
 
 def _axisym_drop(**mods) -> dict:
@@ -494,6 +496,51 @@ def _drop_mode2_check(cases):
     params = _axisym_drop(**{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 5916, "t_step_save": 116})
     spec = ConvergenceSpec(runner=run_drop_mode2, case_path="", expected_order=0.0, tol=1.0, params=params)
     cases.append(define_convergence_case("Convergence -> Surface Tension -> Axisymmetric -> mode-2 drop does not grow", spec))
+
+
+def _capillary_work_check(cases):
+    """The drop of _axisym_drop on a coarse first-order grid with a sheared flow written in, one forward-Euler step with and
+    without sigma (see run_capillary_work), in 2D planar and axisymmetric and in 3D Cartesian and cylindrical: the capillary
+    energy change must be the work u.F of the capillary momentum change."""
+    coarse = {"m": 31, "n": 15, "dt": 1.0e-4, "weno_order": 1, "mapped_weno": "F", "mp_weno": "F", "weno_avg": "F"}
+    sphere = {"patch_icpp(2)%geometry": 8, "patch_icpp(2)%z_centroid": 0.0, **{f"patch_icpp({i})%vel(3)": 0.0 for i in (1, 2)}}
+    geo = {
+        "2D": {"cyl_coord": "F"},
+        "2D axi": {},
+        "3D": {
+            "cyl_coord": "F",
+            "p": 15,
+            "z_domain%beg": -2.0,
+            "z_domain%end": 2.0,
+            "bc_z%beg": -3,
+            "bc_z%end": -3,
+            "patch_icpp(1)%geometry": 9,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%length_z": 8.0,
+            "y_domain%beg": -2.0,
+            "n": 31,
+            "bc_y%beg": -3,
+            "patch_icpp(1)%y_centroid": 0.0,
+            **sphere,
+        },
+        "3D cyl": {
+            "p": 15,
+            "z_domain%beg": 0.0,
+            "z_domain%end": 2.0 * math.pi,
+            "bc_y%beg": -14,
+            "bc_z%beg": -1,
+            "bc_z%end": -1,
+            "patch_icpp(1)%geometry": 10,
+            "patch_icpp(1)%y_centroid": 0.0,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%radius": 8.0,
+            "patch_icpp(1)%length_y": -1.0e6,
+            "patch_icpp(1)%length_z": -1.0e6,
+            **sphere,
+        },
+    }
+    spec = ConvergenceSpec(runner=run_capillary_work, case_path="", expected_order=0.0, tol=1.0e-8, params={d: _axisym_drop(**{**coarse, **g}) for d, g in geo.items()})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> capillary work", spec))
 
 
 def _rest_step_check(cases):

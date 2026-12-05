@@ -1685,7 +1685,7 @@ contains
             end if
 
             if (surface_tension) then
-                call s_compute_capillary_source_flux(vel_src_rs_vf, norm_dir, isx, isy, isz)
+                call s_compute_capillary_source_flux(norm_dir, isx, isy, isz)
             end if
         #:endif
 

@@ -1016,6 +1016,49 @@ def run_rest_step(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def run_capillary_work(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Each spec.params[tag] (1 rank, serial I/O, two fluids, surface tension): a drop with a sheared velocity field written into
+    pre_process's initial state, one forward-Euler step with sigma and with sigma = 0. The capillary force does work only on
+    the motion: the energy change it makes must be u.(the momentum change it makes) with the cell velocity, within spec.tol of
+    the largest. As a face flux with the Riemann face velocities, the work also heated or cooled interface cells wherever those
+    velocities differ from the cell's, at a steady drop's interface without end."""
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for tag, case_params in spec.params.items():
+            nd = 3 if int(case_params.get("p", 0)) > 0 else 2
+            shape = (int(case_params.get("p", 0)) + 1, int(case_params["n"]) + 1, int(case_params["m"]) + 1)
+            size = int(np.prod(shape))
+            rate = {}
+            for sig in (case_params["sigma"], 0.0):
+                params = {**case_params, "sigma": sig, "parallel_io": "F", "time_stepper": 1, "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1}
+                run_dir = os.path.join(tmpdir, f"{tag}_{sig:g}")
+                os.makedirs(run_dir)
+                case = _write_case(run_dir, spec, params)
+                for target in ("pre_process", "simulation"):
+                    if target == "simulation":
+                        cb = [_record(os.path.join(run_dir, "p_all", "p0", "0", f"{d}_cb.dat")) for d in "xyz"[:nd]]
+                        cc = [0.5 * (b[1:] + b[:-1]) for b in cb] + [np.zeros(1)] * (3 - nd)
+                        Z, Y, X = np.meshgrid(cc[2], cc[1], cc[0], indexing="ij")
+                        rho = _read_field(run_dir, 0, 1, 1, size).reshape(shape) + _read_field(run_dir, 0, 2, 1, size).reshape(shape)
+                        vel = [0.05 * Y, 0.03 * X * Y, 0.02 * Y * np.cos(Z)][:nd]
+                        E = _read_field(run_dir, 0, nd + 3, 1, size).reshape(shape) + 0.5 * rho * sum(v**2 for v in vel)
+                        for d, v in enumerate(vel):
+                            _write_field(run_dir, 0, 3 + d, (rho * v).ravel())
+                        _write_field(run_dir, 0, nd + 3, E.ravel())
+                    run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+                    if run.returncode != 0:
+                        raise common.MFCException(f"./mfc.sh run -t {target} failed for {tag}\n{run.stdout[-3000:]}\n{run.stderr}")
+                rate[sig] = [(_read_field(run_dir, 1, i, 1, size) - _read_field(run_dir, 0, i, 1, size)).reshape(shape) / params["dt"] for i in range(3, nd + 4)]
+            dE = rate[case_params["sigma"]][nd] - rate[0.0][nd]
+            work = sum(v * (rate[case_params["sigma"]][d] - rate[0.0][d]) for d, v in enumerate(vel))
+            scale = float(np.max(np.abs(work)))
+            err = float(np.max(np.abs(dE - work))) / scale
+            ok = err <= spec.tol
+            passed = passed and ok
+            lines.append(f"  {tag:<8} capillary energy change - u.(capillary momentum change): {err:.2e} of its largest {scale:.3e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_drop_mode2(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """spec.params: a 2D axisymmetric drop of radius 1 centred on the axis at x = 0, started in a mode-2 shape (1 rank, serial
     I/O). D = (<x^2> - <r^2>/2) / (<x^2> + <r^2>/2), moments of the color function over the cell volumes, oscillates about 0
