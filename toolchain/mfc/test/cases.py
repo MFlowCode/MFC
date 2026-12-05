@@ -7189,6 +7189,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params=st_cons, num_ranks=ppn)
             spec.cons_vars = [("alpha_rho 1", 1), ("alpha_rho 2", 2), ("x-momentum", 3), ("y-momentum", 4)]
             cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> surface tension two levels np={ppn}", spec, ppn=ppn))
+        # the capillary work at the cell velocity on the level-0 cells next to the block, refluxed momentum included
+        spec = ConvergenceSpec(runner=run_capillary_work, case_path="", expected_order=0.0, tol=1.0e-8, params={"2D AMR": {**BASE_CFG, **st_drop, **st_blk, "amr_regrid_int": 0}})
+        cases.append(define_convergence_case("Convergence -> Surface Tension -> capillary work -> AMR", spec))
         # the block core's first step must match the fine grid's: a square drop with its edges on base-grid faces (so both
         # start from the same state) inside the core of the default block (central half)
         chk_st = {k: v for k, v in {**BASE_CFG, **st_drop}.items() if "smooth" not in k and k != "patch_icpp(2)%radius"}

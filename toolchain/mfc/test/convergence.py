@@ -1021,7 +1021,8 @@ def run_capillary_work(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     pre_process's initial state, one forward-Euler step with sigma and with sigma = 0. The capillary force does work only on
     the motion: the energy change it makes must be u.(the momentum change it makes) with the cell velocity, within spec.tol of
     the largest. As a face flux with the Riemann face velocities, the work also heated or cooled interface cells wherever those
-    velocities differ from the cell's, at a steady drop's interface without end."""
+    velocities differ from the cell's, at a steady drop's interface without end. With AMR (one static level-1 block) only the
+    uncovered level-0 cells are checked: those next to the block take the refluxed capillary momentum, and its work."""
     lines, passed = [], True
     with tempfile.TemporaryDirectory() as tmpdir:
         for tag, case_params in spec.params.items():
@@ -1049,8 +1050,11 @@ def run_capillary_work(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
                     if run.returncode != 0:
                         raise common.MFCException(f"./mfc.sh run -t {target} failed for {tag}\n{run.stdout[-3000:]}\n{run.stderr}")
                 rate[sig] = [(_read_field(run_dir, 1, i, 1, size) - _read_field(run_dir, 0, i, 1, size)).reshape(shape) / params["dt"] for i in range(3, nd + 4)]
-            dE = rate[case_params["sigma"]][nd] - rate[0.0][nd]
-            work = sum(v * (rate[case_params["sigma"]][d] - rate[0.0][d]) for d, v in enumerate(vel))
+            keep = np.ones(shape, dtype=bool)
+            if case_params.get("amr") == "T":
+                keep[:, int(case_params["amr_block_beg(2)"]) : int(case_params["amr_block_end(2)"]) + 1, int(case_params["amr_block_beg(1)"]) : int(case_params["amr_block_end(1)"]) + 1] = False
+            dE = (rate[case_params["sigma"]][nd] - rate[0.0][nd]) * keep
+            work = sum(v * (rate[case_params["sigma"]][d] - rate[0.0][d]) for d, v in enumerate(vel)) * keep
             scale = float(np.max(np.abs(work)))
             err = float(np.max(np.abs(dE - work))) / scale
             ok = err <= spec.tol
