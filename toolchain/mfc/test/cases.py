@@ -622,6 +622,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     def alter_capillary():
         stack.push("", {"patch_icpp(1)%cf_val": 1, "patch_icpp(2)%cf_val": 0, "patch_icpp(3)%cf_val": 1, "sigma": 1, "model_eqns": 3, "surface_tension": "T"})
         cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3"], {}))
+        for bc in [-5, -16]:
+            cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3", f"bc={bc}"], {"bc_x%beg": bc, "bc_x%end": bc}))
         stack.pop()
 
     def alter_weno(dim_info):
@@ -860,6 +862,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         "patch_icpp(3)%alpha(2)": 0.8,
                     },
                 )
+                cases.append(define_case_d(stack, ["model_eqns=3", "bc=-8"], {"model_eqns": 3, **get_bc_mods(-8, dim_info)}))
                 if dim_info[0] == ["x"]:
                     # Fluid 1 on its own reference curve beside an ideal gas, so one kernel carries both EOS paths.
                     cases.append(
@@ -1191,6 +1194,32 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         )
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
+
+        # Surface tension with an x = 0.5 interface crossing the axis (s_compute_capillary_axis_source)
+        # and an r = 0.8 interface carrying the hoop stress (s_compute_capillary_hoop_source).
+        # alter_capillary's sigma = 1 blows up this layout in Cartesian coordinates too.
+        cases.append(
+            define_case_d(
+                stack,
+                ["capillary=T", "model_eqns=3"],
+                {
+                    "patch_icpp(1)%x_centroid": 0.25,
+                    "patch_icpp(1)%length_x": 0.5,
+                    "patch_icpp(1)%y_centroid": 0.4,
+                    "patch_icpp(1)%length_y": 0.8,
+                    "patch_icpp(2)%x_centroid": 0.75,
+                    "patch_icpp(2)%length_x": 0.5,
+                    "patch_icpp(2)%y_centroid": 0.4,
+                    "patch_icpp(2)%length_y": 0.8,
+                    "patch_icpp(1)%cf_val": 1,
+                    "patch_icpp(2)%cf_val": 0,
+                    "patch_icpp(3)%cf_val": 1,
+                    "sigma": 0.01,
+                    "model_eqns": 3,
+                    "surface_tension": "T",
+                },
+            )
+        )
 
         stack.push("Viscous", {"fluid_pp(1)%Re(1)": 0.0001, "fluid_pp(1)%Re(2)": 0.0001, "fluid_pp(2)%Re(1)": 0.0001, "fluid_pp(2)%Re(2)": 0.0001, "dt": 1e-11, "viscous": "T"})
 
@@ -4337,6 +4366,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "3D_amr_sedov",
                 # A long validation run (Cd and St over many shedding periods); the same AMR+IB path is in amr_golden_tests.
                 "2D_amr_cylinder_wake",
+                # A weak-scaling benchmark sized at 200^3 coarse cells per rank.
+                "3D_amr_blast_lattice",
+                # An accuracy-against-cost study run to t = 0.08 on up to 512^3 cells.
+                "3D_amr_sedov_cost",
+                # A 300-sphere cloud on 2N x N x N cells, sized for several GPUs.
+                "3D_amr_ibm_sphere_cloud",
                 # Finite-rate propellant flame: the flame-front position after 50 steps is set by
                 # accumulated stiff-kinetics roundoff, so it drifts past the 1e-3 Example tolerance
                 # across compilers (nvhpc 25.11 golden vs 24.3/GNU/Intel/CCE/AMD disagree by ~1-5e-3).

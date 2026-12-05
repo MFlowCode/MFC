@@ -322,6 +322,9 @@ contains
         ! Option for Lustre file system (Darter/Comet/Stampede)
         call MPI_INFO_CREATE(mpi_info_int, ierr)
         call MPI_INFO_SET(mpi_info_int, 'romio_ds_write', 'disable', ierr)
+        ! Cray MPICH: stripe new files over all Lustre OSTs (site defaults can be 1 stripe, serializing shared-file writes); MPICH's
+        ! ROMIO ignores -1
+        call MPI_INFO_SET(mpi_info_int, 'striping_factor', '-1', ierr)
 
         ! Option for UNIX file system (Hooke/Thomson) WRITE(mpiiofs, '(A)') '/ufs_' mpiiofs = TRIM(mpiiofs) mpi_info_int =
         ! MPI_INFO_NULL

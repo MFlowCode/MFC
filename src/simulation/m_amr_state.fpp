@@ -92,16 +92,15 @@ module m_amr_state
     integer              :: amr_num_seam_pairs, amr_seam_pairs_nblk
     logical              :: amr_seam_pairs_dirty
     ! amr_mesh_epoch lives in m_global_parameters (m_amr_registers keys on it and cannot use m_amr)
-    !> Tag base of the clusterer's narrow-node reductions, above the per-box tag space [1..amr_max_blocks]; checked against
-    !! MPI_TAG_UB at init.
-    integer :: amr_tag_narrow = 0
+    !> Tag base of the clusterer's narrow-node reductions (+ epoch mod 50). Fixed, above MFC's halo and IB tags (checked at init).
+    integer, parameter :: amr_tag_narrow = 16384
     !> Keyed wave tags: amr_tag_base + band*65536 + gen*4096 + seq, checked against MPI_TAG_UB. gen (mod 16) bumps per wave entry on
     !! every rank; seq is the message's index in the pair's canonically ordered transfer list (block id, dim, lo before hi), so
     !! matching is independent of posting order.
     integer, parameter :: amr_band_reflux = 0, amr_band_freg = 1, amr_band_parent_fill = 2, amr_band_stage_fill = 3, &
         & amr_band_migrate = 4, amr_band_seam = 5, amr_band_restrict_l1 = 6, amr_band_restrict_parent = 7
     integer, parameter   :: amr_n_bands = 8
-    integer              :: amr_tag_base = 0
+    integer, parameter   :: amr_tag_base = 65536
     integer              :: amr_tag_gen(0:amr_n_bands - 1) = 0
     integer, allocatable :: amr_tsq(:,:)      !< (0:np-1, dir) in-wave per-peer seq counters; touched-reset
     integer, allocatable :: amr_tsq_tch(:,:)  !< touched peers per dir, so the reset is O(active peers), not O(P)
@@ -141,7 +140,16 @@ module m_amr_state
     !! list their blocks in amr_fw_rblk.
     real(wp), allocatable :: amr_fw_sq(:), amr_fw_rq(:), amr_sw_sq(:), amr_sw_rq(:)
     real(wp), allocatable :: amr_rf_sq(:), amr_rf_rq(:)  !< device-resident pools of the packed reflux-faces wave
-    integer, allocatable  :: amr_fw_rblk(:)
+    !> Regrid migration send/receive pools, kept across regrids like the pools above
+    real(wp), allocatable :: amr_mig_sq(:), amr_mig_rq(:)
+    !> Device pools replaced on growth. Cray MPICH caches GPU IPC handles of buffers it has sent by device address, so a pool freed
+    !! during the run can leave a stale handle and a later transfer faults; they are freed at finalize.
+    type t_amr_retired
+        real(wp), allocatable :: a(:)
+    end type t_amr_retired
+    type(t_amr_retired)  :: amr_retired(64)
+    integer              :: amr_n_retired = 0
+    integer, allocatable :: amr_fw_rblk(:)
     !> Device-resident wire pools: with rdma_mpi MPI sends/receives them by device address, and the step-path kernels find them
     !! present, so slices do not cross PCIe per wave.
     logical :: amr_fw_dev = .false.
@@ -727,8 +735,8 @@ contains
 
     end subroutine s_amr_size_rows
 
-    !> Wire pools, preserving on grow. dev keeps the pool device-resident across (re)allocation: the old image is deleted from the
-    !! device before it is freed and the new one created after; contents never survive a wave, so nothing is copied.
+    !> Wire pools, growing by doubling. dev keeps the pool device-resident: the old one is retired (kept allocated and mapped until
+    !! finalize, see amr_retired) and the new one created; contents never survive a wave, so nothing is copied.
     impure subroutine s_amr_size_real(a, n, dev)
 
         real(wp), allocatable, intent(inout) :: a(:)
@@ -745,16 +753,31 @@ contains
         end if
         if (size(a) >= n) return
         if (dev) then
-            $:GPU_EXIT_DATA(delete='[a]')
+            amr_n_retired = amr_n_retired + 1
+            if (amr_n_retired > size(amr_retired)) call s_mpi_abort('amr: more device wire-pool growths than amr_retired holds')
+            call move_alloc(a, amr_retired(amr_n_retired)%a)
+            allocate (a(max(n, 2*size(amr_retired(amr_n_retired)%a))))
+            $:GPU_ENTER_DATA(create='[a]')
+            return
         end if
         call move_alloc(a, tmp)
         allocate (a(max(n, 2*size(tmp))))
         a(1:size(tmp)) = tmp
-        if (dev) then
-            $:GPU_ENTER_DATA(create='[a]')
-        end if
 
     end subroutine s_amr_size_real
+
+    !> Free the retired device wire pools (finalize only: no transfer can reach them after this).
+    impure subroutine s_amr_free_retired()
+
+        integer :: i
+
+        do i = 1, amr_n_retired
+            $:GPU_EXIT_DATA(delete='[amr_retired(i)%a]')
+            deallocate (amr_retired(i)%a)
+        end do
+        amr_n_retired = 0
+
+    end subroutine s_amr_free_retired
 
     !> Bytes of one block's column of the flat store (one field family): the mbuf extents (interior plus ghost layers) x sys_size at
     !! the store's precision.

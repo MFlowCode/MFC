@@ -116,7 +116,7 @@ is equivalent to `"riemann_solver": 2`). Defined names appear in each parameter'
 - `run_time_info` generates a text file that includes run-time information including the CFL number(s) at each time-step.
 - `rdma_mpi` optimizes data transfers between GPUs using Remote Direct Memory Access (RDMA).
 The underlying MPI implementation and communication infrastructure must support this feature, detecting GPU pointers and performing RDMA accordingly.
-It defaults to `F`, except for GPU runs with the Frontier templates (`./mfc.sh run -c frontier` or `-c frontier_amd`), which default to `T`; setting `rdma_mpi` in the case overrides either (see @ref running).
+It defaults to `F`, except for GPU runs with the Frontier templates (`./mfc.sh run -c frontier` or `-c frontier_cce`), which default to `T`; setting `rdma_mpi` in the case overrides either (see @ref running).
 
 ### 2. Computational Domain {#sec-computational-domain}
 
@@ -931,8 +931,8 @@ To newly start the simulation, set `n_start = 0`. To restart the simulation from
 | `T_wrt`                 | Logical | Add each fluid's temperature to the database (needs `cv` > 0) |
 | `omega_wrt(i)`          | Logical | Add the $i$-direction vorticity to the database	 |
 | `schlieren_wrt`         | Logical | Add the numerical schlieren to the database|
-| `qm_wrt`                | Logical | Add the Q-criterion to the database|
-| `liutex_wrt`            | Logical | Add the Liutex to the database|
+| `qm_wrt`                | Logical | Add the Q-criterion to the database (3D Cartesian only)|
+| `liutex_wrt`            | Logical | Add the Liutex to the database (3D Cartesian only)|
 | `cf_wrt`                | Logical | Write color function field |
 | `chem_wrt_Y(i)`         | Logical | Write the mass fraction of species $i$ as `Y_<species name>` (chemistry; `prim_vars_wrt` writes all of them) |
 | `chem_wrt_T`            | Logical | Write temperature field for chemistry output |
@@ -973,7 +973,7 @@ The table lists formatted database output parameters, which define the output va
 
 - `precision` specifies the choice of the floating-point format of the data file outputted by MFC by an integer of 1 and 2, where `precision = 1` and `2` correspond to single-precision and double-precision formats, respectively.
 
-- `parallel_io` activates parallel input/output (I/O) of data files. It is highly recommended to activate this option in a parallel environment.
+- `parallel_io` activates parallel input/output (I/O) of data files. It is highly recommended to activate this option in a parallel environment. With Cray MPICH, new files are striped over all Lustre OSTs (the MPI-IO hint striping_factor = -1), replacing the directory's or site's layout.
 When parallel I/O is active, MFC inputs and outputs a single file throughout pre-process, simulation, and post-process, regardless of the number of processors used.
 Parallel I/O enables the use of different numbers of processors in each process (e.g., simulation data generated using 1000 processors can be post-processed using a single processor).
 
@@ -1575,9 +1575,13 @@ When ``cyl_coord = 'T'`` is set in 3D, the following constraints must be met:
 
 - `z_domain%%end = 2*math.pi` to set the azimuthal ending point to \f$2\pi\f$ (note, requires `import math` in the case file)
 
+- `y_domain%%beg = 0`  starts the radial direction at the axis (annular 3D domains are not supported)
+
 When ``cyl_coord = 'T'`` is set in 2D, the following constraints must be met:
 
 - `bc_y%%beg = -2` to enable reflective boundary conditions
+
+With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, `ib_force_wrt`, moving immersed boundaries, two-way coupled `bubbles_lagrange`, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
 
 ### 17. Chemistry
 

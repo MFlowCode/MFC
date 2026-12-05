@@ -247,7 +247,11 @@ exit 0
                     # longer device link. See docs/documentation/gpuParallelization.md
                     # ("AMD flang known issues") for the failure signature. Still needed on AFAR 24.3
                     # (cap unchanged; ROCm/llvm-project#4070).
-                    target_link_options(${a_target} PRIVATE -fopenmp --offload-arch=${_amd_gpu_arch} -flto-partitions=${MFC_BUILD_JOBS}
+                    set(_lto_partitions "")
+                    if (MFC_BUILD_JOBS MATCHES "^[1-9][0-9]*$")
+                        set(_lto_partitions -flto-partitions=${MFC_BUILD_JOBS})
+                    endif()
+                    target_link_options(${a_target} PRIVATE -fopenmp --offload-arch=${_amd_gpu_arch} ${_lto_partitions}
                         "SHELL:-Xoffload-linker -mllvm -Xoffload-linker -attributor-max-pi-accesses=16384")
 
                 endif()

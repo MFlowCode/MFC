@@ -236,7 +236,7 @@ contains
 
     end subroutine s_amr_init_first_blocks
 
-    !> Tag bases: narrow-reduction tags sit above the per-box tags; keyed bands start at the next 65536 boundary above them.
+    !> Check the fixed AMR tag ranges (clusterer at 16384, keyed bands from 65536) against IB tags and MPI_TAG_UB.
     impure subroutine s_amr_init_tags()
 
 #ifdef MFC_MPI
@@ -245,13 +245,12 @@ contains
         integer                        :: ierr
 #endif
 
-        amr_tag_narrow = amr_max_blocks + 400
-        amr_tag_base = ((amr_max_blocks + 800)/65536 + 1)*65536
+        ! IB halo tags are 200 + (2R+1)^3 offsets: they must stay below the clusterer's band
+        @:ASSERT(.not. ib .or. 200 + (2*ib_neighborhood_radius + 1)**3 <= amr_tag_narrow, &
+                 & "ib_neighborhood_radius too large: IB halo tags reach the AMR tag range")
 #ifdef MFC_MPI
         call MPI_Comm_get_attr(MPI_COMM_WORLD, MPI_TAG_UB, tag_ub, tag_ub_set, ierr)
         @:ASSERT(tag_ub_set, "MPI_TAG_UB attribute unavailable")
-        @:ASSERT(amr_max_blocks + 800 <= tag_ub, &
-                 & "AMR tag space exceeds MPI_TAG_UB: amr_max_blocks is too large for this MPI's tag range")
         @:ASSERT(amr_tag_base + amr_n_bands*65536 <= tag_ub, "AMR keyed-tag band space exceeds MPI_TAG_UB")
 #endif
 
@@ -276,7 +275,7 @@ contains
         ! gfortran/ifx abort on deallocating an unallocated array: guard each
         if (allocated(amr_fw_rblk)) deallocate (amr_fw_rblk)
         if (allocated(amr_sw_sq)) deallocate (amr_sw_sq, amr_sw_rq)
-        #:for A in ['amr_fw_sq', 'amr_fw_rq']
+        #:for A in ['amr_fw_sq', 'amr_fw_rq', 'amr_mig_sq', 'amr_mig_rq']
             if (allocated(${A}$)) then
                 if (amr_fw_dev) then
                     $:GPU_EXIT_DATA(delete='[' + A + ']')
@@ -284,6 +283,7 @@ contains
                 deallocate (${A}$)
             end if
         #:endfor
+        call s_amr_free_retired()
         #:for A in ['amr_my_blk', 'amr_l1r_blk', 'amr_l1p_blk', 'amr_fch_blk', 'amr_own_blk', 'amr_parent_blk', &
             'amr_child_ptr', 'amr_child_idx', 'amr_cg_pz']
             if (allocated(${A}$)) deallocate (${A}$)
