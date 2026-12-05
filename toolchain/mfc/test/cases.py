@@ -32,6 +32,7 @@ from .convergence import (
     run_cyl_wall_swirl,
     run_dt_sweep,
     run_h_sweep,
+    run_ib_axisym_added_mass,
     run_ib_axisym_force,
     run_isentropic_release,
     run_lag_axisym,
@@ -469,6 +470,18 @@ def _ib_axisym_force_check(cases):
     params = {f"{name}, {label}": ({**base, "patch_ib(1)%y_centroid": y}, V, G) for name, (y, V) in bodies.items() for label, G in (("uniform p", 0.0), ("p = 1 + 0.01 x", 0.01))}
     spec = ConvergenceSpec(runner=run_ib_axisym_force, case_path="", expected_order=0.0, tol=4.0e-2, params=params)
     cases.append(define_convergence_case("Convergence -> IBM -> Axisymmetric -> force on a body at rest", spec))
+
+    # A two-way slip sphere (mass 2 rho V) released on the axis under g_x from the hydrostatic state: buoyancy and the added mass
+    # rho V/2 give a = 0.4 g (0.5 g without added mass), 5 cells per radius, over 2.5-7.5 acoustic radius-crossing times.
+    # a/g = 0.424 here; refined to 20 cells per radius it nears 0.4 (0.405)
+    L, N, g = 2.0, 20, 0.01
+    V = 4.0 / 3.0 * math.pi * R**3
+    released = {**base, "x_domain%beg": -L, "x_domain%end": L, "y_domain%end": 2 * L, "m": int(2 * L * N) - 1, "n": int(2 * L * N) - 1}
+    released.update({"patch_icpp(1)%x_centroid": 0.0, "patch_icpp(1)%y_centroid": L, "patch_icpp(1)%length_x": 2 * L, "patch_icpp(1)%length_y": 2 * L})
+    released.update({"patch_ib(1)%x_centroid": _OFF_X / N, "patch_ib(1)%y_centroid": 0.0, "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 2.0 * V, "patch_ib(1)%slip": "T"})
+    released.update({"bf_x": "T", "k_x": 0.0, "w_x": 0.0, "p_x": 0.0, "g_x": g, "time_stepper": 3, "dt": 0.01, "t_step_stop": 200, "t_step_save": 200})
+    spec = ConvergenceSpec(runner=run_ib_axisym_added_mass, case_path="", expected_order=0.0, tol=1.0e-1, params={"case": released, "V": V, "window": (0.5, 1.5)})
+    cases.append(define_convergence_case("Convergence -> IBM -> Axisymmetric -> released sphere -> buoyancy and added mass", spec))
 
 
 def _cbc_hoop_check(cases):
@@ -2167,8 +2180,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 )
 
         if len(dim_info[0]) == 2 and not viscous and num_fluids == 1:
-            # 2D axisymmetric: a fixed sphere on the axis in a uniform axial stream. The force is summed over the rings the
-            # faces sweep, with no radial force or torque (#2592).
+            # 2D axisymmetric: a sphere on the axis in a uniform axial stream, fixed and two-way. The force is summed over the
+            # rings the faces sweep, with no radial force or torque (#2592); the two-way body moves along the axis only.
             axisym = {
                 "ib": "T",
                 "num_ibs": 1,
@@ -2185,6 +2198,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "patch_ib(1)%slip": "F",
             }
             cases.append(define_case_d(stack, "IBM -> Axisymmetric -> Fixed Sphere on the Axis -> Force", axisym))
+            cases.append(define_case_d(stack, "IBM -> Axisymmetric -> Two-way Sphere on the Axis", {**axisym, "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 0.05}))
 
         if len(dim_info[0]) == 2 and not viscous and num_fluids == 1:
             # A circle turning at a prescribed rate in gas at rest. The ghost pressure carries the centripetal term
