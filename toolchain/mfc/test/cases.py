@@ -8425,6 +8425,67 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**ann, **mods})
             cases.append(define_convergence_case(f"Convergence -> amr_check -> 2D -> Axisymmetric annulus -> {label}", spec))
 
+        # 2D axisymmetric surface tension: a water-like drop (R = 0.25) on the axis in a light gas at its Laplace pressure, a block
+        # over the drop resting on the axis, so the fine blocks run the axis-row capillary terms on their own quarter-width rows
+        axi_st = {
+            "m": 63,
+            "n": 31,
+            "p": 0,
+            "x_domain%beg": -1.0,
+            "x_domain%end": 1.0,
+            "y_domain%beg": 0.0,
+            "y_domain%end": 1.0,
+            "cyl_coord": "T",
+            "dt": 2.0e-4,
+            "t_step_stop": 10,
+            "t_step_save": 10,
+            "model_eqns": 2,
+            "num_fluids": 2,
+            "num_patches": 2,
+            "mapped_weno": "T",
+            "riemann_solver": 2,
+            "mpp_lim": "T",
+            "mixture_err": "T",
+            "bc_x%beg": -3,
+            "bc_x%end": -3,
+            "bc_y%beg": -2,
+            "bc_y%end": -2,
+            "surface_tension": "T",
+            "sigma": 0.05,
+            "fluid_pp(1)%eos": "stiffened_gas",
+            "fluid_pp(1)%gamma": 1.0 / 1.1,
+            "fluid_pp(1)%pi_inf": 21.0 / 1.1,
+            "fluid_pp(2)%eos": "ideal_gas",
+            "fluid_pp(2)%gamma": 2.5,
+            "amr": "T",
+            "amr_regrid_int": 0,
+            **{f"amr_block_{e}({d})": v for d, e, v in ((1, "beg", 19), (1, "end", 44), (2, "beg", 0), (2, "end", 12))},
+        }
+        axi_st.update({f"patch_icpp(1)%{k}": v for k, v in (("geometry", 3), ("x_centroid", 0.0), ("y_centroid", 0.5), ("length_x", 2.0), ("length_y", 1.0))})
+        axi_st.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(1)%alpha_rho(1)": 1.0e-6, "patch_icpp(1)%alpha(1)": 1.0e-6, "patch_icpp(1)%cf_val": 0})
+        axi_st.update({"patch_icpp(1)%alpha_rho(2)": 0.1, "patch_icpp(1)%alpha(2)": 1.0 - 1.0e-6})
+        axi_st.update({f"patch_icpp(2)%{k}": v for k, v in (("geometry", 2), ("x_centroid", 0.0), ("y_centroid", 0.0), ("radius", 0.25), ("alter_patch(1)", "T"))})
+        axi_st.update({"patch_icpp(2)%smoothen": "T", "patch_icpp(2)%smooth_patch_id": 1, "patch_icpp(2)%smooth_coeff": 0.95, "patch_icpp(2)%cf_val": 1})
+        axi_st.update({"patch_icpp(2)%pres": 1.4, "patch_icpp(2)%alpha_rho(1)": 1.0, "patch_icpp(2)%alpha_rho(2)": 1.0e-7})
+        axi_st.update({"patch_icpp(2)%alpha(1)": 1.0 - 1.0e-6, "patch_icpp(2)%alpha(2)": 1.0e-6, **{f"patch_icpp({i})%vel({d})": 0.0 for i in (1, 2) for d in (1, 2)}})
+        stack.push("AMR -> 2D -> Axisymmetric -> surface tension drop on the axis", axi_st)
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_var": 2, "amr_tag_eps": 0.05, "amr_max_blocks": 16}))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "tiles", {"amr_max_grid_size": 8}))
+        cases.append(define_case_d(stack, "2 MPI Ranks", {}, ppn=2))
+        stack.pop()
+        # r dr-weighted totals to round-off over 30 steps for a drop ring off the axis (centre r = 0.5, radius 0.15) cut by the
+        # block's axial face x = 0, so the capillary flux there is refluxed area-weighted (the axis-row capillary terms, not
+        # conservative on a uniform grid either, stay out of it)
+        st_ring = {**BASE_CFG, **axi_st, "t_step_stop": 30, "t_step_save": 5, "patch_icpp(2)%y_centroid": 0.5, "patch_icpp(2)%radius": 0.15}
+        st_ring.update({"amr_block_beg(1)": 32, "amr_block_end(1)": 47, "amr_block_beg(2)": 10, "amr_block_end(2)": 25})
+        st_regrid = {"amr_regrid_int": 5, "amr_tag_var": 2, "amr_tag_eps": 0.05, "amr_max_blocks": 16}
+        for label, mods in (("static", {}), ("regrid", st_regrid), ("subcycle", {"amr_subcycle": "T"})):
+            spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params={**st_ring, **mods})
+            spec.cons_vars = [("mass 1", 1), ("mass 2", 2), ("x-momentum", 3), ("energy", 5)]
+            cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> Axisymmetric -> surface tension ring -> {label}", spec))
+
         # Validation examples at small sizes (docs/documentation/validation_amr.md): Sod with two levels following the shock and the
         # contact to t = 0.2 on a 32-cell base (check_sod.py), and the 2D periodic square of dense gas, two levels subcycled, on
         # a 32^2 base (check_conservation.py)

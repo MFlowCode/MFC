@@ -702,9 +702,11 @@ contains
             integer             :: k, c1w, c2w, c1, c2, f10, f20, f1, f2, dd1, dd2, dd1_hi, dd2_hi, rr, nch, i, icap, iw
             integer             :: gmax1, gmax2, w1l, w1h, w2l, w2h, a1l, a1h, a2l, a2h, side, pass, ks
             logical             :: dta, dtb, tbl, g_on, g0, g1
-            real(wp)            :: fb, cv, w
+            real(wp)            :: fb, cv, w, ar
+            logical             :: cyl
 
             rr = amr_ref_ratio; icap = amr_reg_st; iw = amr_reg_st + num_dims; tbl = tab; g0 = gate(1); g1 = gate(2)
+            cyl = amr_cyl .and. tab  ! the level-1 table path (amr_cyl has one refined level)
             dta = amr_dim(${TA}$); dtb = amr_dim(${TB}$)
             nch = rr**count([dta, dtb])
             dd1_hi = merge(rr - 1, 0, dta); dd2_hi = merge(rr - 1, 0, dtb)
@@ -725,7 +727,8 @@ contains
                             if (aint(11, ks, ${D}$) == 0 .or. aint(9 + side, ks, ${D}$) == 0) cycle
                         end if
                         $:GPU_PARALLEL_LOOP(collapse=3, private='[c1, c2, f10, f20, f1, f2, dd1, dd2, fb, cv, w, i, a1l, a1h, &
-                                            & a2l, a2h, g_on]', firstprivate='[tbl, g0, g1, w1l, w1h, w2l, w2h, pass, side, ks]')
+                                            & a2l, a2h, g_on, ar]', firstprivate='[tbl, g0, g1, w1l, w1h, w2l, w2h, pass, side, &
+                                            & ks, cyl]')
                         do k = ks, ks
                             do c2w = 0, gmax2
                                 do c1w = 0, gmax1
@@ -760,7 +763,13 @@ contains
                                                     w = 0._wp
                                                     do c2 = a2l, a2h
                                                         do c1 = a1l, a1h
-                                                            w = w + creg(${D}$)%${S}$(icap + i, c1, c2, k)
+                                                            ! axisymmetric axial face: sums weighted by the outside cells'
+                                                            ! face areas r dr, which keeps the r dr-weighted total
+                                                            ar = 1._wp
+                                                            #:if D == 1
+                                                                if (cyl) ar = y_cc(aint(3, k, 1) + c1)*dy(aint(3, k, 1) + c1)
+                                                            #:endif
+                                                            w = w + ar*creg(${D}$)%${S}$(icap + i, c1, c2, k)
                                                         end do
                                                     end do
                                                     freg(${D}$)%${S}$(icap + i, f1, f2, k) = w
