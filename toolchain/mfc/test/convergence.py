@@ -1191,10 +1191,11 @@ def run_ib_force_at_rest(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
 
 
 def run_ib_axisym_added_mass(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
-    """2D axisymmetric: a two-way sphere on the axis (spec.params["case"], 3D volume spec.params["V"], mass m) released from rest
-    in gas at rest at rho = 1 under the axial body force g_x = G, from the hydrostatic p = p0 + G x. Buoyancy and the added mass
-    rho V / 2 give the acceleration a = G (m - V)/(m + V/2) once the acoustic start-up has passed: the slope of the body's
-    velocity over spec.params["window"] must be a within spec.tol."""
+    """2D axisymmetric or 3D cylindrical: a two-way sphere (spec.params["case"], 3D volume spec.params["V"], mass m) released
+    from rest in gas at rest at rho = 1 under the axial body force g_x = G, from the hydrostatic p = p0 + G x. Buoyancy and the
+    added mass rho V / 2 give the acceleration a = G (m - V)/(m + V/2) once the acoustic start-up has passed: the slope of the
+    body's velocity over spec.params["window"] must be a within spec.tol. With spec.params["perp_tol"] (a sphere off the axis in
+    3D cylindrical coordinates) its transverse velocity must also stay below perp_tol times its final axial one."""
     params, V, (t0, t1) = spec.params["case"], spec.params["V"], spec.params["window"]
     G, m = float(params["g_x"]), float(params["patch_ib(1)%mass"])
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1205,10 +1206,17 @@ def run_ib_axisym_added_mass(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     want = G * (m - V) / (m + 0.5 * V)
     rel = abs(a - want) / abs(want)
     passed = rel <= spec.tol
-    return passed, (
+    out = (
         f"  acceleration over t in [{t0}, {t1}]: {a:.6e}; G (m - V)/(m + V/2) = {want:.6e} (no added mass: {G * (m - V) / m:.6e})"
         f"  rel. diff {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
     )
+    perp_tol = spec.params.get("perp_tol")
+    if perp_tol is not None:
+        perp = float(np.max(np.hypot(rows[:, 8], rows[:, 9]))) / abs(float(u[-1]))
+        ok = perp <= perp_tol
+        passed = passed and ok
+        out += f"  max transverse speed / final axial speed {perp:.2e} (need <= {perp_tol:.0e})  {'OK' if ok else 'FAIL'}\n"
+    return passed, out
 
 
 def run_case(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
