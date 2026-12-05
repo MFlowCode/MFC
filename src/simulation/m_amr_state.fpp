@@ -172,14 +172,15 @@ module m_amr_state
     integer :: amr_maxc_fit(3) = 1
 
     !> Swap contract (s_amr_swap_to_fine / s_amr_restore_coarse): the fine advance swaps these coarse globals to the block's values
-    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz); WENO/hypoelastic/IGR spacing
-    !! coefficients are recomputed instead. Any new module-level state derived from m/n/p/idwint/idwbuff/coords that a kernel reads
-    !! on the fine grid must be swapped here or refreshed per fine call, including its device copy (a stale device copy reads out of
-    !! range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in s_compute_rhs). amr_swap_depth makes the swap
-    !! re-entrant and guards an unpaired restore.
+    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz) and, with amr_cyl, bc_y%beg;
+    !! WENO/hypoelastic/IGR spacing coefficients are recomputed instead. Any new module-level state derived from
+    !! m/n/p/idwint/idwbuff/coords that a kernel reads on the fine grid must be swapped here or refreshed per fine call, including
+    !! its device copy (a stale device copy reads out of range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in
+    !! s_compute_rhs). amr_swap_depth makes the swap re-entrant and guards an unpaired restore.
     !> Saved coarse-level global state for swap/restore
     integer               :: sw_m, sw_n, sw_p
     type(int_bounds_info) :: sw_idwint(3), sw_idwbuff(3)
+    integer               :: sw_bc_y_beg  !< axisymmetric frames re-read bc_y%beg per block (s_amr_cyl_frame)
 
     !> IGR sigma-state bounce: the fine solve reuses jac/jac_old at fine indices, so the coarse contents (jac_old is the Jacobi warm
     !! start) are saved here across the fine advance.

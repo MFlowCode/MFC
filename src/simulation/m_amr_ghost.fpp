@@ -14,6 +14,7 @@ module m_amr_ghost
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_amr_state
+    use m_amr_registers, only: f_amr_cyl_child_xi
 
     implicit none
 
@@ -153,6 +154,8 @@ contains
             if (d2) then
                 cj = lo2 + floor(real(fj, wp)/real(rr, wp)) - oy
                 xiy = (real(modulo(fj, rr), wp) - real(rr - 1, wp)*0.5_wp)/real(rr, wp)
+                ! axisymmetric level-1 children: offsets from the parent's volume centroid
+                if (amr_cyl) xiy = f_amr_cyl_child_xi(lo2 + floor(real(fj, wp)/real(rr, wp)), modulo(fj, rr), rr)
             end if
             ci = lo1 + floor(real(fi, wp)/real(rr, wp)) - ox
             xix = (real(modulo(fi, rr), wp) - real(rr - 1, wp)*0.5_wp)/real(rr, wp)

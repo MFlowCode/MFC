@@ -62,11 +62,14 @@ contains
         amr_seam_pairs_dirty = .true.; amr_seam_pairs_nblk = -1  ! force a seam-list build on the first fine-fine halo
         amr_mesh_epoch = amr_mesh_epoch + 1
 
+        call s_amr_init_axis()
         call s_amr_init_extents()
         call s_amr_init_report()
         call s_amr_scr_init()
         call s_amr_init_swap_buffers()
-        call s_amr_build_global_cb(0)  ! the fine-distribution owner rebuilds whole-block fine coordinates from these
+        ! the fine-distribution owner rebuilds whole-block fine coordinates from these; an axis block's ghosts read mirrored rows
+        call s_amr_build_global_cb(merge(buff_size, 0, amr_cyl))
+        call s_amr_init_cyl_weights()
         call s_amr_init_coarse_patch()
         ! the coarse decomposition is a structured split computed O(1) per rank by s_amr_rank_decomp; validate it against this rank
         call s_amr_validate_decomp()
@@ -77,6 +80,46 @@ contains
 
     end subroutine s_initialize_amr_module
 
+    !> 2D axisymmetric AMR: the axis BC code (0 for an annulus or Cartesian) and whether this rank's subdomain holds the axis.
+    impure subroutine s_amr_init_axis()
+
+        integer :: code_loc, code_glb
+
+        code_loc = 0
+        if (amr_cyl .and. p_glb == 0 .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) then
+            if (abs(y_cb(-1)) <= epsilon(1._wp)*abs(y_cb(n))) code_loc = -bc_y%beg
+        end if
+        call s_mpi_allreduce_integer_max(code_loc, code_glb)
+        amr_axis_bc = -code_glb
+        amr_axis_rank = code_loc /= 0
+        $:GPU_UPDATE(device='[amr_cyl]')
+
+    end subroutine s_amr_init_axis
+
+    !> amr_cyl_g(j) = y_cc/dy of global level-0 row j over the rows a level-1 patch reaches: mirrored below the axis, extended at
+    !! the uniform spacing past the other edges (only ghost children read those).
+    impure subroutine s_amr_init_cyl_weights()
+
+        integer :: j, ng
+
+        if (.not. amr_cyl) return
+        ng = buff_size + 2*amr_ref_ratio
+        @:ALLOCATE(amr_cyl_g(-ng:n_glb + ng))
+        do j = 0, n_glb
+            amr_cyl_g(j) = 0.5_wp*(amr_gycb(j - 1) + amr_gycb(j))/(amr_gycb(j) - amr_gycb(j - 1))
+        end do
+        do j = 1, ng
+            amr_cyl_g(n_glb + j) = amr_cyl_g(n_glb) + real(j, wp)
+            if (amr_axis_bc /= 0) then
+                amr_cyl_g(-j) = -amr_cyl_g(j - 1)
+            else
+                amr_cyl_g(-j) = amr_cyl_g(0) - real(j, wp)
+            end if
+        end do
+        $:GPU_UPDATE(device='[amr_cyl_g]')
+
+    end subroutine s_amr_init_cyl_weights
+
     !> Block caps and preallocation extents. buff_size is unknown at checker time, so the geometric aborts live here.
     impure subroutine s_amr_init_extents()
 
@@ -84,10 +127,10 @@ contains
 
         call s_amr_compute_isect(amr_block_beg, amr_block_end)
 
-        ! the fine ghost shell and reflux outside cells must stay inside the global domain
-        if (amr_block_beg(1) < buff_size .or. amr_block_end(1) > m_glb - buff_size .or. (n_glb > 0 .and. (amr_block_beg(2) &
-            & < buff_size .or. amr_block_end(2) > n_glb - buff_size)) .or. (p_glb > 0 .and. (amr_block_beg(3) < buff_size &
-            & .or. amr_block_end(3) > p_glb - buff_size))) then
+        ! the fine ghost shell and reflux outside cells must stay inside the global domain; a block may rest on the axis
+        if (amr_block_beg(1) < buff_size .or. amr_block_end(1) > m_glb - buff_size .or. (n_glb > 0 .and. ((amr_block_beg(2) &
+            & < buff_size .and. .not. (amr_axis_bc /= 0 .and. amr_block_beg(2) == 0)) .or. amr_block_end(2) > n_glb - buff_size)) &
+            & .or. (p_glb > 0 .and. (amr_block_beg(3) < buff_size .or. amr_block_end(3) > p_glb - buff_size))) then
             call s_mpi_abort('amr block must lie at least buff_size cells inside the domain boundaries')
         end if
 
@@ -140,7 +183,7 @@ contains
 
         nonuni = 0
         if (any(dx(0:m) /= dx(0))) nonuni = 1
-        if (n_glb > 0) then; if (any(dy(0:n) /= dy(0))) nonuni = 1; end if
+        if (n_glb > 0 .and. .not. amr_cyl) then; if (any(dy(0:n) /= dy(0))) nonuni = 1; end if
         if (p_glb > 0) then; if (any(dz(0:p) /= dz(0))) nonuni = 1; end if
         call s_mpi_allreduce_integer_max(nonuni, nonuni_glb)
         if (proc_rank /= 0) return
@@ -295,6 +338,9 @@ contains
         @:DEALLOCATE(amr_slab_tab)
         @:DEALLOCATE(amr_cfl_rf)
         @:DEALLOCATE(amr_cov_box)
+        if (allocated(amr_cyl_g)) then
+            @:DEALLOCATE(amr_cyl_g)
+        end if
         if (allocated(amr_pc)) then
             @:DEALLOCATE(amr_pc)
         end if

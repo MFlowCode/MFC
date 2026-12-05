@@ -79,16 +79,16 @@ class ConvergenceSpec:
 # Low-level helpers.
 
 
+def _read_record(path: str) -> np.ndarray:
+    """The one float64 record of a Fortran-unformatted file."""
+    with open(path, "rb") as f:
+        rec_len = struct.unpack("i", f.read(4))[0]
+        return np.frombuffer(f.read(rec_len), dtype=np.float64).copy()
+
+
 def _read_field(run_dir: str, step: int, var_idx: int, num_ranks: int, expected_size: int) -> np.ndarray:
     """Read q_cons_vf<var_idx>.dat across all ranks, in rank order."""
-    chunks = []
-    for rank in range(num_ranks):
-        path = os.path.join(run_dir, "p_all", f"p{rank}", str(step), f"q_cons_vf{var_idx}.dat")
-        with open(path, "rb") as f:
-            rec_len = struct.unpack("i", f.read(4))[0]
-            chunks.append(np.frombuffer(f.read(rec_len), dtype=np.float64).copy())
-            f.read(4)
-    arr = np.concatenate(chunks)
+    arr = np.concatenate([_read_record(os.path.join(run_dir, "p_all", f"p{rank}", str(step), f"q_cons_vf{var_idx}.dat")) for rank in range(num_ranks)])
     if arr.size != expected_size:
         raise common.MFCException(f"Expected {expected_size} cells, got {arr.size}")
     return arr
@@ -565,6 +565,15 @@ def run_amr_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return run.returncode == 0, run.stdout[-3000:] + run.stderr[-1000:]
 
 
+def _cyl_weights(run_dir: str, num_ranks: int) -> np.ndarray:
+    """Per-cell r dr of a 2D cylindrical run (the volume the cylindrical flux form conserves), all ranks in rank order."""
+    out = []
+    for rank in range(num_ranks):
+        xcb, ycb = (_read_record(os.path.join(run_dir, "p_all", f"p{rank}", "0", f"{d}_cb.dat")) for d in "xy")
+        out.append(np.tile(0.5 * (ycb[1:] ** 2 - ycb[:-1] ** 2), (len(xcb) - 1, 1)).T.ravel())
+    return np.concatenate(out)
+
+
 def run_amr_conservation(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """Run spec.params on spec.num_ranks ranks: each total in spec.cons_vars may drift by at most spec.tol of its total |q| from the
     first save after step 0 (step 0 is pre_process's level-0 data, before the fresh blocks are restricted onto it)."""
@@ -578,12 +587,36 @@ def run_amr_conservation(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
         run = subprocess.run([MFC, "run", case, "-t", "pre_process", "simulation", "-n", str(spec.num_ranks)] + list(ARG("--") or []), capture_output=True, text=True, check=False)
         if run.returncode != 0:
             raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+        w = _cyl_weights(tmpdir, spec.num_ranks) if params.get("cyl_coord") == "T" else 1.0
         for name, idx in spec.cons_vars:
-            q = [_read_field(tmpdir, s, idx, spec.num_ranks, cells) for s in saves]
+            q = [w * _read_field(tmpdir, s, idx, spec.num_ranks, cells) for s in saves]
             drift = max(abs(float(np.sum(a)) - float(np.sum(q[0]))) for a in q[1:]) / max(float(np.sum(np.abs(q[0]))), 1e-300)
             passed = passed and drift <= spec.tol
             lines.append(f"  {name:<12}: drift {drift:.2e} of the total |q| (need <= {spec.tol:.0e})  {'OK' if drift <= spec.tol else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
+
+
+def run_amr_uniform(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Run spec.params (a uniform state) on one rank: at every save each conserved variable, on level 0 and on every block cell,
+    must stay within spec.tol of its initial value (relative to the largest |q|, floored at 1)."""
+    from ..viz.reader import read_amr_restart  # pylint: disable=import-outside-toplevel
+
+    params = {**spec.params, "parallel_io": "F"}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_case(spec, params, tmpdir)
+        worst, nblk = 0.0, 0
+        q_init = None
+        for s in _saves(params)[1:]:
+            q0, blocks = read_amr_restart(tmpdir, s)
+            if q_init is None:  # step 0 holds level 0 only
+                q_init = np.array([_read_record(os.path.join(tmpdir, "p_all", "p0", "0", f"q_cons_vf{i}.dat")) for i in range(1, len(q0) + 1)])
+                init = q_init[:, :1]
+                worst = float(np.max(np.abs(q_init - init) / np.maximum(np.abs(init), 1.0)))  # the case must start uniform
+            cells = [q0] + [b.q.reshape(b.q.shape[0], -1) for b in blocks]
+            nblk = max(nblk, len(blocks))
+            worst = max([worst] + [float(np.max(np.abs(c - init) / np.maximum(np.abs(init), 1.0))) for c in cells])
+    passed = worst <= spec.tol and nblk > 0
+    return passed, f"  max |q - q(0)| over level 0 and {nblk} block(s): {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
 
 
 def _beta_integral(run_dir: str, step: int, cell_area: float) -> float:

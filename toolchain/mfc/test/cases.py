@@ -27,6 +27,7 @@ from .convergence import (
     run_amp_sweep,
     run_amr_check,
     run_amr_conservation,
+    run_amr_uniform,
     run_capillary_axis,
     run_capillary_work,
     run_cbc_hoop,
@@ -8362,6 +8363,67 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("AMR -> 2D -> multi-level seam -> disc across tile seams", {**disc, **tiles})
         cases.append(define_case_d(stack, "", {}))
         stack.pop()
+
+        # 2D axisymmetric: a pressure disc on the axis (periodic x; bc_y%beg = -2 is the axis, bc_y%end = -2 a wall), a static block
+        # on the axis
+        axi = {
+            "m": 63,
+            "n": 31,
+            "x_domain%beg": 0.0,
+            "x_domain%end": 2.0,
+            "y_domain%beg": 0.0,
+            "y_domain%end": 1.0,
+            "cyl_coord": "T",
+            "bc_x%beg": -1,
+            "bc_x%end": -1,
+            "bc_y%beg": -2,
+            "bc_y%end": -2,
+            "dt": 4.0e-3,
+            "t_step_stop": 10,
+            "t_step_save": 10,
+            "num_patches": 2,
+            "amr": "T",
+            "amr_regrid_int": 0,
+            **{f"amr_block_{e}({d})": v for d, e, v in ((1, "beg", 16), (1, "end", 47), (2, "beg", 0), (2, "end", 15))},
+        }
+        axi.update({f"patch_icpp(1)%{k}": v for k, v in (("geometry", 3), ("x_centroid", 1.0), ("y_centroid", 0.5), ("length_x", 2.0), ("length_y", 1.0))})
+        axi.update({f"patch_icpp(2)%{k}": v for k, v in (("geometry", 2), ("x_centroid", 1.0), ("y_centroid", 0.0), ("radius", 0.3), ("alter_patch(1)", "T"))})
+        axi.update({"patch_icpp(2)%pres": 2.0, "patch_icpp(2)%alpha_rho(1)": 1.5, **{f"patch_icpp({i})%vel({d})": 0.0 for i in (1, 2) for d in (1, 2)}})
+        axi_regrid = {"amr_regrid_int": 2, "amr_tag_eps": 0.05, "amr_max_blocks": 16}
+        stack.push("AMR -> 2D -> Axisymmetric -> block on the axis", axi)
+        cases.append(define_case_d(stack, "", {}, restart_check=True))
+        cases.append(define_case_d(stack, "off the axis", {"amr_block_beg(2)": 8, "amr_block_end(2)": 23}))
+        cases.append(define_case_d(stack, "regrid", axi_regrid))
+        cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
+        cases.append(define_case_d(stack, "tiles", {"amr_max_grid_size": 8}))
+        # Re 1000: the quarter-width fine axis cells hold the viscous CFL below one at this dt
+        cases.append(define_case_d(stack, "viscous", {"viscous": "T", "fluid_pp(1)%Re(1)": 1000.0}))
+        cases.append(define_case_d(stack, "2 MPI Ranks", {}, ppn=2))
+        stack.pop()
+        # r dr-weighted mass, axial momentum and energy to round-off over 50 steps (the radial momentum has the p/r source)
+        axi_cons = {**BASE_CFG, **axi, "t_step_stop": 50, "t_step_save": 5}
+        for label, mods, ppn in (("static", {}, 1), ("regrid", axi_regrid, 1), ("subcycle", {"amr_subcycle": "T"}, 1), ("static np=2", {}, 2)):
+            spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params={**axi_cons, **mods}, num_ranks=ppn)
+            spec.cons_vars = [("mass", 1), ("x-momentum", 2), ("energy", 4)]
+            cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> Axisymmetric -> block on the axis -> {label}", spec, ppn=ppn))
+        # a uniform axial stream and quiescent fluid stay exact on level 0 and on every block cell, the axis rows included
+        for label, u in (("uniform axial flow", 0.3), ("quiescent", 0.0)):
+            uni = {**BASE_CFG, **axi, "t_step_stop": 20, "t_step_save": 5, "patch_icpp(2)%pres": 1.0, "patch_icpp(2)%alpha_rho(1)": 1.0}
+            uni.update({"patch_icpp(1)%vel(1)": u, "patch_icpp(2)%vel(1)": u})
+            spec = ConvergenceSpec(runner=run_amr_uniform, case_path="", expected_order=0.0, tol=1.0e-13, params=uni)
+            cases.append(define_convergence_case(f"Convergence -> 2D -> Axisymmetric -> AMR -> {label}", spec))
+        # amr_check on an annulus r in [0.5, 1.5] (the half-width axis cell keeps a uniform fine grid from nesting the coarse
+        # cells): a square on coarse faces inside the block core, which restricts r dr-weighted
+        ann = {**BASE_CFG, **axi, "y_domain%beg": 0.5, "y_domain%end": 1.5, "bc_x%beg": -3, "bc_x%end": -3, "dt": 2.0e-3, "t_step_stop": 6}
+        ann = {k: v for k, v in ann.items() if not k.startswith(("amr_block", "amr_regrid")) and k != "patch_icpp(2)%radius"}
+        ann.update({"patch_icpp(1)%y_centroid": 1.0, "patch_icpp(2)%geometry": 3, "patch_icpp(2)%y_centroid": 1.0})
+        ann.update({"patch_icpp(2)%length_x": 0.5, "patch_icpp(2)%length_y": 0.25})
+        # subcycled, a step reaches twice as far: a 64-cell-tall annulus (r in [0.5, 2.5]) gives its central-half block a core
+        ann_sub = {"amr_subcycle": "T", "n": 63, "y_domain%end": 2.5, "patch_icpp(1)%y_centroid": 1.5, "patch_icpp(1)%length_y": 2.0}
+        ann_sub["patch_icpp(2)%y_centroid"] = 1.5
+        for label, mods in (("Euler", {}), ("viscous", {"viscous": "T", "fluid_pp(1)%Re(1)": 100.0}), ("subcycle", ann_sub)):
+            spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**ann, **mods})
+            cases.append(define_convergence_case(f"Convergence -> amr_check -> 2D -> Axisymmetric annulus -> {label}", spec))
 
         # Validation examples at small sizes (docs/documentation/validation_amr.md): Sod with two levels following the shock and the
         # contact to t = 0.2 on a 32-cell base (check_sod.py), and the 2D periodic square of dense gas, two levels subcycled, on

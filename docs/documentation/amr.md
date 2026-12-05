@@ -98,7 +98,7 @@ overlaps. Because all exchanges are posted in a fixed
 order, runs are deterministic.
 
 On GPUs, every block array is device-resident. A rank advances its blocks of equal level in batches stacked along the
-last dimension with one solver call per batch, which is why AMR needs a uniform Cartesian grid. Unless they are set
+last dimension with one solver call per batch, which is why AMR needs a uniform grid (2D axisymmetric runs, whose axis cell is half-width, do not batch). Unless they are set
 explicitly, the toolchain enables `amr_device_pack` (fused exchange kernels) and, under dynamic regrid with one refined
 level, sets `amr_snap = min(2, amr_buf - 2)` (regrid hysteresis).
 
@@ -114,7 +114,7 @@ every group is device-resident and keeps a host mirror.
 
 ## Supported physics {#amr-physics}
 
-Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL (`recon_type = 1` or `2`) or IGR, a uniform Cartesian grid, and
+Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL (`recon_type = 1` or `2`) or IGR, a uniform Cartesian or 2D axisymmetric grid, and
 `mpp_lim = T` when `num_fluids > 1`.
 
 | Feature | Status |
@@ -138,7 +138,8 @@ Required: `model_eqns = 2` or `3`, `time_stepper = 1`, `2` or `3`, WENO or MUSCL
 | QBMM | Supported (see Euler-Euler bubbles); with `polytropic = F` each block carries the node values `pb`/`mv` after its conserved variables: prolonged limited-linear, restricted as the mean of the children, never refluxed; fine blocks fill them from their own moments at the start, as pre_process does |
 | Riemann-extrapolation boundaries (`bc = -4`) | Supported, except with `null_weights` |
 | Characteristic boundaries (`bc = -5` to `-12`, GRCBC included) | Supported; the coarse grid applies them at the domain boundary (blocks stay `buff_size` cells inside it) |
-| Cylindrical coordinates, stretched grids | Not supported |
+| 2D axisymmetric (`cyl_coord = T`, `p = 0`) | Supported with one refined level (`amr_max_level = 1`), `amr_prolong = 1`, `model_eqns = 2`, inviscid or viscous, lock-step or subcycled, static or regridded blocks; not with `alt_soundspeed`, chemistry, immersed boundaries, Lagrangian bubbles, hypoelasticity, acoustic sources or surface tension. Blocks may rest on the axis (a regridded block within `buff_size` cells of it is extended to it). Each fine cell bisects its parent, so the axis cell's children span \f$[0, h/2]\f$ and \f$[h/2, h]\f$. Restriction, prolongation and the ghost fill are weighted by the cell volume \f$r\,\Delta r\f$. The reflux uses the face radii for the continuity, axial-momentum, energy and species fluxes, so their \f$r\,\Delta r\f$-weighted totals are conserved to round-off. The radial-momentum reflux leaves out the pressure part of its \f$p/r\f$ source, and that momentum is not conserved anyway. `amr_check` needs an annulus, because the half-width axis cell keeps a uniform fine grid from nesting the base grid |
+| 3D cylindrical coordinates, stretched grids | Not supported |
 
 ## Parameters {#amr-parameters}
 

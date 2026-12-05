@@ -26,7 +26,7 @@ module m_amr_registers
     private; public :: s_initialize_amr_registers, s_amr_capture_boundary_flux, s_amr_apply_reflux, s_finalize_amr_registers, &
         & f_amr_block_near, s_amr_reflux_face_flags, s_amr_reflux_faces, s_amr_reflux_apply_faces, s_amr_parent_foot, &
         & s_amr_reg_prepare, freg, creg, s_amr_cap_spread_faces, f_amr_face_is_seam, f_amr_is_child, s_amr_set_rk_table, &
-        & amr_rk_w, amr_rk_c
+        & amr_rk_w, amr_rk_c, f_amr_cyl_child_w, f_amr_cyl_child_xi
 
     !> The SSP-RK scheme's per-stage effective flux weights (the step is q^n + dt*sum_s amr_rk_w(s)*L(q^(s-1))) and stage-entry
     !! times in units of the step; s_amr_set_rk_table derives the weights from the stage coefficients and copies the times from the
@@ -69,7 +69,8 @@ module m_amr_registers
 
     !> Per-slot reflux apply tables, built with the coarse capture tables. aint rows: 1:2 outside coarse-cell index in the face dim
     !! (low, high), 3:4 transverse origins, 5:8 transverse windows, 9:10 per-face applies, 11 slot gate; areal rows 1:2 outside-cell
-    !! widths. a_n/a_m hold each direction's active count and caps.
+    !! widths, 3:4 the same scaled by r_cell/r_face on radial faces (axisymmetric; the rows up to energy). a_n/a_m hold each
+    !! direction's active count and caps.
     integer, allocatable  :: aint(:,:,:)
     real(wp), allocatable :: areal(:,:,:)
     integer               :: a_n(3) = 0, a_m(2, 3) = 0
@@ -79,6 +80,27 @@ module m_amr_registers
     integer    :: amr_ctab_nblk_built = -1
 
 contains
+
+    !> Axisymmetric (amr_cyl): child b of level-0 row cj (rr equal radial children) has volume r*dr proportional to this weight,
+    !! whose mean over the children is one (amr_cyl_g = y_cc/dy of the parent).
+    pure real(wp) function f_amr_cyl_child_w(cj, b, rr) result(w)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        integer, intent(in) :: cj, b, rr
+
+        w = 1._wp + (real(b, wp) - 0.5_wp*real(rr - 1, wp))/(real(rr, wp)*amr_cyl_g(cj))
+
+    end function f_amr_cyl_child_w
+
+    !> Axisymmetric: child b's radial offset, in parent widths, from the parent's volume centroid. A linear prolongation with these
+    !! offsets keeps the volume-weighted mean of the children (f_amr_cyl_child_w) at the parent's value.
+    pure real(wp) function f_amr_cyl_child_xi(cj, b, rr) result(xi)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        integer, intent(in) :: cj, b, rr
+
+        xi = (real(b, wp) - 0.5_wp*real(rr - 1, wp))/real(rr, wp) - real(rr*rr - 1, wp)/(12._wp*real(rr*rr, wp)*amr_cyl_g(cj))
+
+    end function f_amr_cyl_child_xi
+
     !> Grow the registers to at least nslot slots (doubling, never shrinking), preserving contents: freg accumulates across RK
     !! stages. Growth stages through a device temporary like the store, so the host mirror is undefined afterwards.
     impure subroutine s_amr_reg_reserve(nslot)
@@ -318,7 +340,7 @@ contains
         #:endfor
         @:ALLOCATE(bcap(1:11, 1:amr_max_blocks, 0:3))
         bcap = 0; bmax = 0
-        @:ALLOCATE(aint(1:11, 1:amr_max_blocks, 1:3), areal(1:2, 1:amr_max_blocks, 1:3))
+        @:ALLOCATE(aint(1:11, 1:amr_max_blocks, 1:3), areal(1:4, 1:amr_max_blocks, 1:3))
         aint = 0; areal = 1._wp; amr_ctab_epoch_built = -1_8; amr_ctab_nblk_built = -1
         allocate (amr_reg_of(1:amr_max_blocks))
         amr_reg_of = 0; amr_reg_n = 0; amr_reg_cur = 0
@@ -393,11 +415,15 @@ contains
         integer, intent(in)  :: set, nb, id, maxt1, maxt2, eqb, eqe, doff
         logical, intent(in)  :: fine, advective, acc
         real(wp), intent(in) :: cf
-        integer              :: eq, t1, t2, slot, i1, i2, i3, j1, j2, j3, icap
-        real(wp)             :: v
+        integer              :: eq, t1, t2, slot, i1, i2, i3, j1, j2, j3, icap, jy0, rr
+        real(wp)             :: v, wf
+        logical              :: wcyl
 
         icap = amr_reg_st
-        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v]', firstprivate='[icap]')
+        ! axisymmetric fine x-faces: each face's flux weighted by its area r*dr over the mean child's, so the apply's plain mean
+        ! over the children is the area-weighted one (one block per call: amr_cyl does not batch)
+        wcyl = fine .and. amr_cyl .and. id == 1; jy0 = amr_region_lo(2); rr = amr_ref_ratio
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v, wf]', firstprivate='[icap, wcyl, jy0, rr]')
         do slot = 1, nb
             do t2 = 0, maxt2
                 do t1 = 0, maxt1
@@ -416,6 +442,8 @@ contains
                             i1 = bcap(3, slot, set) + t1; i2 = bcap(4, slot, set) + t2; i3 = bcap(1, slot, set)
                             j1 = i1; j2 = i2; j3 = bcap(2, slot, set)
                         end select
+                        wf = 1._wp
+                        if (wcyl) wf = f_amr_cyl_child_w(jy0 + t1/rr, mod(t1, rr), rr)
                         ! Reads stay inside the face gates: an unowned face's index can lie a block width outside this rank's
                         ! flux_rs_vf bounds (hidden at np=1, where both faces are owned).
                         #:for SIDE, GATE, IX in [('lo', 9, 'i'), ('hi', 10, 'j')]
@@ -429,7 +457,7 @@ contains
                                 end if
                                 if (fine) then
                                     freg(id)%${SIDE}$(eq + doff, t1, t2, slot) = merge(freg(id)%${SIDE}$(eq + doff, t1, t2, &
-                                         & slot), 0._wp, acc) + cf*v
+                                         & slot), 0._wp, acc) + cf*(wf*v)
                                 else
                                     creg(id)%${SIDE}$(eq + doff, t1, t2, slot) = merge(creg(id)%${SIDE}$(eq + doff, t1, t2, &
                                          & slot), 0._wp, acc) + cf*v
@@ -579,6 +607,12 @@ contains
                         if (own_hi(d)) areal(2, sreg, d) = ${DX}$(aint(2, sreg, d))
                     end if
                 #:endfor
+                areal(3:4,sreg, d) = areal(1:2,sreg, d)
+                ! axisymmetric radial faces: a face flux F enters the outside cell's (r F) divergence as r_face*F/(r_cell*dr)
+                if (amr_cyl .and. d == 2) then
+                    if (own_lo(d)) areal(3, sreg, d) = areal(1, sreg, d)*y_cc(aint(1, sreg, d))/y_cb(aint(1, sreg, d))
+                    if (own_hi(d)) areal(4, sreg, d) = areal(2, sreg, d)*y_cc(aint(2, sreg, d))/y_cb(aint(2, sreg, d) - 1)
+                end if
                 a_n(d) = a_n(d) + 1
                 a_m(:,d) = max(a_m(:,d), aint(6:8:2,sreg, d) - aint(5:7:2,sreg, d))
             end do
@@ -773,7 +807,7 @@ contains
             type(scalar_field), dimension(sys_size), intent(in)    :: q_src
             integer                                                :: eq, c1, c2, c1w, c2w, k, gmax1, gmax2
             integer                                                :: f10, f20, dd1, dd2, nch, rr, dd1_hi, dd2_hi, side
-            integer                                                :: i2, i3, iu, ab, ae, ib, ie, ic, f, oo(3), ich, icw
+            integer                                                :: i2, i3, iu, ab, ae, ib, ie, ic, f, oo(3), ich, icw, ig, ieg
             logical                                                :: dta, dtb, ext, usrc, altss, amode
             real(wp)                                               :: fb, du, cu, sc, ke, en, rh
 
@@ -795,10 +829,12 @@ contains
             if (amr_reg_st > 0) call s_amr_cap_spread_d${D}$(1, amr_reg_n, .true., [0, 0, 0, 0], [.true., .true.])
             call s_amr_usrc_ranges(iu, ab, ae, ib, ie, ic, ext); altss = alt_soundspeed; amode = amr_reg_amode
             icw = amr_reg_st
+            ieg = eqn_idx%E  ! the rows whose flux carries the axisymmetric geometric term take areal rows 3:4
             ! separate launches: one block's high outside cell can be another's low outside cell
             do side = 0, 1
                 $:GPU_PARALLEL_LOOP(collapse=4, private='[c1, c2, f10, f20, dd1, dd2, fb, du, cu, sc, ke, en, rh, f, oo, usrc, &
-                                    & arho, alf, i2, i3, ich]', firstprivate='[iu, ab, ae, ib, ie, ic, ext, altss, amode, icw]')
+                                    & arho, alf, i2, i3, ich, ig]', firstprivate='[iu, ab, ae, ib, ie, ic, ext, altss, amode, icw, &
+                                    & ieg]')
                 do k = 1, amr_reg_n
                     do c2w = 0, gmax2
                         do c1w = 0, gmax1
@@ -863,12 +899,13 @@ contains
                                     end if
                                     fb = fb - sc*(du/real(nch, wp) - cu)
                                 end if
+                                ig = 0; if (eq <= ieg) ig = 2
                                 if (side == 0) then
                                     rhs_vf(eq)%sf(oo(1), oo(2), oo(3)) = rhs_vf(eq)%sf(oo(1), oo(2), oo(3)) + (creg(${D}$)%lo(eq, &
-                                           & c1, c2, k) - fb)/areal(1, k, ${D}$)
+                                           & c1, c2, k) - fb)/areal(1 + ig, k, ${D}$)
                                 else
                                     rhs_vf(eq)%sf(oo(1), oo(2), oo(3)) = rhs_vf(eq)%sf(oo(1), oo(2), &
-                                           & oo(3)) + (fb - creg(${D}$)%hi(eq, c1, c2, k))/areal(2, k, ${D}$)
+                                           & oo(3)) + (fb - creg(${D}$)%hi(eq, c1, c2, k))/areal(2 + ig, k, ${D}$)
                                 end if
                             end do
                         end do

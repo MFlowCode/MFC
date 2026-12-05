@@ -723,6 +723,8 @@ contains
         do kk = 1, nboxes
             lo = merge(max(boxes(kk)%lo - pad, buff_size), 0, amr_dim)
             hi = merge(min(boxes(kk)%hi + pad, [m_glb, n_glb, p_glb] - buff_size), 0, amr_dim)
+            ! axisymmetric: a box reaching the axis margin rests on the axis (its ghosts there mirror the block)
+            if (amr_axis_bc /= 0 .and. boxes(kk)%lo(2) - pad < buff_size) lo(2) = 0
             ! the cloud is coarse-grid only; clipping only shrinks, so boxes stay disjoint
             call s_amr_clip_box_clear(lo, hi)
             if (any(hi < lo)) cycle  ! confined to the domain margin
