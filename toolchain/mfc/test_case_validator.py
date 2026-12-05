@@ -1521,6 +1521,32 @@ class TestCylinderAxis(ConstraintTestCase):
         self.assertRejects(self.case(length_z=0.2), self.MSG)
 
 
+class TestCylindricalPatchBc(unittest.TestCase):
+    """A patch_bc on the r = 0 face of a cylindrical grid would overwrite the axis treatment (pre_process stage)."""
+
+    @staticmethod
+    def errors(params) -> str:
+        try:
+            CaseValidator(dict(params)).validate("pre_process")
+        except CaseConstraintError as exc:
+            return str(exc)
+        return ""
+
+    def patch(self, base, loc, **extra):
+        return {**base, "bc_x%beg": -3, "bc_x%end": -3, "num_bc_patches": 1, "patch_bc(1)%dir": 2, "patch_bc(1)%loc": loc, "patch_bc(1)%type": -16, **extra}
+
+    def test_3d_circle_on_the_wall_is_accepted_but_on_the_axis_is_not(self):
+        circle = {"patch_bc(1)%geometry": 2, "patch_bc(1)%radius": 0.2, "patch_bc(1)%centroid(1)": 0.5, "patch_bc(1)%centroid(3)": 1.0}
+        self.assertNotIn("axis", self.errors(self.patch(CYL_3D, 1, **circle)))
+        self.assertIn("cannot be on the axis", self.errors(self.patch(CYL_3D, -1, **circle)))
+
+    def test_2d_axisymmetric_line_on_the_axis(self):
+        line = {"patch_bc(1)%geometry": 1, "patch_bc(1)%centroid(1)": 0.5, "patch_bc(1)%length(1)": 0.2}
+        self.assertIn("cannot be on the axis", self.errors(self.patch(CYL_2D, -1, **line)))
+        self.assertNotIn("axis", self.errors(self.patch(CYL_2D, 1, **line)))
+        self.assertNotIn("axis", self.errors(self.patch({**CYL_2D, "cyl_coord": "F"}, -1, **line)))
+
+
 class TestCylindricalRejections(ConstraintTestCase):
     """Combinations that run but give wrong answers in cylindrical coordinates are refused (#2590-#2600)."""
 

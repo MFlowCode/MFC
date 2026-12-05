@@ -817,6 +817,7 @@ Boundary condition patches can be used with the following boundary condition typ
 - `-17` Dirichlet
 
 Line segments along each domain edge are supported for 2D simulations. Squares and circles on each face are supported for 3D simulations.
+With ``cyl_coord = 'T'`` in 3D, a circle on an x face takes its centroid in Cartesian y and z (y = r sin(theta), z = r cos(theta), as for the initial-condition patches). On the wall r = R (`dir = 2`, `loc = 1`) it takes `centroid(1)` = x and `centroid(3)` = theta, and measures theta as arc length R (theta - theta_c). A patch on the axis face (`dir = 2`, `loc = -1`) is rejected, in 2D axisymmetric runs too.
 
 #### Constant Time-Stepping
 

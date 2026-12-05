@@ -827,6 +827,42 @@ def run_cyl_wall_swirl(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return ok_t and ok_p, "\n".join(lines) + "\n"
 
 
+def run_patch_bc_cells(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """pre_process of spec.params (3D cylindrical, serial I/O, 1 rank) with circle patch_bc on the x faces and on r = R: the
+    face cells each patch tags must be those whose centre lies in the disk, (y, z) = r (sin theta, cos theta) on an x face and
+    (x, R (theta - theta_c)) on r = R, with theta - theta_c wrapped to [-pi, pi)."""
+    params = {**spec.params, "parallel_io": "F"}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_targets(_write_case(tmpdir, spec, params), ["pre_process"], 1)
+        xb, yb, zb = (_rank_record(tmpdir, 0, 0, f"{d}_cb") for d in "xyz")
+        recs = []
+        with open(os.path.join(tmpdir, "p_all", "p0", "0", "bc_type.dat"), "rb") as f:
+            while head := f.read(4):
+                rec_len = struct.unpack("i", head)[0]
+                recs.append(np.frombuffer(f.read(rec_len), dtype=np.int32).copy())
+                f.read(4)
+    x, r, th = (0.5 * (b[1:] + b[:-1]) for b in (xb, yb, zb))
+    lines, passed = [], True
+    for i in range(1, int(params["num_bc_patches"]) + 1):
+        pb = {k.split("%", 1)[1]: v for k, v in params.items() if k.startswith(f"patch_bc({i})%")}
+        c, rad, loc = [pb.get(f"centroid({d})", 0.0) for d in (1, 2, 3)], pb["radius"], (pb["loc"] + 1) // 2
+        if pb["dir"] == 1:
+            face = recs[loc].reshape(th.size, r.size)
+            R2, T2 = np.meshgrid(r, th)
+            want = (R2 * np.sin(T2) - c[1]) ** 2 + (R2 * np.cos(T2) - c[2]) ** 2 <= rad**2
+        else:
+            face = recs[2 + loc].reshape(th.size, -1)
+            pad = (face.shape[1] - x.size) // 2
+            face = face[:, pad : pad + x.size]
+            X2, T2 = np.meshgrid(x, th)
+            want = (X2 - c[0]) ** 2 + (yb[-1] * (np.mod(T2 - c[2] + math.pi, 2 * math.pi) - math.pi)) ** 2 <= rad**2
+        got = face == pb["type"]
+        ok = bool(np.array_equal(got, want))
+        passed = passed and ok
+        lines.append(f"  patch_bc({i}) (dir {pb['dir']}, loc {pb['loc']}): {int(got.sum())} cells tagged, {int(want.sum())} in the disk, {int((got != want).sum())} differ  {'OK' if ok else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """spec.params (particles across a static block's faces, in a periodic gas): the x momentum of the gas (level 0, which
     holds the restricted blocks) plus the particles' may drift by at most spec.tol of the particles' initial total |m u|."""

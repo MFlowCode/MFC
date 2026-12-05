@@ -3288,6 +3288,10 @@ class CaseValidator:
                     self.prohibit(centroid[direction - 1] is not None, f"Rectangle Patch {i} of Dir {direction} can't have centroid in Dir {direction}")
                     self.prohibit(length[direction - 1] is not None, f"Rectangle Patch {i} of Dir {direction} can't have length in Dir {direction}")
 
+            # The r = 0 face of a cylindrical grid is the axis, not a boundary: a patch there would replace its axis treatment
+            cyl = self.get("cyl_coord", "F") == "T" and (self.get("y_domain%beg") or 0.0) == 0.0
+            self.prohibit(cyl and direction == 2 and self.get(f"patch_bc({i})%loc") == -1, f"patch_bc({i}) cannot be on the axis (dir = 2, loc = -1) with cyl_coord")
+
             # Check for incompatible BC types
             if bc_type is not None:
                 # BC types -14 to -4, -1 (periodic), or < -17 (dirichlet) are incompatible with patches

@@ -40,6 +40,7 @@ from .convergence import (
     run_lag_momentum,
     run_mg_hugoniot,
     run_mg_wave_speed,
+    run_patch_bc_cells,
     run_sod_l1,
     run_transpose_check,
     run_visc_rate,
@@ -486,6 +487,13 @@ def _cyl_wall_checks(cases):
     for label, wall in (("slip", {"bc_y%end": -15}), ("reflective", {"bc_y%end": -2}), ("no-slip", {"bc_y%end": -16, "bc_y%ve3": 0.1})):
         spec = ConvergenceSpec(runner=run_cyl_wall_swirl, case_path="", expected_order=0.0, tol=1.0e-10, params={**cyl, **wall})
         cases.append(define_convergence_case(f"Convergence -> 3D Cylindrical -> {label} wall at r = R -> solid-body rotation", spec))
+    # Off-axis disk on an x face (Cartesian y, z) and a circle on r = R across theta = 0 (arc length R dtheta, wrapped)
+    patches = {"num_bc_patches": 2, "bc_x%beg": -3, "bc_x%end": -3, "bc_y%end": -3}
+    for i, (d, loc, typ, c, rad) in enumerate([(1, -1, -16, {2: 0.35, 3: -0.2}, 0.3), (2, 1, -15, {1: 0.5, 3: 0.1}, 0.4)], 1):
+        patches.update({f"patch_bc({i})%geometry": 2, f"patch_bc({i})%dir": d, f"patch_bc({i})%loc": loc, f"patch_bc({i})%type": typ, f"patch_bc({i})%radius": rad})
+        patches.update({f"patch_bc({i})%centroid({k})": v for k, v in c.items()})
+    spec = ConvergenceSpec(runner=run_patch_bc_cells, case_path="", expected_order=0.0, tol=0.0, params={**cyl, **patches})
+    cases.append(define_convergence_case("Convergence -> 3D Cylindrical -> patch_bc circles", spec))
 
 
 def _lag_amr_checks(cases, mods: dict, kind: str):
