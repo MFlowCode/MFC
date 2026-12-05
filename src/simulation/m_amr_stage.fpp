@@ -10,6 +10,7 @@ module m_amr_stage
 
     use m_derived_types  ! scalar_field, integer_field
     use m_global_parameters
+    use m_amr_cyl, only: amr_cyl
     use m_phase_timing
     use m_amr_registers, only: s_amr_apply_reflux, amr_rk_c
     use m_phase_change, only: s_infinite_relaxation_k

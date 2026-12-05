@@ -11,6 +11,7 @@ module m_fftw
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl, only: amr_cyl_j0, amr_cyl_rl
     use m_mpi_proxy
 #if defined(MFC_GPU) && defined(__PGI)
     use cufft

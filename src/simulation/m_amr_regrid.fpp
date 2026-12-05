@@ -14,6 +14,7 @@ module m_amr_regrid
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl, only: amr_axis_bc, amr_cyl3
     use m_constants, only: mapCells
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max

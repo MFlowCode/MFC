@@ -12,6 +12,7 @@ module m_amr_exchange
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_child_w
     use m_phase_timing

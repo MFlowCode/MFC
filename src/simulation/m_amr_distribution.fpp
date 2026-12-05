@@ -17,6 +17,7 @@ module m_amr_distribution
     use m_derived_types  ! scalar_field, t_box, int_bounds_info
     use m_box, only: f_morton
     use m_global_parameters
+    use m_amr_cyl, only: amr_cyl3
     use m_constants, only: K_ib
     use m_mpi_proxy, only: s_mpi_abort
     use m_ibm, only: ib_markers

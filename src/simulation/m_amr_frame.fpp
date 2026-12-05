@@ -12,6 +12,7 @@ module m_amr_frame
 
     use m_derived_types  ! scalar_field, t_box, int_bounds_info
     use m_global_parameters
+    use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_hypoelastic, only: s_hypoelastic_update_fd_coeffs
     use m_weno, only: s_weno_update_coefficients_y
