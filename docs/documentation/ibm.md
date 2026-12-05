@@ -37,7 +37,7 @@ Drag and Nusselt number of a cylinder: @ref validation_cyl_drag_nu. Interpolatio
 | `v_blow` | wall-normal blowing speed out of a slip or no-slip body; `burn_rate_exp`, `burn_rate_pref` couple it to the pressure |
 | `inj_fluid`, `inj_rho` | without chemistry, the fluid (gas or liquid) injected and its density (5- and 6-equation models) |
 | `inj_species` | with chemistry, the species injected |
-| `inj_radius`, `inj_center` | restricts blowing and injection to a port on the surface |
+| `inj_radius`, `inj_center` | restricts blowing and injection to a port: the surface within `inj_radius` of the axis from the centroid through `inj_center` |
 | `inj_profile`, `inj_swirl` | the port's speed profile (uniform, parabolic, power law) and swirl (3D) |
 
 Examples: `examples/2D_ibm_burning_grain`, `examples/2D_ibm_flameholder`, `examples/2D_ibm_liquid_injector`.

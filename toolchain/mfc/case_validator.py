@@ -1084,6 +1084,11 @@ class CaseValidator:
             inj_radius = self.get(f"patch_ib({i})%inj_radius", 0.0) or 0.0
             self.prohibit(inj_radius < 0, f"patch_ib({i})%inj_radius must be >= 0")
             self.prohibit(inj_radius > 0 and v_blow <= 0, f"patch_ib({i})%inj_radius > 0 requires v_blow > 0")
+            inj_center = [self.get(f"patch_ib({i})%inj_center({k})", 0.0) or 0.0 for k in (1, 2, 3)]
+            self.prohibit(
+                inj_radius > 0 and not any(inj_center),
+                f"patch_ib({i})%inj_radius > 0 requires a nonzero inj_center: the port axis runs from the centroid through it",
+            )
             inj_profile = self.get(f"patch_ib({i})%inj_profile", 0) or 0
             inj_swirl = self.get(f"patch_ib({i})%inj_swirl", 0.0) or 0.0
             self.prohibit(inj_profile not in (0, 1, 2), f"patch_ib({i})%inj_profile must be 0, 1 or 2")

@@ -493,29 +493,34 @@ contains
 
     end function f_wall_point
 
-    !> Offset of a ghost point's wall point from its body's port centre, in the body frame
-    subroutine s_inj_port_offset(gp, gp_patch_id, radial_vector, r_b)
+    !> Offset of a point (relative to its body's centroid, lab frame) from the body's port axis, the line from the centroid through
+    !! inj_center, in the body frame: r_b perpendicular to the axis and z_b along it
+    subroutine s_inj_port_offset(gp_patch_id, r, r_b, z_b)
 
         $:GPU_ROUTINE(function_name='s_inj_port_offset', parallelism='[seq]', cray_inline=True)
-        type(ghost_point), intent(in)       :: gp
         integer, intent(in)                 :: gp_patch_id
-        real(wp), dimension(3), intent(in)  :: radial_vector  !< Centroid to ghost point
+        real(wp), dimension(3), intent(in)  :: r
         real(wp), dimension(3), intent(out) :: r_b
-        real(wp), dimension(3)              :: r_w
+        real(wp), intent(out)               :: z_b
+        real(wp), dimension(3)              :: ax
         integer                             :: q
 
-        r_w = f_wall_point(gp, radial_vector)
+        ax = patch_ib(gp_patch_id)%inj_center/max(sqrt(sum(patch_ib(gp_patch_id)%inj_center**2)), sgm_eps)
         ! Explicit products: a strided section costs a device allocation (see s_update_ib_rotation_matrix)
         do q = 1, 3
-            r_b(q) = patch_ib(gp_patch_id)%rotation_matrix_inverse(q, &
-                & 1)*r_w(1) + patch_ib(gp_patch_id)%rotation_matrix_inverse(q, &
-                & 2)*r_w(2) + patch_ib(gp_patch_id)%rotation_matrix_inverse(q, 3)*r_w(3) - patch_ib(gp_patch_id)%inj_center(q)
+            r_b(q) = patch_ib(gp_patch_id)%rotation_matrix_inverse(q, 1)*r(1) + patch_ib(gp_patch_id)%rotation_matrix_inverse(q, &
+                & 2)*r(2) + patch_ib(gp_patch_id)%rotation_matrix_inverse(q, 3)*r(3)
         end do
+        z_b = sum(r_b*ax)
+        r_b = r_b - z_b*ax
 
     end subroutine s_inj_port_offset
 
-    !> Whether a ghost point's wall point lies in its body's injection port: within inj_radius of inj_center (body frame, relative
-    !! to the centroid). The whole surface when inj_radius = 0.
+    !> Whether a ghost point is in its body's injection port: on the port's side of the centroid, within inj_radius of the port
+    !! axis, and with its wall point within inj_radius plus the ghost's depth of it. The ghost's own position decides, so every
+    !! ghost layer in a column along the axis agrees (a port edge between layers would put the ambient fluid under the injected one
+    !! in a near-wall cell's reconstruction stencil); the wall-point bound keeps out deep ghosts far round the body. The whole
+    !! surface when inj_radius = 0.
     function f_in_inj_port(gp, gp_patch_id, radial_vector) result(in_port)
 
         $:GPU_ROUTINE(function_name='f_in_inj_port', parallelism='[seq]', cray_inline=True)
@@ -524,11 +529,15 @@ contains
         real(wp), dimension(3), intent(in) :: radial_vector  !< Centroid to ghost point
         logical                            :: in_port
         real(wp), dimension(3)             :: r_b
+        real(wp)                           :: z_b
 
         in_port = .true.
         if (patch_ib(gp_patch_id)%inj_radius <= 0._wp) return
-        call s_inj_port_offset(gp, gp_patch_id, radial_vector, r_b)
-        in_port = sum(r_b**2) <= patch_ib(gp_patch_id)%inj_radius**2
+        call s_inj_port_offset(gp_patch_id, radial_vector, r_b, z_b)
+        in_port = z_b > 0._wp .and. sum(r_b**2) <= patch_ib(gp_patch_id)%inj_radius**2
+        if (.not. in_port) return
+        call s_inj_port_offset(gp_patch_id, f_wall_point(gp, radial_vector), r_b, z_b)
+        in_port = sum(r_b**2) <= (patch_ib(gp_patch_id)%inj_radius + abs(real(gp%levelset, kind=wp)))**2
 
     end function f_in_inj_port
 
@@ -543,8 +552,8 @@ contains
         real(wp), dimension(3), intent(in) :: radial_vector   !< Centroid to ghost point
         real(wp), intent(in)               :: pres_IP
         real(wp), dimension(3)             :: vel_b
-        real(wp), dimension(3)             :: norm, r_b, d_p  !< Normal; port offset of the wall point, body and lab frame
-        real(wp)                           :: v_blow_eff, buf, s_p, w_s
+        real(wp), dimension(3)             :: norm, r_b, d_p  !< Normal; offset from the port axis, body and lab frame
+        real(wp)                           :: v_blow_eff, buf, s_p, w_s, z_b
         integer                            :: q
 
         vel_b = 0._wp
@@ -561,7 +570,7 @@ contains
         end if
         w_s = 0._wp
         if (patch_ib(gp_patch_id)%inj_profile > 0 .or. patch_ib(gp_patch_id)%inj_swirl /= 0._wp) then
-            call s_inj_port_offset(gp, gp_patch_id, radial_vector, r_b)
+            call s_inj_port_offset(gp_patch_id, radial_vector, r_b, z_b)
             s_p = min(sqrt(sum(r_b**2))/patch_ib(gp_patch_id)%inj_radius, 1._wp)
             if (patch_ib(gp_patch_id)%inj_profile == 1) v_blow_eff = v_blow_eff*(1._wp - s_p**2)
             if (patch_ib(gp_patch_id)%inj_profile == 2) v_blow_eff = v_blow_eff*(1._wp - s_p)**(1._wp/7._wp)

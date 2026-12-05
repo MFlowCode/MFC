@@ -1033,6 +1033,8 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
     def case(self, **patch):
         p = {**BASE_2D, **self.IB}
         p.update({f"patch_ib(1)%{k}": v for k, v in patch.items()})
+        if patch.get("inj_radius", 0) > 0:
+            p.setdefault("patch_ib(1)%inj_center(1)", 0.1)  # a port needs an axis
         return p
 
     def test_ranges_are_enforced(self):
@@ -1067,6 +1069,7 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects(self.case(inj_radius=-1.0), "inj_radius must be >= 0")
         self.assertRejects(self.case(inj_radius=0.05), "inj_radius > 0 requires v_blow > 0")
         self.assertAccepts(self.case(inj_radius=0.05, v_blow=1.0))
+        self.assertRejects({**self.case(inj_radius=0.05, v_blow=1.0), "patch_ib(1)%inj_center(1)": 0.0}, "requires a nonzero inj_center")
 
     def test_a_port_profile_or_swirl_needs_a_port(self):
         port = self.case(inj_radius=0.05, v_blow=1.0)
@@ -1201,7 +1204,7 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**ccst, "chemistry": "T"}, "ib_slip_ccst is not supported with chemistry")
         self.assertRejects({**ccst, "bubbles_euler": "T"}, "ib_slip_ccst is not supported with bubbles_euler")
         self.assertRejects({**ccst, "ib_second_order_vel": "T"}, "does not combine with ib_second_order_vel")
-        self.assertAccepts({**ccst, "patch_ib(1)%v_blow": 1.0, "patch_ib(1)%inj_radius": 0.05})
+        self.assertAccepts({**ccst, "patch_ib(1)%v_blow": 1.0, "patch_ib(1)%inj_radius": 0.05, "patch_ib(1)%inj_center(1)": 0.1})
 
     def test_a_flux_wall_needs_a_fixed_non_blowing_reacting_or_no_slip_surface(self):
         """ib_flux_wall replaces the face fluxes of fixed, non-blowing reacting bodies by the surface solve's rates, and those of
