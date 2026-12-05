@@ -379,8 +379,11 @@ contains
                     ! Updating the patch identities bookkeeping variable
                     if (1._wp - eta < sgm_eps) patch_id_fp(i, j, 0) = patch_id
 
-                    q_prim_vf(eqn_idx%alf)%sf(i, j, &
-                              & 0) = patch_icpp(patch_id)%alpha(1)*exp(-0.5_wp*((myr - radius)**2._wp)/(thickness/3._wp)**2._wp)
+                    ! eqn_idx%alf is the void fraction only with Euler-Euler bubbles; otherwise it is alpha_rho(1)
+                    if (bubbles_euler) then
+                        q_prim_vf(eqn_idx%alf)%sf(i, j, &
+                                  & 0) = patch_icpp(patch_id)%alpha(1)*exp(-0.5_wp*((myr - radius)**2._wp)/(thickness/3._wp)**2._wp)
+                    end if
                 end if
             end do
         end do
@@ -442,8 +445,12 @@ contains
                         ! Updating the patch identities bookkeeping variable
                         if (1._wp - eta < sgm_eps) patch_id_fp(i, j, k) = patch_id
 
-                        q_prim_vf(eqn_idx%alf)%sf(i, j, &
-                                  & k) = patch_icpp(patch_id)%alpha(1)*exp(-0.5_wp*((myr - radius)**2._wp)/(thickness/3._wp)**2._wp)
+                        ! eqn_idx%alf is the void fraction only with Euler-Euler bubbles; otherwise it is alpha_rho(1)
+                        if (bubbles_euler) then
+                            q_prim_vf(eqn_idx%alf)%sf(i, j, &
+                                      & k) = patch_icpp(patch_id)%alpha(1)*exp(-0.5_wp*((myr - radius)**2._wp)/(thickness/3._wp) &
+                                      & **2._wp)
+                        end if
                     end if
                 end do
             end do
