@@ -1193,7 +1193,7 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertAccepts({**reacting, "surface_cantera_file": "s.yaml", "surface_phase": "surf"})
 
     def test_slip_ccst_needs_a_plain_five_equation_flow(self):
-        """ib_slip_ccst holds the total enthalpy of a gamma-law or stiffened-gas gas across a non-blowing slip wall."""
+        """ib_slip_ccst holds the total enthalpy of a gamma-law or stiffened-gas gas across a slip wall (not at its blowing ghosts)."""
         ccst = {**self.case(slip="T"), "ib_slip_ccst": "T"}
         self.assertAccepts(ccst)
         self.assertRejects({**self.case(slip="T"), "ib": "F", "ib_slip_ccst": "T"}, "ib_slip_ccst requires ib to be enabled")
@@ -1201,7 +1201,7 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**ccst, "chemistry": "T"}, "ib_slip_ccst is not supported with chemistry")
         self.assertRejects({**ccst, "bubbles_euler": "T"}, "ib_slip_ccst is not supported with bubbles_euler")
         self.assertRejects({**ccst, "ib_second_order_vel": "T"}, "does not combine with ib_second_order_vel")
-        self.assertRejects({**ccst, "patch_ib(1)%v_blow": 1.0}, "does not combine with a blowing patch_ib")
+        self.assertAccepts({**ccst, "patch_ib(1)%v_blow": 1.0, "patch_ib(1)%inj_radius": 0.05})
 
     def test_a_flux_wall_needs_a_fixed_non_blowing_reacting_or_no_slip_surface(self):
         """ib_flux_wall replaces the face fluxes of fixed, non-blowing reacting bodies by the surface solve's rates, and those of
@@ -1209,16 +1209,17 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         mech = {"chemistry": "T", "surface_cantera_file": "s.yaml", "surface_phase": "surf", "ib_flux_wall": "T"}
         flux = {**self.case(surface_reaction=1), **mech}
         self.assertAccepts(flux)
-        self.assertRejects({**flux, "chemistry": "F"}, "ib_flux_wall requires ib and chemistry")
+        self.assertRejects({**flux, "ib": "F"}, "ib_flux_wall requires ib")
         self.assertRejects({**flux, "igr": "T"}, "ib_flux_wall is not supported with igr")
         self.assertRejects({**flux, "model_eqns": 3}, "ib_flux_wall requires model_eqns = 2")
-        self.assertRejects({**flux, "num_fluids": 2}, "ib_flux_wall requires num_fluids = 1")
+        self.assertRejects({**flux, "num_fluids": 2}, "ib_flux_wall with chemistry requires num_fluids = 1")
         self.assertRejects({**flux, "riemann_solver": 1}, "ib_flux_wall requires riemann_solver = 2 (HLLC)")
         self.assertRejects({**flux, "cyl_coord": "T"}, "ib_flux_wall requires Cartesian coordinates")
         self.assertRejects({**flux, "num_particle_clouds": 1}, "ib_flux_wall is not supported with particle clouds")
         self.assertAccepts({**self.case(), **mech})
-        self.assertRejects({**self.case(slip="T"), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, or a no-slip, non-blowing one")
-        self.assertRejects({**self.case(v_blow=1.0), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, or a no-slip, non-blowing one")
+        self.assertRejects({**self.case(slip="T"), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, a no-slip one not blowing over its whole surface, or one with inj_fluid")
+        self.assertRejects({**self.case(v_blow=1.0), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, a no-slip one not blowing over its whole surface, or one with inj_fluid")
+        self.assertAccepts({**self.case(v_blow=1.0, inj_radius=0.05), **mech})
         self.assertRejects({**flux, "patch_ib(1)%moving_ibm": 1}, "ib_flux_wall requires every immersed boundary to be fixed")
         self.assertRejects({**flux, "hypoelasticity": "T"}, "ib_flux_wall is not supported with hypoelasticity")
         self.assertRejects({**self.case(), **mech, "amr": "T"}, "ib_flux_wall is not supported with amr")
@@ -1226,6 +1227,18 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertAccepts(second)
         self.assertRejects({**second, "patch_ib(2)%moving_ibm": 1}, "ib_flux_wall requires every immersed boundary to be fixed")
         self.assertRejects({**flux, "patch_ib(1)%v_blow": 1.0}, "reacting patch_ib(1) cannot also blow")
+
+    def test_a_flux_wall_carries_an_injected_fluid_without_chemistry(self):
+        """Without chemistry, ib_flux_wall sets an inj_fluid port's faces to the injected fluid's fluxes (any number of fluids)."""
+        inj = {**self.case(v_blow=1.0, inj_fluid=2, inj_rho=1000.0, inj_radius=0.05), "num_fluids": 2, "ib_flux_wall": "T"}
+        self.assertAccepts(inj)
+        self.assertAccepts({**inj, "patch_ib(1)%slip": "T"})
+        self.assertRejects(
+            {**inj, "patch_ib(1)%inj_fluid": 0, "patch_ib(1)%slip": "T"},
+            "ib_flux_wall requires a patch_ib with surface_reaction = 1, a no-slip one not blowing over its whole surface, or one with inj_fluid",
+        )
+        self.assertRejects({**inj, "surface_tension": "T"}, "ib_flux_wall is not supported with bubbles_euler, surface_tension or mhd")
+        self.assertRejects({**inj, "riemann_solver": 1}, "ib_flux_wall requires riemann_solver = 2 (HLLC)")
 
     def test_the_twall_window_is_read_from_m_constants(self):
         """The bound must track the Fortran parameter the solver actually clamps to, or the two

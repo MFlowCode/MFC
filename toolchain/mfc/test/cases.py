@@ -1549,6 +1549,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 if num_fluids == 2:
                     cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> model_eqns=3{suffix}", {**inj, "model_eqns": 3}))
                     cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> inj_profile=1{suffix}", {**inj, "patch_ib(1)%inj_profile": 1}))
+                    # The port's faces carry the injected fluid's fluxes; the rest of a no-slip body is impermeable
+                    cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_flux_wall{suffix}", {**inj, "ib_flux_wall": "T", "riemann_solver": 2}))
+                    if slip:
+                        cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_slip_ccst{suffix}", {**inj, "ib_slip_ccst": "T"}))
 
             if not six_eqn_model and num_fluids == 1 and len(dim_info[0]) == 3:
                 # A swirling one-seventh-power-law port on a sphere turned about all three axes
