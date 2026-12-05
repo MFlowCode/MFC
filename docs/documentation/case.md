@@ -926,7 +926,7 @@ The table lists formatted database output parameters, which define the output va
 
 - `precision` specifies the choice of the floating-point format of the data file outputted by MFC by an integer of 1 and 2, where `precision = 1` and `2` correspond to single-precision and double-precision formats, respectively.
 
-- `parallel_io` activates parallel input/output (I/O) of data files. It is highly recommended to activate this option in a parallel environment.
+- `parallel_io` activates parallel input/output (I/O) of data files. It is highly recommended to activate this option in a parallel environment. With Cray MPICH, new files are striped over all Lustre OSTs (the MPI-IO hint striping_factor = -1), replacing the directory's or site's layout.
 When parallel I/O is active, MFC inputs and outputs a single file throughout pre-process, simulation, and post-process, regardless of the number of processors used.
 Parallel I/O enables the use of different numbers of processors in each process (e.g., simulation data generated using 1000 processors can be post-processed using a single processor).
 

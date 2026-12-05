@@ -64,6 +64,7 @@ module m_amr_registers
     !! per-call table; sets 1:3 are the coarse per-direction tables (s_amr_coarse_tables). bmax(:, set) holds each set's caps.
     integer, allocatable :: bcap(:,:,:)
     integer              :: bmax(2,0:3) = 0
+    integer              :: bcap_hi = 0  !< highest set-0 slot written since its last reset
     $:GPU_DECLARE(create='[bcap]')
 
     !> Per-slot reflux apply tables, built with the coarse capture tables. aint rows: 1:2 outside coarse-cell index in the face dim
@@ -379,6 +380,7 @@ contains
         bcap(:,sreg, set) = [blo(id) - 1, bhi(id), blo(ta), blo(tb), wlo(ta) - blo(ta), whi(ta) - blo(ta), wlo(tb) - blo(tb), &
              & whi(tb) - blo(tb), merge(1, 0, clo), merge(1, 0, chi), 1]
         bmax(:,set) = max(bmax(:,set), bcap(6:8:2,sreg, set))
+        if (set == 0) bcap_hi = max(bcap_hi, sreg)
 
     end subroutine s_amr_capture_slot
 
@@ -480,8 +482,8 @@ contains
             if (.not. (viscous .or. surface_tension)) call s_amr_capture_batch(set, nb, id, fine, .false., cf, .true., m1, m2, &
                 & eqn_idx%E, eqn_idx%E, 0)
         end if
-        if (set == 0) then
-            bcap(11,:,0) = 0; bmax(:,0) = 0
+        if (set == 0) then  ! up to the high-water slot: the table spans amr_max_blocks, which grows with the run
+            bcap(11,1:bcap_hi,0) = 0; bmax(:,0) = 0; bcap_hi = 0
         end if
 
     end subroutine s_amr_capture_total

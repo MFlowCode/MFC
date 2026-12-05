@@ -137,8 +137,9 @@ A switch joins `AMR_VETTED_FLAGS` once a case that uses it passes this check and
 ## Instrumentation
 
 `rank_time_wrt = T` brackets the step phases (`PH_*` in `m_phase_timing`) with device-synchronizing timers and prints
-mean, max and imbalance per phase as well as the block-balance report at each regrid. The brackets return immediately
-when the switch is off.
+mean, max and imbalance per phase as well as the block-balance report at each regrid. Regrid's rows split it into halo,
+tag, cluster (bisect `cl.bis`, union `cl.uni`, merge `cl.mrg`), shape, checks (`rg.chk`: nest, snap, caps,
+disjointness), owners, migration, build and reconcile. The brackets return immediately when the switch is off.
 
 ## Invariants and traps
 
