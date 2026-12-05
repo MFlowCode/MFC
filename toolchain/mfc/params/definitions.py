@@ -953,7 +953,7 @@ def _load():
             _r(f"{px}{a}", LOG)
         for a, sym in [("rho", r"\f$\rho\f$"), ("gamma", r"\f$\gamma\f$"), ("pi_inf", r"\f$\pi_\infty\f$"), ("cv", r"\f$c_v\f$"), ("qv", r"\f$q_v\f$"), ("qvp", r"\f$q'_v\f$")]:
             _r(f"{px}{a}", REAL, math=sym)
-        for a in ["radius", "radii", "epsilon", "beta", "normal", "alpha_rho", "non_axis_sym", "smooth_coeff", "vel", "alpha"]:
+        for a in ["radius", "radii", "epsilon", "beta", "normal", "alpha_rho", "smooth_coeff", "vel", "alpha"]:
             _r(f"{px}{a}", REAL)
         # Bubble fields
         for a in ["r0", "v0", "p0", "m0"]:

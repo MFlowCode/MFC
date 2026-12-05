@@ -50,7 +50,7 @@ fi
 if [ "$job_cluster" = "phoenix" ]; then
     bench_cluster="phoenix-bench"
 else
-    bench_cluster="$job_cluster"
+    bench_cluster="${job_template:-$(bash .github/scripts/cluster-template.sh "$job_cluster")}"
 fi
 
 # --- Run benchmark ---

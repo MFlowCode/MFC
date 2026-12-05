@@ -18,11 +18,10 @@ module m_amr_regrid
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max
     use m_amr_wave
-    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on, amr_mig_sq, amr_mig_rq
+    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on, amr_mig_sq, amr_mig_rq, s_amr_size_int
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
     use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
-    use m_amr_distribution, only: s_amr_sort_by_key
     use m_amr, only: amr_slots, amr_cons_st, amr_stor_st, amr_loc_of, amr_slot_live, amr_my_blk, amr_n_my, &
         & s_amr_refresh_my_blocks, amr_maxc_fit, amr_seam_pairs_dirty, amr_mesh_epoch, amr_cpat_mar, s_amr_alloc_slot, &
         & s_amr_free_slot, s_amr_reduce_xchg_flag, s_amr_reconcile_slots, s_amr_assign_block_owners, &
@@ -114,34 +113,95 @@ contains
     end subroutine s_amr_check_box_caps
 
     !> Abort if two same-level boxes overlap (the overlap carry-forward and exchange plans assume disjointness). All levels share
-    !! the coarse index space; an x-lo sweep keeps it cheap.
+    !! the coarse index space.
     impure subroutine s_amr_check_box_disjoint(boxes, nboxes, box_level)
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:)
-        integer(8), allocatable :: key(:)
-        integer, allocatable    :: ord(:)
-        integer                 :: i, j, k, kk
+        integer, allocatable    :: lo(:,:), hi(:,:), pa(:), pb(:)
+        integer                 :: k, q, npr
 
-        allocate (ord(nboxes)); key = [(int(boxes(k)%lo(1), 8), k=1, nboxes)]
-        call s_amr_sort_by_key(key, nboxes, ord)
-        do i = 1, nboxes
-            k = ord(i)
-            if (box_level(k) < 1) cycle
-            do j = i + 1, nboxes
-                kk = ord(j)
-                if (boxes(kk)%lo(1) > boxes(k)%hi(1)) exit
-                if (box_level(kk) /= box_level(k)) cycle
-                if (all(boxes(k)%lo <= boxes(kk)%hi .and. boxes(kk)%lo <= boxes(k)%hi)) then
-                    if (proc_rank == 0) print '(A,I0,A,I0,A,I0)', ' [amr] same-level box overlap: level ', box_level(k), &
-                        & ' boxes ', k, ' and ', kk
-                    call s_mpi_abort("AMR regrid: two same-level boxes overlap (indices printed above). The overlap " &
-                                     & // "carry-forward and the exchange plans both assume same-level disjointness.")
-                end if
-            end do
+        allocate (lo(3, nboxes), hi(3, nboxes))
+        do k = 1, nboxes
+            lo(:,k) = boxes(k)%lo; hi(:,k) = boxes(k)%hi
+        end do
+        call s_amr_near_pairs(lo, hi, lo, hi, 0, .true., pa, pb, npr)
+        do q = 1, npr
+            if (box_level(pa(q)) < 1 .or. box_level(pa(q)) /= box_level(pb(q))) cycle
+            if (proc_rank == 0) print '(A,I0,A,I0,A,I0)', ' [amr] same-level box overlap: level ', box_level(pa(q)), ' boxes ', &
+                & pb(q), ' and ', pa(q)
+            call s_mpi_abort("AMR regrid: two same-level boxes overlap (indices printed above). The overlap " &
+                             & // "carry-forward and the exchange plans both assume same-level disjointness.")
         end do
 
     end subroutine s_amr_check_box_disjoint
+
+    !> Pairs (pa(q) in set a, pb(q) in set b) whose boxes come within g cells in every active dimension (max lo - min hi <= g; g = 0
+    !! is overlap), found by binning b by lo on a grid at least as wide as the largest extent + g: O(boxes) for any layout. same: a
+    !! and b are one set, each unordered pair once with pb < pa.
+    impure subroutine s_amr_near_pairs(alo, ahi, blo, bhi, g, same, pa, pb, npr)
+
+        integer, intent(in)               :: alo(:,:), ahi(:,:), blo(:,:), bhi(:,:), g
+        logical, intent(in)               :: same
+        integer, allocatable, intent(out) :: pa(:), pb(:)
+        integer, intent(out)              :: npr
+        integer, allocatable              :: head(:), nxt(:)
+        integer                           :: na, nb, k, kk, w, nbin(3), b(3), lo3(3), hi3(3), bx, by, bz
+
+        na = size(alo, 2); nb = size(blo, 2); npr = 0
+        allocate (pa(max(na, 1)), pb(max(na, 1)))
+        if (na == 0 .or. nb == 0) return
+        w = 1; lo3 = huge(0); hi3 = -huge(0)
+        do k = 1, na
+            w = max(w, maxval(ahi(:,k) - alo(:,k) + 1)); lo3 = min(lo3, alo(:,k)); hi3 = max(hi3, alo(:,k))
+        end do
+        do k = 1, nb
+            w = max(w, maxval(bhi(:,k) - blo(:,k) + 1)); lo3 = min(lo3, blo(:,k)); hi3 = max(hi3, blo(:,k))
+        end do
+        w = w + max(g, 0)
+        nbin = merge((hi3 - lo3)/w + 1, 1, amr_dim)
+        do while (product(int(nbin, 8)) > 8_8*(na + nb) + 64)  ! sparse sets: coarser bins keep the table O(boxes)
+            w = 2*w; nbin = merge((hi3 - lo3)/w + 1, 1, amr_dim)
+        end do
+        allocate (head(product(nbin)), nxt(nb)); head = 0
+        if (.not. same) then
+            do k = 1, nb
+                call s_bin_insert(k)
+            end do
+        end if
+        do k = 1, na
+            b = merge((alo(:,k) - lo3)/w, 0, amr_dim)
+            do bz = max(b(3) - 1, 0), min(b(3) + 1, nbin(3) - 1)
+                do by = max(b(2) - 1, 0), min(b(2) + 1, nbin(2) - 1)
+                    do bx = max(b(1) - 1, 0), min(b(1) + 1, nbin(1) - 1)
+                        kk = head(1 + bx + nbin(1)*(by + nbin(2)*bz))
+                        do while (kk /= 0)
+                            if (all(.not. amr_dim .or. max(alo(:,k), blo(:,kk)) - min(ahi(:,k), bhi(:,kk)) <= g)) then
+                                npr = npr + 1
+                                call s_amr_size_int(pa, npr); call s_amr_size_int(pb, npr)
+                                pa(npr) = k; pb(npr) = kk
+                            end if
+                            kk = nxt(kk)
+                        end do
+                    end do
+                end do
+            end do
+            if (same) call s_bin_insert(k)
+        end do
+
+    contains
+
+        subroutine s_bin_insert(kb)
+
+            integer, intent(in) :: kb
+            integer             :: c(3), ib
+
+            c = merge((blo(:,kb) - lo3)/w, 0, amr_dim); ib = 1 + c(1) + nbin(1)*(c(2) + nbin(2)*c(3))
+            nxt(kb) = head(ib); head(ib) = kb
+
+        end subroutine s_bin_insert
+
+    end subroutine s_amr_near_pairs
 
     !> Collectively recompute the global bubble- or particle-cloud exclusion bbox, padded by pad_cells; lag_supp_on = false when no
     !! rank holds one.
@@ -273,16 +333,18 @@ contains
         call s_amr_regrid_cluster_tags(tag_grid, sidx, boxes, nboxes)
         call s_phase_toc(PH_RG_CLUS)
         if (nboxes == 0) call s_amr_regrid_dormant_seed(boxes, nboxes)  ! nothing tagged: retract to one small block
+        call s_phase_tic(PH_RG_SHP)
         call s_amr_regrid_shape_boxes(boxes, nboxes)
+        call s_phase_toc(PH_RG_SHP)
         if (nboxes == 0) return  ! every box was confined to the domain margin; keep the current blocks
-        call s_phase_tic(PH_RG_CLUS)
+        call s_phase_tic(PH_RG_CHK)
         call s_amr_regrid_nest_children(boxes, nboxes, box_level)
         if (amr_snap > 0) call s_amr_regrid_snap_boxes(boxes, nboxes, box_level)
         call s_amr_check_box_caps(boxes, nboxes, box_level)  ! invariant: no box may exceed its level's slot cap
         call s_amr_check_box_disjoint(boxes, nboxes, box_level)  ! invariant: same-level boxes are pairwise disjoint
         call s_amr_report_coverage(boxes, nboxes, box_level)
         call s_amr_regrid_boxes_unchanged(boxes, nboxes, box_level, same)
-        call s_phase_toc(PH_RG_CLUS)
+        call s_phase_toc(PH_RG_CHK)
         if (same) return  ! identical box set and levels: keep the live slots
         call s_amr_regrid_stash_migrate(boxes, nboxes, box_level, old_np, old_ilo, old_ext, old_level, old_owns)
         call s_amr_regrid_rebuild_slots(q_cons_base, boxes, nboxes, old_np, old_ilo, old_ext, old_level)
@@ -366,52 +428,59 @@ contains
 
     end subroutine s_amr_regrid_dormant_seed
 
-    !> Hysteresis (amr_snap > 0): a box within amr_snap cells per face of a live same-level block takes that block's box.
-    !! All-or-none: the snapped set must stay disjoint, compatible and properly nested (f_amr_nested), else the fresh boxes stand.
+    !> Hysteresis (amr_snap > 0): a box within amr_snap cells per face of a live same-level block takes that block's box (the lowest
+    !! such block). All-or-none: the snapped set must stay disjoint, compatible and properly nested (f_amr_nested), else the fresh
+    !! boxes stand. Candidates come from s_amr_near_pairs, so the cost is O(boxes), not boxes times blocks.
     impure subroutine s_amr_regrid_snap_boxes(boxes, nboxes, box_level)
 
         type(t_box), intent(inout) :: boxes(:)
         integer, intent(in)        :: nboxes, box_level(:)
         type(t_box), allocatable   :: snapped(:)
-        integer                    :: k, kk, ks, nsnap
+        integer, allocatable       :: lo(:,:), hi(:,:), pick(:), pa(:), pb(:)
+        integer                    :: k, ks, q, npr, nsnap
         logical                    :: ok
 
-        allocate (snapped(nboxes)); snapped(1:nboxes) = boxes(1:nboxes)
+        allocate (lo(3, nboxes), hi(3, nboxes), pick(nboxes))
+        do k = 1, nboxes
+            lo(:,k) = boxes(k)%lo; hi(:,k) = boxes(k)%hi
+        end do
+        pick = huge(0)
+        call s_amr_near_pairs(lo, hi, amr_region_lo_all(:,1:amr_num_blocks), amr_region_hi_all(:,1:amr_num_blocks), amr_snap, &
+                              & .false., pa, pb, npr)
+        do q = 1, npr
+            k = pa(q); ks = pb(q)
+            if (ks >= pick(k) .or. amr_block_level(ks) /= box_level(k)) cycle
+            if (any(abs(amr_region_lo_all(:,ks) - lo(:,k)) > amr_snap) .or. any(abs(amr_region_hi_all(:,ks) - hi(:, &
+                & k)) > amr_snap)) cycle
+            ! with IB the old block must contain the fresh box (a lagging body margin would be lost)
+            if (ib .and. .not. (all(amr_region_lo_all(:,ks) <= lo(:,k)) .and. all(amr_region_hi_all(:,ks) >= hi(:,k)))) cycle
+            pick(k) = ks
+        end do
         nsnap = 0
         do k = 1, nboxes
-            do ks = 1, amr_num_blocks
-                if (amr_block_level(ks) /= box_level(k)) cycle
-                if (all(abs(amr_region_lo_all(:,ks) - boxes(k)%lo) <= amr_snap) .and. all(abs(amr_region_hi_all(:, &
-                    & ks) - boxes(k)%hi) <= amr_snap)) then
-                    ! with IB the old block must contain the fresh box (a lagging body margin would be lost)
-                    if (ib .and. .not. (all(amr_region_lo_all(:,ks) <= boxes(k)%lo) .and. all(amr_region_hi_all(:, &
-                        & ks) >= boxes(k)%hi))) cycle
-                    if (any(amr_region_lo_all(:,ks) /= boxes(k)%lo) .or. any(amr_region_hi_all(:, &
-                        & ks) /= boxes(k)%hi)) nsnap = nsnap + 1
-                    snapped(k)%lo = amr_region_lo_all(:,ks); snapped(k)%hi = amr_region_hi_all(:,ks)
-                    exit
-                end if
-            end do
+            if (pick(k) == huge(0)) cycle
+            if (any(amr_region_lo_all(:,pick(k)) /= lo(:,k)) .or. any(amr_region_hi_all(:,pick(k)) /= hi(:,k))) nsnap = nsnap + 1
+            lo(:,k) = amr_region_lo_all(:,pick(k)); hi(:,k) = amr_region_hi_all(:,pick(k))
         end do
         ok = nsnap > 0
-        do k = 1, nboxes
-            if (.not. ok) exit
-            do kk = k + 1, nboxes
-                if (box_level(kk) /= box_level(k)) cycle
-                if (all(snapped(k)%lo <= snapped(kk)%hi .and. snapped(kk)%lo <= snapped(k)%hi)) then
-                    ok = .false.; exit
-                end if
-                if (.not. f_amr_boxes_compatible(snapped(k)%lo, snapped(k)%hi, snapped(kk)%lo, snapped(kk)%hi)) then
+        if (ok) then  ! incompatible pairs (overlap, or a 0/1-cell gap with overlapping faces) lie within 2 cells
+            call s_amr_near_pairs(lo, hi, lo, hi, 2, .true., pa, pb, npr)
+            do q = 1, npr
+                if (box_level(pa(q)) /= box_level(pb(q))) cycle
+                if (.not. f_amr_boxes_compatible(lo(:,pa(q)), hi(:,pa(q)), lo(:,pb(q)), hi(:,pb(q)))) then
                     ok = .false.; exit
                 end if
             end do
+        end if
+        if (.not. ok) return
+        allocate (snapped(nboxes)); snapped = boxes(1:nboxes)
+        do k = 1, nboxes
+            snapped(k)%lo = lo(:,k); snapped(k)%hi = hi(:,k)
         end do
         do k = 1, nboxes
-            if (.not. ok) exit
-            if (box_level(k) >= 2) ok = f_amr_nested(snapped, nboxes, box_level, k)
+            if (box_level(k) >= 2) ok = ok .and. f_amr_nested(snapped, nboxes, box_level, k)
         end do
-        if (ok) boxes(1:nboxes) = snapped(1:nboxes)
-        deallocate (snapped)
+        if (ok) boxes(1:nboxes) = snapped
 
     end subroutine s_amr_regrid_snap_boxes
 
@@ -875,32 +944,41 @@ contains
 
     !> Cross-rank migration as one wave: each old owner ships the bounding box of its overlaps to every other rank owning an
     !! overlapping new block of the same level. Both sides enumerate old blocks ascending, so the transfers line up; received
-    !! windows stay in amr_mig_rq. No-op at np=1.
+    !! windows stay in amr_mig_rq. An owner scans all new blocks, every other rank only its own: O(global blocks) per rank, not
+    !! their square. No-op at np=1.
     impure subroutine s_amr_migrate_old_blocks(boxes, nboxes, box_level, old_np, old_ilo, old_chi, old_owner, old_level, old_owns)
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:), old_np, old_ilo(:,:), old_chi(:,:), old_owner(:), old_level(:)
         logical, intent(in)     :: old_owns(:)
         integer                 :: h_loc               !< plain scalar for device routines (NVHPC -Minline)
-        integer                 :: k2, kk, rr, cnt, ix, lo, hi, flo(3), fhi(3)
+        integer                 :: k2, kk, rr, cnt, ix, lo, hi, flo(3), fhi(3), nm, nh, j
         integer, allocatable    :: wlo(:,:), whi(:,:)  !< per-rank overlap window of the current old block
+        integer, allocatable    :: mine(:), hit(:)     !< my new blocks; ranks the current old block reaches
 
         allocate (amr_mig_win(7, old_np)); amr_mig_win = 0
         if (num_procs > 1) then
-            allocate (wlo(3,0:num_procs - 1), whi(3,0:num_procs - 1))
+            allocate (wlo(3,0:num_procs - 1), whi(3,0:num_procs - 1), mine(max(nboxes, 1)), hit(num_procs))
             wlo = huge(0); whi = -huge(0)
+            nm = 0
+            do k2 = 1, nboxes
+                if (amr_block_owner(k2) == proc_rank) then; nm = nm + 1; mine(nm) = k2; end if
+            end do
             call s_amr_wave_open(amr_wave, amr_band_migrate)
             call s_amr_wave_reset(amr_wsend); call s_amr_wave_reset(amr_wrecv)
             do kk = 1, old_np
-                do k2 = 1, nboxes
-                    rr = amr_block_owner(k2)
-                    if (box_level(k2) /= old_level(kk) .or. rr == old_owner(kk)) cycle
-                    if (.not. f_amr_boxes_overlap(boxes(k2)%lo, boxes(k2)%hi, old_ilo(:,kk), old_chi(:,kk))) cycle
-                    wlo(:,rr) = min(wlo(:,rr), max(boxes(k2)%lo, old_ilo(:,kk)))
-                    whi(:,rr) = max(whi(:,rr), min(boxes(k2)%hi, old_chi(:,kk)))
-                end do
-                do rr = 0, num_procs - 1
-                    if (whi(1, rr) < wlo(1, rr)) cycle
+                nh = 0
+                if (old_owns(kk)) then
+                    do k2 = 1, nboxes
+                        call s_grow(k2)
+                    end do
+                else
+                    do j = 1, nm
+                        call s_grow(mine(j))
+                    end do
+                end if
+                do j = 1, nh
+                    rr = hit(j)
                     call s_amr_mig_window(wlo(:,rr), whi(:,rr), old_ilo(:,kk), old_level(kk), flo, fhi)
                     cnt = amr_nst*product(fhi - flo + 1)
                     if (rr == proc_rank) then
@@ -911,7 +989,7 @@ contains
                     wlo(:,rr) = huge(0); whi(:,rr) = -huge(0)
                 end do
             end do
-            deallocate (wlo, whi)
+            deallocate (wlo, whi, mine, hit)
             call s_amr_wave_close(amr_wsend, amr_mig_sq, amr_fw_dev)
             call s_amr_wave_close(amr_wrecv, amr_mig_rq, amr_fw_dev)
             call s_amr_wave_post(amr_wave, amr_wrecv, amr_mig_rq, amr_fw_dev)
@@ -931,6 +1009,23 @@ contains
                 amr_mig_win(:,kk) = [lo, flo, fhi]
             end do
         end if
+
+    contains
+
+        !> Widen the window of new block k2's owner by its overlap with old block kk (same level, other rank).
+        subroutine s_grow(k2)
+
+            integer, intent(in) :: k2
+            integer             :: r
+
+            r = amr_block_owner(k2)
+            if (box_level(k2) /= old_level(kk) .or. r == old_owner(kk)) return
+            if (.not. f_amr_boxes_overlap(boxes(k2)%lo, boxes(k2)%hi, old_ilo(:,kk), old_chi(:,kk))) return
+            if (whi(1, r) < wlo(1, r)) then; nh = nh + 1; hit(nh) = r; end if
+            wlo(:,r) = min(wlo(:,r), max(boxes(k2)%lo, old_ilo(:,kk)))
+            whi(:,r) = max(whi(:,r), min(boxes(k2)%hi, old_chi(:,kk)))
+
+        end subroutine s_grow
 
     end subroutine s_amr_migrate_old_blocks
 

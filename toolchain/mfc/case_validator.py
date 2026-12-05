@@ -758,8 +758,18 @@ class CaseValidator:
 
             # 3D cylindrical
             if p is not None and p > 0:
-                self.prohibit(bc_z_beg is not None and bc_z_beg not in [-1, -2], "bc_z%beg must be -1 (periodic) or -2 (reflective) for 3D cylindrical coordinates")
-                self.prohibit(bc_z_end is not None and bc_z_end not in [-1, -2], "bc_z%end must be -1 (periodic) or -2 (reflective) for 3D cylindrical coordinates")
+                # s_axis and the azimuthal filter take the partner cell at theta + pi, so theta must be a full periodic turn and r must start at the axis (#2591)
+                self.prohibit(bc_z_beg != -1 or bc_z_end != -1, "bc_z%beg and bc_z%end must be -1 (periodic) for 3D cylindrical coordinates")
+                z_beg = self.get("z_domain%beg")
+                z_end = self.get("z_domain%end")
+                y_beg = self.get("y_domain%beg")
+                if self._is_numeric(z_beg) and self._is_numeric(z_end):
+                    self.prohibit(
+                        not (math.isclose(z_beg, 0.0, abs_tol=1e-6) and math.isclose(z_end, 2 * math.pi, rel_tol=1e-3)),
+                        "z_domain must be [0, 2*pi] for 3D cylindrical coordinates",
+                    )
+                if self._is_numeric(y_beg):
+                    self.prohibit(not math.isclose(y_beg, 0.0, abs_tol=1e-12), "y_domain%beg must be 0 (the axis) for 3D cylindrical coordinates; annular domains are not supported")
 
     def check_bubbles_euler(self):
         """Checks constraints on bubble parameters"""
@@ -990,7 +1000,7 @@ class CaseValidator:
         )
         self.prohibit(not ib and num_ibs > 0, "num_ibs is set, but ib is not enabled")
         self.prohibit(ib_state_wrt and not ib, "ib_state_wrt requires ib to be enabled")
-        ib_force_wrt = self.get("ib_force_wrt", False)
+        ib_force_wrt = self.get("ib_force_wrt", "F") == "T"
         self.prohibit(ib_force_wrt and not ib, "ib_force_wrt requires ib to be enabled")
         ib_surface_wrt = self.get("ib_surface_wrt", "F") == "T"
         self.prohibit(ib_surface_wrt and not (ib and self.get("chemistry", "F") == "T"), "ib_surface_wrt requires ib and chemistry")
@@ -1007,6 +1017,12 @@ class CaseValidator:
         # The face sums are Cartesian; a moving body also books the cells it sweeps (s_add_swept_cells, no amr)
         self.prohibit(ib and (ib_heat_wrt or lumped) and self.get("cyl_coord", "F") == "T", "ib_heat_wrt and thermal_bc = 3 require Cartesian coordinates")
         self.prohibit(ib and ib_heat_wrt and moving and self.get("amr", "F") == "T", "ib_heat_wrt with a moving immersed boundary is not supported with amr")
+
+        # Body geometry, image points and the force/volume/inertia sums are Cartesian (#2592)
+        cyl_coord = self.get("cyl_coord", "F") == "T"
+        self.prohibit(ib and cyl_coord and (self.get("p", 0) or 0) > 0, "ib does not support 3D cylindrical coordinates")
+        self.prohibit(ib_force_wrt and cyl_coord, "ib_force_wrt requires Cartesian coordinates")
+        self.prohibit(ib and moving and cyl_coord, "moving immersed boundaries require Cartesian coordinates")
 
         p = self.get("p", 0)
         for i in range(1, (num_ibs or 0) + 1):
@@ -1598,6 +1614,7 @@ class CaseValidator:
             "relativity assumes an ideal gas; fluid_pp(1)%pi_inf must be 0",
         )
         self.prohibit(Bx0 is not None and not mhd, "Bx0 must not be set if MHD is not enabled")
+        self.prohibit(mhd and self.get("cyl_coord", "F") == "T", "MHD does not support cylindrical coordinates: the B-field geometric terms and axis treatment are missing (#2590)")
         self.prohibit(mhd and n is not None and n == 0 and Bx0 is None, "Bx0 must be set in 1D MHD simulations")
         self.prohibit(mhd and n is not None and n > 0 and Bx0 is not None, "Bx0 must not be set in 2D/3D MHD simulations")
 
@@ -1748,6 +1765,13 @@ class CaseValidator:
         for name in self._characteristic_bcs():
             self.prohibit(True, f"Characteristic boundary condition {name} is not compatible with recon_type = 2 (MUSCL)")
 
+        # MUSCL slopes ignore the grid spacing, so the half-width axis cell of the 2D axisymmetric grid gets a wrong slope
+        # (axis-cell rates off by 12.5% on a linear u_r, at any resolution)
+        self.prohibit(
+            self.get("cyl_coord", "F") == "T" and (self.get("p", 0) or 0) == 0,
+            "recon_type = 2 (MUSCL) does not support 2D axisymmetric coordinates (cyl_coord = T, p = 0): its slopes ignore the non-uniform axis cell; use WENO",
+        )
+
         if muscl_order is None:
             return
 
@@ -1802,6 +1826,7 @@ class CaseValidator:
         if self.get("synthetic_turbulence", "F") != "T":
             return
 
+        self.prohibit(self.get("cyl_coord", "F") == "T", "synthetic_turbulence requires Cartesian coordinates (#2600)")
         num_turbulent_sources = self.get("num_turbulent_sources", 0) or 0
         self.prohibit(num_turbulent_sources <= 0, "num_turbulent_sources must be > 0 when synthetic_turbulence is enabled")
 
@@ -1836,11 +1861,16 @@ class CaseValidator:
         p = self.get("p", 0) or 0
         self.prohibit(bf_spatial_support and (n == 0 or p != 0), "bf_spatial_support is implemented for 2D only (it forces mom%beg and mom%beg+1)")
 
+        cyl_coord = self.get("cyl_coord", "F") == "T"
         for dir in ["x", "y", "z"]:
             bf = self.get(f"bf_{dir}", "F") == "T"
 
             if not bf:
                 continue
+
+            # In cylindrical coordinates y is r and z is theta: bf_y/bf_z would be a uniform radial/azimuthal acceleration,
+            # singular at the axis, not a Cartesian gravity. bf_x is along the axis and stays valid.
+            self.prohibit(cyl_coord and dir != "x", f"bf_{dir} requires Cartesian coordinates (with cyl_coord it is a radial/azimuthal force); only bf_x (axial) is allowed")
 
             self.prohibit(self.get(f"k_{dir}") is None, f"k_{dir} must be specified if bf_{dir} is true")
             self.prohibit(self.get(f"w_{dir}") is None, f"w_{dir} must be specified if bf_{dir} is true")
@@ -2537,6 +2567,8 @@ class CaseValidator:
 
         n = self.get("n", 0)
         p = self.get("p", 0)
+        # Smearing, cell volumes and bubble motion treat (x, r, theta) as Cartesian (#2598)
+        self.prohibit(self.get("cyl_coord", "F") == "T" and (p or 0) > 0, "bubbles_lagrange does not support 3D cylindrical coordinates")
         file_per_process = self.get("file_per_process", "F") == "T"
         model_eqns = self.get("model_eqns")
         cluster_type = self.get("lag_params%cluster_type")
@@ -3091,8 +3123,19 @@ class CaseValidator:
         n = self.get("n", 0)
         p = self.get("p", 0)
 
+        cyl_coord = self.get("cyl_coord", "F") == "T"
+
         self.prohibit(mixlayer_vel_profile and n == 0, "mixlayer_vel_profile requires n > 0")
         self.prohibit(mixlayer_perturb and p == 0, "mixlayer_perturb requires p > 0")
+        # The temporal mixing layer is planar about y = 0: in (x, r) the tanh profile has a kink on the axis and the
+        # perturbation's Cartesian wave vectors and velocity components are applied to (r, theta)
+        for flag, on in (("mixlayer_vel_profile", mixlayer_vel_profile), ("mixlayer_perturb", mixlayer_perturb)):
+            self.prohibit(on and cyl_coord, f"{flag} requires Cartesian coordinates (the mixing layer is planar about y = 0)")
+        # Simplex noise is evaluated at (x, r, theta) and its velocity added to (u_x, u_r, u_theta): multivalued at the 3D axis
+        self.prohibit(
+            self.get("simplex_perturb", "F") == "T" and cyl_coord and (p or 0) > 0,
+            "simplex_perturb does not support 3D cylindrical coordinates: the noise is evaluated in (x, r, theta), so it is multivalued at the axis",
+        )
         if elliptic_smoothing and elliptic_smoothing_iters is not None:
             self.prohibit(elliptic_smoothing_iters < 1, "elliptic_smoothing_iters must be positive")
 
@@ -3244,6 +3287,10 @@ class CaseValidator:
                 if direction in [1, 2, 3]:
                     self.prohibit(centroid[direction - 1] is not None, f"Rectangle Patch {i} of Dir {direction} can't have centroid in Dir {direction}")
                     self.prohibit(length[direction - 1] is not None, f"Rectangle Patch {i} of Dir {direction} can't have length in Dir {direction}")
+
+            # The r = 0 face of a cylindrical grid is the axis, not a boundary: a patch there would replace its axis treatment
+            cyl = self.get("cyl_coord", "F") == "T" and (self.get("y_domain%beg") or 0.0) == 0.0
+            self.prohibit(cyl and direction == 2 and self.get(f"patch_bc({i})%loc") == -1, f"patch_bc({i}) cannot be on the axis (dir = 2, loc = -1) with cyl_coord")
 
             # Check for incompatible BC types
             if bc_type is not None:
@@ -3436,16 +3483,21 @@ class CaseValidator:
     def check_qm(self):
         """Checks Q-criterion output constraints (post-process)"""
         qm_wrt = self.get("qm_wrt", "F") == "T"
-        n = self.get("n", 0)
+        p = self.get("p", 0)
+        cyl_coord = self.get("cyl_coord", "F") == "T"
 
-        self.prohibit(n == 0 and qm_wrt, "qm_wrt requires n > 0 (at least 2D)")
+        # The velocity-gradient tensor is 3D Cartesian: it reads mom%beg+2 and the z stencil (#2594, #2595)
+        self.prohibit(qm_wrt and p == 0, "qm_wrt requires p > 0 (3D)")
+        self.prohibit(qm_wrt and cyl_coord, "qm_wrt requires Cartesian coordinates")
 
     def check_liutex_post(self):
         """Checks liutex output constraints (post-process)"""
         liutex_wrt = self.get("liutex_wrt", "F") == "T"
-        n = self.get("n", 0)
+        p = self.get("p", 0)
+        cyl_coord = self.get("cyl_coord", "F") == "T"
 
-        self.prohibit(n == 0 and liutex_wrt, "liutex_wrt requires n > 0 (at least 2D)")
+        self.prohibit(liutex_wrt and p == 0, "liutex_wrt requires p > 0 (3D)")
+        self.prohibit(liutex_wrt and cyl_coord, "liutex_wrt requires Cartesian coordinates")
 
     def check_surface_tension_post(self):
         """Checks surface tension output constraints (post-process)"""
@@ -3463,6 +3515,7 @@ class CaseValidator:
         self.prohibit(self.get("p", 0) == 0, "sim_data requires p > 0 (3D)")
         self.prohibit(self.get("num_fluids") != 2, "sim_data requires num_fluids = 2")
         self.prohibit(self.get("model_eqns") not in [2, 3], "sim_data requires model_eqns = 2 or 3")
+        self.prohibit(self.get("cyl_coord", "F") == "T", "sim_data requires Cartesian coordinates: its volume integrals use dx*dy*dz (#2594)")
 
     def check_no_flow_variables(self):
         """Checks that at least one flow variable is selected (post-process)"""

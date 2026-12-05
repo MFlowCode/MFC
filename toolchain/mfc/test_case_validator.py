@@ -8,9 +8,11 @@ exercises configurations that are meant to pass).
 """
 
 import fnmatch
+import math
 import unittest
 
 from .case_validator import AMR_VETTED_FLAGS, CaseConstraintError, CaseValidator, _logical_switch_names, amr_unvetted_flags, apply_amr_defaults, validate_case_constraints
+from .params.definitions import CONSTRAINTS
 
 # A minimal 1D case that passes simulation validation.
 BASE = {
@@ -1517,6 +1519,122 @@ class TestCylinderAxis(ConstraintTestCase):
 
     def test_a_lone_length_z_does_not_define_the_axis(self):
         self.assertRejects(self.case(length_z=0.2), self.MSG)
+
+
+class TestCylindricalPatchBc(unittest.TestCase):
+    """A patch_bc on the r = 0 face of a cylindrical grid would overwrite the axis treatment (pre_process stage)."""
+
+    @staticmethod
+    def errors(params) -> str:
+        try:
+            CaseValidator(dict(params)).validate("pre_process")
+        except CaseConstraintError as exc:
+            return str(exc)
+        return ""
+
+    def patch(self, base, loc, **extra):
+        return {**base, "bc_x%beg": -3, "bc_x%end": -3, "num_bc_patches": 1, "patch_bc(1)%dir": 2, "patch_bc(1)%loc": loc, "patch_bc(1)%type": -16, **extra}
+
+    def test_3d_circle_on_the_wall_is_accepted_but_on_the_axis_is_not(self):
+        circle = {"patch_bc(1)%geometry": 2, "patch_bc(1)%radius": 0.2, "patch_bc(1)%centroid(1)": 0.5, "patch_bc(1)%centroid(3)": 1.0}
+        self.assertNotIn("axis", self.errors(self.patch(CYL_3D, 1, **circle)))
+        self.assertIn("cannot be on the axis", self.errors(self.patch(CYL_3D, -1, **circle)))
+
+    def test_2d_axisymmetric_line_on_the_axis(self):
+        line = {"patch_bc(1)%geometry": 1, "patch_bc(1)%centroid(1)": 0.5, "patch_bc(1)%length(1)": 0.2}
+        self.assertIn("cannot be on the axis", self.errors(self.patch(CYL_2D, -1, **line)))
+        self.assertNotIn("axis", self.errors(self.patch(CYL_2D, 1, **line)))
+        self.assertNotIn("axis", self.errors(self.patch({**CYL_2D, "cyl_coord": "F"}, -1, **line)))
+
+
+class TestCylindricalRejections(ConstraintTestCase):
+    """Combinations that run but give wrong answers in cylindrical coordinates are refused (#2590-#2600)."""
+
+    AXISYM = CYL_2D
+    CYL_3D = CYL_3D
+
+    def test_fixtures_are_valid(self):
+        self.assertAccepts(self.AXISYM)
+        self.assertAccepts(self.CYL_3D)
+
+    def test_3d_theta_must_be_a_full_periodic_turn(self):
+        self.assertRejects({**self.CYL_3D, "z_domain%beg": -math.pi, "z_domain%end": math.pi}, "z_domain must be [0, 2*pi]")
+        self.assertRejects({**self.CYL_3D, "z_domain%end": math.pi}, "z_domain must be [0, 2*pi]")
+        self.assertRejects({**self.CYL_3D, "bc_z%beg": -2, "bc_z%end": -2}, "must be -1 (periodic)")
+
+    def test_3d_annulus_is_rejected_but_2d_annulus_is_not(self):
+        self.assertRejects({**self.CYL_3D, "y_domain%beg": 0.5}, "y_domain%beg must be 0")
+        self.assertAccepts({**self.AXISYM, "y_domain%beg": 0.5, "patch_icpp(1)%y_centroid": 0.75, "patch_icpp(1)%length_y": 0.5})
+
+    def test_mhd(self):
+        self.assertRejects({**self.AXISYM, "mhd": "T"}, "MHD does not support cylindrical coordinates")
+
+    def test_ib(self):
+        ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
+        self.assertAccepts({**self.AXISYM, **ib})
+        self.assertAccepts({**self.AXISYM, **ib, "ib_force_wrt": "F"})
+        self.assertRejects({**self.AXISYM, **ib, "ib_force_wrt": "T"}, "ib_force_wrt requires Cartesian coordinates")
+        self.assertRejects({**self.AXISYM, **ib, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries require Cartesian coordinates")
+        self.assertRejects({**self.CYL_3D, **ib, "patch_ib(1)%z_centroid": 0.5}, "ib does not support 3D cylindrical coordinates")
+
+    def test_bubbles_lagrange_in_3d(self):
+        self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")
+        self.assertNotIn("3D cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T"}))
+
+    def test_bubbles_lagrange_two_way_coupling_is_allowed_in_2d(self):
+        two_way = CONSTRAINTS["lag_params%coupling"]["names"]["two_way"]
+        self.assertNotIn("cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T", "lag_params%coupling": two_way}))
+
+    def test_post_process_outputs(self):
+        def post_errors(params):
+            try:
+                CaseValidator(dict(params)).validate("post_process")
+            except CaseConstraintError as exc:
+                return str(exc)
+            return ""
+
+        for flag in ("qm_wrt", "liutex_wrt"):
+            self.assertIn(f"{flag} requires Cartesian coordinates", post_errors({**self.CYL_3D, flag: "T"}))
+            self.assertIn(f"{flag} requires p > 0 (3D)", post_errors({**BASE_2D, flag: "T"}))
+        self.assertIn("sim_data requires Cartesian coordinates", post_errors({**self.CYL_3D, "sim_data": "T"}))
+
+    def test_synthetic_turbulence(self):
+        self.assertRejects({**self.AXISYM, "synthetic_turbulence": "T", "num_turbulent_sources": 1}, "synthetic_turbulence requires Cartesian coordinates")
+
+    @staticmethod
+    def pre_errors(params) -> str:
+        try:
+            CaseValidator(dict(params)).validate("pre_process")
+        except CaseConstraintError as exc:
+            return str(exc)
+        return ""
+
+    def test_body_forces_only_axial(self):
+        def bf(d):
+            return {f"bf_{d}": "T", f"k_{d}": 0.0, f"w_{d}": 0.0, f"p_{d}": 0.0, f"g_{d}": 9.8}
+
+        self.assertAccepts({**self.AXISYM, **bf("x")})
+        self.assertAccepts({**self.CYL_3D, **bf("x")})
+        self.assertRejects({**self.AXISYM, **bf("y")}, "bf_y requires Cartesian coordinates")
+        self.assertRejects({**self.CYL_3D, **bf("z")}, "bf_z requires Cartesian coordinates")
+        self.assertAccepts({**BASE_2D, **bf("y")})
+
+    def test_muscl_in_2d_axisymmetric(self):
+        def muscl(case):
+            return {**{k: v for k, v in case.items() if not k.startswith("weno")}, "recon_type": 2, "muscl_order": 2, "muscl_lim": 1}
+
+        self.assertRejects(muscl(self.AXISYM), "recon_type = 2 (MUSCL) does not support 2D axisymmetric")
+        self.assertAccepts(muscl(BASE_2D))
+        self.assertAccepts(muscl(self.CYL_3D))
+
+    def test_simplex_perturb_in_3d(self):
+        self.assertIn("simplex_perturb does not support 3D cylindrical", self.pre_errors({**self.CYL_3D, "simplex_perturb": "T"}))
+        self.assertNotIn("simplex_perturb", self.pre_errors({**self.AXISYM, "simplex_perturb": "T"}))
+
+    def test_mixlayer(self):
+        for flag, case in (("mixlayer_vel_profile", self.AXISYM), ("mixlayer_perturb", self.CYL_3D)):
+            self.assertIn(f"{flag} requires Cartesian coordinates", self.pre_errors({**case, flag: "T"}))
+            self.assertNotIn(f"{flag} requires Cartesian", self.pre_errors({**case, "cyl_coord": "F", flag: "T"}))
 
 
 class TestAmrVettedFlags(unittest.TestCase):

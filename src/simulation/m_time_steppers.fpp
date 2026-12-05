@@ -237,6 +237,13 @@ contains
                 end do
                 @:ACC_SETUP_VFs(q_prim_ts2(i))
             end do
+
+            ! The device copies from @:ALLOCATE are uninitialised (ACC_SETUP_VFs's copyin finds them present): push the zeros
+            do i = 1, num_probe_ts
+                do j = 1, sys_size
+                    $:GPU_UPDATE(device='[q_prim_ts1(i)%vf(j)%sf, q_prim_ts2(i)%vf(j)%sf]')
+                end do
+            end do
         end if
 
         ! Allocating the cell-average primitive variables

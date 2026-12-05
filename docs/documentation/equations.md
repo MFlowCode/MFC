@@ -287,6 +287,11 @@ The six-equation model allows pressure disequilibrium between phases (\cite Saur
 \f[p_I = \frac{z_2\,p_1 + z_1\,p_2}{z_1 + z_2}, \qquad z_i = \rho_i\,c_i\f]
 
 Infinite pressure relaxation is applied at each Runge-Kutta stage to drive toward pressure equilibrium.
+It solves \f$\sum_k \alpha_k \rho_k / \rho_k^s(p) = 1\f$ by Newton's method, where \f$\rho_k^s(p)\f$ is phase \f$k\f$'s density on its isentrope at \f$p\f$.
+For a state-dependent equation of state (`mie_gruneisen`, `jwl`, `vinet`), \f$\rho_k^s\f$ is itself found by an inner Newton iteration on the isentrope (closed form for a reference curve that is an isentrope with constant \f$\Gamma_G\f$, RK4-integrated otherwise).
+The inner iteration stops when a step changes the density by at most \f$10^4\f$ machine epsilon of itself, limits each step to a factor 1.5 in density, and is capped at 16 iterations.
+A cell in which either iteration stops on its cap keeps the last iterate and is counted, and the run ends with one line giving the count and the worst residual.
+A non-positive or non-finite phasic density stops the run.
 
 **Mixture speed of sound:**
 

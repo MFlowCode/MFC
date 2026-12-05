@@ -2033,6 +2033,8 @@ contains
                     call s_compute_conduction_axis_source(q_prim_vf, q_T_sf, tau_Re_vf, idwbuff(1), idwbuff(2), idwbuff(3))
                 end if
 
+                if (surface_tension .and. grid_geometry == 2) call s_compute_capillary_axis_source(q_prim_vf, rhs_vf)
+
                 if (viscous .or. heat_conduction) then
                     $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=2)
                     do l = 0, p
@@ -2200,6 +2202,8 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                 end if
             end if
+
+            if (surface_tension .and. grid_geometry == 2) call s_compute_capillary_hoop_source(rhs_vf)
         else if (idir == 3) then  ! z-direction
             ! In 3D cylindrical z is theta (dz in radians): the divergence is (1/r) dF/dtheta, as in the advection path
             if (surface_tension) then

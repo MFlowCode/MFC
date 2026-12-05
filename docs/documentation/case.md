@@ -116,7 +116,7 @@ is equivalent to `"riemann_solver": 2`). Defined names appear in each parameter'
 - `run_time_info` generates a text file that includes run-time information including the CFL number(s) at each time-step.
 - `rdma_mpi` optimizes data transfers between GPUs using Remote Direct Memory Access (RDMA).
 The underlying MPI implementation and communication infrastructure must support this feature, detecting GPU pointers and performing RDMA accordingly.
-It defaults to `F`, except for GPU runs with the Frontier templates (`./mfc.sh run -c frontier` or `-c frontier_amd`), which default to `T`; setting `rdma_mpi` in the case overrides either (see @ref running).
+It defaults to `F`, except for GPU runs with the Frontier templates (`./mfc.sh run -c frontier` or `-c frontier_cce`), which default to `T`; setting `rdma_mpi` in the case overrides either (see @ref running).
 
 ### 2. Computational Domain {#sec-computational-domain}
 
@@ -194,7 +194,6 @@ The MPI topology is automatically optimized to maximize the parallel efficiency 
 | `v0` *               | Real    | Not Supported         | Euler-Euler bubbles: initial bubble-wall velocity (the mean, with QBMM) |
 | `p0` *               | Real    | Not Supported         | Euler-Euler bubbles, `polytropic = F`, no QBMM: initial bubble gas pressure |
 | `m0` *               | Real    | Not Supported         | Euler-Euler bubbles, `polytropic = F`, no QBMM: initial vapor mass in a bubble |
-| `non_axis_sym` *     | Logical | Not Supported         | Read and broadcast but not used by any patch                 |
 
 *: These parameters should be prepended with `patch_icpp(j)%` where $j$ is the patch index.
 
@@ -818,6 +817,7 @@ Boundary condition patches can be used with the following boundary condition typ
 - `-17` Dirichlet
 
 Line segments along each domain edge are supported for 2D simulations. Squares and circles on each face are supported for 3D simulations.
+With ``cyl_coord = 'T'`` in 3D, a circle on an x face takes its centroid in Cartesian y and z (y = r sin(theta), z = r cos(theta), as for the initial-condition patches). On the wall r = R (`dir = 2`, `loc = 1`) it takes `centroid(1)` = x and `centroid(3)` = theta, and measures theta as arc length R (theta - theta_c). A patch on the axis face (`dir = 2`, `loc = -1`) is rejected, in 2D axisymmetric runs too.
 
 #### Constant Time-Stepping
 
@@ -884,8 +884,8 @@ To newly start the simulation, set `n_start = 0`. To restart the simulation from
 | `T_wrt`                 | Logical | Add each fluid's temperature to the database (needs `cv` > 0) |
 | `omega_wrt(i)`          | Logical | Add the $i$-direction vorticity to the database	 |
 | `schlieren_wrt`         | Logical | Add the numerical schlieren to the database|
-| `qm_wrt`                | Logical | Add the Q-criterion to the database|
-| `liutex_wrt`            | Logical | Add the Liutex to the database|
+| `qm_wrt`                | Logical | Add the Q-criterion to the database (3D Cartesian only)|
+| `liutex_wrt`            | Logical | Add the Liutex to the database (3D Cartesian only)|
 | `cf_wrt`                | Logical | Write color function field |
 | `chem_wrt_Y(i)`         | Logical | Write the mass fraction of species $i$ as `Y_<species name>` (chemistry; `prim_vars_wrt` writes all of them) |
 | `chem_wrt_T`            | Logical | Write temperature field for chemistry output |
@@ -926,7 +926,7 @@ The table lists formatted database output parameters, which define the output va
 
 - `precision` specifies the choice of the floating-point format of the data file outputted by MFC by an integer of 1 and 2, where `precision = 1` and `2` correspond to single-precision and double-precision formats, respectively.
 
-- `parallel_io` activates parallel input/output (I/O) of data files. It is highly recommended to activate this option in a parallel environment.
+- `parallel_io` activates parallel input/output (I/O) of data files. It is highly recommended to activate this option in a parallel environment. With Cray MPICH, new files are striped over all Lustre OSTs (the MPI-IO hint striping_factor = -1), replacing the directory's or site's layout.
 When parallel I/O is active, MFC inputs and outputs a single file throughout pre-process, simulation, and post-process, regardless of the number of processors used.
 Parallel I/O enables the use of different numbers of processors in each process (e.g., simulation data generated using 1000 processors can be post-processed using a single processor).
 
@@ -1528,9 +1528,20 @@ When ``cyl_coord = 'T'`` is set in 3D, the following constraints must be met:
 
 - `z_domain%%end = 2*math.pi` to set the azimuthal ending point to \f$2\pi\f$ (note, requires `import math` in the case file)
 
+- `y_domain%%beg = 0`  starts the radial direction at the axis (annular 3D domains are not supported)
+
 When ``cyl_coord = 'T'`` is set in 2D, the following constraints must be met:
 
 - `bc_y%%beg = -2` to enable reflective boundary conditions
+
+With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, `ib_force_wrt`, moving immersed boundaries, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
+
+Also rejected with ``cyl_coord = 'T'``:
+
+- `bf_y` and `bf_z`: in cylindrical coordinates they would be a uniform radial or azimuthal acceleration (singular at the axis), not a Cartesian gravity. `bf_x`, along the axis, is allowed.
+- `mixlayer_vel_profile` and `mixlayer_perturb`: the temporal mixing layer is planar about `y = 0`.
+- In 2D (axisymmetric), `recon_type = 2` (MUSCL): its slopes ignore the grid spacing, so the half-width axis cell gets a wrong slope. Use WENO.
+- In 3D, `simplex_perturb`: the noise is evaluated in \f$(x, r, \theta)\f$, so it is multivalued at the axis.
 
 ### 17. Chemistry
 
@@ -1615,7 +1626,7 @@ Usage notes:
 - Supported only with `riemann_solver = 1` (HLL) or `riemann_solver = 2` (HLLC).
 - The HB parameters (`K`, `nn`, `tau0`, `hb_m`, `mu_min`, `mu_max`, `mu_bulk`) may only be set on a fluid with `non_newtonian = T`. The validator rejects them otherwise.
 - All HB parameters are non-dimensional (scaled by \f$\rho_{\rm ref} U_{\rm ref} L_{\rm ref}\f$), so that \f$1/\mu_{\rm eff}\f$ equals the local effective Reynolds number.
-- For cylindrical geometry (`cyl_coord = T`), the shear rate uses the grid-direction strain components; curvature corrections to \f$\dot\gamma\f$ are not yet included.
+- For cylindrical geometry (`cyl_coord = T`), the shear rate uses the cylindrical strain-rate tensor, including the hoop strain \f$u_r/r\f$ and, in 3D, the \f$1/r\f$ metric terms of the azimuthal derivatives and \f$-u_\theta/r\f$ in \f$D_{r\theta}\f$.
 
 ### 20. GPU Performance (NVIDIA UVM)
 

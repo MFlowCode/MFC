@@ -174,8 +174,10 @@ module m_constants
 
     !> Equation of state per fluid (eos_stiffened_gas, eos_ideal_gas, eos_mie_gruneisen, eos_jwl, eos_vinet) is generated from
     !! EOS_FAMILIES in toolchain/mfc/params/eos_families.py; see generated_constants.fpp below.
-    integer, parameter :: eos_rk4_steps = 8  !< fixed-step RK4 along a phasic isentrope or a reference temperature
-    integer, parameter :: ode_isentrope = 1, ode_reference_temperature = 2  !< the two ODEs s_rk4 integrates
+    integer, parameter  :: eos_rk4_steps = 8  !< fixed-step RK4 along a phasic isentrope or a reference temperature
+    integer, parameter  :: ode_isentrope = 1, ode_reference_temperature = 2  !< the two ODEs s_rk4 integrates
+    integer, parameter  :: eos_isentrope_max_iter = 16  !< Newton cap for a density on a phasic isentrope
+    real(wp), parameter :: eos_isentrope_rtol = 1.e4_wp*epsilon(1._wp)  !< relative density step at which that Newton stops
 
     ! Synthetic turbulence array size limits
     integer, parameter :: num_synth_shells_max = 50  !< Max energy shells for synthetic turbulence
