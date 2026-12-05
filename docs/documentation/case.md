@@ -1551,7 +1551,9 @@ When ``cyl_coord = 'T'`` is set in 2D, the following constraints must be met:
 
 - `bc_y%%beg = -2` to enable reflective boundary conditions
 
-With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, `ib_force_wrt`, moving immersed boundaries, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
+With ``cyl_coord = 'T'`` in either dimension, these are rejected because their geometric terms are not implemented: `mhd`, `synthetic_turbulence`, moving immersed boundaries, `qm_wrt`, `liutex_wrt` and `sim_data`. In 3D, `ib` and `bubbles_lagrange` are also rejected.
+
+Immersed boundaries in 2D axisymmetric coordinates are bodies of revolution: a circle on the axis is a sphere, and one off it a torus. Their face fluxes are summed over the rings the faces sweep (area \f$2\pi r\,\Delta s\f$), so `D/ib_forces.dat` holds the force on the whole 3D body. The radial force and the torque, which cancel around the ring, are recorded as zero. `ib_mass_relax`, `ib_heat_wrt`, `thermal_bc = 3`, `ib_flux_wall`, `ib_uncover_fill` and `ib_visc_compact` remain Cartesian-only.
 
 Also rejected with ``cyl_coord = 'T'``:
 

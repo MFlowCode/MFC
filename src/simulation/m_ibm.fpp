@@ -2502,8 +2502,7 @@ contains
                         do i = eqn_idx%cont%beg, eqn_idx%cont%end
                             rho = rho + q_cons_vf(i)%sf(j, k, l)
                         end do
-                        vol = dx(j)*dy(k)
-                        if (num_dims == 3) vol = vol*dz(l)
+                        vol = f_ib_cell_volume(j, k, l)
                         sh = f_ib_shard(j, k, l)
                         $:GPU_ATOMIC(atomic='update')
                         ib_part(3, sh, g) = ib_part(3, sh, g) + rho*vol
@@ -2609,8 +2608,7 @@ contains
                                 e_b = e_b - (a_w*q_cons_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, &
                                              & l) + b_w*q_start_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l))*vb(i)
                             end do
-                            vol = dx(j)*dy(k)
-                            if (num_dims == 3) vol = vol*dz(l)
+                            vol = f_ib_cell_volume(j, k, l)
                             g = ib_id
                             $:GPU_ATOMIC(atomic='update')
                             ib_heat(2, g) = ib_heat(2, g) + real(sgn, wp)*e_b*vol/dt_step
@@ -3128,8 +3126,9 @@ contains
                                 if (${ID}$ <= num_dims) then  ! Onlyrun the numeher of dimensions present
                                     if (ib_bc_${X}$%beg /= BC_PERIODIC) then
                                         if ((${X}$_cc(${IDX}$) - d${X}$(${IDX}$)) < glb_bounds(${ID}$)%beg) then
-                                            ! if the grid cell is in a wall on the "left"
-                                            ghost_points(c)%DB(${ID}$) = -1
+                                            ! if the grid cell is in a wall on the "left"; not at the axis, whose halo is the
+                                            ! flow across it
+                                            if (.not. (cyl_coord .and. ${ID}$ == 2)) ghost_points(c)%DB(${ID}$) = -1
                                         else if ((${X}$_cc(${IDX}$) + d${X}$(${IDX}$)) > glb_bounds(${ID}$)%end) then
                                             ! if the grid cell is in a wall on the "right"
                                             ghost_points(c)%DB(${ID}$) = 1
@@ -4027,7 +4026,9 @@ contains
 
     end function f_ib_cell_momentum
 
-    !> Area of the face (j, k, l) normal to direction idir
+    !> Area of the face (j, k, l) normal to direction idir. 2D axisymmetric: the ring the face sweeps about the axis, 2 pi r dy (x
+    !! face, r = y_cc) or 2 pi r dx (r face, r = y_cb); the face fluxes then sum to the body's 3D force, mass and heat (the r
+    !! weights telescope with the RHS's geometric source)
     pure real(wp) function f_ib_face_area(idir, j, k, l)
         $:GPU_ROUTINE(parallelism='[seq]')
 
@@ -4037,8 +4038,21 @@ contains
         if (idir == 2) f_ib_face_area = dx(j)
         if (idir == 3) f_ib_face_area = dx(j)*dy(k)
         if (num_dims == 3 .and. idir /= 3) f_ib_face_area = f_ib_face_area*dz(l)
+        if (grid_geometry == 2) f_ib_face_area = f_ib_face_area*2._wp*pi*merge(y_cb(k), y_cc(k), idir == 2)
 
     end function f_ib_face_area
+
+    !> Volume of cell (j, k, l): 2D axisymmetric, the ring 2 pi r dx dy
+    pure real(wp) function f_ib_cell_volume(j, k, l)
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        integer, intent(in) :: j, k, l
+
+        f_ib_cell_volume = dx(j)*dy(k)
+        if (num_dims == 3) f_ib_cell_volume = f_ib_cell_volume*dz(l)
+        if (grid_geometry == 2) f_ib_cell_volume = f_ib_cell_volume*2._wp*pi*y_cc(k)
+
+    end function f_ib_cell_volume
 
     !> Weight of RK stage `stage` in the step (SSP-RK: 1; 1/2, 1/2; 1/6, 1/6, 2/3)
     pure real(wp) function f_ib_stage_weight(stage)
@@ -4365,6 +4379,12 @@ contains
         call nvtxStartRange("COMMUNICATE-IB-FORCES")
         call s_communicate_ib_forces(forces, torques)
         call nvtxEndRange
+
+        ! 2D axisymmetric: a body of revolution feels only the axial force; the radial force and the torque cancel around the ring
+        if (grid_geometry == 2) then
+            forces(:,2:3) = 0._wp
+            torques = 0._wp
+        end if
 
         ! Body forces after reducing, to avoid double counting. Only a two-way body feels them; a fixed or prescribed body keeps
         ! the fluid and collision force, and its mass may be unset (-1e6)

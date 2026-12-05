@@ -1361,6 +1361,46 @@ def run_visc_rate(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def _ib_pressure_run(spec: ConvergenceSpec, params: dict, G: float, run_dir: str) -> np.ndarray:
+    """Run params (2D, one fluid, gas at rest at rho = 1) from p = patch_icpp(1)%pres + G x, written into pre_process's initial
+    state; the rows of D/ib_forces.dat (time, force, torque, velocity, ...)."""
+    os.makedirs(run_dir, exist_ok=True)
+    case = _write_case(run_dir, spec, {**params, "parallel_io": "F", "t_step_start": 0})
+    shape = (int(params["n"]) + 1, int(params["m"]) + 1)
+    for target in ("pre_process", "simulation"):
+        if target == "simulation":
+            xcb = _record(os.path.join(run_dir, "p_all", "p0", "0", "x_cb.dat"))
+            pres = float(params["patch_icpp(1)%pres"]) + G * 0.5 * (xcb[1:] + xcb[:-1])
+            _write_record(os.path.join(run_dir, "p_all", "p0", "0", "q_cons_vf4.dat"), (pres[None, :] * float(params["fluid_pp(1)%gamma"]) * np.ones(shape)).ravel())
+        run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            raise common.MFCException(f"./mfc.sh run -t {target} failed\n{run.stdout[-3000:]}\n{run.stderr}")
+    with open(os.path.join(run_dir, "D", "ib_forces.dat")) as f:
+        return np.array([[float(v) for v in line.split()[1:]] for line in f if line.strip()])
+
+
+def run_ib_axisym_force(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric: each spec.params[tag] = (case, V, G), a body of revolution of 3D volume V (patch_ib(1), the circle's
+    radius R) at rest in gas at rest, p = p0 + G x, one forward-Euler step. The recorded force after it must be the axial
+    buoyancy -G V within spec.tol of G V, and with G = 0 zero within 1e-12 of p0 pi R^2 (unweighted face sums gave a radial force
+    of -2 p0 R for a sphere on the axis, #2592)."""
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for idx, (tag, (case, V, G)) in enumerate(spec.params.items()):
+            params = {**case, "time_stepper": 1, "t_step_stop": 2, "t_step_save": 2}
+            f = _ib_pressure_run(spec, params, G, os.path.join(tmpdir, str(idx)))[0, 1:7]
+            scale = float(params["patch_icpp(1)%pres"]) * math.pi * float(params["patch_ib(1)%radius"]) ** 2
+            want = np.array([-G * V, 0, 0, 0, 0, 0])
+            err = np.abs(f - want) / np.array([abs(G * V) if G else scale] + [scale] * 5)
+            ok = err[0] <= (spec.tol if G else 1e-12) and float(np.max(err[1:])) <= 1e-12
+            passed = passed and ok
+            lines.append(
+                f"  {tag:<26} F = ({f[0]:+.6e}, {f[1]:+.3e}), torque_z {f[5]:+.3e}; want ({want[0]:+.6e}, 0), 0:"
+                f" axial rel. err {err[0]:.2e} (need <= {spec.tol if G else 1e-12:.0e}), others {np.max(err[1:]):.1e}  {'OK' if ok else 'FAIL'}"
+            )
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_case(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """Run one convergence case. Returns (passed, full output report)."""
     try:

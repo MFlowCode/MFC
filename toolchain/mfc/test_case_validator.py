@@ -1676,9 +1676,13 @@ class TestCylindricalRejections(ConstraintTestCase):
         ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
         self.assertAccepts({**self.AXISYM, **ib})
         self.assertAccepts({**self.AXISYM, **ib, "ib_force_wrt": "F"})
-        self.assertRejects({**self.AXISYM, **ib, "ib_force_wrt": "T"}, "ib_force_wrt requires Cartesian coordinates")
-        self.assertRejects({**self.AXISYM, **ib, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries require Cartesian coordinates")
         self.assertRejects({**self.CYL_3D, **ib, "patch_ib(1)%z_centroid": 0.5}, "ib does not support 3D cylindrical coordinates")
+
+    def test_ib_axisymmetric_forces(self):
+        # 2D axisymmetric: r-weighted force sums (#2592)
+        ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
+        self.assertAccepts({**self.AXISYM, **ib, "ib_force_wrt": "T"})
+        self.assertRejects({**self.AXISYM, **ib, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries require Cartesian coordinates")
 
     def test_bubbles_lagrange_in_3d(self):
         self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")

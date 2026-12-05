@@ -37,6 +37,7 @@ from .convergence import (
     run_drop_mode2,
     run_dt_sweep,
     run_h_sweep,
+    run_ib_axisym_force,
     run_isentropic_release,
     run_lag_axisym,
     run_lag_axisym_beta_dbetadt,
@@ -417,6 +418,7 @@ def _visc_rate_cases(cases):
     _drop_mode2_check(cases)
     _capillary_work_check(cases)
     _csf_drop_checks(cases)
+    _ib_axisym_force_check(cases)
 
 
 def _axisym_drop(**mods) -> dict:
@@ -635,6 +637,66 @@ def _rest_step_check(cases):
     # the geometric source's rho u_n^2 / r leaves ~2e-4; the side pressure in it left 1/(2k), ~7% on row 7
     spec = ConvergenceSpec(runner=run_rest_step, case_path="", expected_order=0.0, tol=2.0e-3, params={d: {**base, **g} for d, g in geo.items()})
     cases.append(define_convergence_case("Convergence -> Cylindrical -> HLLC geometric source -> pressure step at rest", spec))
+
+
+def _ib_axisym_force_check(cases):
+    """2D axisymmetric immersed bodies at rest in gas at rest (convergence.run_ib_axisym_force): a sphere on the axis and a torus
+    off it, at uniform pressure (zero force) and in p = 1 + G x (the axial buoyancy -G V of the 3D body), one forward-Euler step.
+    The sphere is 2.3% low here (1.0% at 20 cells per radius); before the r-weighting it was 50% high with a radial force."""
+    N = 40  # cells per unit length: R = 0.25 is 10 cells
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": -1.0,
+        "x_domain%end": 1.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 2.0,
+        "m": 2 * N - 1,
+        "n": 2 * N - 1,
+        "cyl_coord": "T",
+        "dt": 1.0e-6,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "weno_order": 5,
+        "weno_eps": 1.0e-16,
+        "mapped_weno": "T",
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%beg": -2,
+        "bc_y%end": -3,
+        "format": 1,
+        "precision": 2,
+        "patch_icpp(1)%geometry": 3,
+        "patch_icpp(1)%x_centroid": 0.0,
+        "patch_icpp(1)%y_centroid": 1.0,
+        "patch_icpp(1)%length_x": 2.0,
+        "patch_icpp(1)%length_y": 2.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 1.0 / (1.4 - 1.0),
+        "fluid_pp(1)%pi_inf": 0.0,
+        "ib": "T",
+        "num_ibs": 1,
+        "fd_order": 2,
+        "ib_force_wrt": "T",
+        "patch_ib(1)%geometry": 2,
+        "patch_ib(1)%x_centroid": _OFF_X / N,
+        "patch_ib(1)%radius": 0.25,
+        "patch_ib(1)%slip": "F",
+    }
+    R, yc = 0.25, 0.6
+    bodies = {"sphere on the axis": (0.0, 4.0 / 3.0 * math.pi * R**3), "torus": (yc, 2.0 * math.pi**2 * R**2 * yc)}
+    params = {f"{name}, {label}": ({**base, "patch_ib(1)%y_centroid": y}, V, G) for name, (y, V) in bodies.items() for label, G in (("uniform p", 0.0), ("p = 1 + 0.01 x", 0.01))}
+    spec = ConvergenceSpec(runner=run_ib_axisym_force, case_path="", expected_order=0.0, tol=4.0e-2, params=params)
+    cases.append(define_convergence_case("Convergence -> IBM -> Axisymmetric -> force on a body at rest", spec))
 
 
 def _cbc_hoop_check(cases):
@@ -2375,6 +2437,26 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         },
                     )
                 )
+
+        if len(dim_info[0]) == 2 and not viscous and num_fluids == 1:
+            # 2D axisymmetric: a fixed sphere on the axis in a uniform axial stream. The force is summed over the rings the
+            # faces sweep, with no radial force or torque (#2592).
+            axisym = {
+                "ib": "T",
+                "num_ibs": 1,
+                "fd_order": 2,
+                "n": 49,
+                "cyl_coord": "T",
+                "bc_y%beg": -2,
+                "ib_force_wrt": "T",
+                **{f"patch_icpp({i})%{k}": v for i in range(1, 4) for k, v in [("pres", 1.0), ("alpha_rho(1)", 1.0), ("vel(1)", 0.5)]},
+                "patch_ib(1)%geometry": 2,
+                "patch_ib(1)%x_centroid": 0.5 + _OFF_X / 50,
+                "patch_ib(1)%y_centroid": 0.0,
+                "patch_ib(1)%radius": 0.15,
+                "patch_ib(1)%slip": "F",
+            }
+            cases.append(define_case_d(stack, "IBM -> Axisymmetric -> Fixed Sphere on the Axis -> Force", axisym))
 
         if len(dim_info[0]) == 2 and not viscous and num_fluids == 1:
             # A circle turning at a prescribed rate in gas at rest. The ghost pressure carries the centripetal term
