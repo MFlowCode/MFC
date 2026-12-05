@@ -383,20 +383,6 @@ module m_global_parameters
     real(wp), allocatable :: amr_cfl_rf(:,:,:)
     real(wp)              :: amr_cfl_pow(3) = 0._wp
     $:GPU_DECLARE(create='[amr_cfl_rf]')
-    !> 2D axisymmetric AMR (amr_cyl): the y-beg BC code of the axis (BC_REFLECTIVE or BC_AXIS; 0 when y_cb(-1) /= 0, an annulus),
-    !! whether this rank's coarse subdomain holds the axis, and amr_cyl_g(j) = y_cc/dy of global level-0 row j (ghost rows mirrored
-    !! at the axis). A level-1 child's volume r*dr is proportional to amr_cyl_g + its offset in parent widths, which sets the
-    !! restriction, prolongation and fine x-face reflux weights on every level (f_amr_cyl_g; m_amr_exchange, m_amr_transfer,
-    !! m_amr_ghost, m_amr_registers).
-    logical :: amr_cyl = .false., amr_axis_rank = .false.
-    integer :: amr_axis_bc = 0
-    !> 3D cylindrical AMR (amr_cyl3 = amr_cyl with p > 0): every block spans the whole azimuth, so the periodic theta seam and the
-    !! theta+pi axis partner lie inside it. A fine frame's global radial row of its row 0 (amr_cyl_j0) and level ratio (amr_cyl_rl)
-    !! place its rings for the azimuthal filter (s_apply_fourier_filter_block); 0 and 1 on level 0.
-    logical               :: amr_cyl3 = .false.
-    integer               :: amr_cyl_j0 = 0, amr_cyl_rl = 1
-    real(wp), allocatable :: amr_cyl_g(:), amr_cyl_h(:)  !< and amr_cyl_h(j) = its dy
-    $:GPU_DECLARE(create='[amr_cyl, amr_cyl_g, amr_cyl_h]')
     integer, allocatable :: amr_isect_lo_all(:,:), amr_isect_hi_all(:,:)
     logical, allocatable :: amr_owns_all(:)
     !> Refinement level of each active block (1..amr_max_level) and the deepest level populated. A level-l block refines a
@@ -1217,9 +1203,7 @@ contains
 
         if (amr) then
             ! axisymmetric: each block advances alone, since its radial coordinates, WENO weights and axis rows are its own
-            amr_cyl = cyl_coord
-            amr_cyl3 = cyl_coord .and. p > 0
-            if (amr_cyl) amr_bat_lim = 1
+            if (cyl_coord) amr_bat_lim = 1
             ! the batched fine advance runs one s_compute_rhs over up to amr_bat_lim same-extent blocks stacked along the last
             ! active dimension, each with its ghost shell: the scratch must hold that slab. A block is bounded by amr_maxc_fit
             ! (m_amr), bounded in turn by this rank's half-extent, so the slab is sized from it without the reduction.
@@ -1234,7 +1218,7 @@ contains
                 cap = (cap + 1)/amr_ref_ratio
                 if (amr_max_grid_size > 0) cap = min(cap, amr_max_grid_size)
                 ! 3D cylindrical: a block spans the whole azimuth (one rank holds it: num_procs_z = 1)
-                if (amr_cyl3) cap = p + 1
+                if (cyl_coord .and. p > 0) cap = p + 1
                 idwbuff_alloc(sd)%end = max(idwbuff_alloc(sd)%end, amr_bat_lim*(amr_ref_ratio*cap + 2*buff_size) - buff_size - 1)
             end block
         end if

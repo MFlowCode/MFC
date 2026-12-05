@@ -14,6 +14,7 @@ module m_amr_nest
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl, only: amr_axis_bc
     use m_amr_cluster, only: s_amr_cluster
     use m_variables_conversion, only: s_convert_species_to_mixture_variables_kernel, s_compute_pressure, f_elastic_energy
     use m_thermochem, only: num_species

@@ -16,6 +16,7 @@ module m_amr_registers
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl
     use m_riemann_state, only: flux_rs_vf, flux_src_rs_vf
     use m_surface_tension, only: f_capillary_face_mom
     use m_phase_timing, only: s_mem_note, MEM_REG, s_mem_note_reg_slot

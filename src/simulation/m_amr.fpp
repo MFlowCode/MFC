@@ -18,6 +18,7 @@ module m_amr
 
     use m_derived_types  ! scalar_field, t_box, int_bounds_info
     use m_global_parameters
+    use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_integer_min, s_mpi_allreduce_integer_max
     use m_ibm, only: s_ibm_alloc_fine
@@ -47,6 +48,8 @@ contains
 
         if (.not. amr) return
 
+        amr_cyl = cyl_coord
+        amr_cyl3 = cyl_coord .and. p > 0
 #ifdef MFC_GPU
         amr_fw_dev = rdma_mpi
 #endif

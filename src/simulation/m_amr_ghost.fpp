@@ -12,6 +12,7 @@ module m_amr_ghost
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl, only: amr_cyl
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_amr_state
     use m_amr_registers, only: f_amr_cyl_child_xi, s_amr_cyl_parent_frame

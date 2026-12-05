@@ -16,6 +16,7 @@ module m_amr_transfer
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_integer_max
     use m_amr_registers, only: f_amr_cyl_child_xi, f_amr_cyl_child_w, s_amr_cyl_parent_frame, s_amr_reflux_apply_faces, &
