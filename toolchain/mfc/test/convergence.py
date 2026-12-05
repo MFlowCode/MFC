@@ -582,7 +582,7 @@ def run_amr_conservation(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
             q = [_read_field(tmpdir, s, idx, spec.num_ranks, cells) for s in saves]
             drift = max(abs(float(np.sum(a)) - float(np.sum(q[0]))) for a in q[1:]) / max(float(np.sum(np.abs(q[0]))), 1e-300)
             passed = passed and drift <= spec.tol
-            lines.append(f"  {name:<12}: drift {drift:.2e} of the total |q| (need <= {spec.tol:.0e})  {'OK' if drift <= spec.tol else 'FAIL'}")
+            lines.append(f"  {name:<12}: drift {drift:.2e} of the total |q| (need <= {spec.tol:.2g})  {'OK' if drift <= spec.tol else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 
@@ -611,7 +611,7 @@ def run_lag_beta_integral(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
             worst = max(worst, rel)
             lines.append(f"  step {s:4d}: beta dV amr {a:.10e}  uniform {u:.10e}  rel. diff {rel:.2e}")
     passed = worst <= spec.tol
-    lines.append(f"  worst {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    lines.append(f"  worst {worst:.2e} (need <= {spec.tol:.2g})  {'OK' if passed else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 
@@ -688,7 +688,7 @@ def run_lag_axisym_pinf(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     passed = rel <= spec.tol
     return passed, (
         f"  dR/dt after one step: layered {v['layered']:+.10e}, uniform {v['uniform']:+.10e}\n"
-        f"  implied p_inf {pinf:.10f}, bubble cell p {p1}: |difference| / {dp} = {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+        f"  implied p_inf {pinf:.10f}, bubble cell p {p1}: |difference| / {dp} = {rel:.2e} (need <= {spec.tol:.2g})  {'OK' if passed else 'FAIL'}\n"
     )
 
 
@@ -713,7 +713,7 @@ def run_lag_axisym_beta_dbetadt(spec: ConvergenceSpec) -> typing.Tuple[bool, str
     worst = float(np.max(np.abs(ratio - 1.0)))
     passed = worst <= spec.tol
     return passed, (
-        f"  {int(near.sum())} cells: smeared V dV/dt / (dV/dt beta) in [{ratio.min():.6f}, {ratio.max():.6f}], " f"worst |. - 1| = {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+        f"  {int(near.sum())} cells: smeared V dV/dt / (dV/dt beta) in [{ratio.min():.6f}, {ratio.max():.6f}], " f"worst |. - 1| = {worst:.2e} (need <= {spec.tol:.2g})  {'OK' if passed else 'FAIL'}\n"
     )
 
 
@@ -769,7 +769,7 @@ def run_cbc_hoop(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
                 passed = passed and ok
                 lines.append(
                     f"  {tag:<16} {name:<8} at r = R: {got:+.6e}  LODI + hoop {lodi + hoop:+.6e}  (LODI + 2 hoop {lodi + 2 * hoop:+.6e})"
-                    f"  rel. diff {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}"
+                    f"  rel. diff {rel:.2e} (need <= {spec.tol:.2g})  {'OK' if ok else 'FAIL'}"
                 )
     return passed, "\n".join(lines) + "\n"
 
@@ -900,7 +900,7 @@ def run_rank_invariance(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
         worst = max(worst, rel)
         lines.append(f"  {name:<5}: 1 vs {spec.num_ranks} ranks max relative difference {rel:.2e}")
     passed = worst <= spec.tol
-    lines.append(f"  worst {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    lines.append(f"  worst {worst:.2e} (need <= {spec.tol:.2g})  {'OK' if passed else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 
@@ -934,7 +934,7 @@ def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
             lines.append(f"  step {s:4d}: gas {gas:+.15e}  particles {sum(mu):+.15e}  total {gas + sum(mu):+.15e}")
     drift = max(abs(t - totals[0]) for t in totals) / max(p0, 1e-300)
     passed = drift <= spec.tol
-    lines.append(f"  total x momentum drift {drift:.2e} of the particles' initial |m u| (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    lines.append(f"  total x momentum drift {drift:.2e} of the particles' initial |m u| (need <= {spec.tol:.2g})  {'OK' if passed else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 
@@ -1006,13 +1006,13 @@ def run_rest_step(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
             ok = err <= spec.tol
             passed = passed and ok
             lines.append(
-                f"  {tag:<4} r step: radial momentum change {got[0]:+.6e} {got[1]:+.6e}, x step {ref[0]:+.6e} {ref[1]:+.6e}  rel. diff {err:.2e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}"
+                f"  {tag:<4} r step: radial momentum change {got[0]:+.6e} {got[1]:+.6e}, x step {ref[0]:+.6e} {ref[1]:+.6e}  rel. diff {err:.2e} (need <= {spec.tol:.2g})  {'OK' if ok else 'FAIL'}"
             )
             if nd == 3:
                 err = float(np.max(np.abs(dflux["z"]["y"][:, 2:, :]))) / scale
                 ok = err <= spec.tol
                 passed = passed and ok
-                lines.append(f"  {tag:<4} theta step: largest radial momentum change (k >= 2) / x step's {err:.2e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
+                lines.append(f"  {tag:<4} theta step: largest radial momentum change (k >= 2) / x step's {err:.2e} (need <= {spec.tol:.2g})  {'OK' if ok else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 
@@ -1059,7 +1059,7 @@ def run_capillary_work(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
             err = float(np.max(np.abs(dE - work))) / scale
             ok = err <= spec.tol
             passed = passed and ok
-            lines.append(f"  {tag:<8} capillary energy change - u.(capillary momentum change): {err:.2e} of its largest {scale:.3e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
+            lines.append(f"  {tag:<8} capillary energy change - u.(capillary momentum change): {err:.2e} of its largest {scale:.3e} (need <= {spec.tol:.2g})  {'OK' if ok else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 
@@ -1140,16 +1140,19 @@ def run_csf_static_drop(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
             u_cap = math.sqrt(sigma / (float(np.max(f["rho"])) * R))
             ok_u, ok_p = umax <= spec.tol * u_cap, abs(dp / (sigma * kappa) - 1.0) <= 0.02
             passed = passed and ok_u and ok_p
-            lines.append(f"  {tag:<10} max speed {umax / u_cap:.2e} of sqrt(sigma/(rho R)) (need <= {spec.tol:.0e})  {'OK' if ok_u else 'FAIL'}")
+            lines.append(f"  {tag:<10} max speed {umax / u_cap:.2e} of sqrt(sigma/(rho R)) (need <= {spec.tol:.2g})  {'OK' if ok_u else 'FAIL'}")
             lines.append(f"  {tag:<10} core - far pressure {dp / (sigma * kappa):.4f} of sigma kappa (need 1 +- 0.02)  {'OK' if ok_p else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 
 def run_csf_drop_period(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
-    """spec.params: a planar 2D drop of radius R = patch_icpp(2)%radius started in a mode-2 shape (1 rank, serial I/O). Its
-    deformation D = (<x^2> - <y^2>)/(<x^2> + <y^2>) over the color function oscillates with Rayleigh's period 2 pi/omega,
-    omega^2 = 6 sigma/((rho_in + rho_out) R^3); the period from D's first two zero crossings must be within spec.tol of it."""
+    """spec.params: a drop of radius R = patch_icpp(2)%radius started in a mode-2 shape (1 rank, serial I/O), planar 2D or
+    axisymmetric (x, r). Its deformation D = (<x^2> - <y^2>)/(<x^2> + <y^2>) over the color function (<r^2>/2 for <y^2>
+    axisymmetric) oscillates with Rayleigh's period 2 pi/omega, omega^2 = 6 sigma/((rho_in + rho_out) R^3) for a cylinder
+    and 24 sigma/((3 rho_in + 2 rho_out) R^3) for a sphere; the period from D's first two zero crossings must be within
+    spec.tol of it."""
     params = {**spec.params, "parallel_io": "F"}
+    axisym = params.get("cyl_coord", "F") == "T"
     with tempfile.TemporaryDirectory() as tmpdir:
         _run_case(spec, params, tmpdir)
         t, D = [], []
@@ -1157,12 +1160,16 @@ def run_csf_drop_period(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
             f = _drop_fields(tmpdir, params, step)
             X, Y = f["x"][0] - params.get("patch_icpp(2)%x_centroid", 0.0), f["x"][1] - params.get("patch_icpp(2)%y_centroid", 0.0)
             a, b = float(np.sum(f["c"] * f["vol"] * X**2)), float(np.sum(f["c"] * f["vol"] * Y**2))
+            if axisym:
+                b = 0.5 * float(np.sum(f["c"] * f["vol"] * f["x"][1] ** 2))
             t.append(step * params["dt"])
             D.append((a - b) / (a + b))
         rho_in, rho_out = float(np.max(f["rho"])), float(np.min(f["rho"]))
     zeros = [t[i] - D[i] * (t[i + 1] - t[i]) / (D[i + 1] - D[i]) for i in range(len(D) - 1) if D[i] * D[i + 1] < 0]
     period = 2.0 * (zeros[1] - zeros[0]) if len(zeros) > 1 else float("nan")
-    exact = 2.0 * np.pi / math.sqrt(6.0 * params["sigma"] / ((rho_in + rho_out) * params["patch_icpp(2)%radius"] ** 3))
+    R3 = params["patch_icpp(2)%radius"] ** 3
+    omega2 = 24.0 * params["sigma"] / ((3.0 * rho_in + 2.0 * rho_out) * R3) if axisym else 6.0 * params["sigma"] / ((rho_in + rho_out) * R3)
+    exact = 2.0 * np.pi / math.sqrt(omega2)
     err = abs(period / exact - 1.0)
     passed = bool(err <= spec.tol)
     lines = [
@@ -1311,7 +1318,7 @@ def run_visc_rate(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
                 k = int(np.argmax(err))
                 ok = float(np.max(err)) <= spec.tol
                 passed = passed and ok
-                lines.append(f"  {flow:<12} {name:<15}: worst |rate - exact| / {scale:.3e} = {err[k]:.2e} at r = {0.5 * (rm[k] + rp[k]):.4f} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
+                lines.append(f"  {flow:<12} {name:<15}: worst |rate - exact| / {scale:.3e} = {err[k]:.2e} at r = {0.5 * (rm[k] + rp[k]):.4f} (need <= {spec.tol:.2g})  {'OK' if ok else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 

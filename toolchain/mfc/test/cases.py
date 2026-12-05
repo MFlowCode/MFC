@@ -501,7 +501,8 @@ def _planar_drop(**mods) -> dict:
 
 def _csf_drop_checks(cases):
     """The balanced-force surface tension model (surface_tension_model = 2): a drop at rest stays near rest at its Laplace pressure
-    (see run_csf_static_drop), and a planar mode-2 drop oscillates with Rayleigh's period (run_csf_drop_period)."""
+    (see run_csf_static_drop), and a mode-2 drop oscillates with Rayleigh's period (run_csf_drop_period), planar and
+    axisymmetric."""
     csf = {"surface_tension_model": 2}
     static = _planar_drop(**csf, t_step_stop=400, t_step_save=40)
     spec = ConvergenceSpec(runner=run_csf_static_drop, case_path="", expected_order=0.0, tol=0.04, params={"planar": static})
@@ -509,6 +510,12 @@ def _csf_drop_checks(cases):
     mode2 = _planar_drop(**csf, **{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 3000, "t_step_save": 30})
     spec = ConvergenceSpec(runner=run_csf_drop_period, case_path="", expected_order=0.0, tol=0.08, params=mode2)
     cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> planar mode-2 period", spec))
+    static = _axisym_drop(**csf, t_step_stop=400, t_step_save=40)
+    spec = ConvergenceSpec(runner=run_csf_static_drop, case_path="", expected_order=0.0, tol=0.08, params={"axisym": static})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> axisymmetric static drop", spec))
+    mode2 = _axisym_drop(**csf, **{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 3000, "t_step_save": 30})
+    spec = ConvergenceSpec(runner=run_csf_drop_period, case_path="", expected_order=0.0, tol=0.06, params=mode2)
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> axisymmetric mode-2 period", spec))
 
 
 def _drop_mode2_check(cases):
