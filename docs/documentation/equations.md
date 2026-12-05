@@ -420,7 +420,7 @@ mixture conductivity, defined as
 
 The direction-split, face-centered flux is a two-point difference of \f$T\f$ across each face and is exact for this term, since the term has no cross-derivatives. In cylindrical coordinates, an axis-cell correction applies (see the limitation below). The closure is implemented for the stiffened-gas and ideal-gas equations of state only, and for `model_eqns = 2` (5-equation) or `model_eqns = 3` (6-equation). Both of these models carry the volume fractions \f$\alpha_i\f$ that weight \f$k\f$, whereas `model_eqns = 1` (gamma law) does not. Heat conduction is independent of `viscous` and can be active in an otherwise inviscid simulation. It is not supported together with `igr` or `chemistry`. See @ref sec-fluid-materials in the case documentation for the full set of input constraints.
 
-A thermal diffusion CFL limit (`TCFL`) is added to the adaptive time-step candidates alongside `ICFL`/`VCFL`/`CCFL`.
+A thermal diffusion CFL limit (`TCFL`), \f$k\,\Delta t\sum_d \Delta x_d^{-2}/(\rho c_v) \le\f$ `cfl_target`, is added to the adaptive time-step candidates alongside `ICFL`/`VCFL`/`CCFL`.
 
 **Known limitation:** in cylindrical coordinates, the cell adjacent to the axis has a non-converging error of about 1-3% in the conduction term. The error is inherited from the two-point face-gradient that every MFC diffusive flux uses, applied across the coordinate singularity at the axis in the same pattern as the two-point gradient in the chemistry diffusion flux (`src/common/m_chemistry.fpp`).
 
@@ -1049,6 +1049,48 @@ Finite differences are used for viscous fluxes and velocity gradients.
 \f[f'_i\big|_\text{left} = \frac{-3f_i + 4f_{i+1} - f_{i+2}}{x_{i+2} - x_i}\f]
 
 \f[f'_i\big|_\text{right} = \frac{3f_i - 4f_{i-1} + f_{i-2}}{x_i - x_{i-2}}\f]
+
+### 15.6 All-Mach Pressure Projection (`proj_method = .true.`)
+
+**Source:** `src/simulation/m_projection.fpp`, `src/simulation/m_projection_helpers.fpp` (projection); `src/simulation/m_multigrid.fpp`, `src/simulation/m_multigrid_levels.fpp`, `src/simulation/m_multigrid_exchange.fpp`, `src/simulation/m_multigrid_bottom.fpp` (multigrid pressure solve)
+
+Following \cite Fuster18, the five-equation (`model_eqns = 2`) or six-equation (`model_eqns = 3`) model is advanced with the pressure implicit, so the time step is limited by the flow speed rather than the sound speed. Each Runge-Kutta stage, of effective step \f$\tau\f$, has four parts.
+
+**Advection.** Partial densities, volume fractions and momentum are transported by a face velocity \f$u_f\f$ kept between stages and upwinded on its sign; the momentum flux is the summed mass flux times the upwind velocity. The pressure is advected, \f$\partial_t p = -\mathbf{u}_f\cdot\nabla p\f$, giving \f$p_\text{adv}\f$. Energy is not transported.
+
+**Face predictor.** From the advected (star) state,
+
+\f[u^*_f = \frac{1}{2}\left[\left(\frac{\rho u}{\rho}\right)_L + \left(\frac{\rho u}{\rho}\right)_R\right] + \tau\,a_f\f]
+
+where \f$a_f\f$ is the body-force and, with `surface_tension_model = 2`, capillary acceleration on the face.
+
+**Pressure equation.**
+
+\f[p - \rho c^2\tau^2\,\nabla\cdot\left(\frac{1}{\rho_f}\nabla p\right) = p_\text{adv} - \rho c^2\tau\,\nabla\cdot\mathbf{u}^*_f\f]
+
+discretized as a symmetric positive-definite seven-point system with face conductances \f$A_f/(\rho_f d_f)\f$, \f$\rho_f\f$ the arithmetic face density. It is solved by flexible preconditioned CG, with one V- or K-cycle (\cite Notay08) of geometric multigrid per iteration; see @ref sec-projection-solve-tuning.
+
+**Correction.** The faces take the solved pressure gradient,
+
+\f[u_f = u^*_f - \frac{\tau}{\rho_f}\frac{p_R - p_L}{d_f}\f]
+
+so \f$\nabla\cdot u_f\f$ matches the solved pressure exactly. Each cell's momentum gains \f$\rho\f$ times the mean of its faces' net acceleration (body force and capillary force less the pressure gradient, zero on walls), so a hydrostatic balance on the faces leaves the cells at rest. The energy is rebuilt from the solved pressure, \f$\rho E = \Gamma p + \Pi_\infty + \rho q_v + \frac{1}{2}\rho|\mathbf{u}|^2\f$. With `proj_lag_corr` the transported variables are then moved by \f$u_f - u^\text{old}_f\f$, the change of the face velocity they were transported with.
+
+Viscous stresses, capillary stresses and heat conduction are explicit; conduction enters the pressure equation as \f$\partial_t p \mathrel{+}= -\nabla\cdot\mathbf{q}/\Gamma\f$. Viscous heating does not: the kinetic energy that viscosity removes is not returned to the pressure as heat.
+
+**Six-equation model.** The same four parts apply, with \f$\rho c^2\f$ in the pressure equation replaced by a mixture modulus built from the phase moduli \f$K_k = \rho_k c_k^2\f$ at the stage's starting pressure: the frozen modulus by default, or Wood's with `proj_woods_modulus`,
+
+\f[K_\text{frozen} = \sum_k \alpha_k K_k, \qquad \frac{1}{K_\text{Wood}} = \sum_k \frac{\alpha_k}{K_k}\f]
+
+The phase internal energies are not transported. Each is rebuilt from the equation of state of its phase at the phase pressure
+
+\f[p_k = p + (K - K_k)\,\tau\,\nabla\cdot u_f\f]
+
+the solved pressure plus that phase's share of the stage's compression, and the total energy is their sum plus the kinetic energy. With the frozen modulus the phase pressures average back to the solved one, \f$\sum_k \alpha_k p_k = p\f$. The stage then ends with the usual pressure relaxation of the six-equation model. Interface compression (`int_comp`) is allowed here, because no phase energy is transported.
+
+**Time step.** `ICFL` becomes the advective \f$\Delta t\max_d |u_d|/\Delta x_d\f$ (reported as `AdvCFL`), and `proj_max_acfl` optionally caps the acoustic CFL (`AcCFL`); the viscous, capillary and thermal limits are unchanged.
+
+**Limitations:** `model_eqns = 2` or `3`, stiffened- or ideal-gas fluids, Cartesian coordinates; no AMR, immersed boundaries, chemistry, bubbles, elasticity or MHD. With the five-equation model a mixed interface cell compresses with the advected mixture's modulus, so gas bubbles barely expand or contract with pressure; the six-equation model captures that volume change.
 
 ---
 

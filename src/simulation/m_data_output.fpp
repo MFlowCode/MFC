@@ -48,6 +48,13 @@ module m_data_output
     integer    :: run_info_unit    !< File unit of run_time.inf
     !> @}
 
+    !> @name Projection (proj_method) extrema over all the time-steps
+    !> @{
+    real(wp) :: acfl_max       !< Acoustic CFL maximum; ICFL is advective under the projection
+    integer  :: pcg_iters_max  !< Most pressure-solve iterations in one time step
+    real(wp) :: pcg_res_max    !< Largest final relative pressure-solve residual of any time step
+    !> @}
+
     type(scalar_field), allocatable, dimension(:) :: q_cons_temp_ds
 
     !> Per-body history files, one fixed-width text record per body per recorded step (s_write_ib_record): reals per record, and the
@@ -106,6 +113,13 @@ contains
             write (run_info_unit, '(13X,A)') 'NOTE: the reported ICFL uses the acoustic ' // 'sound speed only; it may'
             write (run_info_unit, '(13X,A)') 'underestimate the elastic characteristic ' // 'speeds.'
         end if
+        if (proj_method) then
+            write (run_info_unit, '(13X,A)') 'With proj_method the acoustics are implicit: ' // 'AdvCFL uses the flow speed'
+            write (run_info_unit, '(13X,A)') 'alone and is the one limited to 1; AcCFL ' // 'adds the sound speed.'
+            write (run_info_unit, '(13X,A)') 'PCG its counts the pressure-solve iterations ' // 'of the step that produced'
+            write (run_info_unit, '(13X,A)') 'the state on that row, over all its stages, and PCG res its'
+            write (run_info_unit, '(13X,A)') 'largest final residual relative to the initial one.'
+        end if
 
         call date_and_time(DATE=file_date)
 
@@ -114,7 +128,9 @@ contains
         write (run_info_unit, '(A)') ''; write (run_info_unit, '(A)') ''
 
         ! Columns two blanks apart; reals and AMR cell counts to four significant digits (ES10.3), bubble count exact
-        write (run_info_unit, '(A9,3(2X,A10))', advance="no") 'Time-step', 'dt', 'Time', 'ICFL Max'
+        write (run_info_unit, '(A9,3(2X,A10))', advance="no") 'Time-step', 'dt', 'Time', trim(merge('AdvCFL Max', 'ICFL Max  ', &
+               & proj_method))
+        if (proj_method) write (run_info_unit, '(2X,A10,2X,A7,2X,A10)', advance="no") 'AcCFL Max', 'PCG its', 'PCG res'
         if (surface_tension) write (run_info_unit, '(2X,A10)', advance="no") 'CCFL Max'
         if (heat_conduction) write (run_info_unit, '(2X,A10)', advance="no") 'TCFL Max'
         if (viscous) write (run_info_unit, '(2X,A10,2X,A10)', advance="no") 'VCFL Max', 'Rc Min'
@@ -191,6 +207,7 @@ contains
         real(wp)               :: tcfl_max_loc, tcfl_max_glb  !< TCFL stability extrema on local and global grids
         real(wp)               :: Rc_min_loc, Rc_min_glb  !< Rc stability extrema on local and global grids
         real(wp)               :: icfl, vcfl, ccfl, tcfl, Rc
+        real(wp)               :: acfl_max_loc, acfl_max_glb  !< Acoustic CFL extrema under proj_method, whose ICFL is advective
         real(wp)               :: pw1, pw2, pw3  !< amr_cfl_pow (scalars for the kernel)
         logical                :: amr_on  !< host copy of amr for the kernel
         real(wp)               :: mu_frac, mu_frac_max_loc, mu_frac_max_glb  !< Compression as a fraction of the EOS limit
@@ -206,12 +223,13 @@ contains
         tcfl_max_loc = 0._wp
         Rc_min_loc = huge(1.0_wp)
         mu_frac_max_loc = 0._wp
+        acfl_max_loc = 0._wp
         pw1 = amr_cfl_pow(1); pw2 = amr_cfl_pow(2); pw3 = amr_cfl_pow(3); amr_on = amr
         ! Computing Stability Criteria at Current Time-step
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, vel, alpha, alpha_rho, Re, Dth, rho, vel_sum, pres, gamma, pi_inf, c, &
                             & qv, icfl, vcfl, Rc, ccfl, tcfl, fl, mu_frac, include_cell]', reduction='[[icfl_max_loc, &
-                            & vcfl_max_loc, ccfl_max_loc, tcfl_max_loc, mu_frac_max_loc], [Rc_min_loc]]', reductionOp='[max, &
-                            & min]', firstprivate='[pw1, pw2, pw3, amr_on]')
+                            & vcfl_max_loc, ccfl_max_loc, tcfl_max_loc, mu_frac_max_loc, acfl_max_loc], [Rc_min_loc]]', &
+                            & reductionOp='[max, min]', firstprivate='[pw1, pw2, pw3, amr_on]')
         do l = 0, p
             do k = 0, n
                 do j = 0, m
@@ -221,6 +239,7 @@ contains
                     if (include_cell) then
                         call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, vel_sum, qv, j, &
                                                   & k, l)
+                        call s_compute_cell_diffusivity(alpha, alpha_rho, Dth)
 
                         call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
 
@@ -250,9 +269,18 @@ contains
                             Re(1) = 1._wp/max(Re(1), sgm_eps)
                         end if
 
-                        call s_compute_cell_diffusivity(alpha, alpha_rho, Dth)
                         call s_compute_stability_from_dt(vel, c, rho, Re, alpha, alpha_rho, Dth, j, k, l, icfl, vcfl, Rc, ccfl, &
                                                          & tcfl)
+
+                        ! Acoustics are implicit under the projection: report their CFL, then make ICFL advective (Cartesian only)
+                        if (proj_method) then
+                            acfl_max_loc = max(acfl_max_loc, icfl)
+                            icfl = dt*abs(vel(1))/dx(j)
+                            if (n > 0) icfl = max(icfl, dt*abs(vel(2))/dy(k))
+                            #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
+                                if (p > 0) icfl = max(icfl, dt*abs(vel(3))/dz(l))
+                            #:endif
+                        end if
                         if (amr_on) call s_amr_scale_stability(amr_cfl_rf(j, k, l), pw1, pw2, pw3, icfl, vcfl, Rc, ccfl, tcfl)
 
                         icfl_max_loc = max(icfl_max_loc, icfl)
@@ -289,8 +317,13 @@ contains
         if (amr .and. any_state_dependent_eos) mu_frac_max_loc = max(mu_frac_max_loc, f_amr_mg_mu_frac_max())
         mu_frac_max_glb = mu_frac_max_loc
         if (num_procs > 1) call s_mpi_allreduce_max(mu_frac_max_loc, mu_frac_max_glb)
+        acfl_max_glb = acfl_max_loc
+        if (proj_method .and. num_procs > 1) call s_mpi_allreduce_max(acfl_max_loc, acfl_max_glb)
 
         if (icfl_max_glb > icfl_max) icfl_max = icfl_max_glb
+        acfl_max = max(acfl_max, acfl_max_glb)
+        pcg_iters_max = max(pcg_iters_max, proj_pcg_iters)
+        pcg_res_max = max(pcg_res_max, proj_pcg_res)
 
         if (surface_tension) then
             if (ccfl_max_glb > ccfl_max) ccfl_max = ccfl_max_glb
@@ -314,6 +347,8 @@ contains
 
         if (proc_rank == 0) then
             write (run_info_unit, '(I9,3(2X,ES10.3))', advance="no") t_step, dt, mytime, icfl_max_glb
+            if (proj_method) write (run_info_unit, '(2X,ES10.3,2X,I7,2X,ES10.3)', advance="no") acfl_max_glb, proj_pcg_iters, &
+                & proj_pcg_res
             if (surface_tension) write (run_info_unit, '(2X,ES10.3)', advance="no") ccfl_max_glb
             if (heat_conduction) write (run_info_unit, '(2X,ES10.3)', advance="no") tcfl_max_glb
             if (viscous) write (run_info_unit, '(2X,ES10.3,2X,ES10.3)', advance="no") vcfl_max_glb, Rc_min_glb
@@ -394,6 +429,7 @@ contains
 
                     call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, vel_sum, qv, j, k, l)
                     call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
+                    if (proj_method) c = 0._wp
 
                     if (any_non_newtonian) then
                         Re(1) = 0._wp
@@ -1942,7 +1978,14 @@ contains
         write (run_info_unit, '(A)') '    '
         write (run_info_unit, '(A)') ''
 
-        write (run_info_unit, '(A,ES10.3)') 'ICFL Max: ', icfl_max
+        if (proj_method) then
+            write (run_info_unit, '(A,ES10.3)') 'AdvCFL Max: ', icfl_max
+            write (run_info_unit, '(A,ES10.3)') 'AcCFL Max: ', acfl_max
+            write (run_info_unit, '(A,I0)') 'PCG its Max: ', pcg_iters_max
+            write (run_info_unit, '(A,ES10.3)') 'PCG res Max: ', pcg_res_max
+        else
+            write (run_info_unit, '(A,ES10.3)') 'ICFL Max: ', icfl_max
+        end if
         if (surface_tension) write (run_info_unit, '(A,ES10.3)') 'CCFL Max: ', ccfl_max
         if (heat_conduction) write (run_info_unit, '(A,ES10.3)') 'TCFL Max: ', tcfl_max
         if (viscous) write (run_info_unit, '(A,ES10.3)') 'VCFL Max: ', vcfl_max
@@ -1976,6 +2019,9 @@ contains
 
         if (run_time_info) then
             icfl_max = 0._wp
+            acfl_max = 0._wp
+            pcg_iters_max = 0
+            pcg_res_max = 0._wp
             if (surface_tension) then
                 ccfl_max = 0._wp
             end if
