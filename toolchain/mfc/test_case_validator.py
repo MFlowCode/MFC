@@ -1678,11 +1678,18 @@ class TestCylindricalRejections(ConstraintTestCase):
         self.assertAccepts({**self.AXISYM, **ib, "ib_force_wrt": "F"})
         self.assertRejects({**self.CYL_3D, **ib, "patch_ib(1)%z_centroid": 0.5}, "ib does not support 3D cylindrical coordinates")
 
-    def test_ib_axisymmetric_forces(self):
-        # 2D axisymmetric: r-weighted force sums (#2592)
+    def test_ib_axisymmetric_forces_and_axial_motion(self):
+        # 2D axisymmetric: r-weighted force sums, and bodies that translate along the axis (#2592)
         ib = {k: v for k, v in CYLINDER.items() if k.startswith(("ib", "num_ibs", "fd_order", "patch_ib"))}
         self.assertAccepts({**self.AXISYM, **ib, "ib_force_wrt": "T"})
-        self.assertRejects({**self.AXISYM, **ib, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries require Cartesian coordinates")
+        for moving in (1, 2):
+            body = {**self.AXISYM, **ib, "patch_ib(1)%moving_ibm": moving, "patch_ib(1)%mass": 1.0, "patch_ib(1)%vel(1)": 0.1}
+            self.assertAccepts(body)
+            self.assertRejects({**body, "patch_ib(1)%vel(2)": 0.1}, "patch_ib(1)%vel(2) must be 0 in 2D axisymmetric coordinates")
+            for j in (1, 2, 3):
+                self.assertRejects({**body, f"patch_ib(1)%angular_vel({j})": 0.1}, "patch_ib(1)%angular_vel must be 0 in 2D axisymmetric coordinates")
+        # a fixed body keeps whatever velocity it is given (unused)
+        self.assertAccepts({**self.AXISYM, **ib, "patch_ib(1)%vel(2)": 0.1})
 
     def test_bubbles_lagrange_in_3d(self):
         self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")

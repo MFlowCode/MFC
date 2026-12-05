@@ -1401,6 +1401,27 @@ def run_ib_axisym_force(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def run_ib_axisym_added_mass(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric: a two-way sphere on the axis (spec.params["case"], 3D volume spec.params["V"], mass m) released from rest
+    in gas at rest at rho = 1 under the axial body force g_x = G, from the hydrostatic p = p0 + G x. Buoyancy and the added mass
+    rho V / 2 give the acceleration a = G (m - V)/(m + V/2) once the acoustic start-up has passed: the slope of the body's
+    velocity over spec.params["window"] must be a within spec.tol."""
+    params, V, (t0, t1) = spec.params["case"], spec.params["V"], spec.params["window"]
+    G, m = float(params["g_x"]), float(params["patch_ib(1)%mass"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        rows = _ib_pressure_run(spec, params, G, tmpdir)
+    t, u = rows[:, 0], rows[:, 7]
+    sel = (t >= t0) & (t <= t1)
+    a = float(np.polyfit(t[sel], u[sel], 1)[0])
+    want = G * (m - V) / (m + 0.5 * V)
+    rel = abs(a - want) / abs(want)
+    passed = rel <= spec.tol
+    return passed, (
+        f"  acceleration over t in [{t0}, {t1}]: {a:.6e}; G (m - V)/(m + V/2) = {want:.6e} (no added mass: {G * (m - V) / m:.6e})"
+        f"  rel. diff {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+    )
+
+
 def run_case(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """Run one convergence case. Returns (passed, full output report)."""
     try:
