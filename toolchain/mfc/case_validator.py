@@ -335,7 +335,7 @@ PHYSICS_DOCS = {
         "title": "AMR in 2D Axisymmetric Coordinates",
         "category": "Adaptive Mesh Refinement",
         "explanation": (
-            "With cyl_coord = T, AMR supports 2D axisymmetric runs (p = 0) on one refined level (amr_max_level = 1) with "
+            "With cyl_coord = T, AMR supports 2D axisymmetric runs (p = 0) on any number of levels with "
             "amr_prolong = 1 and model_eqns = 2. Blocks may rest on the axis. Restriction, prolongation and the reflux are weighted "
             "by the cell volume r dr, so the r dr-weighted mass, axial momentum and energy are conserved to round-off, "
             "the capillary flux included. Not with alt_soundspeed, chemistry, ib, bubbles_lagrange, hypoelasticity or "
@@ -2335,7 +2335,6 @@ class CaseValidator:
             return
         # the 3D cylindrical theta seam and the axis partner across blocks are not implemented
         self.prohibit((self.get("p", 0) or 0) > 0, "amr with cyl_coord requires 2D axisymmetric coordinates (p = 0); 3D cylindrical is not supported")
-        self.prohibit((self.get("amr_max_level", 1) or 1) > 1, "amr with cyl_coord requires amr_max_level = 1")
         self.prohibit(self.get("amr_prolong", 1) == 2, "amr with cyl_coord requires amr_prolong = 1 (the quartic fill is not volume-weighted)")
         self.prohibit(self.get("model_eqns") != 2, "amr with cyl_coord requires model_eqns = 2")
         for flag in ("alt_soundspeed", "chemistry", "ib", "bubbles_lagrange", "hypoelasticity", "acoustic_source"):

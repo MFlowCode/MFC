@@ -423,12 +423,14 @@ contains
     end function f_amr_boxes_compatible
 
     !> The nesting window of a parent: its box inset by amr_cpat_mar, so a child's ghost prolongation reads valid parent interior.
+    !! Axisymmetric: not at the axis, where the child's patch rows below it mirror the parent's (s_amr_axis_mirror_patch).
     pure subroutine s_amr_nest_window(box, mlo, mhi)
 
         type(t_box), intent(in) :: box
         integer, intent(out)    :: mlo(3), mhi(3)
 
         mlo = box%lo + merge(amr_cpat_mar, 0, amr_dim); mhi = box%hi - merge(amr_cpat_mar, 0, amr_dim)
+        if (amr_axis_bc /= 0 .and. box%lo(2) == 0) mlo(2) = 0
 
     end subroutine s_amr_nest_window
 
@@ -574,6 +576,8 @@ contains
         do kc = 1, ncb
             clo = cboxes(kc)%lo; chi = cboxes(kc)%hi
             call s_amr_nest_clamp(clo, chi, mlo, mhi, amr_buf)
+            ! axisymmetric: a child reaching the axis margin of a parent on the axis rests on the axis (as level-1 boxes do)
+            if (amr_axis_bc /= 0 .and. mlo(2) == 0 .and. clo(2) < buff_size) clo(2) = 0
             if (ib) then
                 call s_amr_expand_box_over_bodies(clo, chi)
                 call s_amr_nest_clamp(clo, chi, mlo, mhi, 0)

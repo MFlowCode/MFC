@@ -26,7 +26,7 @@ module m_amr_registers
     private; public :: s_initialize_amr_registers, s_amr_capture_boundary_flux, s_amr_apply_reflux, s_finalize_amr_registers, &
         & f_amr_block_near, s_amr_reflux_face_flags, s_amr_reflux_faces, s_amr_reflux_apply_faces, s_amr_parent_foot, &
         & s_amr_reg_prepare, freg, creg, s_amr_cap_spread_faces, f_amr_face_is_seam, f_amr_is_child, s_amr_set_rk_table, &
-        & amr_rk_w, amr_rk_c, f_amr_cyl_child_w, f_amr_cyl_child_xi
+        & amr_rk_w, amr_rk_c, f_amr_cyl_child_w, f_amr_cyl_child_xi, f_amr_cyl_rdr, s_amr_cyl_parent_frame
 
     !> The SSP-RK scheme's per-stage effective flux weights (the step is q^n + dt*sum_s amr_rk_w(s)*L(q^(s-1))) and stage-entry
     !! times in units of the step; s_amr_set_rk_table derives the weights from the stage coefficients and copies the times from the
@@ -81,25 +81,59 @@ module m_amr_registers
 
 contains
 
-    !> Axisymmetric (amr_cyl): child b of level-0 row cj (rr equal radial children) has volume r*dr proportional to this weight,
-    !! whose mean over the children is one (amr_cyl_g = y_cc/dy of the parent).
-    pure real(wp) function f_amr_cyl_child_w(cj, b, rr) result(w)
+    !> Axisymmetric (amr_cyl): y_cc/dy of global row j of the level rl = amr_ref_ratio**level times finer than level 0. Those rows
+    !! split level-0 row j/rl into rl, so this is rl times its amr_cyl_g plus the row's offset from that row's centre (mirrored
+    !! below the axis like amr_cyl_g). rl is passed: amr_ref_ratio is not on the device.
+    pure real(wp) function f_amr_cyl_g(j, rl) result(g)
         $:GPU_ROUTINE(parallelism='[seq]')
-        integer, intent(in) :: cj, b, rr
+        integer, intent(in) :: j, rl
+        integer             :: s
 
-        w = 1._wp + (real(b, wp) - 0.5_wp*real(rr - 1, wp))/(real(rr, wp)*amr_cyl_g(cj))
+        s = modulo(j, rl)
+        g = real(rl, wp)*amr_cyl_g((j - s)/rl) + real(s, wp) - 0.5_wp*real(rl - 1, wp)
+
+    end function f_amr_cyl_g
+
+    !> Axisymmetric: r*dr of global row j of level ratio rl, over (level-0 dy)**2.
+    pure real(wp) function f_amr_cyl_rdr(j, rl) result(a)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        integer, intent(in) :: j, rl
+
+        a = f_amr_cyl_g(j, rl)*(amr_cyl_h((j - modulo(j, rl))/rl)/real(rl, wp))**2
+
+    end function f_amr_cyl_rdr
+
+    !> Axisymmetric: child b of row cj of level ratio rl (rr equal radial children) has volume r*dr proportional to this weight,
+    !! whose mean over the children is one.
+    pure real(wp) function f_amr_cyl_child_w(cj, b, rr, rl) result(w)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        integer, intent(in) :: cj, b, rr, rl
+
+        w = 1._wp + (real(b, wp) - 0.5_wp*real(rr - 1, wp))/(real(rr, wp)*f_amr_cyl_g(cj, rl))
 
     end function f_amr_cyl_child_w
 
-    !> Axisymmetric: child b's radial offset, in parent widths, from the parent's volume centroid. A linear prolongation with these
-    !! offsets keeps the volume-weighted mean of the children (f_amr_cyl_child_w) at the parent's value.
-    pure real(wp) function f_amr_cyl_child_xi(cj, b, rr) result(xi)
+    !> Axisymmetric: child b's radial offset, in parent widths, from the volume centroid of row cj of level ratio rl. A linear
+    !! prolongation with these offsets keeps the volume-weighted mean of the children (f_amr_cyl_child_w) at the parent's value.
+    pure real(wp) function f_amr_cyl_child_xi(cj, b, rr, rl) result(xi)
         $:GPU_ROUTINE(parallelism='[seq]')
-        integer, intent(in) :: cj, b, rr
+        integer, intent(in) :: cj, b, rr, rl
 
-        xi = (real(b, wp) - 0.5_wp*real(rr - 1, wp))/real(rr, wp) - real(rr*rr - 1, wp)/(12._wp*real(rr*rr, wp)*amr_cyl_g(cj))
+        xi = (real(b, wp) - 0.5_wp*real(rr - 1, wp))/real(rr, wp) - real(rr*rr - 1, wp)/(12._wp*real(rr*rr, wp)*f_amr_cyl_g(cj, rl))
 
     end function f_amr_cyl_child_xi
+
+    !> Axisymmetric frame of block k's parent: its level ratio rl = amr_ref_ratio**level and the global row of its parent-frame row
+    !! 0 (level-1 blocks use level-0 global rows; deeper blocks the parent-fine frame, s_amr_parent_foot).
+    pure subroutine s_amr_cyl_parent_frame(k, pblk, joff, rl)
+
+        integer, intent(in)  :: k, pblk
+        integer, intent(out) :: joff, rl
+
+        rl = amr_ref_ratio**(amr_block_level(k) - 1); joff = 0
+        if (rl > 1) joff = rl*amr_region_lo_all(2, pblk)
+
+    end subroutine s_amr_cyl_parent_frame
 
     !> Grow the registers to at least nslot slots (doubling, never shrinking), preserving contents: freg accumulates across RK
     !! stages. Growth stages through a device temporary like the store, so the host mirror is undefined afterwards.
@@ -415,15 +449,20 @@ contains
         integer, intent(in)  :: set, nb, id, maxt1, maxt2, eqb, eqe, doff
         logical, intent(in)  :: fine, advective, acc
         real(wp), intent(in) :: cf
-        integer              :: eq, t1, t2, slot, i1, i2, i3, j1, j2, j3, icap, jy0, rr
+        integer              :: eq, t1, t2, slot, i1, i2, i3, j1, j2, j3, icap, jy0, rr, rlp
         real(wp)             :: v, wf
         logical              :: wcyl
 
         icap = amr_reg_st
         ! axisymmetric fine x-faces: each face's flux weighted by its area r*dr over the mean child's, so the apply's plain mean
-        ! over the children is the area-weighted one (one block per call: amr_cyl does not batch)
-        wcyl = fine .and. amr_cyl .and. id == 1; jy0 = amr_region_lo(2); rr = amr_ref_ratio
-        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v, wf]', firstprivate='[icap, wcyl, jy0, rr]')
+        ! over the children is the area-weighted one (one block per call: amr_cyl does not batch). The parent rows are global
+        ! rows from jy0 at level ratio rlp.
+        wcyl = fine .and. amr_cyl .and. id == 1; rr = amr_ref_ratio
+        rlp = 1; jy0 = 0
+        if (wcyl) then
+            rlp = rr**(amr_block_level(amr_cur) - 1); jy0 = rlp*amr_region_lo(2)
+        end if
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v, wf]', firstprivate='[icap, wcyl, jy0, rr, rlp]')
         do slot = 1, nb
             do t2 = 0, maxt2
                 do t1 = 0, maxt1
@@ -443,7 +482,7 @@ contains
                             j1 = i1; j2 = i2; j3 = bcap(2, slot, set)
                         end select
                         wf = 1._wp
-                        if (wcyl) wf = f_amr_cyl_child_w(jy0 + t1/rr, mod(t1, rr), rr)
+                        if (wcyl) wf = f_amr_cyl_child_w(jy0 + t1/rr, mod(t1, rr), rr, rlp)
                         ! Reads stay inside the face gates: an unowned face's index can lie a block width outside this rank's
                         ! flux_rs_vf bounds (hidden at np=1, where both faces are owned).
                         #:for SIDE, GATE, IX in [('lo', 9, 'i'), ('hi', 10, 'j')]
@@ -648,9 +687,9 @@ contains
 
     !> s_amr_cap_spread_d* for one slot of the state reflux (s_amr_reflux_apply_faces framing: creg-local range glo:ghi, a zero face
     !! weight gates the face off).
-    impure subroutine s_amr_cap_spread_faces(islot, glo, ghi, w_lo, w_hi)
+    impure subroutine s_amr_cap_spread_faces(islot, glo, ghi, w_lo, w_hi, jcy, lcy)
 
-        integer, intent(in)  :: islot, glo(3), ghi(3)
+        integer, intent(in)  :: islot, glo(3), ghi(3), jcy, lcy  !< amr_cyl: global row of window row 0 at level ratio lcy
         real(wp), intent(in) :: w_lo(3), w_hi(3)
 
         ! CCE 19: inlining the per-direction routines into one procedure fails (ftn-7991)
@@ -662,7 +701,7 @@ contains
         if (amr_reg_st == 0) return
         #:for D, TA, TB in [(1, 2, 3), (2, 1, 3), (3, 1, 2)]
             if (amr_dim(${D}$)) call s_amr_cap_spread_d${D}$(islot, islot, .false., [glo(${TA}$), ghi(${TA}$), glo(${TB}$), &
-                & ghi(${TB}$)], [w_lo(${D}$) /= 0._wp, w_hi(${D}$) /= 0._wp])
+                & ghi(${TB}$)], [w_lo(${D}$) /= 0._wp, w_hi(${D}$) /= 0._wp], jcy, lcy)
         #:endfor
 
     end subroutine s_amr_cap_spread_faces
@@ -695,9 +734,9 @@ contains
         !! channels: the coarse cells keep the coarse stress profile and the sum is unchanged (conservative). The sum is over this
         !! rank's part of the face. Slots kb:ke; with tab the windows and face gates come from aint, else from win (t1lo, t1hi,
         !! t2lo, t2hi) and gate.
-        impure subroutine s_amr_cap_spread_d${D}$(kb, ke, tab, win, gate)
+        impure subroutine s_amr_cap_spread_d${D}$(kb, ke, tab, win, gate, jy, ly)
 
-            integer, intent(in) :: kb, ke, win(4)
+            integer, intent(in) :: kb, ke, win(4), jy, ly
             logical, intent(in) :: tab, gate(2)
             integer             :: k, c1w, c2w, c1, c2, f10, f20, f1, f2, dd1, dd2, dd1_hi, dd2_hi, rr, nch, i, icap, iw
             integer             :: gmax1, gmax2, w1l, w1h, w2l, w2h, a1l, a1h, a2l, a2h, side, pass, ks
@@ -706,7 +745,7 @@ contains
             logical             :: cyl
 
             rr = amr_ref_ratio; icap = amr_reg_st; iw = amr_reg_st + num_dims; tbl = tab; g0 = gate(1); g1 = gate(2)
-            cyl = amr_cyl .and. tab  ! the level-1 table path (amr_cyl has one refined level)
+            cyl = amr_cyl
             dta = amr_dim(${TA}$); dtb = amr_dim(${TB}$)
             nch = rr**count([dta, dtb])
             dd1_hi = merge(rr - 1, 0, dta); dd2_hi = merge(rr - 1, 0, dtb)
@@ -728,7 +767,7 @@ contains
                         end if
                         $:GPU_PARALLEL_LOOP(collapse=3, private='[c1, c2, f10, f20, f1, f2, dd1, dd2, fb, cv, w, i, a1l, a1h, &
                                             & a2l, a2h, g_on, ar]', firstprivate='[tbl, g0, g1, w1l, w1h, w2l, w2h, pass, side, &
-                                            & ks, cyl]')
+                                            & ks, cyl, jy, ly]')
                         do k = ks, ks
                             do c2w = 0, gmax2
                                 do c1w = 0, gmax1
@@ -764,10 +803,13 @@ contains
                                                     do c2 = a2l, a2h
                                                         do c1 = a1l, a1h
                                                             ! axisymmetric axial face: sums weighted by the outside cells'
-                                                            ! face areas r dr, which keeps the r dr-weighted total
+                                                            ! face areas r dr (level 0 from the tables, a parent from its
+                                                            ! global rows), which keeps the r dr-weighted total
                                                             ar = 1._wp
                                                             #:if D == 1
-                                                                if (cyl) ar = y_cc(aint(3, k, 1) + c1)*dy(aint(3, k, 1) + c1)
+                                                                if (cyl .and. tbl) ar = y_cc(aint(3, k, 1) + c1)*dy(aint(3, k, &
+                                                                    & 1) + c1)
+                                                                if (cyl .and. .not. tbl) ar = f_amr_cyl_rdr(jy + c1, ly)
                                                             #:endif
                                                             w = w + ar*creg(${D}$)%${S}$(icap + i, c1, c2, k)
                                                         end do
@@ -832,7 +874,7 @@ contains
             nch = rr**count([dta, dtb])
             dd1_hi = merge(rr - 1, 0, dta); dd2_hi = merge(rr - 1, 0, dtb)
             gmax1 = a_m(1, ${D}$); gmax2 = a_m(2, ${D}$)
-            if (amr_reg_st > 0) call s_amr_cap_spread_d${D}$(1, amr_reg_n, .true., [0, 0, 0, 0], [.true., .true.])
+            if (amr_reg_st > 0) call s_amr_cap_spread_d${D}$(1, amr_reg_n, .true., [0, 0, 0, 0], [.true., .true.], 0, 1)
             call s_amr_usrc_ranges(iu, ab, ae, ib, ie, ic, ext); altss = alt_soundspeed; amode = amr_reg_amode
             ieg = eqn_idx%E  ! the rows whose flux carries the axisymmetric geometric term take areal rows 3:4
             ! separate launches: one block's high outside cell can be another's low outside cell
@@ -948,15 +990,17 @@ contains
     !! caller-passed: islot dense register slot; olo/ohi outside coarse-cell index below/above the face; glo/ghi creg-local loop
     !! range; woff transverse write origin; w_lo/w_hi per-face weight; mlo/mhi outside-cell width. A zero weight skips the write
     !! because the outside index may be out of bounds on an unowned face.
-    impure subroutine s_amr_reflux_apply_faces(q, islot, rr, dtl, olo, ohi, glo, ghi, woff, w_lo, w_hi, mlo, mhi)
+    impure subroutine s_amr_reflux_apply_faces(q, islot, rr, dtl, olo, ohi, glo, ghi, woff, w_lo, w_hi, mlo, mhi, mlo_e, mhi_e)
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q
-        integer, intent(in) :: islot, rr, olo(3), ohi(3), glo(3), ghi(3), woff(3)
-        real(wp), intent(in) :: dtl, w_lo(3), w_hi(3), mlo(3), mhi(3)
+        integer, intent(in)                                    :: islot, rr, olo(3), ohi(3), glo(3), ghi(3), woff(3)
+        real(wp), intent(in)                                   :: dtl, w_lo(3), w_hi(3), mlo(3), mhi(3)
+        !> the divisors of the rows eq <= E (axisymmetric radial faces: s_amr_coarse_tables)
+        real(wp), intent(in) :: mlo_e(3), mhi_e(3)
         integer :: eq, g1, g2, f10, f20, dd1, dd2, nch, dd1_hi, dd2_hi, ol, oh, wa, wb, gla, gha, glb, ghb, iu, ab, ae, ib, ie, &
-            & ic, f, ich
+            & ic, f, ich, ieg
         logical  :: dta, dtb, ext, usrc, altss, amode
-        real(wp) :: fb, wl, wh, ml, mh, du, cu, sc, mm, ke_lo, ke_hi, en_lo, en_hi, un_lo, un_hi
+        real(wp) :: fb, wl, wh, ml, mh, ml2, mh2, du, cu, sc, mm, ke_lo, ke_hi, en_lo, en_hi, un_lo, un_hi
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
             real(wp), dimension(amd_num_fluids_max) :: ar_lo, ar_hi, al_lo, al_hi
@@ -969,7 +1013,7 @@ contains
         ! need is read before this thread writes them. The two faces are written out, not looped over: CCE's OpenACC lowering
         ! fails on a runtime side loop with side-indexed private arrays ("Subtree parent problem").
 
-        call s_amr_usrc_ranges(iu, ab, ae, ib, ie, ic, ext); altss = alt_soundspeed; amode = amr_reg_amode
+        call s_amr_usrc_ranges(iu, ab, ae, ib, ie, ic, ext); altss = alt_soundspeed; amode = amr_reg_amode; ieg = eqn_idx%E
         #:for D, TA, TB, IDX in [(1, 2, 3, 'ol, wa + g1, wb + g2'), (2, 1, 3, 'wa + g1, ol, wb + g2'), (3, 1, 2, &
                                   & 'wa + g1, wb + g2, ol')]
             if (amr_dim(${D}$) .and. (w_lo(${D}$) /= 0._wp .or. w_hi(${D}$) /= 0._wp)) then
@@ -977,9 +1021,10 @@ contains
                 nch = rr**count([dta, dtb]); dd1_hi = merge(rr - 1, 0, dta); dd2_hi = merge(rr - 1, 0, dtb)
                 gla = glo(${TA}$); gha = ghi(${TA}$); glb = glo(${TB}$); ghb = ghi(${TB}$); wa = woff(${TA}$); wb = woff(${TB}$)
                 ol = olo(${D}$); oh = ohi(${D}$); wl = w_lo(${D}$); wh = w_hi(${D}$); ml = mlo(${D}$); mh = mhi(${D}$)
+                ml2 = mlo_e(${D}$); mh2 = mhi_e(${D}$)
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[eq, f10, f20, dd1, dd2, fb, du, cu, sc, mm, usrc, f, ich, ke_lo, ke_hi, &
                                     & en_lo, en_hi, un_lo, un_hi, ar_lo, ar_hi, al_lo, al_hi]', firstprivate='[iu, ab, ae, ib, &
-                                    & ie, ic, ext, altss, amode]')
+                                    & ie, ic, ext, altss, amode, ieg]')
                 do g2 = glb, ghb
                     do g1 = gla, gha
                         f10 = 0; if (dta) f10 = rr*g1
@@ -1024,7 +1069,7 @@ contains
                                         fb = fb - sc*(du/real(nch, wp) - cu)
                                     end if
                                     q(eq)%sf(${IDX.replace('ol', O)}$) = q(eq)%sf(${IDX.replace('ol', O)}$) &
-                                      & ${OP}$ ${W}$*dtl*(creg(${D}$)%${S}$(eq, g1, g2, islot) - fb)/${M}$
+                                      & ${OP}$ ${W}$*dtl*(creg(${D}$)%${S}$(eq, g1, g2, islot) - fb)/merge(${M}$2, ${M}$, eq <= ieg)
                                 end if
                             #:endfor
                         end do
