@@ -511,6 +511,42 @@ class TestSurfaceTensionRiemannSolver(ConstraintTestCase):
         self.assertNotIn(self.MSG, self.errors_for({**self.CASE, "riemann_solver": 2}))
 
 
+class TestSurfaceTensionBalancedForce(ConstraintTestCase):
+    """surface_tension_model = 2 runs only where its capillary pressure is carried through."""
+
+    MSG = "surface_tension_model = 2 (balanced-force CSF)"
+    CASE = {
+        **BASE_2D,
+        **{k: v for k, v in TWO_FLUID.items() if k not in BASE},
+        "num_fluids": 2,
+        "model_eqns": 2,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "surface_tension": "T",
+        "sigma": 1.0,
+        "surface_tension_model": 2,
+    }
+
+    def test_accepts_planar_five_equation(self):
+        self.assertAccepts(self.CASE)
+
+    def test_accepts_stress_model(self):
+        self.assertAccepts({**self.CASE, "model_eqns": 3, "surface_tension_model": 1})
+
+    def test_rejects(self):
+        for mods in ({"model_eqns": 3}, {"wave_speeds": 2}, {"bc_x%beg": -6}, {"alt_soundspeed": "T"}):
+            with self.subTest(mods=mods):
+                self.assertRejects({**self.CASE, **mods}, self.MSG)
+
+    def test_axisymmetric(self):
+        st = {k: self.CASE[k] for k in ("model_eqns", "riemann_solver", "wave_speeds", "surface_tension", "sigma", "surface_tension_model")}
+        self.assertAccepts({**CYL_2D, **st})
+        self.assertRejects({**CYL_3D, **st}, self.MSG)
+
+    def test_rejects_unknown_model(self):
+        self.assertNotEqual(self.errors_for({**self.CASE, "surface_tension_model": 3}), "")
+
+
 class TestHllMethodTwoGeometry(ConstraintTestCase):
     MSG = "HLL Method 2 is not supported for 3D cylindrical geometry"
 

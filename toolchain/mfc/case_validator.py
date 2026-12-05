@@ -269,7 +269,10 @@ PHYSICS_DOCS = {
     "check_surface_tension": {
         "title": "Surface Tension",
         "category": "Feature Compatibility",
-        "explanation": "Requires model_eqns 2 or 3, num_fluids = 2.",
+        "explanation": (
+            "Requires model_eqns 2 or 3, num_fluids = 2, and the HLLC solver. The balanced-force model (surface_tension_model = 2) "
+            "requires model_eqns = 2 and wave_speeds = 1, and does not yet support 3D cylindrical coordinates, AMR or characteristic boundaries."
+        ),
     },
     "check_hypoelasticity": {
         "title": "Hypoelasticity",
@@ -1594,6 +1597,23 @@ class CaseValidator:
             surface_tension and riemann_solver is not None and riemann_solver != 2,
             "The surface tension model requires the HLLC Riemann solver (riemann_solver = 2): only it adds the capillary stress flux",
         )
+
+        st_model = self.get("surface_tension_model")
+        self.prohibit(st_model is not None and st_model not in [1, 2], "surface_tension_model must be 1 (capillary stress) or 2 (balanced-force CSF)")
+        if st_model is None or st_model != 2:
+            return
+        bf = "surface_tension_model = 2 (balanced-force CSF)"
+        self.prohibit(not surface_tension, f"{bf} requires surface_tension = T")
+        self.prohibit(model_eqns != 2, f"{bf} requires model_eqns = 2: the 6-equation HLLC flux does not take the capillary pressure")
+        self.prohibit(self.get("wave_speeds") != 1, f"{bf} requires wave_speeds = 1: the pressure-based estimate reads the reconstructed pressure")
+        self.prohibit(self.get("cyl_coord", "F") == "T" and (self.get("p") or 0) > 0, f"{bf} does not support 3D cylindrical coordinates yet")
+        self.prohibit(self.get("amr", "F") == "T", f"{bf} does not support AMR yet")
+        for feat in ["hypoelasticity", "bubbles_euler", "alt_soundspeed", "ib", "igr", "mhd", "chemistry"]:
+            self.prohibit(self.get(feat, "F") == "T", f"{bf} does not support {feat}")
+        for d in ["x", "y", "z"]:
+            for e in ["beg", "end"]:
+                bc = self.get(f"bc_{d}%{e}")
+                self.prohibit(bc is not None and -12 <= bc <= -5, f"{bf} does not support characteristic boundary conditions (bc_{d}%{e} = {bc}): they take the physical pressure")
 
     def check_mhd(self):
         """Checks constraints on MHD parameters"""

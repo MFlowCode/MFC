@@ -1,46 +1,12 @@
-This file was created on 2026-11-29 00:44:40.854812.
+This file was created on 2026-12-05 03:18:35.823545.
 
 mfc.sh:
 
-    Invocation: test --no-build --generate -o 966DFD40 E74360A7 5A3A90F2 846946A8 A70E4F2B DC5272C7 C63A3E78 194DA373 -j 8 -- -c frontier_amd
-    Lock:       mpi=Yes & gpu=Mp & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        31bf4ea5d022fae62ec2dc3fc784d7ce8b682b8c on HEAD (dirty)
+    Invocation: test --no-build --no-gpu -j 32 --only A70E4F2B C63A3E78 E74360A7 846946A8 DC5272C7 194DA373 966DFD40 --generate
+    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        7888a4281dfde8cdb11fd3ade7a990d9a0fc1b7c on cyl-drops (dirty)
 
-pre_process:
-
-    CMake Configuration:
-    
-        CMake v3.31.11 on login10
-    
-        C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
-        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
-    
-        PRE_PROCESS   : ON
-        SIMULATION    : OFF
-        POST_PROCESS  : OFF
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : ON
-        OpenACC : OFF
-        OpenMP  : ON
-    
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2d-g/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/cray/pe/craype/2.7.36/bin/cc
-        CXX      : /opt/cray/pe/craype/2.7.36/bin/CC
-        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
-
-post_process:
+simulation:
 
     CMake Configuration:
     
@@ -50,17 +16,17 @@ post_process:
         Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
     
         PRE_PROCESS   : OFF
-        SIMULATION    : OFF
-        POST_PROCESS  : ON
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
         SYSCHECK      : OFF
         DOCUMENTATION : OFF
         ALL           : OFF
     
         MPI     : ON
         OpenACC : OFF
-        OpenMP  : ON
+        OpenMP  : OFF
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2d-g/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/mfc-issues/cyl-drops/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -92,9 +58,9 @@ syscheck:
     
         MPI     : ON
         OpenACC : OFF
-        OpenMP  : ON
+        OpenMP  : OFF
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2d-g/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/mfc-issues/cyl-drops/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
@@ -108,7 +74,41 @@ syscheck:
         OMPI_CXX : 
         OMPI_FC  : 
 
-simulation:
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.31.11 on login10
+    
+        C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
+        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/mfc-issues/cyl-drops/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/cray/pe/craype/2.7.36/bin/cc
+        CXX      : /opt/cray/pe/craype/2.7.36/bin/CC
+        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+post_process:
 
     CMake Configuration:
     
@@ -118,17 +118,17 @@ simulation:
         Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
     
         PRE_PROCESS   : OFF
-        SIMULATION    : ON
-        POST_PROCESS  : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : ON
         SYSCHECK      : OFF
         DOCUMENTATION : OFF
         ALL           : OFF
     
         MPI     : ON
         OpenACC : OFF
-        OpenMP  : ON
+        OpenMP  : OFF
     
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/ci-deps-exp/wb2d-g/build/venv/bin/fypp
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/mfc-issues/cyl-drops/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release

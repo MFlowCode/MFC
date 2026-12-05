@@ -1368,10 +1368,12 @@ contains
 
     end subroutine s_compute_hypoelastic_interface_energy
 
-    !> Compute the advective part of the HLLC star-state momentum flux in the wave-normal direction (pressure excluded), used to
-    !! assemble the geometrical source flux of the cylindrical and azimuthal sweeps.
-    function f_compute_hllc_star_momentum_flux(rho_L, rho_R, vel_L_norm, vel_R_norm, s_M, s_P, s_S, xi_L, xi_R, xi_M, xi_P, &
-        & dir_flg_norm) result(flux_mom)
+    !> Advective part of the HLLC momentum flux in the wave-normal direction, used as the geometrical source flux of the cylindrical
+    !! and azimuthal sweeps: rho_star*s_S**2 in a star region, rho*u**2 when the face takes an upwind state. The HLLC flux minus the
+    !! star pressure the face carries; subtracting the side pressure instead would leave the acoustic part p_star - p_L/R, which
+    !! switches with sign(s_S), in the hoop source.
+    function f_compute_hllc_star_momentum_flux(rho_L, rho_R, vel_L_norm, vel_R_norm, s_M, s_P, s_S, xi_L, xi_R, xi_M, &
+        & xi_P) result(flux_mom)
 
         $:GPU_ROUTINE(function_name='f_compute_hllc_star_momentum_flux', parallelism='[seq]', cray_inline=True)
 
@@ -1379,12 +1381,10 @@ contains
         real(wp), intent(in) :: vel_L_norm, vel_R_norm  !< Left and right wave-normal velocities
         real(wp), intent(in) :: s_M, s_P, s_S           !< Clamped left/right and contact wave speeds
         real(wp), intent(in) :: xi_L, xi_R, xi_M, xi_P  !< Star-state compression factors and upwind selectors
-        real(wp), intent(in) :: dir_flg_norm            !< Direction flag of the wave-normal direction
         real(wp)             :: flux_mom
 
-        flux_mom = xi_M*(rho_L*(vel_L_norm*vel_L_norm + s_M*(xi_L*(dir_flg_norm*s_S + (1._wp - dir_flg_norm)*vel_L_norm) &
-                         & - vel_L_norm))) + xi_P*(rho_R*(vel_R_norm*vel_R_norm + s_P*(xi_R*(dir_flg_norm*s_S + (1._wp &
-                         & - dir_flg_norm)*vel_R_norm) - vel_R_norm)))
+        flux_mom = xi_M*rho_L*merge(xi_L*s_S*s_S, vel_L_norm*vel_L_norm, s_M < 0._wp) + xi_P*rho_R*merge(xi_R*s_S*s_S, &
+                                    & vel_R_norm*vel_R_norm, s_P > 0._wp)
 
     end function f_compute_hllc_star_momentum_flux
 

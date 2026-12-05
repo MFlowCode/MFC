@@ -745,6 +745,9 @@ contains
                                                                  & f20 + dd2, k) + cv
                                                         end do
                                                     end do
+                                                    ! the cell's capillary momentum correction, for its energy work
+                                                    creg(${D}$)%${S}$(icap + i, c1, c2, k) = w*freg(${D}$)%${S}$(icap + i, f1, &
+                                                         & f2, k)
                                                 end do
                                             end if
                                         end if
@@ -770,7 +773,7 @@ contains
             type(scalar_field), dimension(sys_size), intent(in)    :: q_src
             integer                                                :: eq, c1, c2, c1w, c2w, k, gmax1, gmax2
             integer                                                :: f10, f20, dd1, dd2, nch, rr, dd1_hi, dd2_hi, side
-            integer                                                :: i2, i3, iu, ab, ae, ib, ie, ic, f, oo(3), ich
+            integer                                                :: i2, i3, iu, ab, ae, ib, ie, ic, f, oo(3), ich, icw
             logical                                                :: dta, dtb, ext, usrc, altss, amode
             real(wp)                                               :: fb, du, cu, sc, ke, en, rh
 
@@ -791,10 +794,11 @@ contains
             gmax1 = a_m(1, ${D}$); gmax2 = a_m(2, ${D}$)
             if (amr_reg_st > 0) call s_amr_cap_spread_d${D}$(1, amr_reg_n, .true., [0, 0, 0, 0], [.true., .true.])
             call s_amr_usrc_ranges(iu, ab, ae, ib, ie, ic, ext); altss = alt_soundspeed; amode = amr_reg_amode
+            icw = amr_reg_st
             ! separate launches: one block's high outside cell can be another's low outside cell
             do side = 0, 1
                 $:GPU_PARALLEL_LOOP(collapse=4, private='[c1, c2, f10, f20, dd1, dd2, fb, du, cu, sc, ke, en, rh, f, oo, usrc, &
-                                    & arho, alf, i2, i3, ich]', firstprivate='[iu, ab, ae, ib, ie, ic, ext, altss, amode]')
+                                    & arho, alf, i2, i3, ich]', firstprivate='[iu, ab, ae, ib, ie, ic, ext, altss, amode, icw]')
                 do k = 1, amr_reg_n
                     do c2w = 0, gmax2
                         do c1w = 0, gmax1
@@ -821,6 +825,18 @@ contains
                                 end do
                                 fb = fb/real(nch, wp)
                                 oo(${D}$) = aint(1 + side, k, ${D}$); oo(${TA}$) = i2; oo(${TB}$) = i3
+                                if (icw > 0 .and. eq == eqn_idx%E) then
+                                    ! capillary work of the momentum correction at the cell velocity (s_compute_capillary_work)
+                                    rh = 0._wp
+                                    do f = eqn_idx%cont%beg, eqn_idx%cont%end
+                                        rh = rh + q_src(f)%sf(oo(1), oo(2), oo(3))
+                                    end do
+                                    do f = 0, num_dims - 1
+                                        fb = fb + q_src(eqn_idx%mom%beg + f)%sf(oo(1), oo(2), oo(3))/max(rh, &
+                                                        & sgm_eps)*merge(creg(${D}$)%lo(icw + f, c1, c2, k), &
+                                                        & creg(${D}$)%hi(icw + f, c1, c2, k), side == 0)
+                                    end do
+                                end if
                                 if (usrc) then
                                     ! du sums the nch fine face velocities; fb absorbs s*(du/nch - u_coarse), s the coefficient
                                     ! of the face velocity in eq's rhs at the outside cell, so one update carries both
@@ -909,7 +925,7 @@ contains
         integer, intent(in) :: islot, rr, olo(3), ohi(3), glo(3), ghi(3), woff(3)
         real(wp), intent(in) :: dtl, w_lo(3), w_hi(3), mlo(3), mhi(3)
         integer :: eq, g1, g2, f10, f20, dd1, dd2, nch, dd1_hi, dd2_hi, ol, oh, wa, wb, gla, gha, glb, ghb, iu, ab, ae, ib, ie, &
-            & ic, f, ich
+            & ic, f, ich, icw
         logical  :: dta, dtb, ext, usrc, altss, amode
         real(wp) :: fb, wl, wh, ml, mh, du, cu, sc, mm, ke_lo, ke_hi, en_lo, en_hi, un_lo, un_hi
 
@@ -925,6 +941,7 @@ contains
         ! fails on a runtime side loop with side-indexed private arrays ("Subtree parent problem").
 
         call s_amr_usrc_ranges(iu, ab, ae, ib, ie, ic, ext); altss = alt_soundspeed; amode = amr_reg_amode
+        icw = amr_reg_st
         #:for D, TA, TB, IDX in [(1, 2, 3, 'ol, wa + g1, wb + g2'), (2, 1, 3, 'wa + g1, ol, wb + g2'), (3, 1, 2, &
                                   & 'wa + g1, wb + g2, ol')]
             if (amr_dim(${D}$) .and. (w_lo(${D}$) /= 0._wp .or. w_hi(${D}$) /= 0._wp)) then
@@ -934,7 +951,7 @@ contains
                 ol = olo(${D}$); oh = ohi(${D}$); wl = w_lo(${D}$); wh = w_hi(${D}$); ml = mlo(${D}$); mh = mhi(${D}$)
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[eq, f10, f20, dd1, dd2, fb, du, cu, sc, mm, usrc, f, ich, ke_lo, ke_hi, &
                                     & en_lo, en_hi, un_lo, un_hi, ar_lo, ar_hi, al_lo, al_hi]', firstprivate='[iu, ab, ae, ib, &
-                                    & ie, ic, ext, altss, amode]')
+                                    & ie, ic, ext, altss, amode, icw]')
                 do g2 = glb, ghb
                     do g1 = gla, gha
                         f10 = 0; if (dta) f10 = rr*g1
@@ -967,6 +984,17 @@ contains
                                         end do
                                     end do
                                     fb = fb/real(nch, wp)
+                                    if (icw > 0 .and. eq == eqn_idx%E) then
+                                        ! capillary work of the momentum correction at the cell velocity
+                                        mm = 0._wp
+                                        do f = eqn_idx%cont%beg, eqn_idx%cont%end
+                                            mm = mm + q(f)%sf(${IDX.replace('ol', O)}$)
+                                        end do
+                                        do f = 0, num_dims - 1
+                                            fb = fb + q(eqn_idx%mom%beg + f)%sf(${IDX.replace('ol', O)}$)/max(mm, &
+                                                        & sgm_eps)*creg(${D}$)%${S}$(icw + f, g1, g2, islot)
+                                        end do
+                                    end if
                                     if (usrc) then
                                         cu = creg(${D}$)%${S}$(ich, g1, g2, islot)
                                         if (ext .and. amode) then
