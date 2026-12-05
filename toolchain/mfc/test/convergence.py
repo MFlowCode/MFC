@@ -72,6 +72,8 @@ class ConvergenceSpec:
     params: dict = dataclasses.field(default_factory=dict)
     # files the case reads, {path relative to the case directory: text}
     files: dict = dataclasses.field(default_factory=dict)
+    # visc_rate cases: the manufactured flows (_VISC_FLOWS) to check
+    flows: typing.List[str] = dataclasses.field(default_factory=list)
 
 
 # Low-level helpers.
@@ -871,6 +873,102 @@ def run_capillary_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     order = _fit_slope(errs, [1.0 / N for N in spec.resolutions])
     passed = order >= spec.expected_order - spec.tol
     lines.append(f"\n  axis row order {order:.2f} (need >= {spec.expected_order - spec.tol:.2f})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def _write_record(path: str, a: np.ndarray) -> None:
+    """Write a as one Fortran-unformatted float64 record (the serial-I/O format _read_field reads)."""
+    b = np.ascontiguousarray(a, dtype=np.float64).tobytes()
+    with open(path, "wb") as f:
+        f.write(struct.pack("i", len(b)) + b + struct.pack("i", len(b)))
+
+
+def _record(path: str) -> np.ndarray:
+    with open(path, "rb") as f:
+        return np.frombuffer(f.read(struct.unpack("i", f.read(4))[0]), dtype=np.float64).copy()
+
+
+# Manufactured flows for run_visc_rate, in cylindrical (x, r, theta) or Cartesian (x, y) coordinates: velocity (u_x, u_r, u_theta)
+# and the exact viscous rates (rate minus that of the inviscid run) of (x, r, theta momentum, energy) over a cell [rm, rp] of
+# viscosity mu (None: not checked). Power-law cases (non_newtonian) pass mu = K gamma_dot^(nn - 1) of the flow's uniform gamma_dot.
+_C, _A, _G = 0.1, 0.1, 0.1
+_VISC_FLOWS = {
+    # Poiseuille u_x = c r^2: div tau = 4 mu c; energy u div tau + mu (du/dr)^2 = 8 mu c^2 r^2, averaged over r dr
+    "poiseuille": (lambda X, R, T: (_C * R**2, 0 * X, 0 * X), None, lambda mu, rm, rp: (4 * mu * _C + 0 * rm, 0 * rm, 0 * rm, 4 * mu * _C**2 * (rm**2 + rp**2))),
+    # pure radial expansion u_r = a r: tau_rr = tau_tt, no force; dissipation tau:grad u = 4/3 mu a^2
+    "radial": (lambda X, R, T: (0 * X, _A * R, 0 * X), 2 * _A, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, 4.0 / 3.0 * mu * _A**2 + 0 * rm)),
+    # solid-body rotation u_theta = a r: no strain
+    "rotation": (lambda X, R, T: (0 * X, 0 * X, _A * R), 0.0, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, 0 * rm)),
+    # Cartesian simple shears seen in cylindrical coordinates (u_y' = G z', u_x = G y'): gamma_dot = G, dissipation mu G^2
+    "cross_shear": (lambda X, R, T: (0 * X, _G * R * np.sin(T) * np.cos(T), -_G * R * np.sin(T) ** 2), _G, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, mu * _G**2 + 0 * rm)),
+    "axial_shear": (lambda X, R, T: (_G * R * np.cos(T), 0 * X, 0 * X), _G, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, mu * _G**2 + 0 * rm)),
+    # Cartesian u = G y
+    "shear": (lambda X, R, T: (_G * R, 0 * X, 0 * X), _G, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, mu * _G**2 + 0 * rm)),
+}
+
+
+def _visc_rate(spec: ConvergenceSpec, params: dict, flow: str, run_dir: str) -> typing.Tuple[np.ndarray, np.ndarray]:
+    """One forward-Euler step of params from the flow's velocity at uniform density and pressure: (q(dt) - q(0))/dt per
+    conserved variable on (theta, r, x), and the y cell boundaries."""
+    os.makedirs(run_dir, exist_ok=True)
+    case = _write_case(run_dir, spec, {**params, "parallel_io": "F", "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1, "time_stepper": 1})
+    p0 = os.path.join(run_dir, "p_all", "p0", "0")
+    for target in ("pre_process", "simulation"):
+        if target == "simulation":
+            cb = [_record(os.path.join(p0, f"{d}_cb.dat")) for d in "xyz"[: 2 + (int(params.get("p", 0)) > 0)]]
+            cc = [0.5 * (b[1:] + b[:-1]) for b in cb] + [np.zeros(1)]
+            T, R, X = np.meshgrid(cc[2], cc[1], cc[0], indexing="ij")
+            vel = _VISC_FLOWS[flow][0](X, R, T)[: len(cb)]
+            nf = int(params["num_fluids"])
+            rho = sum(float(params[f"patch_icpp(1)%alpha_rho({i})"]) for i in range(1, nf + 1)) + 0 * X
+            # 5-equation model: E = Gamma p + Pi_inf + kinetic, Gamma and Pi_inf the alpha-weighted fluid_pp values
+            gam = sum(float(params[f"patch_icpp(1)%alpha({i})"]) * float(params[f"fluid_pp({i})%gamma"]) for i in range(1, nf + 1))
+            pinf = sum(float(params[f"patch_icpp(1)%alpha({i})"]) * float(params[f"fluid_pp({i})%pi_inf"]) for i in range(1, nf + 1))
+            q = [float(params[f"patch_icpp(1)%alpha_rho({i})"]) + 0 * X for i in range(1, nf + 1)] + [rho * v for v in vel]
+            q += [gam * float(params["patch_icpp(1)%pres"]) + pinf + 0.5 * rho * sum(v * v for v in vel)]
+            q += [float(params[f"patch_icpp(1)%alpha({i})"]) + 0 * X for i in range(1, nf + 1)]
+            for i, a in enumerate(q):
+                _write_record(os.path.join(p0, f"q_cons_vf{i + 1}.dat"), np.broadcast_to(a, X.shape).ravel())
+        run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+    q0, q1 = ([_record(os.path.join(run_dir, "p_all", "p0", str(s), f"q_cons_vf{i + 1}.dat")) for i in range(len(q))] for s in (0, 1))
+    return (np.array(q1) - np.array(q0)).reshape((len(q),) + X.shape) / float(params["dt"]), cb[1]
+
+
+def run_visc_rate(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """For each flow in spec.flows (_VISC_FLOWS), the one-step rates of the viscous case spec.params minus those of its inviscid
+    copy, averaged over x and theta, must match the flow's exact viscous momentum and energy rates at every radius off the
+    extrapolated y boundaries, to spec.tol of the largest exact rate of each equation (momentum: of the momentum rates and
+    mu A / dy, A the flow's amplitude)."""
+    params = spec.params
+    nf = int(params["num_fluids"])
+    non_newtonian = params.get("fluid_pp(1)%non_newtonian", "F") == "T"
+    inviscid = {k: v for k, v in params.items() if not k.startswith(("fluid_pp(1)%Re", "weno_Re_flux", "fluid_pp(1)%non_newtonian"))}
+    inviscid.update({"viscous": "F", **{f"fluid_pp(1)%{k}": None for k in ("K", "nn", "mu_min", "mu_max", "hb_m", "tau0")}})
+    inviscid = {k: v for k, v in inviscid.items() if v is not None}
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for flow in spec.flows:
+            gamma_dot = _VISC_FLOWS[flow][1]
+            mu = float(params["fluid_pp(1)%K"]) * gamma_dot ** (float(params["fluid_pp(1)%nn"]) - 1) if non_newtonian else 1.0 / float(params["fluid_pp(1)%Re(1)"])
+            rv, ycb = _visc_rate(spec, params, flow, os.path.join(tmpdir, f"{flow}_v"))
+            ri, _ = _visc_rate(spec, inviscid, flow, os.path.join(tmpdir, f"{flow}_i"))
+            # cells off the extrapolated y boundaries (the outer three, and on a Cartesian grid also the lower three)
+            lo = 0 if params.get("cyl_coord", "F") == "T" else 3
+            d = (rv - ri)[nf : rv.shape[0] - nf][..., lo:-3, :]
+            rm, rp = ycb[:-1][lo:-3], ycb[1:][lo:-3]
+            exact = _VISC_FLOWS[flow][2](mu, rm, rp)
+            neq = d.shape[0] - 1
+            mom_scale = max([float(np.max(np.abs(e))) for e in exact[:neq]] + [mu * _A / float(np.min(rp - rm))])
+            for e, name in enumerate(["x momentum", "r momentum", "theta momentum"][:neq] + ["energy"]):
+                ex = exact[e] if e < neq else exact[3]
+                scale = mom_scale if e < neq else max(float(np.max(np.abs(ex))), 1e-300)
+                err = np.abs(np.mean(d[e], axis=(0, 2)) - ex) / scale
+                k = int(np.argmax(err))
+                ok = float(np.max(err)) <= spec.tol
+                passed = passed and ok
+                lines.append(f"  {flow:<12} {name:<15}: worst |rate - exact| / {scale:.3e} = {err[k]:.2e} at r = {0.5 * (rm[k] + rp[k]):.4f} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
 
 

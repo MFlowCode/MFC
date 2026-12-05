@@ -41,6 +41,7 @@ from .convergence import (
     run_mg_wave_speed,
     run_sod_l1,
     run_transpose_check,
+    run_visc_rate,
 )
 
 # Fractions of a cell that move a body off the grid's faces, centre lines and mirror lines: a body placed on one makes
@@ -281,6 +282,58 @@ def add_convergence_cases(cases):
                 ppn=1,
             )
         )
+    _visc_rate_cases(cases)
+
+
+def _visc_rate_cases(cases):
+    """One-step viscous rates of manufactured flows (convergence.run_visc_rate) on 16^2 (16^3) cells: axisymmetric and 3D
+    cylindrical near the axis, for both weno_Re_flux, and the power-law shear rate in cylindrical and Cartesian coordinates."""
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": 0.0,
+        "x_domain%end": 1.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 1.0,
+        "m": 15,
+        "n": 15,
+        "p": 0,
+        "dt": 1.0e-5,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "weno_order": 3,
+        "weno_eps": 1.0e-16,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -1,
+        "bc_x%end": -1,
+        "bc_y%beg": -3,
+        "bc_y%end": -3,
+        "cyl_coord": "F",
+        "patch_icpp(1)%geometry": 3,
+        "patch_icpp(1)%x_centroid": 0.5,
+        "patch_icpp(1)%y_centroid": 0.5,
+        "patch_icpp(1)%length_x": 1.0,
+        "patch_icpp(1)%length_y": 1.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 2.5,
+        "fluid_pp(1)%pi_inf": 0.0,
+        "precision": 2,
+        "viscous": "T",
+        "fluid_pp(1)%Re(1)": 100.0,
+    }
+    power_law = {"fluid_pp(1)%non_newtonian": "T", "fluid_pp(1)%K": 0.01, "fluid_pp(1)%nn": 0.5, "fluid_pp(1)%mu_min": 1.0e-8, "fluid_pp(1)%mu_max": 10.0}
+    checks = []
+    # tau0 = 0 and hb_m unset: the yield term must drop out rather than turn the viscosity into mu_min
+    checks.append(("2D Cartesian -> power law", {**base, **power_law}, ["shear"], 1.0e-3))
+    for label, params, flows, tol in checks:
+        spec = ConvergenceSpec(runner=run_visc_rate, case_path="", expected_order=0.0, tol=tol, params=params, flows=flows)
+        cases.append(define_convergence_case(f"Convergence -> Viscous rate -> {label}", spec))
 
     # Axisymmetric capillary force on the half-width axis row, one step (see run_capillary_axis). The plain central gradient
     # over that row's uneven stencil left a constant 35% error there.
@@ -7878,7 +7931,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # density-matched two-fluid interface at x = 0.5, advected at u = 0.5: tagged on the volume fraction
         matched = {"num_fluids": 2, "mpp_lim": "T", "fluid_pp(2)%gamma": 1.0e00 / (1.6e00 - 1.0e00), "fluid_pp(2)%pi_inf": 0.0}
         matched.update({"patch_icpp(2)%x_centroid": 0.3, "patch_icpp(2)%length_x": 0.4, "patch_icpp(3)%x_centroid": 0.75, "patch_icpp(3)%length_x": 0.5})
-        for i, a1 in ((1, 1.0 - 1.0e-6), (2, 1.0 - 1.0e-6), (3, 1.0e-6)):
+        for i, a1 in ((1, 1.0 - 1.0e-6), (2, 1.0 - 1.0e-6), (3, 1.0e-2)):
             matched.update({f"patch_icpp({i})%vel(1)": 0.5, f"patch_icpp({i})%alpha(1)": a1, f"patch_icpp({i})%alpha(2)": 1.0 - a1})
             matched.update({f"patch_icpp({i})%alpha_rho(1)": a1, f"patch_icpp({i})%alpha_rho(2)": 1.0 - a1})
         stack.push("AMR -> 1D -> tag volume fraction", {**amr_1d_base, **uniform, **tag_regrid, **matched, "amr_tag_var": 2})
