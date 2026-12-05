@@ -740,7 +740,10 @@ contains
 
         iv%beg = 1; iv%end = num_dims + 1
 
-        if (surface_tension_model == surface_tension_model_csf) call s_compute_csf_curvature(q_prim_vf, bc_type)
+        if (surface_tension_model == surface_tension_model_csf) then
+            call s_compute_csf_curvature(q_prim_vf, bc_type)
+            return
+        end if
 
         ! reconstruct gradient components at cell boundaries
         call s_reconstruct_cell_boundary_values_capillary(c_divs, gL_x, gR_x)

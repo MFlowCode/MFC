@@ -30,6 +30,8 @@ from .convergence import (
     run_capillary_axis,
     run_capillary_work,
     run_cbc_hoop,
+    run_csf_drop_period,
+    run_csf_static_drop,
     run_cyl_wall_swirl,
     run_drop_mode2,
     run_dt_sweep,
@@ -413,6 +415,7 @@ def _visc_rate_cases(cases):
     _rest_step_check(cases)
     _drop_mode2_check(cases)
     _capillary_work_check(cases)
+    _csf_drop_checks(cases)
 
 
 def _axisym_drop(**mods) -> dict:
@@ -488,6 +491,24 @@ def _axisym_drop(**mods) -> dict:
         **{f"patch_icpp({i})%vel({d})": 0.0 for i in (1, 2) for d in (1, 2)},
     }
     return {**drop, **mods}
+
+
+def _planar_drop(**mods) -> dict:
+    """The drop of _axisym_drop in planar 2D: radius 1 at the centre of [-2, 2]^2 (reflective walls), at its Laplace pressure."""
+    planar = {"cyl_coord": "F", "n": 51, "y_domain%beg": -2.0, "bc_y%beg": -3, "patch_icpp(1)%y_centroid": 0.0, "patch_icpp(1)%length_y": 8.0, "patch_icpp(2)%pres": 1.05}
+    return _axisym_drop(**{**planar, **mods})
+
+
+def _csf_drop_checks(cases):
+    """The balanced-force surface tension model (surface_tension_model = 2): a drop at rest stays near rest at its Laplace pressure
+    (see run_csf_static_drop), and a planar mode-2 drop oscillates with Rayleigh's period (run_csf_drop_period)."""
+    csf = {"surface_tension_model": 2}
+    static = _planar_drop(**csf, t_step_stop=400, t_step_save=40)
+    spec = ConvergenceSpec(runner=run_csf_static_drop, case_path="", expected_order=0.0, tol=0.04, params={"planar": static})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> static drop", spec))
+    mode2 = _planar_drop(**csf, **{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 3000, "t_step_save": 30})
+    spec = ConvergenceSpec(runner=run_csf_drop_period, case_path="", expected_order=0.0, tol=0.08, params=mode2)
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> planar mode-2 period", spec))
 
 
 def _drop_mode2_check(cases):

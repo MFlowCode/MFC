@@ -121,11 +121,12 @@ contains
             real(wp)               :: rho_Star, E_Star, p_Star, p_K_Star, vel_K_star
             real(wp)               :: alpha_K_star, alpha_rho_K_star, p_isen_L, p_isen_R, e_K_star
             real(wp)               :: pres_SL, pres_SR, Ms_L, Ms_R
-            real(wp)               :: pcorr          !< low Mach number correction
-            logical                :: ib_fw          !< ib_flux_wall: a face between a fluid cell and a body's cell
-            integer                :: fw_o           !< its body cell's offset from the face's left cell (0 or 1)
-            real(wp)               :: fw_a, fw_m     !< signed share of the wall rates, their mass flux
-            integer                :: i, j, k, l, q  !< Generic loop iterators
+            real(wp)               :: pcorr               !< low Mach number correction
+            logical                :: ib_fw               !< ib_flux_wall: a face between a fluid cell and a body's cell
+            integer                :: fw_o                !< its body cell's offset from the face's left cell (0 or 1)
+            real(wp)               :: fw_a, fw_m          !< signed share of the wall rates, their mass flux
+            real(wp)               :: csf_dp_L, csf_dp_R  !< face capillary pressure sigma*kappa_f*c (surface_tension_model = 2)
+            integer                :: i, j, k, l, q       !< Generic loop iterators
 
             ! HLLC star-state helpers
             ! Constant upper bound: sys_size is a runtime value even under case optimization (a per-thread heap array)
@@ -862,7 +863,7 @@ contains
                                 & 'H_avg', 'c_L', 'c_R', 'c_avg', 's_P', 's_M', 'xi_P', 'xi_M', 'xi_L']
                             #:set _hllc_s4 = ['xi_R', 'xi_L_m1', 'xi_R_m1', 'Ms_L', 'Ms_R', 'pres_SL', 'pres_SR', 's_L', 's_R', &
                                 & 's_S', 'vel_avg_rms', 'pcorr']
-                            #:set _hllc_s5 = ['ib_fw', 'fw_o', 'fw_a', 'fw_m']
+                            #:set _hllc_s5 = ['ib_fw', 'fw_o', 'fw_a', 'fw_m', 'csf_dp_L', 'csf_dp_R']
                             #:set _hllc_a1 = ['vel_L', 'vel_R', 'Re_L', 'Re_R', 'alpha_L', 'alpha_R', 'alpha_rho_L', 'alpha_rho_R', &
                                 & 'alpha_lim_L', 'alpha_lim_R']
                             #:set _hllc_a2 = ['Ys_L', 'Ys_R', 'Xs_L', 'Xs_R', 'Gamma_iL', 'Gamma_iR', 'Cp_iL', 'Cp_iR', 'R_species', &
@@ -925,6 +926,20 @@ contains
 
                                         pres_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
                                         pres_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
+
+                                        #:if not HYPO
+                                            ! Balanced-force CSF: the face capillary pressure sigma*kappa_f*c of each side. The wave
+                                            ! speeds and the momentum flux take the pressure less it, the energy and the sound
+                                            ! speed the pressure itself.
+                                            csf_dp_L = 0._wp; csf_dp_R = 0._wp
+                                            if (surface_tension) then
+                                                if (surface_tension_model == surface_tension_model_csf) then
+                                                    csf_dp_L = sigma*f_csf_face_kappa(${NORM_DIR}$, ${SF('')}$)
+                                                    csf_dp_R = csf_dp_L*qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%c)
+                                                    csf_dp_L = csf_dp_L*qL_prim_rs_vf(${SF('')}$, eqn_idx%c)
+                                                end if
+                                            end if
+                                        #:endif
 
                                         #:if HYPO
                                             $:GPU_LOOP(parallelism='[seq]')
@@ -1118,6 +1133,11 @@ contains
                                             call s_apply_low_Mach_velocity(vel_L_rms, vel_R_rms, c_L, c_R, vel_L(dir_idx(1)), &
                                                                            & vel_R(dir_idx(1)))
                                         end if
+
+                                        #:if not HYPO
+                                            pres_L = pres_L - csf_dp_L
+                                            pres_R = pres_R - csf_dp_R
+                                        #:endif
 
                                         if (wave_speeds == wave_speeds_direct) then
                                             #:if HYPO
@@ -1372,6 +1392,17 @@ contains
                                                        & + s_P*(E_R*xi_R_m1 + xi_R*(s_S - vel_R(dir_idx(1)))*(rho_R*s_S &
                                                        & + pres_R/(s_R - vel_R(dir_idx(1)))))) + merge(1._wp, 0._wp, &
                                                        & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
+
+                                            ! Balanced-force CSF: the energy flux carries the physical pressure, so the capillary
+                                            ! pressure goes back in, with the face velocity of the colour flux
+                                            if (surface_tension) then
+                                                if (surface_tension_model == surface_tension_model_csf) then
+                                                    flux_rs_vf(${SF('')}$, eqn_idx%E) = flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%E) + xi_M*csf_dp_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                               & + xi_P*csf_dp_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                                    csf_pc_face(${SF('')}$) = xi_M*csf_dp_L + xi_P*csf_dp_R
+                                                end if
+                                            end if
                                         #:endif
 
                                         ! VOLUME FRACTION FLUX.
@@ -1684,7 +1715,7 @@ contains
                 end if
             end if
 
-            if (surface_tension) then
+            if (surface_tension .and. surface_tension_model == surface_tension_model_stress) then
                 call s_compute_capillary_source_flux(norm_dir, isx, isy, isz)
             end if
         #:endif
