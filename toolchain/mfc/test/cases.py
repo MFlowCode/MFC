@@ -8406,8 +8406,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "two levels regrid", axi_l2_regrid))
         cases.append(define_case_d(stack, "two levels amr_subcycle", {**axi_l2, "amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "two levels 2 MPI Ranks", axi_l2, ppn=2))
-        # the quartic fill: r q quartic-filled radially where the stencil rows have equal widths, linear nearer the axis
-        axi_q = {"amr_prolong": 2}
+        # the quartic fill: r q quartic-filled radially where the stencil rows have equal widths, linear nearer the axis. The disc
+        # sits off the x = 1 face: centred on it, the two cells beside it hold equal averages, and in the momentum near rest (1e-9,
+        # with the O(1) state's round-off) the sign of their difference picks the limiter branch, so compilers differ by 1e-11.
+        axi_q = {"amr_prolong": 2, "patch_icpp(2)%x_centroid": 1.01}
         cases.append(define_case_d(stack, "quartic", axi_q))
         cases.append(define_case_d(stack, "quartic regrid", {**axi_q, **axi_regrid}))
         cases.append(define_case_d(stack, "two levels quartic regrid", {**axi_q, **axi_l2_regrid}))
