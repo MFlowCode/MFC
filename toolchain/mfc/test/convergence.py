@@ -829,6 +829,51 @@ def run_transpose_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, f"  max relative difference of x and transposed y: {rel:.3e} (need <= {spec.tol:.1e})  {'OK' if passed else 'FAIL'}\n"
 
 
+def run_capillary_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric, spec.params on x in [-1, 1], r in [0, 1] with 2N x N cells for each N in spec.resolutions: a uniform
+    mixture at rest at uniform pressure, its color function replaced by a drop c = (1 - tanh((rho - R)/d))/2 centred on the
+    axis, one forward-Euler step. The momentum rate must be the continuum capillary force -2 sigma |grad c|/rho e_rho. On the
+    axis row (half-width cells) the interface's |grad c| has a radial part growing from zero with r; its largest error in the
+    interface band, relative to the largest force, must converge at spec.expected_order within spec.tol."""
+    R, d = 0.5, 0.06
+    lines = [_table_line(["N", "axis row err", "row 1 err"], [5, 13, 13])]
+    errs = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for N in spec.resolutions:
+            params = {**spec.params, "m": 2 * N - 1, "n": N - 1, "parallel_io": "F", "time_stepper": 1, "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1}
+            run_dir = os.path.join(tmpdir, str(N))
+            os.makedirs(run_dir)
+            case = _write_case(run_dir, spec, params)
+            # MFC's axisymmetric grid (pre_process m_grid): a half-width cell on the axis
+            h = 1.0 / (2 * N - 1)
+            x = -1.0 + (np.arange(2 * N) + 0.5) / N
+            r = np.concatenate(([0.5 * h], 2.0 * h * np.arange(1, N)))
+            X, Rr = np.meshgrid(x, r)  # (r, x), as the serial record
+            rho = np.hypot(X, Rr)
+            for target in ("pre_process", "simulation"):
+                if target == "simulation":
+                    last = len(glob.glob(os.path.join(run_dir, "p_all", "p0", "0", "q_cons_vf*.dat")))
+                    data = (0.5 - 0.5 * np.tanh((rho - R) / d)).astype(np.float64).tobytes()
+                    with open(os.path.join(run_dir, "p_all", "p0", "0", f"q_cons_vf{last}.dat"), "wb") as f:
+                        f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+                run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+                if run.returncode != 0:
+                    raise common.MFCException(f"./mfc.sh run -t {target} failed for N = {N}\n{run.stdout[-3000:]}\n{run.stderr}")
+            mom = int(params["num_fluids"]) + 1
+            fx, fr = (_read_field(run_dir, 1, mom + i, 1, rho.size).reshape(rho.shape) / params["dt"] for i in (0, 1))
+            g = 0.5 / d / np.cosh((rho - R) / d) ** 2
+            ex, er = -2.0 * params["sigma"] * g * X / rho**2, -2.0 * params["sigma"] * g * Rr / rho**2
+            err = np.hypot(fx - ex, fr - er) / np.max(np.hypot(ex, er))
+            band = np.abs(rho - R) < 4 * d + 2.0 / N
+            row = [float(np.max(err[k][band[k]])) for k in (0, 1)]
+            errs.append(row[0])
+            lines.append(_table_line([str(N), f"{row[0]:.4e}", f"{row[1]:.4e}"], [5, 13, 13]))
+    order = _fit_slope(errs, [1.0 / N for N in spec.resolutions])
+    passed = order >= spec.expected_order - spec.tol
+    lines.append(f"\n  axis row order {order:.2f} (need >= {spec.expected_order - spec.tol:.2f})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_case(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """Run one convergence case. Returns (passed, full output report)."""
     try:

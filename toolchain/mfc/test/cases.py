@@ -28,6 +28,7 @@ from .convergence import (
     run_amr_check,
     run_amr_conservation,
     run_cbc_hoop,
+    run_capillary_axis,
     run_dt_sweep,
     run_h_sweep,
     run_isentropic_release,
@@ -280,6 +281,59 @@ def add_convergence_cases(cases):
                 ppn=1,
             )
         )
+
+    # Axisymmetric capillary force on the half-width axis row, one step (see run_capillary_axis). The plain central gradient
+    # over that row's uneven stencil left a constant 35% error there.
+    st_axis = {
+        "x_domain%beg": -1.0,
+        "x_domain%end": 1.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 1.0,
+        "p": 0,
+        "cyl_coord": "T",
+        "dt": 1.0e-8,
+        "model_eqns": 2,
+        "num_fluids": 2,
+        "num_patches": 1,
+        "weno_order": 1,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%beg": -2,
+        "bc_y%end": -3,
+        "surface_tension": "T",
+        "sigma": 1.0,
+        "format": 1,
+        "precision": 2,
+        "prim_vars_wrt": "F",
+        "fluid_pp(1)%gamma": 1.0 / 0.4,
+        "fluid_pp(1)%pi_inf": 0.0,
+        "fluid_pp(2)%gamma": 1.0 / 1.5,
+        "fluid_pp(2)%pi_inf": 0.0,
+        "patch_icpp(1)%geometry": 3,
+        "patch_icpp(1)%x_centroid": 0.0,
+        "patch_icpp(1)%y_centroid": 0.5,
+        "patch_icpp(1)%length_x": 4.0,
+        "patch_icpp(1)%length_y": 2.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 0.5,
+        "patch_icpp(1)%alpha(1)": 0.5,
+        "patch_icpp(1)%alpha_rho(2)": 0.05,
+        "patch_icpp(1)%alpha(2)": 0.5,
+        "patch_icpp(1)%cf_val": 0.0,
+    }
+    cases.append(
+        define_convergence_case(
+            "Convergence -> Surface Tension -> Axisymmetric -> axis row force",
+            spec=ConvergenceSpec(runner=run_capillary_axis, case_path="", expected_order=2.0, tol=0.5, params=st_axis, resolutions=[32, 64, 128]),
+        )
+    )
 
     _cbc_hoop_check(cases)
 
