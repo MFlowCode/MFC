@@ -67,13 +67,14 @@ contains
 
     end subroutine s_initialize_viscous_module
 
-    !> Compute viscous stress tensor near cylindrical axis, avoiding 1/r singularity at y_cb(-1)=0
-    !> Inverse Reynolds numbers of the mixture at one cell. Non-Newtonian fluids need the local shear rate, which comes from the
-    !! velocity gradients; Newtonian ones reduce to the volume-fraction-weighted harmonic mean.
-    subroutine s_compute_axis_inv_re(grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
+    !> Inverse Reynolds numbers of the mixture at one cell of a cylindrical grid. Non-Newtonian fluids need the local shear rate,
+    !! from the cylindrical strain-rate tensor (z ~ theta, its derivatives per radian); Newtonian ones reduce to the
+    !! volume-fraction-weighted harmonic mean.
+    subroutine s_compute_axis_inv_re(q_prim_vf, grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
 
         $:GPU_ROUTINE(function_name='s_compute_axis_inv_re', parallelism='[seq]', cray_inline=True)
 
+        type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         type(scalar_field), dimension(num_dims), intent(in) :: grad_x_vf, grad_y_vf, grad_z_vf
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
             real(wp), dimension(amd_num_fluids_max), intent(in) :: alpha_visc
@@ -82,18 +83,19 @@ contains
         #:endif
         integer, intent(in)                 :: j, k, l
         real(wp), dimension(2), intent(out) :: Re_visc
-        real(wp)                            :: gamma_dot_c
+        real(wp)                            :: gamma_dot_c, ur_r
         integer                             :: i, q
 
         if (any_non_newtonian) then
-            gamma_dot_c = f_compute_shear_rate_from_components(grad_x_vf(1)%sf(j, k, l), grad_y_vf(2)%sf(j, k, l), 0._wp, &
+            ur_r = q_prim_vf(eqn_idx%mom%beg + 1)%sf(j, k, l)/y_cc(k)
+            gamma_dot_c = f_compute_shear_rate_from_components(grad_x_vf(1)%sf(j, k, l), grad_y_vf(2)%sf(j, k, l), ur_r, &
                 & 0.5_wp*(grad_y_vf(1)%sf(j, k, l) + grad_x_vf(2)%sf(j, k, l)), 0._wp, 0._wp)
             #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                 if (p > 0) then
                     gamma_dot_c = f_compute_shear_rate_from_components(grad_x_vf(1)%sf(j, k, l), grad_y_vf(2)%sf(j, k, l), &
-                        & grad_z_vf(3)%sf(j, k, l), 0.5_wp*(grad_y_vf(1)%sf(j, k, l) + grad_x_vf(2)%sf(j, k, l)), &
-                        & 0.5_wp*(grad_z_vf(1)%sf(j, k, l) + grad_x_vf(3)%sf(j, k, l)), 0.5_wp*(grad_z_vf(2)%sf(j, k, &
-                        & l) + grad_y_vf(3)%sf(j, k, l)))
+                        & grad_z_vf(3)%sf(j, k, l)/y_cc(k) + ur_r, 0.5_wp*(grad_y_vf(1)%sf(j, k, l) + grad_x_vf(2)%sf(j, k, l)), &
+                        & 0.5_wp*(grad_z_vf(1)%sf(j, k, l)/y_cc(k) + grad_x_vf(3)%sf(j, k, l)), 0.5_wp*((grad_z_vf(2)%sf(j, k, &
+                        & l) - q_prim_vf(eqn_idx%mom%end)%sf(j, k, l))/y_cc(k) + grad_y_vf(3)%sf(j, k, l)))
                 end if
             #:endif
             call s_compute_mixture_inv_re(alpha_visc, gamma_dot_c, Res_viscous, Re_visc)
@@ -114,6 +116,7 @@ contains
 
     end subroutine s_compute_axis_inv_re
 
+    !> Compute viscous stress tensor near cylindrical axis, avoiding 1/r singularity at y_cb(-1)=0
     subroutine s_compute_viscous_stress_cylindrical_boundary(q_prim_vf, grad_x_vf, grad_y_vf, grad_z_vf, tau_Re_vf, ix, iy, iz)
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
@@ -180,7 +183,7 @@ contains
                             call s_compute_mixture_coefficients(alpha_rho_visc, alpha_visc, rho_visc, gamma_visc, pi_inf_visc, &
                                                                 & qv_visc)
                             if (viscous) then
-                                call s_compute_axis_inv_re(grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
+                                call s_compute_axis_inv_re(q_prim_vf, grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
                             end if
 
                             ! Shear stress near cylindrical axis: includes v/r hoop term
@@ -234,7 +237,7 @@ contains
                             call s_compute_mixture_coefficients(alpha_rho_visc, alpha_visc, rho_visc, gamma_visc, pi_inf_visc, &
                                                                 & qv_visc)
                             if (viscous) then
-                                call s_compute_axis_inv_re(grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
+                                call s_compute_axis_inv_re(q_prim_vf, grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
                             end if
 
                             tau_Re(2, 2) = (grad_x_vf(1)%sf(j, k, l) + grad_y_vf(2)%sf(j, k, &
@@ -282,7 +285,7 @@ contains
                             call s_compute_mixture_coefficients(alpha_rho_visc, alpha_visc, rho_visc, gamma_visc, pi_inf_visc, &
                                                                 & qv_visc)
                             if (viscous) then
-                                call s_compute_axis_inv_re(grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
+                                call s_compute_axis_inv_re(q_prim_vf, grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
                             end if
 
                             tau_Re(2, 2) = -(2._wp/3._wp)*grad_z_vf(3)%sf(j, k, l)/y_cc(k)/Re_visc(1)
@@ -333,7 +336,7 @@ contains
                             call s_compute_mixture_coefficients(alpha_rho_visc, alpha_visc, rho_visc, gamma_visc, pi_inf_visc, &
                                                                 & qv_visc)
                             if (viscous) then
-                                call s_compute_axis_inv_re(grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
+                                call s_compute_axis_inv_re(q_prim_vf, grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
                             end if
 
                             tau_Re(2, 2) = grad_z_vf(3)%sf(j, k, l)/y_cc(k)/Re_visc(2)
@@ -389,7 +392,7 @@ contains
                         end do
                         alpha_visc = alpha_visc/max(alpha_visc_sum, sgm_eps)
                     end if
-                    call s_compute_axis_inv_re(grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
+                    call s_compute_axis_inv_re(q_prim_vf, grad_x_vf, grad_y_vf, grad_z_vf, alpha_visc, j, k, l, Re_visc)
 
                     ur_r = q_prim_vf(eqn_idx%mom%beg + 1)%sf(j, k, l)/y_cc(k)
                     div_v = grad_x_vf(1)%sf(j, k, l) + grad_y_vf(2)%sf(j, k, l) + ur_r

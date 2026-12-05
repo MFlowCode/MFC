@@ -877,24 +877,28 @@ contains
                         end if
                     end do
 
-                    ! Non-Newtonian effective shear rate from grid-direction strain components.
-                    ! NOTE: curvature corrections to gamma_dot (e.g. hoop strain) are not included
-                    ! here - a documented first-version limitation. The Reynolds override and the
-                    ! Newtonian path below are exact.
+                    ! Face radius: r = y_cb on radial faces, y_cc otherwise. The axis face (r = 0) flux is unused (the axis cell
+                    ! takes the cell-centred stress); a unit radius keeps its divisions finite under FP traps
+                    r_eff = y_cc(k)
+                    if (norm_dir == 2) r_eff = y_cb(k)
+                    if (r_eff <= 0._wp) r_eff = 1._wp
+
+                    ! Non-Newtonian shear rate from the cylindrical strain-rate tensor (z ~ theta, its derivatives per radian)
                     if (any_non_newtonian) then
                         D_xx = avg_dvdx_int(1); D_yy = 0._wp; D_zz = 0._wp
                         D_xy = 0._wp; D_xz = 0._wp; D_yz = 0._wp
                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
                             if (num_dims > 1) then
                                 D_yy = avg_dvdy_int(2)
+                                D_zz = avg_v_int(2)/r_eff
                                 D_xy = 0.5_wp*(avg_dvdy_int(1) + avg_dvdx_int(2))
                             end if
                         #:endif
                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                             if (num_dims > 2) then
-                                D_zz = avg_dvdz_int(3)
-                                D_xz = 0.5_wp*(avg_dvdz_int(1) + avg_dvdx_int(3))
-                                D_yz = 0.5_wp*(avg_dvdz_int(2) + avg_dvdy_int(3))
+                                D_zz = (avg_dvdz_int(3) + avg_v_int(2))/r_eff
+                                D_xz = 0.5_wp*(avg_dvdz_int(1)/r_eff + avg_dvdx_int(3))
+                                D_yz = 0.5_wp*((avg_dvdz_int(2) - avg_v_int(3))/r_eff + avg_dvdy_int(3))
                             end if
                         #:endif
                         gamma_dot = f_compute_shear_rate_from_components(D_xx, D_yy, D_zz, D_xy, D_xz, D_yz)
@@ -926,7 +930,6 @@ contains
                         do i_vel = 1, num_dims
                             vel_src_int(i_vel) = vel_src_rs_vf(j, k, l, i_vel)
                         end do
-                        r_eff = y_cc(k)
                     case (2)  ! y-face (radial face in r_cyl direction)
                         if (any_non_newtonian) then
                             Re_s = Re_nn(1)
@@ -939,7 +942,6 @@ contains
                         do i_vel = 1, num_dims
                             vel_src_int(i_vel) = vel_src_rs_vf(j, k, l, i_vel)
                         end do
-                        r_eff = y_cb(k)
                     case (3)  ! z-face (azimuthal face in theta_cyl direction)
                         if (any_non_newtonian) then
                             Re_s = Re_nn(1)
@@ -952,11 +954,7 @@ contains
                         do i_vel = 1, num_dims
                             vel_src_int(i_vel) = vel_src_rs_vf(j, k, l, i_vel)
                         end do
-                        r_eff = y_cc(k)
                     end select
-                    ! The axis face (r = 0) flux is unused (the axis cell takes the cell-centred stress); a unit radius keeps its
-                    ! divisions finite under FP traps
-                    if (r_eff <= 0._wp) r_eff = 1._wp
 
                     ! Divergence in cylindrical coordinates (vx=vz_cyl, vy=vr_cyl, vz=vtheta_cyl)
                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 1

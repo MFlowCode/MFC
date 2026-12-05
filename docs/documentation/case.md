@@ -1619,7 +1619,7 @@ Usage notes:
 - Supported only with `riemann_solver = 1` (HLL) or `riemann_solver = 2` (HLLC).
 - The HB parameters (`K`, `nn`, `tau0`, `hb_m`, `mu_min`, `mu_max`, `mu_bulk`) may only be set on a fluid with `non_newtonian = T`. The validator rejects them otherwise.
 - All HB parameters are non-dimensional (scaled by \f$\rho_{\rm ref} U_{\rm ref} L_{\rm ref}\f$), so that \f$1/\mu_{\rm eff}\f$ equals the local effective Reynolds number.
-- For cylindrical geometry (`cyl_coord = T`), the shear rate uses the grid-direction strain components; curvature corrections to \f$\dot\gamma\f$ are not yet included.
+- For cylindrical geometry (`cyl_coord = T`), the shear rate uses the cylindrical strain-rate tensor, including the hoop strain \f$u_r/r\f$ and, in 3D, the \f$1/r\f$ metric terms of the azimuthal derivatives and \f$-u_\theta/r\f$ in \f$D_{r\theta}\f$.
 
 ### 20. GPU Performance (NVIDIA UVM)
 

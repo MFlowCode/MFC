@@ -327,8 +327,19 @@ def _visc_rate_cases(cases):
         "viscous": "T",
         "fluid_pp(1)%Re(1)": 100.0,
     }
+    axisym = {**base, "cyl_coord": "T", "bc_y%beg": -2}
+    cyl3d = {**axisym, "p": 15, "z_domain%beg": 0.0, "z_domain%end": 2.0 * math.pi, "bc_y%beg": -14, "bc_z%beg": -1, "bc_z%end": -1}
+    cyl3d.update({"patch_icpp(1)%geometry": 9, "patch_icpp(1)%y_centroid": 0.0, "patch_icpp(1)%length_y": 2.0, "patch_icpp(1)%z_centroid": 0.0})
+    cyl3d.update({"patch_icpp(1)%length_z": 2.0, "patch_icpp(1)%vel(3)": 0.0})
     power_law = {"fluid_pp(1)%non_newtonian": "T", "fluid_pp(1)%K": 0.01, "fluid_pp(1)%nn": 0.5, "fluid_pp(1)%mu_min": 1.0e-8, "fluid_pp(1)%mu_max": 10.0}
+    # hb_m set: the cylindrical checks isolate the shear rate from the tau0 = 0 yield term the Cartesian one covers
+    cyl_power_law = {**power_law, "fluid_pp(1)%hb_m": 1.0}
     checks = []
+    for wrf in ("F", "T"):
+        rf = {"weno_Re_flux": wrf, "weno_avg": wrf}
+        checks.append((f"2D axisymmetric -> power law -> weno_Re_flux={wrf}", {**axisym, **rf, **cyl_power_law}, ["radial"], 1.0e-3))
+        # the Cartesian shears' theta-derivatives carry the 16-cell azimuthal truncation error (about 4 %)
+        checks.append((f"3D cylindrical -> power law -> weno_Re_flux={wrf}", {**cyl3d, **rf, **cyl_power_law}, ["radial", "cross_shear", "axial_shear"], 5.0e-2))
     # tau0 = 0 and hb_m unset: the yield term must drop out rather than turn the viscosity into mu_min
     checks.append(("2D Cartesian -> power law", {**base, **power_law}, ["shear"], 1.0e-3))
     for label, params, flows, tol in checks:
