@@ -9,13 +9,14 @@ module m_helper_basic
 
     use m_derived_types
     use m_precision_select
-    use m_constants, only: recon_type_weno, recon_type_muscl
+    use m_constants, only: recon_type_weno, recon_type_muscl, pi
 
     implicit none
 
     private
     public :: f_approx_equal, f_approx_in_array, f_is_default, f_all_default, f_is_integer, f_optional_true, f_is_finite_gpu, &
-        & s_configure_coordinate_bounds, s_update_cell_bounds, f_save_index, f_cyl_to_cart, f_cyl_vec_to_cart, f_cart_vec_to_cyl
+        & s_configure_coordinate_bounds, s_update_cell_bounds, f_save_index, f_cyl_to_cart, f_cart_to_cyl, f_cyl_vec_to_cart, &
+        & f_cart_vec_to_cyl
 
 contains
 
@@ -141,6 +142,17 @@ contains
         cart(1) = cyl(1); cart(2) = cyl(2)*sin(cyl(3)); cart(3) = cyl(2)*cos(cyl(3))
 
     end function f_cyl_to_cart
+
+    !> (x, r, theta) of the Cartesian point cart, theta in [0, 2 pi): the inverse of f_cyl_to_cart
+    pure function f_cart_to_cyl(cart) result(cyl)
+
+        $:GPU_ROUTINE(function_name='f_cart_to_cyl', parallelism='[seq]', cray_inline=True)
+        real(wp), dimension(3), intent(in) :: cart
+        real(wp), dimension(3)             :: cyl
+
+        cyl(1) = cart(1); cyl(2) = sqrt(cart(2)**2 + cart(3)**2); cyl(3) = modulo(atan2(cart(2), cart(3)), 2._wp*pi)
+
+    end function f_cart_to_cyl
 
     !> Cartesian components of the vector (v_x, v_r, v_theta) held in the basis at azimuth theta: e_r = (0, sin, cos), e_theta = (0,
     !! cos, -sin)
