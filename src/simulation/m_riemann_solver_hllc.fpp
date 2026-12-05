@@ -814,7 +814,7 @@ contains
                                                             & eqn_idx%cont%end + dir_idx(1)) &
                                                             & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
                                                             & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, xi_R, &
-                                                            & xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                            & xi_M, xi_P)
                                             ! Geometrical source of the void fraction(s) is zero
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%adv%beg, eqn_idx%adv%end
@@ -832,7 +832,7 @@ contains
                                             flux_gsrc_rs_vf(${SF('')}$, &
                                                             & eqn_idx%mom%beg + 1) = -f_compute_hllc_star_momentum_flux(rho_L, &
                                                             & rho_R, vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                            & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                            & xi_R, xi_M, xi_P)
                                             flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, &
                                                             & eqn_idx%mom%beg + 1)
                                         end if
@@ -1627,7 +1627,7 @@ contains
                                                                     & eqn_idx%cont%end + dir_idx(1)) &
                                                                     & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
                                                                     & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                                    & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                                    & xi_R, xi_M, xi_P)
                                                     ! Geometrical source of the void fraction(s) is zero
                                                     $:GPU_LOOP(parallelism='[seq]')
                                                     do i = eqn_idx%adv%beg, eqn_idx%adv%end
@@ -1647,7 +1647,7 @@ contains
                                                                 & eqn_idx%mom%beg + 1) = &
                                                                 & -f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
                                                                 & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                                & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                                & xi_R, xi_M, xi_P)
                                                 flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, &
                                                                 & eqn_idx%mom%beg + 1)
                                             end if
