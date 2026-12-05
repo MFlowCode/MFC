@@ -338,7 +338,9 @@ def _visc_rate_cases(cases):
     for wrf in ("F", "T"):
         rf = {"weno_Re_flux": wrf, "weno_avg": wrf}
         checks.append((f"2D axisymmetric -> weno_Re_flux={wrf}", {**axisym, **rf}, ["poiseuille", "radial"], 2.0e-3))
-        checks.append((f"3D cylindrical -> weno_Re_flux={wrf}", {**cyl3d, **rf}, ["poiseuille", "rotation"], 3.0e-3 if wrf == "F" else 5.0e-3))
+        # quartic: the axis row's radial gradient (central across the axis) is second order but not exact
+        flows3d = ["poiseuille", "rotation"] + (["quartic"] if wrf == "F" else [])
+        checks.append((f"3D cylindrical -> weno_Re_flux={wrf}", {**cyl3d, **rf}, flows3d, 3.0e-3 if wrf == "F" else 5.0e-3))
         checks.append((f"2D axisymmetric -> power law -> weno_Re_flux={wrf}", {**axisym, **rf, **cyl_power_law}, ["radial"], 1.0e-3))
         # the Cartesian shears' theta-derivatives carry the 16-cell azimuthal truncation error (about 4 %)
         checks.append((f"3D cylindrical -> power law -> weno_Re_flux={wrf}", {**cyl3d, **rf, **cyl_power_law}, ["radial", "cross_shear", "axial_shear"], 5.0e-2))

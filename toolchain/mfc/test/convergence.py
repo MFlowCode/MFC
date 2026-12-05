@@ -895,6 +895,8 @@ _C, _A, _G = 0.1, 0.1, 0.1
 _VISC_FLOWS = {
     # Poiseuille u_x = c r^2: div tau = 4 mu c; energy u div tau + mu (du/dr)^2 = 8 mu c^2 r^2, averaged over r dr
     "poiseuille": (lambda X, R, T: (_C * R**2, 0 * X, 0 * X), None, lambda mu, rm, rp: (4 * mu * _C + 0 * rm, 0 * rm, 0 * rm, 4 * mu * _C**2 * (rm**2 + rp**2))),
+    # u_x = c r^4: div tau = 16 mu c r^2; energy 32 mu c^2 r^6
+    "quartic": (lambda X, R, T: (_C * R**4, 0 * X, 0 * X), None, lambda mu, rm, rp: (8 * mu * _C * (rm**2 + rp**2), 0 * rm, 0 * rm, 8 * mu * _C**2 * (rp**8 - rm**8) / (rp**2 - rm**2))),
     # pure radial expansion u_r = a r: tau_rr = tau_tt, no force; dissipation tau:grad u = 4/3 mu a^2
     "radial": (lambda X, R, T: (0 * X, _A * R, 0 * X), 2 * _A, lambda mu, rm, rp: (0 * rm, 0 * rm, 0 * rm, 4.0 / 3.0 * mu * _A**2 + 0 * rm)),
     # solid-body rotation u_theta = a r: no strain

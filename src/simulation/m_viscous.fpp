@@ -1202,7 +1202,8 @@ contains
             $:END_GPU_PARALLEL_LOOP()
         end if
         if (n > 0) then
-            if (bc_y%beg <= BC_GHOST_EXTRAP .and. bc_y%beg /= BC_NULL) then
+            ! BC_AXIS ghosts hold the flow across the axis (s_axis), so the central difference applies there
+            if (bc_y%beg <= BC_GHOST_EXTRAP .and. bc_y%beg /= BC_NULL .and. bc_y%beg /= BC_AXIS) then
                 $:GPU_PARALLEL_LOOP(collapse=2)
                 do l = idwbuff(3)%beg, idwbuff(3)%end
                     do j = idwbuff(1)%beg, idwbuff(1)%end
