@@ -725,7 +725,7 @@ MFC's energy variable is \f$\rho E\f$ without \f$\varepsilon_0\f$ (the pressure 
 
 \f[\frac{\partial (\rho E)}{\partial t} + \nabla \cdot \bigl[(\rho E + p)\,\mathbf{u} - \boldsymbol{\tau}^v \cdot \mathbf{u}\bigr] = -(\nabla\cdot\boldsymbol{\Omega})\cdot\mathbf{u}\f]
 
-so the capillary terms leave the internal energy unchanged, as in the model. The work is evaluated with the cell velocity that receives the force. A face flux \f$\boldsymbol{\Omega}\cdot\mathbf{u}\f$ with the Riemann face velocities differs from it wherever the face and cell velocities differ, as across a diffuse interface at its Laplace pressure jump, and the difference heated or cooled the interface cells.
+so the capillary terms leave the internal energy unchanged, as in the model. The work is evaluated with the cell velocity that receives the force. A face flux \f$\boldsymbol{\Omega}\cdot\mathbf{u}\f$ with the Riemann face velocities differs from it wherever the face and cell velocities differ, as across a diffuse interface at its Laplace pressure jump, and the difference heated or cooled the interface cells. The work term is non-conservative, so the jump conditions of a shock inside the interface band depend on the discretisation; the effect is small unless the Weber number is of order one.
 
 ---
 
