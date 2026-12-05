@@ -16,7 +16,7 @@ module m_amr_state
     use m_constants, only: mapCells, eos_mie_gruneisen
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_array_max
-    use m_amr_registers, only: s_amr_parent_foot
+    use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_g, f_amr_cyl_child_xi
     use m_bubbles_EL, only: s_lag_cloud_bbox_local
     use m_particles_EL, only: s_lag_particle_bbox_local
     use m_euler_lagrange, only: lag_amr_on
@@ -594,6 +594,29 @@ contains
         end if
 
     end function f_amr_quartic_child
+
+    !> Axisymmetric radial pass of the quartic fill: child b of global row j (level ratio rl) from the volume averages q(-2:2) of
+    !! rows j-2..j+2. Where those rows are equal-width (above the axis cell's descendants), r*q is quartic-filled as plain averages
+    !! and divided by the child's centroid radius, so the children's r dr-weighted mean is q(0) and a uniform state stays exact;
+    !! nearer the axis, minmod-limited linear about the parent's volume centroid (f_amr_cyl_child_xi).
+    pure real(wp) function f_amr_cyl_quartic_child(q, j, b, rr, rl) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: q(-2:2)
+        integer, intent(in)  :: j, b, rr, rl
+        real(wp)             :: w(-2:2), off
+        integer              :: k
+
+        off = real(b, wp) - 0.5_wp*real(rr - 1, wp)
+        if (j - 2 >= rl) then
+            do k = -2, 2
+                w(k) = q(k)*f_amr_cyl_g(j + k, rl)
+            end do
+            v = real(rr, wp)*f_amr_quartic_child(w, off/real(rr, wp))/(real(rr, wp)*f_amr_cyl_g(j, rl) + off)
+        else
+            v = q(0) + minmod(q(1) - q(0), q(0) - q(-1))*f_amr_cyl_child_xi(j, b, rr, rl)
+        end if
+
+    end function f_amr_cyl_quartic_child
 
     !> Point fs(i) at column c = i - sys_size of the pb/mv pair (pb(:,:,:,q,b) for c <= nnode*nb, then mv's), lower bounds lo.
     impure subroutine s_amr_view_pbmv(fs, i, pb, mv, lo)

@@ -429,7 +429,7 @@ contains
         integer :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, ky, kz, wy, wz, iq, jcy, lcy
         real(wp) :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         real(wp) :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
-        logical :: d2, d3, quart
+        logical :: d2, d3, quart, cyl
 
         ! qc is the gathered patch amr_cg: amr_isect_lo + f/rr - amr_cpat_off = nmar + f/rr is the patch-local coarse index.
         ! Device kernel reading the patch's device mirror (pushed once per dispatch by s_interpolate_coarse_to_fine).
@@ -441,8 +441,9 @@ contains
         jcy = 0; lcy = 1
         if (amr_cyl) call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), jcy, lcy)
         d2 = n_glb > 0; d3 = p_glb > 0
-        quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3)
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, ky, kz, q5, pl, ln, iq]')
+        quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3); cyl = amr_cyl
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, ky, kz, q5, pl, ln, &
+                            & iq]', firstprivate='[cyl, jcy, lcy]')
         do fk = 0, pp
             do fj = 0, nn
                 do fi = 0, mm
@@ -462,7 +463,8 @@ contains
                                 pl(ky) = f_amr_quartic_child(q5, xix)
                             end do
                             ln(kz) = pl(0)
-                            if (d2) ln(kz) = f_amr_quartic_child(pl, xiy)
+                            if (d2 .and. .not. cyl) ln(kz) = f_amr_quartic_child(pl, xiy)
+                            if (d2 .and. cyl) ln(kz) = f_amr_cyl_quartic_child(pl, jcy + il2 + fj/rrat, mod(fj, rrat), rrat, lcy)
                         end do
                         u0 = ln(0)
                         if (d3) u0 = f_amr_quartic_child(ln, xiz)
@@ -494,9 +496,9 @@ contains
         type(scalar_field), dimension(amr_nst), intent(in) :: qc
         integer, intent(in)                                :: loc
         integer                                            :: i, pi, pj, pk, a, b, c, fi, fj, fk, ci, cj, ck, rrat, ry, rz
-        integer                                            :: ox, oy, oz, il1, il2, il3, nx, ny, nz, advb, adve, spb, spe
+        integer                                            :: ox, oy, oz, il1, il2, il3, nx, ny, nz, advb, adve, spb, spe, jcy, lcy
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
-        logical                                            :: d2, d3, bad, skip_alpha
+        logical                                            :: d2, d3, bad, skip_alpha, cyl
 
         ox = amr_cpat_off(1); oy = amr_cpat_off(2); oz = amr_cpat_off(3)
         rrat = amr_slots(amr_cur)%amr_ref_ratio
@@ -506,8 +508,10 @@ contains
         nx = (amr_slots(amr_cur)%m + 1)/rrat; ny = (amr_slots(amr_cur)%n + 1)/ry; nz = (amr_slots(amr_cur)%p + 1)/rz
         skip_alpha = num_fluids > 1 .and. (.not. bubbles_lagrange)
         advb = eqn_idx%adv%beg; adve = eqn_idx%adv%end; spb = eqn_idx%species%beg; spe = eqn_idx%species%end
-        $:GPU_PARALLEL_LOOP(collapse=3, &
-                            & private='[i, a, b, c, fi, fj, fk, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, bad]')
+        jcy = 0; lcy = 1; cyl = amr_cyl
+        if (cyl) call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), jcy, lcy)
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, a, b, c, fi, fj, fk, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, &
+                            & bad]', firstprivate='[cyl, jcy, lcy]')
         do pk = 0, nz - 1
             do pj = 0, ny - 1
                 do pi = 0, nx - 1
@@ -530,6 +534,7 @@ contains
                                     fi = pi*rrat + a; fj = pj*ry + b; fk = pk*rz + c
                                     xix = (real(a, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                                     xiy = 0._wp; if (d2) xiy = (real(b, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
+                                    if (d2 .and. cyl) xiy = f_amr_cyl_child_xi(jcy + il2 + pj, b, rrat, lcy)
                                     xiz = 0._wp; if (d3) xiz = (real(c, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, amr_nst
