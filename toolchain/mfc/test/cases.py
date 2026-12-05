@@ -30,6 +30,7 @@ from .convergence import (
     run_capillary_axis,
     run_cbc_hoop,
     run_cyl_wall_swirl,
+    run_drop_mode2,
     run_dt_sweep,
     run_h_sweep,
     run_isentropic_release,
@@ -42,6 +43,7 @@ from .convergence import (
     run_mg_wave_speed,
     run_patch_bc_cells,
     run_rank_invariance,
+    run_rest_step,
     run_sod_l1,
     run_transpose_check,
     run_visc_rate,
@@ -407,6 +409,151 @@ def _visc_rate_cases(cases):
     )
 
     _cbc_hoop_check(cases)
+    _rest_step_check(cases)
+    _drop_mode2_check(cases)
+
+
+def _axisym_drop(**mods) -> dict:
+    """Capillary drop of radius 1 on the axis, 2D axisymmetric, 5-equation model, HLLC/WENO5, started at the Laplace pressure:
+    the setup of #2589 at 13 cells per radius, 50 steps. Its pressure jump makes the HLLC star pressure differ from the side
+    pressures at the interface faces, so it guards the radial geometric source as well as the capillary axis and hoop terms."""
+    eps = 1.0e-9
+    drop = {
+        "m": 51,
+        "n": 25,
+        "p": 0,
+        "dt": 3.8e-3,
+        "t_step_start": 0,
+        "t_step_stop": 50,
+        "t_step_save": 50,
+        "cyl_coord": "T",
+        "x_domain%beg": -2.0,
+        "x_domain%end": 2.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 2.0,
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%beg": -2,
+        "bc_y%end": -3,
+        "num_patches": 2,
+        "num_fluids": 2,
+        "model_eqns": 2,
+        "mpp_lim": "F",
+        "mixture_err": "T",
+        "time_stepper": 3,
+        "weno_order": 5,
+        "weno_eps": 1.0e-16,
+        "mapped_weno": "T",
+        "mp_weno": "T",
+        "weno_avg": "T",
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "format": 1,
+        "precision": 2,
+        "surface_tension": "T",
+        "sigma": 0.05,
+        "fluid_pp(1)%eos": "stiffened_gas",
+        "fluid_pp(1)%gamma": 1.0 / 3.4,
+        "fluid_pp(1)%pi_inf": 4.4 / 3.4,
+        "fluid_pp(2)%eos": "ideal_gas",
+        "fluid_pp(2)%gamma": 2.5,
+        "patch_icpp(1)%geometry": 3,
+        "patch_icpp(1)%x_centroid": 0.0,
+        "patch_icpp(1)%y_centroid": 1.0,
+        "patch_icpp(1)%length_x": 8.0,
+        "patch_icpp(1)%length_y": 4.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": eps,
+        "patch_icpp(1)%alpha_rho(2)": 0.1 * (1.0 - eps),
+        "patch_icpp(1)%alpha(1)": eps,
+        "patch_icpp(1)%alpha(2)": 1.0 - eps,
+        "patch_icpp(1)%cf_val": 0,
+        "patch_icpp(2)%geometry": 2,
+        "patch_icpp(2)%x_centroid": 0.0,
+        "patch_icpp(2)%y_centroid": 0.0,
+        "patch_icpp(2)%radius": 1.0,
+        "patch_icpp(2)%alter_patch(1)": "T",
+        "patch_icpp(2)%smoothen": "T",
+        "patch_icpp(2)%smooth_patch_id": 1,
+        "patch_icpp(2)%smooth_coeff": 0.95,
+        "patch_icpp(2)%pres": 1.1,
+        "patch_icpp(2)%alpha_rho(1)": 1.0 - eps,
+        "patch_icpp(2)%alpha_rho(2)": 0.1 * eps,
+        "patch_icpp(2)%alpha(1)": 1.0 - eps,
+        "patch_icpp(2)%alpha(2)": eps,
+        "patch_icpp(2)%cf_val": 1,
+        **{f"patch_icpp({i})%vel({d})": 0.0 for i in (1, 2) for d in (1, 2)},
+    }
+    return {**drop, **mods}
+
+
+def _drop_mode2_check(cases):
+    """The drop of _axisym_drop started in a mode-2 shape r = 1 + 0.05 cos(2 theta), two periods (5 t_c): its deformation must
+    not grow (see run_drop_mode2)."""
+    params = _axisym_drop(**{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 5916, "t_step_save": 116})
+    spec = ConvergenceSpec(runner=run_drop_mode2, case_path="", expected_order=0.0, tol=1.0, params=params)
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Axisymmetric -> mode-2 drop does not grow", spec))
+
+
+def _rest_step_check(cases):
+    """A 1% pressure step at rest, one forward-Euler step (see run_rest_step), 2D axisymmetric and 3D cylindrical: the radial
+    momentum change across an r step must match the axial one across an x step, and a theta step must leave the radial
+    momentum at rest."""
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": 0.0,
+        "x_domain%end": 1.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 1.0,
+        "m": 15,
+        "n": 15,
+        "cyl_coord": "T",
+        "dt": 1.0e-6,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "weno_order": 1,
+        "weno_eps": 1.0e-16,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%end": -3,
+        "format": 1,
+        "precision": 2,
+        "patch_icpp(1)%x_centroid": 0.5,
+        "patch_icpp(1)%length_x": 2.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 1.0 / (1.4 - 1.0),
+        "fluid_pp(1)%pi_inf": 0.0,
+    }
+    geo = {
+        "2D": {"bc_y%beg": -2, "patch_icpp(1)%geometry": 3, "patch_icpp(1)%y_centroid": 0.5, "patch_icpp(1)%length_y": 2.0},
+        "3D": {
+            "p": 15,
+            "z_domain%beg": 0.0,
+            "z_domain%end": 2.0 * math.pi,
+            "bc_y%beg": -14,
+            "bc_z%beg": -1,
+            "bc_z%end": -1,
+            "patch_icpp(1)%geometry": 10,
+            "patch_icpp(1)%y_centroid": 0.0,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%radius": 5.0,
+            "patch_icpp(1)%vel(3)": 0.0,
+        },
+    }
+    # the geometric source's rho u_n^2 / r leaves ~2e-4; the side pressure in it left 1/(2k), ~7% on row 7
+    spec = ConvergenceSpec(runner=run_rest_step, case_path="", expected_order=0.0, tol=2.0e-3, params={d: {**base, **g} for d, g in geo.items()})
+    cases.append(define_convergence_case("Convergence -> Cylindrical -> HLLC geometric source -> pressure step at rest", spec))
 
 
 def _cbc_hoop_check(cases):
@@ -8120,6 +8267,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_f("AMR -> 3D -> Example -> Sedov regrid subcycle", "examples/3D_amr_sedov/case.py", ["--N", "32", "--mode", "amr", "--subcycle"], mods=sedov_io))
 
     amr_golden_tests()
+
+    def axisym_drop_tests():
+        """Static capillary drop on the axis (_axisym_drop)."""
+        stack.push("2D -> Axisymmetric -> Surface Tension -> static drop", _axisym_drop())
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    axisym_drop_tests()
 
     def diagnostic_writer_tests():
         """rank_time_wrt (a rank-0 stdout reporter) runs without perturbing the solution; np=2 for its
