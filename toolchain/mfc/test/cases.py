@@ -41,6 +41,7 @@ from .convergence import (
     run_mg_hugoniot,
     run_mg_wave_speed,
     run_patch_bc_cells,
+    run_rank_invariance,
     run_sod_l1,
     run_transpose_check,
     run_visc_rate,
@@ -494,6 +495,15 @@ def _cyl_wall_checks(cases):
         patches.update({f"patch_bc({i})%centroid({k})": v for k, v in c.items()})
     spec = ConvergenceSpec(runner=run_patch_bc_cells, case_path="", expected_order=0.0, tol=0.0, params={**cyl, **patches})
     cases.append(define_convergence_case("Convergence -> 3D Cylindrical -> patch_bc circles", spec))
+    # Serial I/O builds each rank's grid itself: the half-cell axis layout must be the global one
+    axi = {**one_fluid, "cyl_coord": "T", "m": 25, "n": 103, "p": 0, "y_domain%beg": 0.0, "y_domain%end": 1.0, "t_step_stop": 4, "t_step_save": 4}
+    axi.update({"bc_x%beg": -3, "bc_x%end": -3, "bc_y%beg": -2, "bc_y%end": -3, "dt": 1.0e-3, "patch_icpp(1)%geometry": 3})
+    axi.update({"patch_icpp(1)%x_centroid": 0.5, "patch_icpp(1)%y_centroid": 0.5, "patch_icpp(1)%length_x": 1.0, "patch_icpp(1)%length_y": 1.0})
+    axi.update({"patch_icpp(1)%vel(1)": 0.0, "patch_icpp(1)%vel(2)": 0.0, "num_patches": 2, "patch_icpp(2)%geometry": 2, "patch_icpp(2)%radius": 0.25})
+    axi.update({"patch_icpp(2)%x_centroid": 0.5, "patch_icpp(2)%y_centroid": 0.0, "patch_icpp(2)%alter_patch(1)": "T", "patch_icpp(2)%pres": 2.0})
+    axi.update({"patch_icpp(2)%alpha_rho(1)": 1.5, "patch_icpp(2)%alpha(1)": 1.0, "patch_icpp(2)%vel(1)": 0.0, "patch_icpp(2)%vel(2)": 0.0})
+    spec = ConvergenceSpec(runner=run_rank_invariance, case_path="", expected_order=0.0, tol=1.0e-12, params=axi, num_ranks=4)
+    cases.append(define_convergence_case("Convergence -> 2D Axisymmetric -> serial I/O grid -> 4 MPI Ranks", spec, ppn=4))
 
 
 def _lag_amr_checks(cases, mods: dict, kind: str):

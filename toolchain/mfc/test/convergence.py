@@ -863,6 +863,47 @@ def run_patch_bc_cells(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def _assemble_2d(run_dir: str, num_ranks: int, step: int, num_vars: int) -> typing.Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Global x_cb, y_cb and the conserved fields (vars, y, x) of a 2D serial-I/O run, placed by each rank's own grid."""
+    xs, ys = {}, {}
+    blocks = []
+    for rank in range(num_ranks):
+        xb, yb = (_rank_record(run_dir, rank, step, f"{d}_cb") for d in "xy")
+        q = np.array([_rank_record(run_dir, rank, step, f"q_cons_vf{i}").reshape(yb.size - 1, xb.size - 1) for i in range(1, num_vars + 1)])
+        xs.update(zip(np.round(xb, 12), xb))
+        ys.update(zip(np.round(yb, 12), yb))
+        blocks.append((xb, yb, q))
+    xg, yg = np.array([xs[k] for k in sorted(xs)]), np.array([ys[k] for k in sorted(ys)])
+    out = np.full((num_vars, yg.size - 1, xg.size - 1), np.nan)
+    for xb, yb, q in blocks:
+        i, j = int(np.argmin(np.abs(xg - xb[0]))), int(np.argmin(np.abs(yg - yb[0])))
+        out[:, j : j + yb.size - 1, i : i + xb.size - 1] = q
+    return xg, yg, out
+
+
+def run_rank_invariance(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """spec.params (2D) on 1 rank and on spec.num_ranks ranks with serial I/O (each rank builds its own grid): the cell
+    boundaries and the conserved fields at the last save must agree within spec.tol, relative."""
+    params = {**spec.params, "parallel_io": "F"}
+    nv = int(params["num_fluids"]) + 4 if int(params["model_eqns"]) == 2 else 4
+    res = {}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for ranks in (1, spec.num_ranks):
+            run_dir = os.path.join(tmpdir, str(ranks))
+            os.makedirs(run_dir)
+            _run_targets(_write_case(run_dir, spec, params), ["pre_process", "simulation"], ranks)
+            res[ranks] = _assemble_2d(run_dir, ranks, int(params["t_step_stop"]), nv)
+    lines, worst = [], 0.0
+    for name, a, b in zip(("x_cb", "y_cb", "q"), res[1], res[spec.num_ranks]):
+        rel = float(np.max(np.abs(a - b)) / max(float(np.max(np.abs(a))), 1e-300)) if a.shape == b.shape else math.inf
+        rel = rel if math.isfinite(rel) else math.inf  # a gap between the ranks' grids leaves NaN cells
+        worst = max(worst, rel)
+        lines.append(f"  {name:<5}: 1 vs {spec.num_ranks} ranks max relative difference {rel:.2e}")
+    passed = worst <= spec.tol
+    lines.append(f"  worst {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_lag_momentum(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """spec.params (particles across a static block's faces, in a periodic gas): the x momentum of the gas (level 0, which
     holds the restricted blocks) plus the particles' may drift by at most spec.tol of the particles' initial total |m u|."""
