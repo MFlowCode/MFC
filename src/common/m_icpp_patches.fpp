@@ -1285,10 +1285,11 @@ contains
     !> Convert cylindrical (r, theta) coordinates to Cartesian (y, z) module variables.
     subroutine s_convert_cylindrical_to_cartesian_coord(cyl_y, cyl_z)
 
-        real(wp), intent(in) :: cyl_y, cyl_z
+        real(wp), intent(in)   :: cyl_y, cyl_z
+        real(wp), dimension(3) :: cart
 
-        cart_y = cyl_y*sin(cyl_z)
-        cart_z = cyl_y*cos(cyl_z)
+        cart = f_cyl_to_cart([0._wp, cyl_y, cyl_z])
+        cart_y = cart(2); cart_z = cart(3)
 
     end subroutine s_convert_cylindrical_to_cartesian_coord
 
@@ -1298,7 +1299,7 @@ contains
         real(wp), dimension(1:3), intent(in) :: cyl
         real(wp), dimension(1:3)             :: cart
 
-        cart = (/cyl(1), cyl(2)*sin(cyl(3)), cyl(2)*cos(cyl(3))/)
+        cart = f_cyl_to_cart(cyl)
 
     end function f_convert_cyl_to_cart
 

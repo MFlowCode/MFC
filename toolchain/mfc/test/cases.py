@@ -38,7 +38,7 @@ from .convergence import (
     run_dt_sweep,
     run_h_sweep,
     run_ib_axisym_added_mass,
-    run_ib_axisym_force,
+    run_ib_force_at_rest,
     run_isentropic_release,
     run_lag_axisym,
     run_lag_axisym_beta_dbetadt,
@@ -420,6 +420,7 @@ def _visc_rate_cases(cases):
     _capillary_work_check(cases)
     _csf_drop_checks(cases)
     _ib_axisym_force_check(cases)
+    _ib_cyl3d_force_check(cases)
 
 
 def _axisym_drop(**mods) -> dict:
@@ -641,7 +642,7 @@ def _rest_step_check(cases):
 
 
 def _ib_axisym_force_check(cases):
-    """2D axisymmetric immersed bodies at rest in gas at rest (convergence.run_ib_axisym_force): a sphere on the axis and a torus
+    """2D axisymmetric immersed bodies at rest in gas at rest (convergence.run_ib_force_at_rest): a sphere on the axis and a torus
     off it, at uniform pressure (zero force) and in p = 1 + G x (the axial buoyancy -G V of the 3D body), one forward-Euler step.
     The sphere is 2.3% low here (1.0% at 20 cells per radius); before the r-weighting it was 50% high with a radial force."""
     N = 40  # cells per unit length: R = 0.25 is 10 cells
@@ -696,7 +697,7 @@ def _ib_axisym_force_check(cases):
     R, yc = 0.25, 0.6
     bodies = {"sphere on the axis": (0.0, 4.0 / 3.0 * math.pi * R**3), "torus": (yc, 2.0 * math.pi**2 * R**2 * yc)}
     params = {f"{name}, {label}": ({**base, "patch_ib(1)%y_centroid": y}, V, G) for name, (y, V) in bodies.items() for label, G in (("uniform p", 0.0), ("p = 1 + 0.01 x", 0.01))}
-    spec = ConvergenceSpec(runner=run_ib_axisym_force, case_path="", expected_order=0.0, tol=4.0e-2, params=params)
+    spec = ConvergenceSpec(runner=run_ib_force_at_rest, case_path="", expected_order=0.0, tol=4.0e-2, params=params)
     cases.append(define_convergence_case("Convergence -> IBM -> Axisymmetric -> force on a body at rest", spec))
 
     # A two-way slip sphere (mass 2 rho V) released on the axis under g_x from the hydrostatic state: buoyancy and the added mass
@@ -710,6 +711,109 @@ def _ib_axisym_force_check(cases):
     released.update({"bf_x": "T", "k_x": 0.0, "w_x": 0.0, "p_x": 0.0, "g_x": g, "time_stepper": 3, "dt": 0.01, "t_step_stop": 200, "t_step_save": 200})
     spec = ConvergenceSpec(runner=run_ib_axisym_added_mass, case_path="", expected_order=0.0, tol=1.0e-1, params={"case": released, "V": V, "window": (0.5, 1.5)})
     cases.append(define_convergence_case("Convergence -> IBM -> Axisymmetric -> released sphere -> buoyancy and added mass", spec))
+
+
+def _ib_cyl3d_force_check(cases):
+    """3D cylindrical immersed bodies at rest in gas at rest (convergence.run_ib_force_at_rest), placed in Cartesian space: a
+    sphere on the axis, one across the theta = 0 seam, a cuboid and an ellipsoid off the axis and a cylinder on it. Their marked cells must be those of the analytic
+    body, the force zero at uniform pressure and the buoyancy -G V in p = 1 + G . X, one forward-Euler step."""
+    N = 40  # cells per unit length in x and r; 128 in theta
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": -0.5,
+        "x_domain%end": 0.5,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 1.0,
+        "z_domain%beg": 0.0,
+        "z_domain%end": 2.0 * math.pi,
+        "m": N - 1,
+        "n": N - 1,
+        "p": 127,
+        "cyl_coord": "T",
+        "dt": 1.0e-6,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "weno_order": 5,
+        "weno_eps": 1.0e-16,
+        "mapped_weno": "T",
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%beg": -14,
+        "bc_y%end": -3,
+        "bc_z%beg": -1,
+        "bc_z%end": -1,
+        "format": 1,
+        "precision": 2,
+        "patch_icpp(1)%geometry": 9,
+        "patch_icpp(1)%x_centroid": 0.0,
+        "patch_icpp(1)%y_centroid": 0.0,
+        "patch_icpp(1)%z_centroid": 0.0,
+        "patch_icpp(1)%length_x": 1.0,
+        "patch_icpp(1)%length_y": 2.0,
+        "patch_icpp(1)%length_z": 2.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%vel(3)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 1.0 / (1.4 - 1.0),
+        "fluid_pp(1)%pi_inf": 0.0,
+        "ib": "T",
+        "num_ibs": 1,
+        "fd_order": 2,
+        "ib_force_wrt": "T",
+        "patch_ib(1)%slip": "F",
+    }
+    box, ell = (0.3, 0.2, 0.25), (0.3, 0.4, 0.2)
+    bodies = {
+        "sphere on the axis": (
+            {"patch_ib(1)%geometry": 8, "patch_ib(1)%radius": 0.25, "patch_ib(1)%x_centroid": _OFF_X / N, "patch_ib(1)%y_centroid": 0.0, "patch_ib(1)%z_centroid": 0.0},
+            4.0 / 3.0 * math.pi * 0.25**3,
+        ),
+        "sphere across theta = 0": (
+            {"patch_ib(1)%geometry": 8, "patch_ib(1)%radius": 0.2, "patch_ib(1)%x_centroid": _OFF_X / N, "patch_ib(1)%y_centroid": 0.03, "patch_ib(1)%z_centroid": 0.6},
+            4.0 / 3.0 * math.pi * 0.2**3,
+        ),
+        "cuboid": (
+            {
+                "patch_ib(1)%geometry": 9,
+                "patch_ib(1)%length_x": box[0],
+                "patch_ib(1)%length_y": box[1],
+                "patch_ib(1)%length_z": box[2],
+                "patch_ib(1)%x_centroid": -0.1,
+                "patch_ib(1)%y_centroid": 0.35,
+                "patch_ib(1)%z_centroid": -0.3,
+            },
+            box[0] * box[1] * box[2],
+        ),
+        "ellipsoid": (
+            {
+                "patch_ib(1)%geometry": 13,
+                "patch_ib(1)%length_x": ell[0],
+                "patch_ib(1)%length_y": ell[1],
+                "patch_ib(1)%length_z": ell[2],
+                "patch_ib(1)%x_centroid": 0.05,
+                "patch_ib(1)%y_centroid": -0.4,
+                "patch_ib(1)%z_centroid": 0.2,
+            },
+            math.pi / 6.0 * ell[0] * ell[1] * ell[2],
+        ),
+        "cylinder on the axis": (
+            {"patch_ib(1)%geometry": 10, "patch_ib(1)%radius": 0.15, "patch_ib(1)%length_x": 0.4, "patch_ib(1)%x_centroid": _OFF_X / N, "patch_ib(1)%y_centroid": 0.0, "patch_ib(1)%z_centroid": 0.0},
+            math.pi * 0.15**2 * 0.4,
+        ),
+    }
+    G = (0.01, 0.02, -0.015)
+    params = {f"{name}, {label}": ({**base, **body}, V, g) for name, (body, V) in bodies.items() for label, g in (("uniform p", (0.0, 0.0, 0.0)), ("p = 1 + G . X", G))}
+    spec = ConvergenceSpec(runner=run_ib_force_at_rest, case_path="", expected_order=0.0, tol=2.0e-2, params=params)
+    cases.append(define_convergence_case("Convergence -> IBM -> 3D cylindrical -> markers and force on a body at rest", spec))
 
 
 def _cbc_hoop_check(cases):
@@ -1846,6 +1950,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         )
 
         cases.append(define_case_d(stack, "model_eqns=2", {"model_eqns": 2}))
+
+        # Fixed immersed spheres in an axial stream (#2592). The body is placed in Cartesian (x, r sin(theta), r cos(theta));
+        # image points and the force sum work in Cartesian and map back to (x, r, theta). One sphere sits on the axis, so its
+        # image points cross the axis to the theta + pi partner; the other straddles the theta = 0 seam.
+        cyl_ib = {"ib": "T", "num_ibs": 1, "fd_order": 2, "ib_force_wrt": "T", "patch_ib(1)%slip": "F", "patch_ib(1)%geometry": 8}
+        cyl_ib.update({f"patch_icpp({i})%vel(1)": 0.5 for i in (1, 2, 3)})
+        on_axis = {"patch_ib(1)%x_centroid": 2.5 + _OFF_X / 6, "patch_ib(1)%y_centroid": 0.0, "patch_ib(1)%z_centroid": 0.0, "patch_ib(1)%radius": 0.3}
+        seam = {"patch_ib(1)%x_centroid": 2.5 + _OFF_X / 6, "patch_ib(1)%y_centroid": 0.05, "patch_ib(1)%z_centroid": 0.6, "patch_ib(1)%radius": 0.25}
+        cases.append(define_case_d(stack, "IBM -> Fixed Sphere on the Axis", {**cyl_ib, **on_axis}))
+        cases.append(define_case_d(stack, "IBM -> Fixed Sphere across theta = 0", {**cyl_ib, **seam}))
 
         # Base patches vary in x only, leaving the azimuthal flux zero. Patch 4 adds theta dependence geometrically:
         # with grid_geometry == 3 a cuboid tests Cartesian coordinates, so one offset from the axis covers an (r, theta)

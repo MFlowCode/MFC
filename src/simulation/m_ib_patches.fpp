@@ -26,7 +26,7 @@ module m_ib_patches
     private; public :: s_apply_ib_patches, s_update_ib_rotation_matrix, s_instantiate_STL_models, s_decode_patch_periodicity, &
         & s_encode_patch_periodicity, s_initialize_ib_airfoils, s_get_periodicities, s_get_ib_bound, s_get_ib_aabb, &
         & s_get_neighborhood_idx, s_update_ib_lookup, s_compact_ib_lookup, s_merge_ib_lookup, s_finalize_ib_patches, &
-        & s_get_ib_markers_bbox
+        & s_get_ib_markers_bbox, f_ib_cell_xyz, f_ib_grid_loc
 
     !> lookup arrays for converting global IB indices to local indices
     integer, dimension(num_ib_patches_max_namelist) :: ib_lookup_keys, ib_lookup_vals
@@ -91,8 +91,7 @@ contains
                                 do j = jl, jr
                                     do i = il, ir
                                         ! get coordinate frame centered on IB
-                                        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
-                                        xyz_local(3) = z_cc(k) - center(3)
+                                        xyz_local = f_ib_cell_xyz(i, j, k) - center
                                         ! rotate the frame into the IB's coordinates
                                         xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -172,8 +171,7 @@ contains
                         do j = jl, jr
                             do i = il, ir
                                 ! get coordinate frame centered on IB
-                                xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
-                                xyz_local(3) = 0._wp
+                                xyz_local = f_ib_cell_xyz(i, j, 0) - center
                                 ! rotate the frame into the IB's coordinates
                                 xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -259,8 +257,7 @@ contains
                                         if (i > ib_box(2, patch_id, xp, yp, zp) .or. j > ib_box(4, patch_id, xp, yp, &
                                             & zp) .or. k > ib_box(6, patch_id, xp, yp, zp)) cycle
                                         ! get coordinate frame centered on IB
-                                        xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
-                                        xyz_local(3) = z_cc(k) - center(3)
+                                        xyz_local = f_ib_cell_xyz(i, j, k) - center
                                         ! rotate the frame into the IB's coordinates
                                         xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -348,8 +345,7 @@ contains
                                 j = ib_box(3, patch_id, xp, yp, 0) + jj
                                 if (i > ib_box(2, patch_id, xp, yp, 0) .or. j > ib_box(4, patch_id, xp, yp, 0)) cycle
                                 ! get coordinate frame centered on IB
-                                xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
-                                xyz_local(3) = 0._wp
+                                xyz_local = f_ib_cell_xyz(i, j, 0) - center
                                 ! rotate the frame into the IB's coordinates
                                 xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -673,9 +669,27 @@ contains
         real(wp), dimension(3), intent(in)    :: center
         integer, intent(out)                  :: il, ir, jl, jr, kl, kr
         real(wp), dimension(3)                :: bbox_min, bbox_max
+        real(wp)                              :: r_lo, r_hi  !< 3D cylindrical: radial extent of the box
         logical                               :: outside_domain
 
         call s_get_ib_aabb(patch, center, bbox_min, bbox_max)
+
+        ! 3D cylindrical: the Cartesian box spans |r| in [r_lo, r_hi] (a halo row below the axis holds |r| = -y_cc) and any theta
+        if (grid_geometry == 3) then
+            r_hi = sqrt(max(bbox_min(2)**2, bbox_max(2)**2) + max(bbox_min(3)**2, bbox_max(3)**2))
+            r_lo = sqrt(max(bbox_min(2), -bbox_max(2), 0._wp)**2 + max(bbox_min(3), -bbox_max(3), 0._wp)**2)
+            if (bbox_min(1) > x_cc(m + buff_size) .or. bbox_max(1) < x_cc(-buff_size) .or. r_lo > y_cc(n + buff_size)) then
+                il = 1; ir = 0; jl = 1; jr = 0; kl = 1; kr = 0
+                return
+            end if
+            il = -buff_size; ir = m + buff_size
+            jl = -buff_size; jr = n + buff_size
+            call get_indices_from_bounds(bbox_min(1), bbox_max(1), x_cc, il, ir)
+            call get_indices_from_bounds(r_lo, r_hi, y_cc, jl, jr)
+            if (r_lo < -y_cc(-buff_size)) jl = -buff_size
+            kl = -buff_size; kr = p + buff_size
+            return
+        end if
 
         ! completely skip patches whose bounding box does not overlap this rank's domain
         ! Markers cover the full halo: image-point stencils of ghost points near a rank boundary read markers up to
@@ -745,6 +759,35 @@ contains
         right_index = itr_right
 
     end subroutine get_indices_from_bounds
+
+    !> Cartesian position of cell (i, j, k)'s centre; 3D cylindrical (x, r, theta) cells through f_cyl_to_cart, 2D at z = 0
+    function f_ib_cell_xyz(i, j, k) result(xyz)
+
+        $:GPU_ROUTINE(function_name='f_ib_cell_xyz', parallelism='[seq]', cray_inline=True)
+        integer, intent(in)    :: i, j, k
+        real(wp), dimension(3) :: xyz
+
+        xyz(1) = x_cc(i); xyz(2) = y_cc(j); xyz(3) = 0._wp
+        if (p > 0) xyz(3) = z_cc(k)
+        if (grid_geometry == 3) xyz = f_cyl_to_cart(xyz)
+
+    end function f_ib_cell_xyz
+
+    !> Grid coordinates of the Cartesian point xyz, the inverse of f_ib_cell_xyz: 3D cylindrical (x, r, theta), theta in the
+    !! domain's [0, 2 pi) (every rank holds the full turn; a stencil reaching across the axis reads the rows below it, s_axis);
+    !! elsewhere xyz itself
+    function f_ib_grid_loc(xyz) result(loc)
+
+        $:GPU_ROUTINE(function_name='f_ib_grid_loc', parallelism='[seq]', cray_inline=True)
+        real(wp), dimension(3), intent(in) :: xyz
+        real(wp), dimension(3)             :: loc
+
+        loc = xyz
+        if (grid_geometry /= 3) return
+        loc(2) = sqrt(xyz(2)**2 + xyz(3)**2)
+        loc(3) = modulo(atan2(xyz(2), xyz(3)), 2._wp*pi)
+
+    end function f_ib_grid_loc
 
     !> Encode the patch ID with a unique offset containing periodicity information
     subroutine s_encode_patch_periodicity(patch_id, x_periodicity, y_periodicity, z_periodicity, encoded_patch_id)
@@ -940,8 +983,13 @@ contains
             end if
         #:endfor
 
+        ! 3D cylindrical: bodies are placed in Cartesian space, where theta wraps by itself
+        if (grid_geometry == 3) then
+            yp_lower = 0; yp_upper = 0
+        end if
+
         ! z only if 3D
-        if (present(zp_lower) .and. num_dims == 3) then
+        if (present(zp_lower) .and. num_dims == 3 .and. grid_geometry /= 3) then
             if (ib_bc_z%beg == BC_PERIODIC) then
                 zp_lower = -1
                 zp_upper = 1
