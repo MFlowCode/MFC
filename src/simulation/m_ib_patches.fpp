@@ -783,9 +783,7 @@ contains
         real(wp), dimension(3)             :: loc
 
         loc = xyz
-        if (grid_geometry /= 3) return
-        loc(2) = sqrt(xyz(2)**2 + xyz(3)**2)
-        loc(3) = modulo(atan2(xyz(2), xyz(3)), 2._wp*pi)
+        if (grid_geometry == 3) loc = f_cart_to_cyl(xyz)
 
     end function f_ib_grid_loc
 
