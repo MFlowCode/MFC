@@ -602,6 +602,24 @@ def make_3d_box_patches(
 
 
 # Water-like liquid with 4 % air bubbles at equilibrium (R0 = 1, p0 = 1) in each of BASE_CFG's three patches
+# Fluid 2, an ideal gas, mixed into every patch; shared by the two-fluid tests
+TWO_FLUID_MODS = {
+    "fluid_pp(2)%gamma": 2.5,
+    "fluid_pp(2)%eos": "ideal_gas",
+    "patch_icpp(1)%alpha_rho(1)": 0.81,
+    "patch_icpp(1)%alpha(1)": 0.9,
+    "patch_icpp(1)%alpha_rho(2)": 0.19,
+    "patch_icpp(1)%alpha(2)": 0.1,
+    "patch_icpp(2)%alpha_rho(1)": 0.25,
+    "patch_icpp(2)%alpha(1)": 0.5,
+    "patch_icpp(2)%alpha_rho(2)": 0.25,
+    "patch_icpp(2)%alpha(2)": 0.5,
+    "patch_icpp(3)%alpha_rho(1)": 0.08,
+    "patch_icpp(3)%alpha(1)": 0.2,
+    "patch_icpp(3)%alpha_rho(2)": 0.0225,
+    "patch_icpp(3)%alpha(2)": 0.8,
+}
+
 BUBBLE_EE_MODS = {
     "fluid_pp(1)%gamma": 0.16,
     "fluid_pp(1)%eos": "stiffened_gas",
@@ -1064,25 +1082,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             stack.push(f"{num_fluids} Fluid(s)", {"num_fluids": num_fluids})
 
             if num_fluids == 2:
-                stack.push(
-                    "",
-                    {
-                        "fluid_pp(2)%gamma": 2.5,
-                        "fluid_pp(2)%eos": "ideal_gas",
-                        "patch_icpp(1)%alpha_rho(1)": 0.81,
-                        "patch_icpp(1)%alpha(1)": 0.9,
-                        "patch_icpp(1)%alpha_rho(2)": 0.19,
-                        "patch_icpp(1)%alpha(2)": 0.1,
-                        "patch_icpp(2)%alpha_rho(1)": 0.25,
-                        "patch_icpp(2)%alpha(1)": 0.5,
-                        "patch_icpp(2)%alpha_rho(2)": 0.25,
-                        "patch_icpp(2)%alpha(2)": 0.5,
-                        "patch_icpp(3)%alpha_rho(1)": 0.08,
-                        "patch_icpp(3)%alpha(1)": 0.2,
-                        "patch_icpp(3)%alpha_rho(2)": 0.0225,
-                        "patch_icpp(3)%alpha(2)": 0.8,
-                    },
-                )
+                stack.push("", TWO_FLUID_MODS)
                 cases.append(define_case_d(stack, ["model_eqns=3", "bc=-8"], {"model_eqns": 3, **get_bc_mods(-8, dim_info)}))
                 if dim_info[0] == ["x"]:
                     # Fluid 1 on its own reference curve beside an ideal gas, so one kernel carries both EOS paths.
@@ -2588,6 +2588,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             cases.append(define_case_d(stack, "Sigma Time", {"acoustic(1)%gauss_sigma_time": 0.01}))
             cases.append(define_case_d(stack, "Sigma Dist", {"acoustic(1)%gauss_sigma_dist": 0.01}))
             cases.append(define_case_d(stack, "Dipole", {"acoustic(1)%gauss_sigma_dist": 0.01, "acoustic(1)%dipole": "T"}))
+            # Fluid 2 is absent everywhere, so the source must add no mass to it: its partial density stays
+            # exactly zero (MFlowCode/MFC#1921, where every continuity equation received the whole source).
+            absent = {"num_fluids": 2, "fluid_pp(2)%gamma": 2.5, "fluid_pp(2)%eos": "ideal_gas"}
+            absent.update({f"patch_icpp({i})%{v}(2)": 0.0 for i in range(1, 4) for v in ["alpha_rho", "alpha"]})
+            cases.append(define_case_d(stack, ["2 Fluid(s)", "Absent Fluid"], {"acoustic(1)%gauss_sigma_time": 0.01, **absent}))
+            # The added mass must carry its formation energy qv into E, and under the six-equation model each
+            # phasic internal energy must take its share, or a qv that differs between the phases unbalances
+            # the phasic pressures and the relaxation moves the volume fractions
+            six_eq = {"num_fluids": 2, "model_eqns": 3, "fluid_pp(1)%qv": 1.0, "acoustic(1)%gauss_sigma_time": 0.01, **TWO_FLUID_MODS}
+            cases.append(define_case_d(stack, ["2 Fluid(s)", "model_eqns=3"], six_eq))
             stack.pop()
 
         elif len(dim_info[0]) == 2:
@@ -2664,19 +2674,19 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # Two-fluid bubbly: the void fraction is the last advection slot, so the mixture rule must
             # sum the material slots only. Nothing else in the suite runs bubbles_euler with
             # num_fluids > 1, which is why summing the void went unnoticed (MFlowCode/MFC#1762 review).
+            two_fluid = {
+                "num_fluids": 2,
+                "fluid_pp(2)%gamma": 2.5,
+                "fluid_pp(2)%eos": "stiffened_gas",
+                "fluid_pp(2)%pi_inf": 0.0,
+                "patch_icpp(1)%alpha_rho(2)": 1e-08,
+                "patch_icpp(2)%alpha_rho(2)": 1e-08,
+                "patch_icpp(3)%alpha_rho(2)": 1e-08,
+                "patch_icpp(1)%alpha(2)": 4e-02,
+                "patch_icpp(2)%alpha(2)": 4e-02,
+                "patch_icpp(3)%alpha(2)": 4e-02,
+            }
             if len(dim_info[0]) == 1:
-                two_fluid = {
-                    "num_fluids": 2,
-                    "fluid_pp(2)%gamma": 2.5,
-                    "fluid_pp(2)%eos": "stiffened_gas",
-                    "fluid_pp(2)%pi_inf": 0.0,
-                    "patch_icpp(1)%alpha_rho(2)": 1e-08,
-                    "patch_icpp(2)%alpha_rho(2)": 1e-08,
-                    "patch_icpp(3)%alpha_rho(2)": 1e-08,
-                    "patch_icpp(1)%alpha(2)": 4e-02,
-                    "patch_icpp(2)%alpha(2)": 4e-02,
-                    "patch_icpp(3)%alpha(2)": 4e-02,
-                }
                 cases.append(define_case_d(stack, "2 Fluid(s)", two_fluid))
                 # mpp_lim rescales the liquid fractions to the void fraction per cell in pre_process
                 cases.append(define_case_d(stack, ["2 Fluid(s)", "mpp_lim"], {**two_fluid, "mpp_lim": "T"}))
@@ -2703,6 +2713,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 stack.pop()
 
             stack.push("", {"polytropic": "T", "bubble_model": 2})
+            # The mixture is the liquid alone (fluid 1), so the source must leave fluid 2 at its initial value.
+            if len(dim_info[0]) == 1:
+                cases.append(define_case_d(stack, ["2 Fluid(s)", "Acoustic Source"], two_fluid))
             cases.append(define_case_d(stack, "nb=1", {"nb": 1}))
 
             stack.push("adv_n=T", {"adv_n": "T"})
