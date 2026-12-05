@@ -1086,7 +1086,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("", {"patch_icpp(1)%cf_val": 1, "patch_icpp(2)%cf_val": 0, "patch_icpp(3)%cf_val": 1, "sigma": 1, "model_eqns": 3, "surface_tension": "T"})
         cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3"], {}))
         for bc in [-5, -16]:
-            cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3", f"bc={bc}"], {"bc_x%beg": bc, "bc_x%end": bc}))
+            mods = {"bc_x%beg": bc, "bc_x%end": bc}
+            # sigma = 1 puts dt at 0.5-0.8 of the capillary limit sqrt(rho dx^3/(2 pi sigma)) here: grid-scale capillary modes grew
+            # roundoff by 1e6 over the 50 steps, past the golden tolerance across compilers
+            if bc == -5 and len(dim_info[0]) == 2:
+                mods["sigma"] = 0.1
+            cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3", f"bc={bc}"], mods))
         # the flat layers above carry no net capillary force; patch 3 as a circle (sphere) inside patch 2, which then fills the
         # top layer too, does (sigma/R ~ 0.1 p)
         axes = dim_info[0]
