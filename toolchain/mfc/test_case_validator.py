@@ -1172,7 +1172,6 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
     def test_uncover_fill_needs_hllc_cartesian_two_equation(self):
         body = {**self.case(), "ib_uncover_fill": "T", "patch_ib(1)%moving_ibm": 1}
         self.assertAccepts(body)
-        self.assertRejects({**body, "cyl_coord": "T"}, "ib_uncover_fill requires Cartesian coordinates")
         self.assertRejects({**body, "riemann_solver": 1}, "ib_uncover_fill requires riemann_solver = 2")
 
     def test_ib_forces_are_accepted_with_dual_pass_hypoelastic_hlld(self):
@@ -1702,6 +1701,10 @@ class TestCylindricalRejections(ConstraintTestCase):
                 self.assertRejects({**body, f"patch_ib(1)%angular_vel({j})": 0.1}, "patch_ib(1)%angular_vel must be 0 in 2D axisymmetric coordinates")
         # a fixed body keeps whatever velocity it is given (unused)
         self.assertAccepts({**self.AXISYM, **ib, "patch_ib(1)%vel(2)": 0.1})
+        # the uncovered-cell fill averages intensive states: 2D axisymmetric yes, 3D cylindrical (no moving bodies) no
+        fill = {**ib, "ib_uncover_fill": "T", "patch_ib(1)%moving_ibm": 1, "patch_ib(1)%vel(1)": 0.1}
+        self.assertAccepts({**self.AXISYM, **fill})
+        self.assertRejects({**self.CYL_3D, **fill, "patch_ib(1)%geometry": 8}, "ib_uncover_fill does not support 3D cylindrical coordinates")
 
     def test_bubbles_lagrange_in_3d(self):
         self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")

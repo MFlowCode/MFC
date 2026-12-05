@@ -2585,6 +2585,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             }
             cases.append(define_case_d(stack, "IBM -> Axisymmetric -> Fixed Sphere on the Axis -> Force", axisym))
             cases.append(define_case_d(stack, "IBM -> Axisymmetric -> Two-way Sphere on the Axis", {**axisym, "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 0.05}))
+            # A cell the fast sphere uncovers takes the mean state of its fluid neighbours (an unweighted mean of intensive states)
+            uncover = {**axisym, "patch_ib(1)%moving_ibm": 1, "patch_ib(1)%vel(1)": 1.0, "ib_uncover_fill": "T"}
+            cases.append(define_case_d(stack, "IBM -> Axisymmetric -> Moving Sphere on the Axis -> ib_uncover_fill", uncover))
 
         if len(dim_info[0]) == 2 and not viscous and num_fluids == 1:
             # A circle turning at a prescribed rate in gas at rest. The ghost pressure carries the centripetal term
