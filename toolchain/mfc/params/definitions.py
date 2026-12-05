@@ -1094,6 +1094,7 @@ def _load():
         ("inj_rho", REAL),
         ("inj_radius", REAL),
         ("inj_swirl", REAL),
+        ("inj_tau", REAL),
     ]:
         _ib_attrs[a] = (pt, _ib_tags)
     for j in range(1, 4):

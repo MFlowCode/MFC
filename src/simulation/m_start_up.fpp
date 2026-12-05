@@ -849,6 +849,7 @@ contains
         if (cfl_dt .and. .not. ib) call s_write_restart_time(save_count)
         ! Write IB kinematic state for restart (its records carry the time)
         if (ib) call s_write_ib_state_file(save_count)
+        if (ib) call s_write_inj_port_state(save_count)
         if (ib .and. amr .and. chemistry .and. chem_params%diffusion) call s_amr_ib_tcond_restart(save_count, .true.)
         if (ib .and. ib_surface_wrt) call s_write_ib_surface(save_count)
         ! Fine-level AMR restart file (current box + intersection-local fine state) alongside the level-0 restart
@@ -1016,6 +1017,7 @@ contains
             end if
             call s_build_ib_neighborhood()
             call s_ibm_setup()
+            call s_inj_port_restart(merge(n_start, t_step_start, cfl_dt .and. n_start > 0))
             ! the wall conduction temperature of the last stage, which the saved state cannot reproduce
             if (chemistry .and. chem_params%diffusion .and. merge(n_start, t_step_start, &
                 & cfl_dt) > 0) call s_read_ib_conduction_temperature(merge(n_start, t_step_start, cfl_dt))
@@ -1548,6 +1550,7 @@ contains
         ib_patch%inj_center = 0._wp
         ib_patch%inj_profile = 0
         ib_patch%inj_swirl = 0._wp
+        ib_patch%inj_tau = 0._wp
         ! Selector for the prescribed-kinematics block; zero leaves the eleven kin_* reals unread.
         ib_patch%kin_model = 0
 

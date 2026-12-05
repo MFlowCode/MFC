@@ -1204,6 +1204,12 @@ class CaseValidator:
         self.prohibit(ib_flux_wall and self.get("amr", "F") == "T", "ib_flux_wall is not supported with amr (#2230)")
         for i in reacting:
             self.prohibit(ib_flux_wall and blows[i], f"ib_flux_wall: reacting patch_ib({i}) cannot also blow (v_blow, inj_species)")
+        # The port's mass-flow control measures the flux-wall port faces and scales the injected fluid's blowing speed
+        for i in bodies:
+            inj_tau = self.get(f"patch_ib({i})%inj_tau", 0.0) or 0.0
+            self.prohibit(inj_tau < 0, f"patch_ib({i})%inj_tau must be >= 0")
+            self.prohibit(inj_tau > 0 and not ib_flux_wall, f"patch_ib({i})%inj_tau requires ib_flux_wall")
+            self.prohibit(inj_tau > 0 and not injects[i], f"patch_ib({i})%inj_tau requires inj_fluid > 0 (without chemistry)")
         self.prohibit(many_ib_patch_parallelism and not ib, "many_ib_patch_parallelism requires ib to be enabled")
         ib_second_order_vel = self.get("ib_second_order_vel", "F") == "T"
         friction_eps = self.get("ib_friction_slip_eps")

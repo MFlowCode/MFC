@@ -679,6 +679,7 @@ contains
             ! join the sum, and their release is restricted into the covered cells.
             if (amr .and. ib_mass_relax > 0) call s_amr_ib_mass(.false., amr_q0)
             if (ib_exchange) call s_update_ib_temperatures(dt, q_cons_ts(1)%vf)
+            if (inj_ctl) call s_inj_port_control(dt)
             if (ib_mass_relax > 0) then
                 call s_conserve_ib_mass(q_cons_ts(1)%vf, .false.)
                 if (amr) call s_amr_ib_mass(.true., amr_q0)

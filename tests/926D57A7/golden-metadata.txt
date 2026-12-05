@@ -1,12 +1,12 @@
-This file was created on 2026-12-04 18:50:34.367669.
+This file was created on 2026-12-05 13:04:41.419775.
 
 mfc.sh:
 
-    Invocation: test --no-mpi -j 16 --generate --only 136BE5BD 6B97EDC3 29753277 926D57A7 798D3ADA
+    Invocation: test --generate --only 136BE5BD 6B97EDC3 29753277 4FC51B9E D1E46B8C 233540DF A36825FA 2468E62E 926D57A7 E08F8554 5C5D8D2F 7C804383 351AB392 EBA7299E 37899666 -j 16 --no-gpu --no-mpi
     Lock:       mpi=No & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        09b5bda0edd3cdd5c0addc4ab48ff7907dc7ab24 on master (dirty)
+    Git:        f8d6c4064470dde423bcbd11ca055b20475fb065 on ib-fluid-injection (dirty)
 
-pre_process:
+syscheck:
 
     CMake Configuration:
     
@@ -15,10 +15,10 @@ pre_process:
         C       : CrayClang v19.0.0 (/opt/cray/pe/craype/2.7.34/bin/cc)
         Fortran : Cray v19.0.0 (/opt/cray/pe/craype/2.7.34/bin/ftn)
     
-        PRE_PROCESS   : ON
+        PRE_PROCESS   : OFF
         SIMULATION    : OFF
         POST_PROCESS  : OFF
-        SYSCHECK      : OFF
+        SYSCHECK      : ON
         DOCUMENTATION : OFF
         ALL           : OFF
     
@@ -40,7 +40,7 @@ pre_process:
         OMPI_CXX : 
         OMPI_FC  : 
 
-syscheck:
+pre_process:
 
     CMake Configuration:
     
@@ -49,10 +49,10 @@ syscheck:
         C       : CrayClang v19.0.0 (/opt/cray/pe/craype/2.7.34/bin/cc)
         Fortran : Cray v19.0.0 (/opt/cray/pe/craype/2.7.34/bin/ftn)
     
-        PRE_PROCESS   : OFF
+        PRE_PROCESS   : ON
         SIMULATION    : OFF
         POST_PROCESS  : OFF
-        SYSCHECK      : ON
+        SYSCHECK      : OFF
         DOCUMENTATION : OFF
         ALL           : OFF
     

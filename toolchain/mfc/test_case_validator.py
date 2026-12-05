@@ -1243,6 +1243,14 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**inj, "surface_tension": "T"}, "ib_flux_wall is not supported with bubbles_euler, surface_tension or mhd")
         self.assertRejects({**inj, "riemann_solver": 1}, "ib_flux_wall requires riemann_solver = 2 (HLLC)")
 
+    def test_a_port_flow_control_needs_a_flux_wall_port(self):
+        """inj_tau scales a flux-wall port's blowing speed to hold its mass flow, so it needs that port."""
+        inj = {**self.case(v_blow=1.0, inj_fluid=2, inj_rho=1000.0, inj_radius=0.05), "num_fluids": 2, "ib_flux_wall": "T"}
+        self.assertAccepts({**inj, "patch_ib(1)%inj_tau": 1.0e-6})
+        self.assertRejects({**inj, "patch_ib(1)%inj_tau": -1.0}, "inj_tau must be >= 0")
+        self.assertRejects({**inj, "ib_flux_wall": "F", "patch_ib(1)%inj_tau": 1.0e-6}, "inj_tau requires ib_flux_wall")
+        self.assertRejects({**inj, "patch_ib(1)%inj_fluid": 0, "patch_ib(1)%inj_tau": 1.0e-6}, "inj_tau requires inj_fluid > 0")
+
     def test_the_twall_window_is_read_from_m_constants(self):
         """The bound must track the Fortran parameter the solver actually clamps to, or the two
         drift and a case the validator accepts is one the reconstruction cannot represent."""

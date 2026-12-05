@@ -5,6 +5,11 @@
 #   patch_ib(1)%inj_fluid     -- fluid that fills the port's ghost points (2 = water); the pressure comes from the flow
 #   patch_ib(1)%inj_rho       -- density of the injected water [kg/m^3]
 #   patch_ib(1)%inj_radius    -- port radius about patch_ib(1)%inj_center (body frame, from the centroid); 0 = whole surface
+#   patch_ib(1)%inj_tau       -- relaxation time of the control that holds the port's mass flow at rho_inj v_blow A
+#
+# ib_flux_wall carries the water through the port faces at their HLLC velocity and keeps the rest of the cylinder impermeable.
+# MUSCL-THINC with alt_soundspeed keeps the water volume fraction bounded at the jet's interface; with WENO5 it undershoots
+# below 0 there and the pressure turns negative within about 1 ms (see case.md, inj_radius).
 #
 # Set "patch_ib(1)%slip": "T" for a slip body: the water then leaves with the crossflow's tangential speed.
 import json
@@ -38,14 +43,14 @@ print(
             "t_step_save": 2000,
             "num_patches": 1,
             "model_eqns": 2,
-            "alt_soundspeed": "F",
+            "alt_soundspeed": "T",
             "num_fluids": 2,
             "mixture_err": "T",
             "time_stepper": 3,
-            "weno_order": 5,
-            "weno_eps": 1.0e-16,
-            "mapped_weno": "T",
-            "mp_weno": "T",
+            "recon_type": 2,  # MUSCL
+            "muscl_order": 2,
+            "muscl_lim": 4,
+            "int_comp": 1,  # THINC interface compression
             "riemann_solver": 2,  # HLLC: a diffusive solver leaks the dense injectant into the gas (see case.md, inj_radius)
             "wave_speeds": 1,
             "avg_state": 2,
@@ -55,6 +60,7 @@ print(
             "bc_y%end": -3,
             "ib": "T",
             "num_ibs": 1,
+            "ib_flux_wall": "T",
             "fd_order": 2,
             "format": 1,
             "precision": 2,
@@ -84,6 +90,7 @@ print(
             "patch_ib(1)%inj_rho": rho_w,
             "patch_ib(1)%inj_radius": 0.3 * R,
             "patch_ib(1)%inj_center(2)": R,
+            "patch_ib(1)%inj_tau": 2.0e-6,  # about 110 steps
             "fluid_pp(1)%gamma": 1.0 / (gam_a - 1.0),
             "fluid_pp(1)%eos": "ideal_gas",
             "fluid_pp(2)%gamma": 1.0 / (gam_w - 1.0),

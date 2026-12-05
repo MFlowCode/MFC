@@ -1825,8 +1825,17 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 if num_fluids == 2:
                     cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> model_eqns=3{suffix}", {**inj, "model_eqns": 3}))
                     cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> inj_profile=1{suffix}", {**inj, "patch_ib(1)%inj_profile": 1}))
-                    # The port's faces carry the injected fluid's fluxes; the rest of a no-slip body is impermeable
+                    # The port's faces carry the injected fluid at their HLLC velocity; the rest of a no-slip body is impermeable
                     cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_flux_wall{suffix}", {**inj, "ib_flux_wall": "T", "riemann_solver": 2}))
+                    # inj_tau scales the port's blowing speed to hold its mass flow (tau of 5 steps, so it acts within the test).
+                    # No restart check: the flux wall's first stage after a restart is impermeable (its rates are not saved)
+                    cases.append(
+                        define_case_d(
+                            stack,
+                            f"Circle -> inj_fluid port -> ib_flux_wall -> inj_tau{suffix}",
+                            {**inj, "ib_flux_wall": "T", "riemann_solver": 2, "patch_ib(1)%inj_tau": 5 * BASE_CFG["dt"]},
+                        )
+                    )
                     if slip:
                         cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_slip_ccst{suffix}", {**inj, "ib_slip_ccst": "T"}))
 

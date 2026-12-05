@@ -283,6 +283,7 @@ contains
             patch_ib(i)%inj_center = 0._wp
             patch_ib(i)%inj_profile = 0
             patch_ib(i)%inj_swirl = 0._wp
+            patch_ib(i)%inj_tau = 0._wp
 
             ! Variables to handle moving immersed boundaries, defaulting to no movement
             patch_ib(i)%moving_ibm = 0

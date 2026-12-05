@@ -1415,9 +1415,11 @@ contains
                                         end if
 
                                         ! ib_flux_wall: at a face between fluid and a flux-wall body the species, mass and energy
-                                        ! fluxes are the body cell's wall rates (s_ibm_correct_state) times its area share and the
-                                        ! fluid cell's positivity factor, signed into the gas; the momentum flux keeps the pressure
-                                        ! terms and replaces what the Riemann mass flux carried with the wall's blowing gas
+                                        ! fluxes are, with chemistry, the body cell's wall rates (s_ibm_correct_state) times its
+                                        ! area share and the fluid cell's positivity factor, signed into the gas; without, an
+                                        ! injection port's fluid at the face's Riemann velocity (other faces impermeable). The
+                                        ! momentum flux keeps the pressure terms and replaces what the Riemann mass flux carried
+                                        ! with the wall's blowing gas
                                         #:if not HYPO
                                             ib_fw = .false.
                                             if (ib_flux_wall) then
@@ -1442,11 +1444,15 @@ contains
                                                     end do
                                                     flux_rs_vf(${SF('')}$, eqn_idx%cont%beg) = fw_m
                                                 else
-                                                    ! The injected fluid (ibw_f; 0 = impermeable) at its port volume fractions,
-                                                    ! moving at the port's normal velocity, which is also the face velocity of the
-                                                    ! alpha*div(u) source
+                                                    ! The injected fluid (ibw_f; 0 = impermeable) at its port volume fractions and
+                                                    ! density (ibw_m), moving at this face's own Riemann velocity when that points
+                                                    ! into the fluid (zero otherwise), which is also the face velocity of the
+                                                    ! alpha*div(u) source: the fluxes then agree with the pressure field the solver
+                                                    ! sees, and the port's flow rate is set through the ghost state (inj_tau)
                                                     fw_f = nint(ib_wall_src(ibw_f)%sf(${SF(' + fw_o')}$))
-                                                    fw_v = fw_a*ib_wall_src(ibw_v)%sf(${SF(' + fw_o')}$)
+                                                    fw_v = 0._wp
+                                                    if (fw_f > 0) fw_v = real(1 - 2*fw_o, wp)*max(real(1 - 2*fw_o, &
+                                                        & wp)*flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg), 0._wp)
                                                     $:GPU_LOOP(parallelism='[seq]')
                                                     do i = 1, num_fluids
                                                         fw_al = 0._wp
@@ -1454,7 +1460,7 @@ contains
                                                             & wp)*inj_alpha_trace, inj_alpha_trace, i == fw_f)
                                                         flux_rs_vf(${SF('')}$, &
                                                                    & eqn_idx%cont%beg + i - 1) &
-                                                                   & = fw_al*fw_a*ib_wall_src(ibw_m)%sf(${SF(' + fw_o')}$)
+                                                                   & = fw_al*fw_v*ib_wall_src(ibw_m)%sf(${SF(' + fw_o')}$)
                                                         flux_rs_vf(${SF('')}$, eqn_idx%adv%beg + i - 1) = fw_al*fw_v
                                                         fw_m = fw_m + flux_rs_vf(${SF('')}$, eqn_idx%cont%beg + i - 1)
                                                     end do
@@ -1468,7 +1474,13 @@ contains
                                                                & s_R > 0._wp)*pcorr) + fw_m*ib_wall_src(ibw_u + i &
                                                                & - 1)%sf(${SF(' + fw_o')}$)
                                                 end do
-                                                flux_rs_vf(${SF('')}$, eqn_idx%E) = fw_a*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
+                                                if (chemistry) then
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%E) = fw_a*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
+                                                else
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%E) = fw_m*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
+                                                end if
                                             end if
                                         #:endif
 

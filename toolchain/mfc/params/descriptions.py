@@ -478,6 +478,7 @@ PATTERNS = [
     (r"patch_ib\((\d+)\)%inj_radius", "Radius of the injection port of IB patch {0} (0 = the whole surface)"),
     (r"patch_ib\((\d+)\)%inj_profile", "Blowing profile across the port of IB patch {0} (0 uniform, 1 parabolic, 2 one-seventh power law)"),
     (r"patch_ib\((\d+)\)%inj_swirl", "Swirl speed at the port edge of IB patch {0}, about the outward normal (3D)"),
+    (r"patch_ib\((\d+)\)%inj_tau", "Relaxation time of the port mass-flow control of IB patch {0} (ib_flux_wall; 0 = off)"),
     (r"patch_ib\((\d+)\)%inj_center\((\d+)\)", "Component {1} of the injection-port centre of IB patch {0} (body frame, from the centroid)"),
     (r"patch_ib\((\d+)\)%burn_rate_exp", "Vieille's-law exponent n of pressure-coupled blowing for IB patch {0}"),
     (r"patch_ib\((\d+)\)%burn_rate_pref", "Vieille's-law reference pressure for IB patch {0} (0 = constant v_blow)"),

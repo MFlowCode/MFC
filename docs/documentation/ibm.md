@@ -39,6 +39,7 @@ Drag and Nusselt number of a cylinder: @ref validation_cyl_drag_nu. Interpolatio
 | `inj_species` | with chemistry, the species injected |
 | `inj_radius`, `inj_center` | restricts blowing and injection to a port: the surface within `inj_radius` of the axis from the centroid through `inj_center` |
 | `inj_profile`, `inj_swirl` | the port's speed profile (uniform, parabolic, power law) and swirl (3D) |
+| `inj_tau` | with `ib_flux_wall`, the relaxation time of the control that holds a port's mass flow at \f$\rho_{inj} v_{blow} A\f$ |
 
 Examples: `examples/2D_ibm_burning_grain`, `examples/2D_ibm_flameholder`, `examples/2D_ibm_liquid_injector`.
 

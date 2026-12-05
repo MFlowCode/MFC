@@ -420,6 +420,7 @@ module m_derived_types
         real(wp), dimension(1:3) :: inj_center  !< Port centre, body frame, relative to the centroid
         integer :: inj_profile  !< Port blowing profile: 0 uniform, 1 parabolic, 2 one-seventh power law (v_blow at the centre)
         real(wp) :: inj_swirl  !< Swirl speed at the port edge, solid-body rotation about the outward normal (3D)
+        real(wp) :: inj_tau  !< Relaxation time of the port's mass-flow control (ib_flux_wall); 0 = off
         real(wp) :: mass, moment  !< mass and moment of inertia of object used to compute forces in 2-way coupling
         !> Body-frame second moment about the centroid per unit mass (xx, yy, zz, xy, xz, yz), summed over the body's cells at
         !! set-up, for a moving body without an analytic moment of inertia
