@@ -18,8 +18,8 @@ module m_amr_transfer
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_integer_max
-    use m_amr_registers, only: s_amr_reflux_apply_faces, s_amr_cap_spread_faces, s_amr_parent_foot, freg, s_amr_reg_prepare, &
-        & s_amr_reflux_faces, f_amr_block_near
+    use m_amr_registers, only: f_amr_cyl_child_xi, s_amr_reflux_apply_faces, s_amr_cap_spread_faces, s_amr_parent_foot, freg, &
+        & s_amr_reg_prepare, s_amr_reflux_faces, f_amr_block_near
     use m_phase_timing
     use m_amr_state
     use m_amr_wave
@@ -448,6 +448,7 @@ contains
                     xiz = 0._wp; if (d3) xiz = (real(mod(fk, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                     cj = il2 + fj/rrat - oy; if (.not. d2) cj = 0
                     xiy = 0._wp; if (d2) xiy = (real(mod(fj, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
+                    if (d2 .and. amr_cyl) xiy = f_amr_cyl_child_xi(il2 + fj/rrat, mod(fj, rrat), rrat)  ! level 1 only
                     ci = il1 + fi/rrat - ox
                     xix = (real(mod(fi, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                     if (quart) then
@@ -610,6 +611,7 @@ contains
                     xiz = 0._wp; if (d3) xiz = (real(mod(fk, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                     cj = il2 + fj/rrat - oy; if (.not. d2) cj = 0
                     xiy = 0._wp; if (d2) xiy = (real(mod(fj, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
+                    if (d2 .and. amr_cyl) xiy = f_amr_cyl_child_xi(il2 + fj/rrat, mod(fj, rrat), rrat)  ! level 1 only
                     ci = il1 + fi/rrat - ox
                     xix = (real(mod(fi, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                     ! shared per-cell limiter switch: per dim, slopes stay on only if no fluid's centered differences change
@@ -683,6 +685,7 @@ contains
                     xiz = 0._wp; if (d3) xiz = (real(mod(fk, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                     cj = il2 + fj/rrat - oy; if (.not. d2) cj = 0
                     xiy = 0._wp; if (d2) xiy = (real(mod(fj, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
+                    if (d2 .and. amr_cyl) xiy = f_amr_cyl_child_xi(il2 + fj/rrat, mod(fj, rrat), rrat)  ! level 1 only
                     ci = il1 + fi/rrat - ox
                     xix = (real(mod(fi, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                     rsum = 0._wp

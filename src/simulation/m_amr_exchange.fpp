@@ -13,7 +13,7 @@ module m_amr_exchange
     use m_derived_types
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
-    use m_amr_registers, only: s_amr_parent_foot
+    use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_child_w
     use m_phase_timing
     use m_amr_state
     use m_amr_wave
@@ -382,6 +382,30 @@ contains
 
     end subroutine s_amr_fx_unpack
 
+    !> Axisymmetric: the coarse conserved rows below the axis as the mirror of the rows above (radial momentum negated), so a
+    !! level-1 patch resting on the axis prolongs from them (the solver mirrors only the primitive ghosts).
+    impure subroutine s_amr_axis_mirror_cons(q)
+
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer                                               :: i, j, k, l, ivr
+        real(wp)                                              :: sg
+
+        ivr = eqn_idx%mom%beg + 1
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr]')
+        do i = 1, amr_nst
+            do l = idwbuff(3)%beg, idwbuff(3)%end
+                do j = 1, buff_size
+                    do k = idwbuff(1)%beg, idwbuff(1)%end
+                        sg = 1._wp; if (i == ivr) sg = -1._wp
+                        q(i)%sf(k, -j, l) = real(sg*real(q(i)%sf(k, j - 1, l), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_axis_mirror_cons
+
     !> Level-1 fill wave, exchange phase: each level-1 box's padded coarse patch (region +/- amr_cpat_mar) is assembled on its owner
     !! from the coarse owners, one message per peer; both sides derive the transfers from replicated metadata. Slices are
     !! ring-clipped to the hollow shell unless full (init, regrid). Consume with s_amr_l1_fill_consume per owned box ascending.
@@ -395,6 +419,7 @@ contains
 
         amr_wcur = 1
         if (amr_num_blocks <= 0) return
+        if (amr_axis_rank) call s_amr_axis_mirror_cons(q_cons_coarse)
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
         call s_amr_wave_open(amr_wave, amr_band_stage_fill)
 
@@ -597,17 +622,20 @@ contains
                 real(wp), intent(inout), contiguous :: buf(:)
             #:endif
             integer :: i, s, g, r, n1, n2, ci, cj, ck, stot, nsl, lo, hi, md, rr, fi0, fj0, fk0, ddi, ddj, ddk, dj_hi, dk_hi, nchild
-            real(wp) :: acc
+            real(wp) :: acc, wy
+            logical :: cyl
 
             stot = f_amr_slab_push(nsl)
             if (stot == 0) return
             rr = amr_ref_ratio
             dj_hi = merge(rr - 1, 0, amr_dim(2)); dk_hi = merge(rr - 1, 0, amr_dim(3)); nchild = rr**num_dims
+            cyl = amr_cyl
             #:if SFX == 'wire'
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
-                                    & acc]', copyout='[buf]')
+                                    & acc, wy]', copyout='[buf]', firstprivate='[cyl]')
             #:else
-                $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, acc]')
+                $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
+                                    & acc, wy]', firstprivate='[cyl]')
             #:endif
             do i = 1, amr_nst
                 do g = 0, stot - 1
@@ -626,8 +654,11 @@ contains
                     acc = 0._wp
                     do ddk = 0, dk_hi
                         do ddj = 0, dj_hi
+                            ! axisymmetric: volume-weighted, the child's r*dr over the mean child's
+                            wy = 1._wp
+                            if (cyl) wy = f_amr_cyl_child_w(cj, ddj, rr)
                             do ddi = 0, rr - 1
-                                acc = acc + real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
+                                acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
                             end do
                         end do
                     end do

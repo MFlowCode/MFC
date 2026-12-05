@@ -1543,6 +1543,12 @@ Also rejected with ``cyl_coord = 'T'``:
 - In 2D (axisymmetric), `recon_type = 2` (MUSCL): its slopes ignore the grid spacing, so the half-width axis cell gets a wrong slope. Use WENO.
 - In 3D, `simplex_perturb`: the noise is evaluated in \f$(x, r, \theta)\f$, so it is multivalued at the axis.
 
+Block-structured AMR (``amr = 'T'``) works in 2D axisymmetric coordinates on one refined level (`amr_max_level = 1`) with
+`amr_prolong = 1` and `model_eqns = 2`. Blocks may rest on the axis. The transfers between levels and the reflux are weighted by
+the cell volume \f$r\,\Delta r\f$, so the \f$r\,\Delta r\f$-weighted mass, axial momentum and energy are conserved to
+round-off. `alt_soundspeed`, `chemistry`, `ib`, `bubbles_lagrange`, `hypoelasticity`, `acoustic_source` and `surface_tension` are
+rejected with it, and 3D cylindrical AMR is rejected. See @ref amr.
+
 ### 17. Chemistry
 
 | Parameter                     | Type    | Description                                              |

@@ -14,6 +14,7 @@ module m_amr_frame
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_hypoelastic, only: s_hypoelastic_update_fd_coeffs
+    use m_weno, only: s_weno_update_coefficients_y
     use m_igr, only: jac, jac_old
     use m_amr_state
     use m_amr_distribution
@@ -61,7 +62,7 @@ contains
         amr_swap_depth = amr_swap_depth + 1
         if (amr_swap_depth == 1) then
             sw_m = m; sw_n = n; sw_p = p
-            sw_idwint = idwint; sw_idwbuff = idwbuff
+            sw_idwint = idwint; sw_idwbuff = idwbuff; sw_bc_y_beg = bc_y%beg
         end if
         m = amr_slots(amr_cur)%m; n = amr_slots(amr_cur)%n; p = amr_slots(amr_cur)%p
         idwint%beg = 0; idwint%end = [m, n, p]
@@ -103,11 +104,24 @@ contains
         call s_amr_sync_grid_state_to_device()
         ! hypoelastic FD coefficients depend on grid spacing: recompute them for the fine grid
         if (hypoelasticity) call s_hypoelastic_update_fd_coeffs()
+        if (amr_cyl) call s_amr_cyl_frame()
         ! IGR: save the coarse sigma and seed the fine solve with its parent values (best initial guess, and the frozen Dirichlet
         ! ghost data for the block-local Jacobi solve)
         if (igr) call s_amr_igr_swap_sigma()
 
     end subroutine s_amr_swap_to_fine
+
+    !> Axisymmetric frame: bc_y%beg reads as the axis code on a block resting on the axis and as an interior face (this rank)
+    !! elsewhere, so the solver's axis rows act exactly on the blocks that hold the axis; the radial WENO weights follow the block's
+    !! non-uniform cells (a half-width axis cell split amr_ref_ratio ways).
+    impure subroutine s_amr_cyl_frame()
+
+        bc_y%beg = proc_rank
+        if (amr_axis_bc /= 0 .and. amr_region_lo_all(2, amr_cur) == 0) bc_y%beg = amr_axis_bc
+        $:GPU_UPDATE(device='[bc_y]')
+        call s_weno_update_coefficients_y()
+
+    end subroutine s_amr_cyl_frame
 
     !> Extend one axis of the installed fine grid into the ghost shell with the same parent-cell bisection the interior uses:
     !! boundary jg belongs to parent cell cl = isect_lo + floor(jg/rr), and k = modulo(jg, rr) picks the rr-way split. The parent
@@ -172,6 +186,11 @@ contains
         sync = .true.; if (present(sync_device)) sync = sync_device
         if (sync) call s_amr_sync_grid_state_to_device()
         if (hypoelasticity) call s_hypoelastic_update_fd_coeffs()
+        if (amr_cyl) then
+            bc_y%beg = sw_bc_y_beg
+            $:GPU_UPDATE(device='[bc_y]')
+            if (sync) call s_weno_update_coefficients_y()
+        end if
         if (igr) call s_amr_igr_restore_sigma()
 
     end subroutine s_amr_restore_coarse
