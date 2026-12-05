@@ -11,7 +11,7 @@ module m_helper
     use m_derived_types
     use m_global_parameters
     use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields, down_sample_factor
-    use m_helper_basic, only: f_is_finite_gpu
+    use m_helper_basic, only: f_is_finite_gpu, f_cart_to_cyl
     use ieee_arithmetic  !< For checking NaN
 
     implicit none
@@ -791,20 +791,22 @@ contains
 #ifdef MFC_MPI
         if (num_procs > 1) then
             projected_location(:) = location(:)
+            ! 3D cylindrical: a body is placed in Cartesian space, the ranks own (x, r, theta) ranges
+            if (cyl_coord .and. p > 0) projected_location = f_cart_to_cyl(location)
 
             ! catch the edge case where the location lies just outside the computational domain
             #:for X, ID, DIM in [('x', 1, 'm'), ('y', 2, 'n'), ('z', 3, 'p')]
                 if (num_dims >= ${ID}$) then
                     if (ib_bc_${X}$%beg /= BC_PERIODIC) then
                         ! if it is outside the domain in one direction, project it somewhere inside so at least one rank owns it
-                        if (location(${ID}$) < glb_bounds_in(${ID}$)%beg) then
+                        if (projected_location(${ID}$) < glb_bounds_in(${ID}$)%beg) then
                             projected_location(${ID}$) = glb_bounds_in(${ID}$)%beg
-                        else if (glb_bounds_in(${ID}$)%end < location(${ID}$)) then
+                        else if (glb_bounds_in(${ID}$)%end < projected_location(${ID}$)) then
                             projected_location(${ID}$) = glb_bounds_in(${ID}$)%end - 1.0e-10_wp
                         end if
                     else
                         ! a periodic image (e.g. the contact point of a pair across the edge) is owned where it wraps to
-                        projected_location(${ID}$) = glb_bounds_in(${ID}$)%beg + modulo(location(${ID}$) &
+                        projected_location(${ID}$) = glb_bounds_in(${ID}$)%beg + modulo(projected_location(${ID}$) &
                                            & - glb_bounds_in(${ID}$)%beg, glb_bounds_in(${ID}$)%end - glb_bounds_in(${ID}$)%beg)
                     end if
                     owns_location = owns_location .and. ${X}$_cb(-1) <= projected_location(${ID}$) &
