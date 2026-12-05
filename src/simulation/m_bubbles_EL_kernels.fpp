@@ -188,7 +188,7 @@ contains
         integer, dimension(3)                                           :: cell, cellijk
         real(wp)                                                        :: stddsv, volpart
         real(wp)                                                        :: strength_vel, strength_vol
-        real(wp)                                                        :: func, func2
+        real(wp)                                                        :: func
         real(wp)                                                        :: y_kahan, t_kahan
         integer                                                         :: i, j, k, di, dj, dk, lb, bub_idx
         integer                                                         :: di_beg, di_end, dj_beg, dj_end, dk_beg, dk_end
@@ -206,7 +206,7 @@ contains
         smear_z_end = merge(p + mapCells + 1, p, num_dims == 3)
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, di, dj, dk, lb, bub_idx, center, nodecoord, s_coord, cell, cellijk, &
-                            & stddsv, volpart, strength_vel, strength_vol, func, func2, y_kahan, t_kahan, di_beg, di_end, dj_beg, &
+                            & stddsv, volpart, strength_vel, strength_vol, func, y_kahan, t_kahan, di_beg, di_end, dj_beg, &
                             & dj_end, dk_beg, dk_end]', copyin='[smear_x_beg, smear_x_end, smear_y_beg, smear_y_end, smear_z_beg, smear_z_end]')
         do k = smear_z_beg, smear_z_end
             do j = smear_y_beg, smear_y_end
@@ -251,7 +251,7 @@ contains
                                     center(3) = 0._wp
                                     if (num_dims == 3) center(3) = lbk_pos(bub_idx, 3, 2)
 
-                                    call s_applygaussian(center, cellijk, nodecoord, stddsv, 0._wp, func)
+                                    call s_applygaussian(center, cellijk, nodecoord, stddsv, func)
 
                                     ! Kahan summation for void fraction
                                     y_kahan = real(func*strength_vol, kind=wp) - kcomp(bub_q_idx%alphaf)%sf(i, j, k)
@@ -268,8 +268,7 @@ contains
                                     updatedvar(bub_q_idx%dbetadt)%sf(i, j, k) = t_kahan
 
                                     if (lag_params%cluster_type >= 4) then
-                                        call s_applygaussian(center, cellijk, nodecoord, stddsv, 1._wp, func2)
-                                        y_kahan = real(func2*strength_vol*strength_vel, &
+                                        y_kahan = real(func*strength_vol*strength_vel, &
                                                        & kind=wp) - kcomp(bub_q_idx%beta_dbetadt)%sf(i, j, k)
                                         t_kahan = updatedvar(bub_q_idx%beta_dbetadt)%sf(i, j, k) + y_kahan
                                         kcomp(bub_q_idx%beta_dbetadt)%sf(i, j, &
@@ -288,7 +287,7 @@ contains
     end subroutine s_gaussian
 
     !> Evaluate the Gaussian kernel at a grid node for a given bubble center
-    subroutine s_applygaussian(center, cellaux, nodecoord, stddsv, strength_idx, func)
+    subroutine s_applygaussian(center, cellaux, nodecoord, stddsv, func)
 
         $:GPU_ROUTINE(function_name='s_applygaussian',parallelism='[seq]', cray_inline=True)
 
@@ -296,12 +295,10 @@ contains
         integer, dimension(3), intent(in)  :: cellaux
         real(wp), dimension(3), intent(in) :: nodecoord
         real(wp), intent(in)               :: stddsv
-        real(wp), intent(in)               :: strength_idx
         real(wp), intent(out)              :: func
-        integer                            :: i
+        integer                            :: i, q, Nr
         real(wp)                           :: distance
-        real(wp)                           :: theta, dtheta, L2, dzp, Lz2, zc
-        real(wp)                           :: Nr, Nr_count
+        real(wp)                           :: dtheta, L2, dzp, Lz2, zc, dr, r
 
         distance = sqrt((center(1) - nodecoord(1))**2._wp + (center(2) - nodecoord(2))**2._wp + (center(3) - nodecoord(3))**2._wp)
 
@@ -310,26 +307,25 @@ contains
             func = exp(-0.5_wp*(distance/stddsv)**2._wp)/(sqrt(2._wp*pi)*stddsv)**3._wp
         else
             if (cyl_coord) then
-                !> 2D cylindrical function:
-                ! We smear bubbles in the azimuthal direction for given r
-                theta = 0._wp
-                Nr = ceiling(2._wp*pi*nodecoord(2)/(y_cb(cellaux(2)) - y_cb(cellaux(2) - 1)))
-                dtheta = 2._wp*pi/Nr
-                L2 = center(2)**2._wp + nodecoord(2)**2._wp - 2._wp*center(2)*nodecoord(2)*cos(theta)
-                distance = sqrt((center(1) - nodecoord(1))**2._wp + L2)
-                ! Factor 2._wp is for symmetry (upper half of the 2D field (+r) is considered)
-                func = dtheta/2._wp/pi*exp(-0.5_wp*(distance/stddsv)**2._wp)/(sqrt(2._wp*pi)*stddsv)**3._wp
-                Nr_count = 0._wp
-                do while (Nr_count < Nr - 1._wp)
-                    Nr_count = Nr_count + 1._wp
-                    theta = Nr_count*dtheta
-                    ! trigonometric relation
-                    L2 = center(2)**2._wp + nodecoord(2)**2._wp - 2._wp*center(2)*nodecoord(2)*cos(theta)
-                    distance = sqrt((center(1) - nodecoord(1))**2._wp + L2)
-                    ! nodecoord(2)*dtheta is the azimuthal width of the cell
-                    func = func + dtheta/2._wp/pi*exp(-0.5_wp*(distance/stddsv)**2._wp)/(sqrt(2._wp*pi)*stddsv) &
-                                                      & **(3._wp*(strength_idx + 1._wp))
-                end do
+                !> 2D axisymmetric function: the Gaussian averaged over the azimuth (Nr points per ring) and over the cell's r
+                ! extent (2-point Gauss-Legendre in r dr, exact enough at the axis where point sampling is not). Ghost rows below
+                ! the axis get nothing: the rings already cover the whole volume.
+                func = 0._wp
+                if (nodecoord(2) > 0._wp) then
+                    dr = y_cb(cellaux(2)) - y_cb(cellaux(2) - 1)
+                    do q = -1, 1, 2
+                        r = nodecoord(2) + q*dr/(2._wp*sqrt(3._wp))
+                        Nr = ceiling(2._wp*pi*r/dr)
+                        dtheta = 2._wp*pi/real(Nr, wp)
+                        do i = 0, Nr - 1
+                            ! trigonometric relation
+                            L2 = center(2)**2._wp + r**2._wp - 2._wp*center(2)*r*cos(i*dtheta)
+                            distance = sqrt((center(1) - nodecoord(1))**2._wp + L2)
+                            func = func + r/real(Nr, wp)*exp(-0.5_wp*(distance/stddsv)**2._wp)
+                        end do
+                    end do
+                    func = 0.5_wp*func/(nodecoord(2)*(sqrt(2._wp*pi)*stddsv)**3._wp)
+                end if
             else
                 !> 2D cartesian function: Equation (48) from Maeda and Colonius 2018
                 ! We smear bubbles considering a virtual depth (lag_params%charwidth) with lag_params%charNz cells

@@ -29,7 +29,10 @@ contains
         real(wp)             :: yield_term, power_law_term, g_eff
 
         g_eff = max(shear_rate, verysmall)
-        if (shear_rate <= verysmall) then
+        ! tau0 = 0 (power law) skips the yield term: hb_m may be unset (dflt_real), and 0*(1 - exp(+huge)) is NaN
+        if (tau0 <= 0._wp) then
+            yield_term = 0._wp
+        else if (shear_rate <= verysmall) then
             yield_term = tau0*hb_m_val
         else
             yield_term = tau0*(1._wp - exp(-hb_m_val*shear_rate))/shear_rate

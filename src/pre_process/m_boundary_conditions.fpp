@@ -78,6 +78,7 @@ contains
         type(integer_field), dimension(1:num_dims,1:2), intent(inout) :: bc_type
         integer, intent(in)                                           :: patch_id
         integer                                                       :: j, k
+        real(wp)                                                      :: cart_y, cart_z
 
         if (patch_bc(patch_id)%dir == 1) then
             y_centroid = patch_bc(patch_id)%centroid(2)
@@ -88,7 +89,13 @@ contains
                 if (patch_bc(patch_id)%loc == ${LOC}$ .and. bc_x%${BOUND}$ < 0) then
                     do k = 0, p
                         do j = 0, n
-                            if ((z_cc(k) - z_centroid)**2._wp + (y_cc(j) - y_centroid)**2._wp <= radius**2._wp) then
+                            ! Cylindrical x face: test the Cartesian point (y, z) = r (sin theta, cos theta)
+                            if (grid_geometry == 3) then
+                                cart_y = y_cc(j)*sin(z_cc(k)); cart_z = y_cc(j)*cos(z_cc(k))
+                            else
+                                cart_y = y_cc(j); cart_z = z_cc(k)
+                            end if
+                            if ((cart_z - z_centroid)**2._wp + (cart_y - y_centroid)**2._wp <= radius**2._wp) then
                                 bc_type(1, ${IDX}$)%sf(0, j, k) = patch_bc(patch_id)%type
                             end if
                         end do
@@ -105,7 +112,13 @@ contains
                 if (patch_bc(patch_id)%loc == ${LOC}$ .and. bc_y%${BOUND}$ < 0) then
                     do k = 0, p
                         do j = 0, m
-                            if ((z_cc(k) - z_centroid)**2._wp + (x_cc(j) - x_centroid)**2._wp <= radius**2._wp) then
+                            ! Cylindrical r = R face: theta enters as the arc length R (theta - theta_c), wrapped
+                            if (grid_geometry == 3) then
+                                cart_z = y_cb(n)*(modulo(z_cc(k) - z_centroid + pi, 2._wp*pi) - pi)
+                            else
+                                cart_z = z_cc(k) - z_centroid
+                            end if
+                            if (cart_z**2._wp + (x_cc(j) - x_centroid)**2._wp <= radius**2._wp) then
                                 bc_type(2, ${IDX}$)%sf(j, 0, k) = patch_bc(patch_id)%type
                             end if
                         end do
