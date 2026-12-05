@@ -1540,6 +1540,12 @@ contains
         ib_patch%burn_rate_exp = 0._wp
         ib_patch%mass_bank = 0._wp
         ib_patch%burn_rate_pref = 0._wp
+        ib_patch%inj_fluid = 0
+        ib_patch%inj_rho = 0._wp
+        ib_patch%inj_radius = 0._wp
+        ib_patch%inj_center = 0._wp
+        ib_patch%inj_profile = 0
+        ib_patch%inj_swirl = 0._wp
         ! Selector for the prescribed-kinematics block; zero leaves the eleven kin_* reals unread.
         ib_patch%kin_model = 0
 

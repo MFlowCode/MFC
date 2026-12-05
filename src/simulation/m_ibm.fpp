@@ -81,7 +81,7 @@ module m_ibm
 
     private :: s_compute_image_points, s_compute_interpolation_coeffs, s_interpolate_image_point, s_find_ghost_points, &
         & s_find_num_ghost_points, s_compute_ghost_point_pressure, s_compute_ghost_point_velocity, s_interpolation_weights, &
-        & s_wall_fill, f_tsc_apply, f_quad_fill
+        & s_wall_fill, f_tsc_apply, f_quad_fill, f_in_inj_port, s_inj_port_offset
     ; public :: s_initialize_ibm_module, s_ibm_setup, s_ibm_correct_state, s_finalize_ibm_module, s_report_ibm_surface, &
         & s_write_ib_surface, s_ib_flux_wall_prepare, s_update_ib_temperatures, s_ibm_alloc_fine, s_ibm_setup_fine, &
         & s_ibm_swap_to_fine, s_ibm_restore_from_fine, s_ibm_load_fine_markers, s_ibm_reset_fine_park, s_ibm_note_fine_memory, &
@@ -490,6 +490,45 @@ contains
 
     end function f_wall_point
 
+    !> Offset of a ghost point's wall point from its body's port centre, in the body frame
+    subroutine s_inj_port_offset(gp, gp_patch_id, radial_vector, r_b)
+
+        $:GPU_ROUTINE(function_name='s_inj_port_offset', parallelism='[seq]', cray_inline=True)
+        type(ghost_point), intent(in)       :: gp
+        integer, intent(in)                 :: gp_patch_id
+        real(wp), dimension(3), intent(in)  :: radial_vector  !< Centroid to ghost point
+        real(wp), dimension(3), intent(out) :: r_b
+        real(wp), dimension(3)              :: r_w
+        integer                             :: q
+
+        r_w = f_wall_point(gp, radial_vector)
+        ! Explicit products: a strided section costs a device allocation (see s_update_ib_rotation_matrix)
+        do q = 1, 3
+            r_b(q) = patch_ib(gp_patch_id)%rotation_matrix_inverse(q, &
+                & 1)*r_w(1) + patch_ib(gp_patch_id)%rotation_matrix_inverse(q, &
+                & 2)*r_w(2) + patch_ib(gp_patch_id)%rotation_matrix_inverse(q, 3)*r_w(3) - patch_ib(gp_patch_id)%inj_center(q)
+        end do
+
+    end subroutine s_inj_port_offset
+
+    !> Whether a ghost point's wall point lies in its body's injection port: within inj_radius of inj_center (body frame, relative
+    !! to the centroid). The whole surface when inj_radius = 0.
+    function f_in_inj_port(gp, gp_patch_id, radial_vector) result(in_port)
+
+        $:GPU_ROUTINE(function_name='f_in_inj_port', parallelism='[seq]', cray_inline=True)
+        type(ghost_point), intent(in)      :: gp
+        integer, intent(in)                :: gp_patch_id
+        real(wp), dimension(3), intent(in) :: radial_vector  !< Centroid to ghost point
+        logical                            :: in_port
+        real(wp), dimension(3)             :: r_b
+
+        in_port = .true.
+        if (patch_ib(gp_patch_id)%inj_radius <= 0._wp) return
+        call s_inj_port_offset(gp, gp_patch_id, radial_vector, r_b)
+        in_port = sum(r_b**2) <= patch_ib(gp_patch_id)%inj_radius**2
+
+    end function f_in_inj_port
+
     !> sum_i kappa_i u_i^2 over the principal directions of the wall, for a velocity u_t tangent to it: the centripetal acceleration
     !! of fluid sliding along a curved wall with outward normal n. Known for a circle and a sphere (1/R in every direction) and the
     !! curved side of a cylinder (none along its axis, the first column of its rotation matrix); zero for any other shape, which
@@ -566,8 +605,9 @@ contains
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf  !< Probed by the quadratic fill
         type(wall_fill), intent(in) :: wf
         real(wp), dimension(3) :: norm, vel_norm_IP, vel_w, u_t
+        real(wp), dimension(3) :: r_b, d_p  !< Port offset of the wall point: body frame, lab frame
         real(wp) :: ut2, ut2_g
-        real(wp) :: buf, v_blow_eff
+        real(wp) :: buf, v_blow_eff, s_p, w_s
         integer :: q  !< Iterator variable
 
         ! Calculate velocity of ghost cell; the body's motion is evaluated at the wall point, not the ghost point
@@ -595,7 +635,7 @@ contains
 
         ! Burning/injecting surface: superimpose wall-normal (outward) blowing on the
         ! ghost velocity so the immersed surface transpires/injects gas into the flow.
-        if (patch_ib(gp_patch_id)%v_blow > 0._wp) then
+        if (patch_ib(gp_patch_id)%v_blow > 0._wp .and. f_in_inj_port(gp, gp_patch_id, radial_vector)) then
             v_blow_eff = patch_ib(gp_patch_id)%v_blow
             ! Pressure-coupled burn rate (Vieille's law r_dot ~ p^n)
             if (patch_ib(gp_patch_id)%burn_rate_pref > 0._wp) then
@@ -605,6 +645,21 @@ contains
             end if
             norm(1:3) = gp%levelset_norm
             buf = sqrt(sum(norm**2))
+            if (buf > 0._wp .and. (patch_ib(gp_patch_id)%inj_profile > 0 .or. patch_ib(gp_patch_id)%inj_swirl /= 0._wp)) then
+                ! Port profile (v_blow at its centre) and swirl: solid-body rotation about the outward normal, inj_swirl at the edge
+                call s_inj_port_offset(gp, gp_patch_id, radial_vector, r_b)
+                s_p = min(sqrt(sum(r_b**2))/patch_ib(gp_patch_id)%inj_radius, 1._wp)
+                if (patch_ib(gp_patch_id)%inj_profile == 1) v_blow_eff = v_blow_eff*(1._wp - s_p**2)
+                if (patch_ib(gp_patch_id)%inj_profile == 2) v_blow_eff = v_blow_eff*(1._wp - s_p)**(1._wp/7._wp)
+                do q = 1, 3
+                    d_p(q) = patch_ib(gp_patch_id)%rotation_matrix(q, 1)*r_b(1) + patch_ib(gp_patch_id)%rotation_matrix(q, &
+                        & 2)*r_b(2) + patch_ib(gp_patch_id)%rotation_matrix(q, 3)*r_b(3)
+                end do
+                w_s = patch_ib(gp_patch_id)%inj_swirl/(patch_ib(gp_patch_id)%inj_radius*buf)
+                vel_GP(1) = vel_GP(1) + w_s*(norm(2)*d_p(3) - norm(3)*d_p(2))
+                vel_GP(2) = vel_GP(2) + w_s*(norm(3)*d_p(1) - norm(1)*d_p(3))
+                vel_GP(3) = vel_GP(3) + w_s*(norm(1)*d_p(2) - norm(2)*d_p(1))
+            end if
             if (buf > 0._wp) vel_GP = vel_GP + v_blow_eff*norm/buf
         end if
 
@@ -663,6 +718,8 @@ contains
         real(wp) :: e_s, nrm_l  !< ib_flux_wall: energy flux into the gas; length of the ghost's normal
         real(wp) :: h_IP, dh_ccst, p_ratio  !< Enthalpy at the image point, its excess over the slip ghost, (p_GP + B)/(p_IP + B)
         logical :: use_ccst  !< ib_slip_ccst applies to this ghost point
+        logical :: inj_gp  !< The ghost point's wall is in its body's injection port (inj_species, inj_fluid)
+        real(wp), parameter :: inj_alpha_trace = 1.e-8_wp  !< Volume fraction of each fluid not injected (inj_fluid)
         logical :: surface_converged
         ! Per-call reacting-surface failure tallies (see the module-level counters). Counted with atomics on copied scalars, not
         ! in the ghost-point kernel's reduction: on Cray OpenMP offload that reduction came back corrupted (millions of counts from
@@ -730,7 +787,7 @@ contains
                                 & gp, norm, buf, radial_vector, j, k, l, q, qv_K, c_IP, nbub, patch_id, Ys_IP, W_species, T_IP, &
                                 & mw_IP, e_IP, Ys_g, Ys_s, T_s, T_g, T_adv, mw_s, mw_g, rho_s, rho_g, mdot_s, v_stefan, d, &
                                 & surface_converged, vel_sum_g, E_ghost, alpha_q, alpha_rho_q, e_q, mdot_k, h_w, e_s, nrm_l, wf, &
-                                & h_IP, dh_ccst, p_ratio, use_ccst]', reduction='[[nf1, nf2, nf3]]', reductionOp='[+]', &
+                                & h_IP, dh_ccst, p_ratio, use_ccst, inj_gp]', reduction='[[nf1, nf2, nf3]]', reductionOp='[+]', &
                                 & copy='[n_not_converged, n_ill_posed]', present='[ghost_points]')
             do i = 1, num_gps
                 if (record_surface) then
@@ -750,6 +807,19 @@ contains
                 ! Calculate physical location of GP
                 physical_loc(1) = x_cc(j); physical_loc(2) = y_cc(k); physical_loc(3) = 0._wp
                 if (num_dims == 3) physical_loc(3) = z_cc(l)
+
+                ! get the vector that points from the centroid to the ghost
+                radial_vector(1) = physical_loc(1) - (patch_ib(patch_id)%x_centroid + real(ghost_points(i)%x_periodicity, &
+                              & wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
+                radial_vector(2) = physical_loc(2) - (patch_ib(patch_id)%y_centroid + real(ghost_points(i)%y_periodicity, &
+                              & wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
+                radial_vector(3) = 0._wp
+                if (num_dims == 3) radial_vector(3) = physical_loc(3) - (patch_ib(patch_id)%z_centroid &
+                    & + real(ghost_points(i)%z_periodicity, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
+
+                ! Injecting ghost point: its body injects (inj_species, inj_fluid) and its wall point is in the port
+                inj_gp = (patch_ib(patch_id)%inj_species > 0 .or. patch_ib(patch_id)%inj_fluid > 0) .and. f_in_inj_port(gp, &
+                          & patch_id, radial_vector)
 
                 ! Interpolate primitive variables at image point associated w/ GP
                 if (bubbles_euler .and. .not. qbmm) then
@@ -771,13 +841,23 @@ contains
                 ! injected fuel at the local pressure and the ambient (image-point) temperature.
                 ! Setting a consistent injected density here (rather than reusing the heavy ambient
                 ! rho) keeps the light fuel at a physical temperature and feeds the surface flame.
-                if (chemistry .and. patch_ib(patch_id)%inj_species > 0) then
+                if (chemistry .and. patch_ib(patch_id)%inj_species > 0 .and. inj_gp) then
                     call get_mixture_molecular_weight(Ys_IP, mw_IP)
                     T_IP = pres_IP*mw_IP/(alpha_rho_IP(1)*gas_constant)
                     Ys_IP = 0._wp
                     Ys_IP(patch_ib(patch_id)%inj_species) = 1._wp
                     call get_mixture_molecular_weight(Ys_IP, mw_IP)
                     alpha_rho_IP(1) = pres_IP*mw_IP/(T_IP*gas_constant)
+                end if
+
+                ! Injected fluid (no chemistry): that fluid at inj_rho, every other one at a trace volume fraction
+                if (patch_ib(patch_id)%inj_fluid > 0 .and. inj_gp) then
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do q = 1, num_fluids
+                        alpha_IP(q) = merge(1._wp - real(num_fluids - 1, wp)*inj_alpha_trace, inj_alpha_trace, &
+                                 & q == patch_ib(patch_id)%inj_fluid)
+                        alpha_rho_IP(q) = alpha_IP(q)*patch_ib(patch_id)%inj_rho
+                    end do
                 end if
 
                 ! Thermal and heterogeneous reacting-surface boundary conditions.
@@ -888,15 +968,6 @@ contains
 
                 if (surface_tension) gp_prim_new(eqn_idx%c, i) = c_IP
 
-                ! get the vector that points from the centroid to the ghost
-                radial_vector(1) = physical_loc(1) - (patch_ib(patch_id)%x_centroid + real(ghost_points(i)%x_periodicity, &
-                              & wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
-                radial_vector(2) = physical_loc(2) - (patch_ib(patch_id)%y_centroid + real(ghost_points(i)%y_periodicity, &
-                              & wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
-                radial_vector(3) = 0._wp
-                if (num_dims == 3) radial_vector(3) = physical_loc(3) - (patch_ib(patch_id)%z_centroid &
-                    & + real(ghost_points(i)%z_periodicity, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
-
                 ! set the pressure and density. A fixed no-slip wall keeps the image-point pressure
                 dh_ccst = 0._wp
                 if (patch_ib(patch_id)%moving_ibm == 0 .and. .not. gp%slip) then
@@ -914,6 +985,8 @@ contains
                     $:GPU_LOOP(parallelism='[seq]')
                     do q = 1, num_fluids
                         p_ratio = (pres_GP + isentrope_B(q))/(pres_IP + isentrope_B(q))
+                        ! An injected fluid keeps its prescribed density
+                        if (inj_gp .and. patch_ib(patch_id)%inj_fluid > 0) p_ratio = 1._wp
                         alpha_rho_GP(q) = alpha_rho_IP(q)*p_ratio
                         ! Slip wall, ib_slip_ccst: the ghost density follows the isentrope instead; a non-positive p + B (a gap
                         ! closing towards vacuum) keeps the pressure scaling and the copied tangential speed
@@ -3032,9 +3105,9 @@ contains
             if (ib_ip_interp == 2) then
                 call s_tsc_weights(ib_markers, gp%ip_loc, ic, wd, fluid_w)
                 stencil_coeffs = f_tsc_stencil(wd)
-                ! An injecting body's ghost cells hold the imposed injectant state, not a mirror of the gas, so they must not feed
-                ! its own image point: keep the fluid cells only, as the inverse-distance stencil does
-                if (patch_ib(gp%ib_patch_id)%inj_species > 0) then
+                ! An injecting body's ghost cells hold the imposed injectant state, not a mirror of the fluid, so they must not feed
+                ! its own image points: keep the fluid cells only, as the inverse-distance stencil does
+                if (patch_ib(gp%ib_patch_id)%inj_species > 0 .or. patch_ib(gp%ib_patch_id)%inj_fluid > 0) then
                     fluid_w = 0._wp
                     do kk = 1, merge(3, 1, p /= 0)
                         do jj = 1, 3

@@ -1049,6 +1049,33 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**self.case(thermal_bc=1, Twall=1.0), **conducting, "num_fluids": 2}, "requires num_fluids = 1")
         self.assertRejects({**self.case(thermal_bc=2), **conducting}, "thermal_bc = 2 requires chemistry = T")
 
+    def test_an_injected_fluid_needs_a_blowing_5eq_or_6eq_surface(self):
+        """inj_fluid fills the port's ghost cells with that fluid at inj_rho, so it needs blowing, a density and the 5-eq model."""
+        two = {"num_fluids": 2, "model_eqns": 2}
+        ok = self.case(v_blow=1.0, inj_fluid=2, inj_rho=1000.0)
+        self.assertAccepts({**ok, **two})
+        self.assertAccepts({**ok, **two, "patch_ib(1)%slip": "T", "patch_ib(1)%inj_radius": 0.05, "patch_ib(1)%inj_center(1)": 0.1})
+        self.assertRejects({**ok, **two, "patch_ib(1)%inj_fluid": 3}, "inj_fluid must be in [1, num_fluids]")
+        self.assertRejects({**ok, **two, "patch_ib(1)%v_blow": 0.0}, "inj_fluid requires v_blow > 0")
+        self.assertRejects({**ok, **two, "patch_ib(1)%inj_rho": 0.0}, "inj_fluid requires inj_rho > 0")
+        self.assertAccepts({**ok, **two, "model_eqns": 3})
+        self.assertRejects({**ok, **two, "model_eqns": 1}, "inj_fluid requires model_eqns = 2 or 3")
+        self.assertRejects({**ok, **two, "chemistry": "T"}, "inj_fluid is not supported with chemistry")
+        self.assertRejects({**ok, **two, "surface_tension": "T"}, "not supported with bubbles_euler, surface_tension")
+
+    def test_an_injection_port_needs_blowing(self):
+        self.assertRejects(self.case(inj_radius=-1.0), "inj_radius must be >= 0")
+        self.assertRejects(self.case(inj_radius=0.05), "inj_radius > 0 requires v_blow > 0")
+        self.assertAccepts(self.case(inj_radius=0.05, v_blow=1.0))
+
+    def test_a_port_profile_or_swirl_needs_a_port(self):
+        port = self.case(inj_radius=0.05, v_blow=1.0)
+        self.assertAccepts({**port, "patch_ib(1)%inj_profile": 1})
+        self.assertRejects({**port, "patch_ib(1)%inj_profile": 3}, "inj_profile must be 0, 1 or 2")
+        self.assertRejects({**self.case(v_blow=1.0), "patch_ib(1)%inj_profile": 2}, "inj_profile requires inj_radius > 0")
+        self.assertRejects({**self.case(v_blow=1.0), "patch_ib(1)%inj_swirl": 1.0}, "inj_swirl requires inj_radius > 0")
+        self.assertRejects({**port, "patch_ib(1)%inj_swirl": 1.0}, "inj_swirl requires a 3D case")
+
     def test_a_thermal_condition_on_an_injecting_surface_is_refused(self):
         """An injecting surface bypasses the reconstruction entirely, so the two cannot combine."""
         self.assertRejects(

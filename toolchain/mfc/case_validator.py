@@ -1076,6 +1076,33 @@ class CaseValidator:
                     f"patch_ib({i})%Twall must be within [{t_min:g}, {t_max:g}] K when thermal_bc = 1 or 3",
                 )
 
+            # Injection of a chosen fluid without chemistry: the ghost cells of the port hold that fluid at inj_rho with the
+            # image-point pressure (a subsonic inflow); the 5- and 6-equation ghost fills support it. A port profile or swirl needs
+            # a port (inj_radius), and swirl a third dimension to turn in.
+            v_blow = self.get(f"patch_ib({i})%v_blow", 0.0) or 0.0
+            inj_fluid = self.get(f"patch_ib({i})%inj_fluid", 0) or 0
+            inj_radius = self.get(f"patch_ib({i})%inj_radius", 0.0) or 0.0
+            self.prohibit(inj_radius < 0, f"patch_ib({i})%inj_radius must be >= 0")
+            self.prohibit(inj_radius > 0 and v_blow <= 0, f"patch_ib({i})%inj_radius > 0 requires v_blow > 0")
+            inj_profile = self.get(f"patch_ib({i})%inj_profile", 0) or 0
+            inj_swirl = self.get(f"patch_ib({i})%inj_swirl", 0.0) or 0.0
+            self.prohibit(inj_profile not in (0, 1, 2), f"patch_ib({i})%inj_profile must be 0, 1 or 2")
+            self.prohibit(inj_profile != 0 and inj_radius <= 0, f"patch_ib({i})%inj_profile requires inj_radius > 0")
+            self.prohibit(inj_swirl != 0 and inj_radius <= 0, f"patch_ib({i})%inj_swirl requires inj_radius > 0")
+            self.prohibit(inj_swirl != 0 and (self.get("p") or 0) == 0, f"patch_ib({i})%inj_swirl requires a 3D case")
+            if inj_fluid != 0:
+                pre = f"patch_ib({i})%inj_fluid"
+                self.prohibit(not 1 <= inj_fluid <= (self.get("num_fluids") or 1), f"{pre} must be in [1, num_fluids]")
+                self.prohibit(chemistry, f"{pre} is not supported with chemistry; use inj_species")
+                self.prohibit((self.get("model_eqns") or 2) not in (2, 3), f"{pre} requires model_eqns = 2 or 3")
+                self.prohibit(v_blow <= 0, f"{pre} requires v_blow > 0")
+                self.prohibit((self.get(f"patch_ib({i})%inj_rho", 0.0) or 0.0) <= 0, f"{pre} requires inj_rho > 0")
+                self.prohibit(thermal_bc != 0, f"{pre} cannot be combined with thermal_bc /= 0")
+                self.prohibit(
+                    any(self.get(k, "F") == "T" for k in ("bubbles_euler", "surface_tension", "hypoelasticity", "mhd")),
+                    f"{pre} is not supported with bubbles_euler, surface_tension, hypoelasticity or mhd",
+                )
+
             self.prohibit(thermal_bc == 2 and surface_reaction != 1, f"patch_ib({i})%thermal_bc = 2 requires surface_reaction = 1")
 
             # thermal_bc = 3 evolves Twall as one lumped body, so it needs the body's heat capacity and volume. Moving bodies are
