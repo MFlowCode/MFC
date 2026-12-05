@@ -571,11 +571,12 @@ contains
     !! smooth extremum in the next cell needs c/8 for halves and 5c/32 for quarters (without it the fill is second order there) and
     !! has a ratio near one; at the foot of a steep front c is as large as q(0) and the ratio is small; at an under- or overshoot
     !! beside a front the differences change sign and the quartic's slope is the front's, not the cell's. All children are tested so
-    !! siblings share one reconstruction (their mean stays q(0)).
+    !! siblings share one reconstruction (their mean stays q(0)). The sign tests see differences within round-off of the stencil's
+    !! magnitude as zero: otherwise a plateau's round-off noise picks the branch, and the fill jumps by up to c.
     pure real(wp) function f_amr_quartic_child(q, xi) result(v)
         $:GPU_ROUTINE(parallelism='[seq]')
         real(wp), intent(in) :: q(-2:2), xi
-        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi, o1, o3, e, vlo, vhi, dv
+        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi, o1, o3, e, vlo, vhi, dv, t, sl, sc, sr
 
         a = q(1) - q(0); b = q(0) - q(-1)
         dl = q(-2) - 2._wp*q(-1) + q(0); dc = a - b; dr = q(0) - 2._wp*q(1) + q(2)
@@ -590,8 +591,12 @@ contains
             dv = merge(sign(1._wp, xi)*o1 + e, sign(1._wp, xi)*o3 - e, nint(8._wp*abs(xi)) == 1)
         end if
         lo = min(q(-1), q(0), q(1)); hi = max(q(-1), q(0), q(1))
+        t = 1.e-12_wp*maxval(abs(q))
+        sl = merge(0._wp, dl, abs(dl) <= t); sc = merge(0._wp, dc, abs(dc) <= t); sr = merge(0._wp, dr, abs(dr) <= t)
+        if (abs(a) <= t) a = 0._wp
+        if (abs(b) <= t) b = 0._wp
         c = 0._wp
-        if (dl*dc > 0._wp .and. dc*dr > 0._wp) then
+        if (sl*sc > 0._wp .and. sc*sr > 0._wp) then
             c = min(abs(dl), abs(dc), abs(dr))
             if (a*b > 0._wp) c = min(0.25_wp*c*c/max(abs(dl), abs(dc), abs(dr)), max(lo, 0._wp, -hi))
         end if

@@ -1,44 +1,10 @@
-This file was created on 2026-12-05 00:54:12.044979.
+This file was created on 2026-12-05 12:54:46.451525.
 
 mfc.sh:
 
-    Invocation: test --generate -o 5F754C70 C11165A4 9EF9F828 -j 4 --no-gpu --no-build -- -c frontier --no-build --no-gpu
+    Invocation: test --generate -o 9EF9F828 C11165A4 -j 2 --no-gpu --no-build -- -c frontier --no-build --no-gpu
     Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        a10901218b43ea5a19d9cbacacebeb350dc04034 on cyl-amr (dirty)
-
-simulation:
-
-    CMake Configuration:
-    
-        CMake v3.31.11 on login10
-    
-        C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
-        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
-    
-        PRE_PROCESS   : OFF
-        SIMULATION    : ON
-        POST_PROCESS  : OFF
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : ON
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/mfc-issues/cyl-amr/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/cray/pe/craype/2.7.36/bin/cc
-        CXX      : /opt/cray/pe/craype/2.7.36/bin/CC
-        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
+    Git:        6050cf32a2ac3b9001e038cdb1657ccf3af22b0d on cyl-amr (dirty)
 
 syscheck:
 
@@ -74,7 +40,7 @@ syscheck:
         OMPI_CXX : 
         OMPI_FC  : 
 
-pre_process:
+simulation:
 
     CMake Configuration:
     
@@ -83,8 +49,8 @@ pre_process:
         C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
         Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
     
-        PRE_PROCESS   : ON
-        SIMULATION    : OFF
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
         POST_PROCESS  : OFF
         SYSCHECK      : OFF
         DOCUMENTATION : OFF
@@ -142,6 +108,40 @@ post_process:
         OMPI_CXX : 
         OMPI_FC  : 
 
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.31.11 on login10
+    
+        C       : Clang v20.0.0 (/opt/cray/pe/craype/2.7.36/bin/cc)
+        Fortran : LLVMFlang v24.0.0 (/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /lustre/orion/cfd154/scratch/sbryngelson/mfc-issues/cyl-amr/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/cray/pe/craype/2.7.36/bin/cc
+        CXX      : /opt/cray/pe/craype/2.7.36/bin/CC
+        FC       : /ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f/bin/amdflang
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
 CPU:
 
     CPU Info:
@@ -164,7 +164,7 @@ CPU:
     CPU(s) scaling MHz:                      56%
     CPU max MHz:                             3541.0149
     CPU min MHz:                             1500.0000
-    BogoMIPS:                                3992.70
+    BogoMIPS:                                3992.65
     Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 hw_pstate ssbd mba ibrs ibpb stibp vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local user_shstk clzero irperf xsaveerptr rdpru wbnoinvd amd_ppin arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif v_spec_ctrl umip pku ospke vaes vpclmulqdq rdpid overflow_recov succor smca fsrm ibpb_exit_to_user
     Virtualization:                          AMD-V
     L1d cache:                               2 MiB (64 instances)
