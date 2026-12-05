@@ -1259,6 +1259,7 @@ contains
         else
             grid_geometry = 3
         end if
+        $:GPU_UPDATE(device='[grid_geometry]')
 
         ! nc_iface_vel: use_nc_iface_vel enables a second export channel. Use it when the Riemann solver must expose interface
         ! velocities beyond what flux_src already provides:
