@@ -591,7 +591,7 @@ contains
             dv = merge(sign(1._wp, xi)*o1 + e, sign(1._wp, xi)*o3 - e, nint(8._wp*abs(xi)) == 1)
         end if
         lo = min(q(-1), q(0), q(1)); hi = max(q(-1), q(0), q(1))
-        t = 1.e-12_wp*maxval(abs(q))
+        t = 1.e-12_wp*max(abs(q(-2)), abs(q(-1)), abs(q(0)), abs(q(1)), abs(q(2)))
         sl = merge(0._wp, dl, abs(dl) <= t); sc = merge(0._wp, dc, abs(dc) <= t); sr = merge(0._wp, dr, abs(dr) <= t)
         if (abs(a) <= t) a = 0._wp
         if (abs(b) <= t) b = 0._wp
