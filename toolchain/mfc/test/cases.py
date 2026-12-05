@@ -8406,16 +8406,22 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "two levels regrid", axi_l2_regrid))
         cases.append(define_case_d(stack, "two levels amr_subcycle", {**axi_l2, "amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "two levels 2 MPI Ranks", axi_l2, ppn=2))
+        # the quartic fill: r q quartic-filled radially where the stencil rows have equal widths, linear nearer the axis
+        axi_q = {"amr_prolong": 2}
+        cases.append(define_case_d(stack, "quartic", axi_q))
+        cases.append(define_case_d(stack, "quartic regrid", {**axi_q, **axi_regrid}))
+        cases.append(define_case_d(stack, "two levels quartic regrid", {**axi_q, **axi_l2_regrid}))
         stack.pop()
         # r dr-weighted mass, axial momentum and energy to round-off over 50 steps (the radial momentum has the p/r source)
         axi_cons = {**BASE_CFG, **axi, "t_step_stop": 50, "t_step_save": 5}
         axi_l2_cases = (("two levels static", axi_l2, 1), ("two levels regrid", axi_l2_regrid, 1), ("two levels subcycle", {**axi_l2, "amr_subcycle": "T"}, 1))
+        axi_l2_cases += (("quartic regrid", {**axi_q, **axi_regrid}, 1), ("two levels quartic regrid", {**axi_q, **axi_l2_regrid}, 1))
         for label, mods, ppn in (("static", {}, 1), ("regrid", axi_regrid, 1), ("subcycle", {"amr_subcycle": "T"}, 1), ("static np=2", {}, 2), *axi_l2_cases):
             spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params={**axi_cons, **mods}, num_ranks=ppn)
             spec.cons_vars = [("mass", 1), ("x-momentum", 2), ("energy", 4)]
             cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> Axisymmetric -> block on the axis -> {label}", spec, ppn=ppn))
         # a uniform axial stream and quiescent fluid stay exact on level 0 and on every block cell, the axis rows included
-        for label, u, mods in (("uniform axial flow", 0.3, {}), ("quiescent", 0.0, {}), ("two levels uniform axial flow", 0.3, axi_l2)):
+        for label, u, mods in (("uniform axial flow", 0.3, {}), ("quiescent", 0.0, {}), ("two levels uniform axial flow", 0.3, axi_l2), ("quartic uniform axial flow", 0.3, {**axi_q, **axi_l2})):
             uni = {**BASE_CFG, **axi, "t_step_stop": 20, "t_step_save": 5, "patch_icpp(2)%pres": 1.0, "patch_icpp(2)%alpha_rho(1)": 1.0, **mods}
             uni.update({"patch_icpp(1)%vel(1)": u, "patch_icpp(2)%vel(1)": u})
             spec = ConvergenceSpec(runner=run_amr_uniform, case_path="", expected_order=0.0, tol=1.0e-13, params=uni)

@@ -116,7 +116,7 @@ contains
         integer                                            :: rr, lo1, lo2, lo3, advb, adve
         integer                                            :: s, nsl, lo, hi, md, g, r, n1, n2, stot
         integer                                            :: ky, kz, wy, wz, iq
-        logical                                            :: d2, d3, multi, quart, lin, shx, shy, shz
+        logical                                            :: d2, d3, multi, quart, lin, shx, shy, shz, cyl
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         real(wp)                                           :: av, asum
         real(wp)                                           :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
@@ -125,7 +125,7 @@ contains
 
         d2 = n_glb > 0; d3 = p_glb > 0
         rr = amr_ref_ratio
-        quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3)
+        quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3); cyl = amr_cyl
         multi = num_fluids > 1 .and. (.not. bubbles_lagrange)  ! EL alphas sum to beta, not 1: no sum-to-one closure
         advb = eqn_idx%adv%beg; adve = eqn_idx%adv%end
         stot = f_amr_slab_push(nsl)
@@ -175,7 +175,9 @@ contains
                             pl(ky) = f_amr_quartic_child(q5, xix)
                         end do
                         ln(kz) = pl(0)
-                        if (d2) ln(kz) = f_amr_quartic_child(pl, xiy)
+                        if (d2 .and. .not. cyl) ln(kz) = f_amr_quartic_child(pl, xiy)
+                        if (d2 .and. cyl) ln(kz) = f_amr_cyl_quartic_child(pl, amr_slab_tab(16, s) + lo2 + floor(real(fj, &
+                            & wp)/real(rr, wp)), modulo(fj, rr), rr, amr_slab_tab(17, s))
                     end do
                     u0 = ln(0)
                     if (d3) u0 = f_amr_quartic_child(ln, xiz)
