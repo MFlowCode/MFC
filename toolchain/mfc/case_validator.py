@@ -1018,10 +1018,9 @@ class CaseValidator:
         self.prohibit(ib and (ib_heat_wrt or lumped) and self.get("cyl_coord", "F") == "T", "ib_heat_wrt and thermal_bc = 3 require Cartesian coordinates")
         self.prohibit(ib and ib_heat_wrt and moving and self.get("amr", "F") == "T", "ib_heat_wrt with a moving immersed boundary is not supported with amr")
 
-        # Body geometry, image points and the force/volume/inertia sums are Cartesian (#2592)
+        # 3D cylindrical: body geometry and image points are Cartesian (#2592). 2D axisymmetric: the force sums are r-weighted
         cyl_coord = self.get("cyl_coord", "F") == "T"
         self.prohibit(ib and cyl_coord and (self.get("p", 0) or 0) > 0, "ib does not support 3D cylindrical coordinates")
-        self.prohibit(ib_force_wrt and cyl_coord, "ib_force_wrt requires Cartesian coordinates")
         self.prohibit(ib and moving and cyl_coord, "moving immersed boundaries require Cartesian coordinates")
 
         p = self.get("p", 0)
