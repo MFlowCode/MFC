@@ -158,6 +158,7 @@ contains
         real(wp)           :: myRho, pi_inf_mix, qv_dummy
         real(wp)           :: sim_time, c, gamma_mix
         real(wp)           :: blkmod_q, pres_q, alpha_q, alpha_rho_q, alpha_sum
+        real(wp)           :: rho_q, gamma_q, pi_inf_q, dpi_q, dgamma_q
         real(wp)           :: frequency_local, gauss_sigma_time_local
         real(wp)           :: mass_src_diff, mom_src_diff
         real(wp)           :: source_temporal
@@ -327,45 +328,85 @@ contains
         end do
 
         ! Update the rhs variables
-        $:GPU_PARALLEL_LOOP(private='[j, k, l, q, myRho, alpha_sum, alpha_rho_q, alpha_q]',collapse=3)
+        $:GPU_PARALLEL_LOOP(private='[j, k, l, q, myalpha_rho, myalpha, myRho, alpha_sum, alpha_rho_q, alpha_q, gamma_mix, &
+                            & mass_src_diff, rho_q, gamma_q, pi_inf_q, dpi_q, dgamma_q]', collapse=3)
         do l = 0, p
             do k = 0, n
                 do j = 0, m
-                    ! One continuity equation, or bubbles_euler, whose mixture density is the liquid's (fluid 1) alone
-                    ! as in s_compute_mixture_coefficients: fluid 1 receives the whole source
-                    if (eqn_idx%cont%end == eqn_idx%cont%beg .or. bubbles_euler) then
-                        rhs_vf(eqn_idx%cont%beg)%sf(j, k, l) = rhs_vf(eqn_idx%cont%beg)%sf(j, k, l) + mass_src(j, k, l)
-                    else if (mass_src(j, k, l) /= 0._wp) then
-                        ! Distribute the mixture mass source among the fluids by local mass fraction so that the
-                        ! mixture receives mass_src once and an absent fluid receives none. Partial densities are
-                        ! clipped at zero, as without mpp_lim they can undershoot, so each fraction is in [0, 1].
-                        ! Without a positive partial density the split is by volume fraction, clipped likewise,
-                        ! and without either it is equal, so the source is never dropped.
-                        myRho = 0._wp
-                        alpha_sum = 0._wp
-                        $:GPU_LOOP(parallelism='[seq]')
-                        do q = 1, num_fluids
-                            myRho = myRho + max(q_cons_vf(q)%sf(j, k, l), 0._wp)
-                            alpha_sum = alpha_sum + max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)
-                        end do
-                        $:GPU_LOOP(parallelism='[seq]')
-                        do q = 1, num_fluids
-                            if (myRho > 0._wp) then
-                                alpha_rho_q = max(q_cons_vf(q)%sf(j, k, l), 0._wp)
-                                rhs_vf(q)%sf(j, k, l) = rhs_vf(q)%sf(j, k, l) + mass_src(j, k, l)*alpha_rho_q/myRho
-                            else if (alpha_sum > 0._wp) then
-                                alpha_q = max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)
-                                rhs_vf(q)%sf(j, k, l) = rhs_vf(q)%sf(j, k, l) + mass_src(j, k, l)*alpha_q/alpha_sum
-                            else
-                                rhs_vf(q)%sf(j, k, l) = rhs_vf(q)%sf(j, k, l) + mass_src(j, k, l)/num_fluids
-                            end if
-                        end do
-                    end if
                     $:GPU_LOOP(parallelism='[seq]')
                     do q = eqn_idx%mom%beg, eqn_idx%mom%end
                         rhs_vf(q)%sf(j, k, l) = rhs_vf(q)%sf(j, k, l) + mom_src(q - eqn_idx%cont%end, j, k, l)
                     end do
                     rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, l) + e_src(j, k, l)
+
+                    if (mass_src(j, k, l) /= 0._wp .or. e_src(j, k, l) /= 0._wp) then
+                        ! Share of the source each fluid takes, myalpha_rho, so that the mixture receives mass_src once
+                        ! and an absent fluid none. One fluid, or bubbles_euler, whose mixture density is the liquid's
+                        ! (fluid 1) alone as in s_compute_mixture_coefficients: fluid 1 takes it all.
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do q = 1, num_fluids
+                            myalpha_rho(q) = 0._wp
+                        end do
+                        if (num_fluids == 1 .or. bubbles_euler) then
+                            myalpha_rho(1) = 1._wp
+                        else
+                            ! Local mass fraction, partial densities clipped at zero as without mpp_lim they can
+                            ! undershoot, so each share is in [0, 1]. Without a positive partial density the split is by
+                            ! volume fraction, clipped likewise, and without either it is equal: never dropped.
+                            myRho = 0._wp
+                            alpha_sum = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                myRho = myRho + max(q_cons_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l), 0._wp)
+                                alpha_sum = alpha_sum + max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)
+                            end do
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                if (myRho > 0._wp) then
+                                    myalpha_rho(q) = max(q_cons_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l), 0._wp)/myRho
+                                else if (alpha_sum > 0._wp) then
+                                    myalpha_rho(q) = max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)/alpha_sum
+                                else
+                                    myalpha_rho(q) = 1._wp/num_fluids
+                                end if
+                            end do
+                        end if
+
+                        ! Six-equation model: e_src = Gamma_mix*dp, so phase q takes its alpha_q*Gamma_q share and every
+                        ! phasic pressure rises by dp, as the mixture's does. Weights in myalpha.
+                        if (model_eqns == model_eqns_6eq) then
+                            gamma_mix = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                alpha_rho_q = q_cons_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l)
+                                alpha_q = max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)
+                                call s_phase_coefficients(alpha_rho_q, alpha_q, q, rho_q, gamma_q, pi_inf_q, dpi_q, dgamma_q)
+                                myalpha(q) = alpha_q*gamma_q
+                                gamma_mix = gamma_mix + myalpha(q)
+                            end do
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                if (gamma_mix > 0._wp) then
+                                    myalpha(q) = myalpha(q)/gamma_mix
+                                else
+                                    myalpha(q) = 1._wp/num_fluids
+                                end if
+                            end do
+                        end if
+
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do q = 1, num_fluids
+                            mass_src_diff = mass_src(j, k, l)*myalpha_rho(q)
+                            rhs_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l) = rhs_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, &
+                                   & l) + mass_src_diff
+                            ! The added mass carries its formation energy, as E carries sum(alpha_rho_q*qv_q)
+                            rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, l) + qvs(q)*mass_src_diff
+                            if (model_eqns == model_eqns_6eq) then
+                                rhs_vf(eqn_idx%int_en%beg + q - 1)%sf(j, k, l) = rhs_vf(eqn_idx%int_en%beg + q - 1)%sf(j, k, &
+                                       & l) + e_src(j, k, l)*myalpha(q) + qvs(q)*mass_src_diff
+                            end if
+                        end do
+                    end if
                 end do
             end do
         end do
