@@ -337,8 +337,9 @@ PHYSICS_DOCS = {
         "explanation": (
             "With cyl_coord = T, AMR supports 2D axisymmetric runs (p = 0) on one refined level (amr_max_level = 1) with "
             "amr_prolong = 1 and model_eqns = 2. Blocks may rest on the axis. Restriction, prolongation and the reflux are weighted "
-            "by the cell volume r dr, so the r dr-weighted mass, axial momentum and energy are conserved to round-off. Not with "
-            "alt_soundspeed, chemistry, ib, bubbles_lagrange, hypoelasticity, acoustic_source or surface_tension. See "
+            "by the cell volume r dr, so the r dr-weighted mass, axial momentum and energy are conserved to round-off, "
+            "the capillary flux included. Not with alt_soundspeed, chemistry, ib, bubbles_lagrange, hypoelasticity or "
+            "acoustic_source. See "
             "docs/documentation/amr.md."
         ),
     },
@@ -2337,7 +2338,7 @@ class CaseValidator:
         self.prohibit((self.get("amr_max_level", 1) or 1) > 1, "amr with cyl_coord requires amr_max_level = 1")
         self.prohibit(self.get("amr_prolong", 1) == 2, "amr with cyl_coord requires amr_prolong = 1 (the quartic fill is not volume-weighted)")
         self.prohibit(self.get("model_eqns") != 2, "amr with cyl_coord requires model_eqns = 2")
-        for flag in ("alt_soundspeed", "chemistry", "ib", "bubbles_lagrange", "hypoelasticity", "acoustic_source", "surface_tension"):
+        for flag in ("alt_soundspeed", "chemistry", "ib", "bubbles_lagrange", "hypoelasticity", "acoustic_source"):
             self.prohibit(self.get(flag, "F") == "T", f"amr with cyl_coord does not support {flag} (not verified)")
 
     def check_amr(self):

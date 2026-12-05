@@ -1546,8 +1546,8 @@ Also rejected with ``cyl_coord = 'T'``:
 Block-structured AMR (``amr = 'T'``) works in 2D axisymmetric coordinates on one refined level (`amr_max_level = 1`) with
 `amr_prolong = 1` and `model_eqns = 2`. Blocks may rest on the axis. The transfers between levels and the reflux are weighted by
 the cell volume \f$r\,\Delta r\f$, so the \f$r\,\Delta r\f$-weighted mass, axial momentum and energy are conserved to
-round-off. `alt_soundspeed`, `chemistry`, `ib`, `bubbles_lagrange`, `hypoelasticity`, `acoustic_source` and `surface_tension` are
-rejected with it, and 3D cylindrical AMR is rejected. See @ref amr.
+round-off. Surface tension works on the blocks, with the axis-row capillary terms on a block's own axis rows.
+`alt_soundspeed`, `chemistry`, `ib`, `bubbles_lagrange`, `hypoelasticity` and `acoustic_source` are rejected with it, and 3D cylindrical AMR is rejected. See @ref amr.
 
 ### 17. Chemistry
 
