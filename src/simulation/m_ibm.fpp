@@ -3940,6 +3940,7 @@ contains
         call nvtxStartRange("APPLY-IB-PATCHES")
         call s_apply_ib_patches(ib_markers)
         call nvtxEndRange
+        call s_check_axis_rings()
 
         call nvtxStartRange("COMPUTE-GHOST-POINTS")
         ! recalculate the ghost point locations and coefficients
@@ -4099,6 +4100,23 @@ contains
 
     end function f_ib_cell_momentum
 
+    !> The momentum vector of cell (j, k, l) (f_ib_cell_momentum), in Cartesian components in 3D cylindrical coordinates
+    function f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, j, k, l) result(mom)
+
+        $:GPU_ROUTINE(function_name='f_ib_cell_mom_vec', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
+        integer, intent(in)                                 :: j, k, l
+        real(wp), dimension(3)                              :: mom
+        integer                                             :: i
+
+        mom = 0._wp
+        do i = 1, num_dims
+            mom(i) = f_ib_cell_momentum(q_cons_vf, q_prim_vf, i, j, k, l)
+        end do
+        if (grid_geometry == 3) mom = f_cyl_vec_to_cart(mom, z_cc(l))
+
+    end function f_ib_cell_mom_vec
+
     !> Area of the face (j, k, l) normal to direction idir. 2D axisymmetric: the ring the face sweeps about the axis, 2 pi r dy (x
     !! face, r = y_cc) or 2 pi r dx (r face, r = y_cb); the face fluxes then sum to the body's 3D force, mass and heat (the r
     !! weights telescope with the RHS's geometric source). 3D cylindrical: r dr dtheta (x face), the chord 2 r sin(dtheta/2) dx (r
@@ -4215,8 +4233,8 @@ contains
         integer, intent(in) :: idir, stage
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
         type(integer_field), intent(in) :: markers  !< ib_markers, or ib_markers_fine on an AMR fine frame
-        real(wp), dimension(3) :: f, r, tq, vb
-        real(wp) :: area, w, f_E, f_m, f_mom, wt
+        real(wp), dimension(3) :: f, r, tq, vb, e_n
+        real(wp) :: area, w, f_E, f_m, f_mom, wt, vn, th
         integer :: i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g
         integer :: j0, k0, l0, fj, fk, fl, ibm, jl, kl, ll, sd, bw, cov, cv, nc, sh, c
         logical :: has_src, has_src_E, do_ft, all_ibs, dual_pass, hatR, fine, heat, covd, sub, ft, keep, mass
@@ -4281,8 +4299,8 @@ contains
 
         ! Face (j, k, l) lies between that cell and the next one along idir
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g, area, &
-                            & f, r, tq, vb, f_E, f_m, f_mom, hatR, fj, fk, fl, ibm, jl, kl, ll, covd, sh, ft, keep]', &
-                            & firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, sub, wt, wm]')
+                            & f, r, tq, vb, e_n, vn, th, f_E, f_m, f_mom, hatR, fj, fk, fl, ibm, jl, kl, ll, covd, sh, ft, &
+                            & keep]', firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, sub, wt, wm]')
         do l = l0, p
             do k = k0, n
                 do j = j0, m
@@ -4360,17 +4378,24 @@ contains
                                 do i = 1, num_dims
                                     f(i) = f_ib_face_flux(hatR, j, k, l, eqn_idx%mom%beg + i - 1)
                                     if (has_src) f(i) = f(i) + flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1)
-                                    ! A moving wall's force is the momentum flux through a face moving with it, (rho u_i)(u_n - V_n)
-                                    ! + p n_i: the lab flux carries rho u_i u_n, so remove the face momentum (mean of the fluid
-                                    ! and body cell) times the wall's normal velocity V_n
-                                    if (patch_ib(ib_id)%moving_ibm > 0) then
-                                        f(i) = f(i) - 0.5_wp*vb(idir)*(f_ib_cell_momentum(q_cons_vf, q_prim_vf, i, fj, fk, &
-                                          & fl) + f_ib_cell_momentum(q_cons_vf, q_prim_vf, i, ci, cj, ck))
-                                    end if
-                                    f(i) = real(side, wp)*area*f(i)
                                 end do
-                                ! 3D cylindrical: the flux's (x, r, theta) components in the face's basis
-                                if (grid_geometry == 3) f = f_cyl_vec_to_cart(f, merge(z_cb(l), z_cc(l), idir == 3))
+                                ! 3D cylindrical: the flux's (x, r, theta) components are in the face's basis, and the face normal
+                                ! e_idir there in Cartesian components is the rotated unit vector
+                                vn = vb(idir)
+                                if (grid_geometry == 3) then
+                                    th = merge(z_cb(l), z_cc(l), idir == 3)
+                                    f = f_cyl_vec_to_cart(f, th)
+                                    e_n = 0._wp; e_n(idir) = 1._wp
+                                    vn = dot_product(vb, f_cyl_vec_to_cart(e_n, th))
+                                end if
+                                ! A moving wall's force is the momentum flux through a face moving with it, (rho u_i)(u_n - V_n) + p
+                                ! n_i: the lab flux carries rho u_i u_n, so remove the face momentum (mean of the fluid and body
+                                ! cell) times the wall's normal velocity V_n
+                                if (patch_ib(ib_id)%moving_ibm > 0) then
+                                    f = f - 0.5_wp*vn*(f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, fj, fk, &
+                                                       & fl) + f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, ci, cj, ck))
+                                end if
+                                f = real(side, wp)*area*f
                                 call s_cross_product(r, f, tq)
                                 do i = 1, 3
                                     if (.not. (fine .and. sub)) then
@@ -4694,6 +4719,7 @@ contains
 
         real(wp), dimension(num_ibs, 3) :: s_diag, s_off, cnt, dummy
         real(wp), dimension(3)          :: r, centroid
+        real(wp)                        :: wv
         real(wp), dimension(3, 3)       :: s_w, s_b
         integer                         :: i, j, k, l, gbl_id, xp, yp, zp
 
@@ -4716,9 +4742,15 @@ contains
                         centroid(3) = patch_ib(i)%z_centroid + real(zp, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg)
                         r(3) = z_cc(l) - centroid(3)
                     end if
-                    s_diag(i,:) = s_diag(i,:) + r**2
-                    s_off(i,:) = s_off(i,:) + [r(1)*r(2), r(1)*r(3), r(2)*r(3)]
-                    cnt(i, 1) = cnt(i, 1) + 1._wp
+                    ! 3D cylindrical: Cartesian lever arm, cells weighted by their volume r dr dtheta dx
+                    wv = 1._wp
+                    if (grid_geometry == 3) then
+                        r = f_ib_cell_xyz(j, k, l) - centroid
+                        wv = f_ib_cell_volume(j, k, l)
+                    end if
+                    s_diag(i,:) = s_diag(i,:) + wv*r**2
+                    s_off(i,:) = s_off(i,:) + wv*[r(1)*r(2), r(1)*r(3), r(2)*r(3)]
+                    cnt(i, 1) = cnt(i, 1) + wv
                 end do
             end do
         end do
@@ -4728,7 +4760,7 @@ contains
 
         do i = 1, num_ibs
             patch_ib(i)%inertia_b = 0._wp
-            if (.not. f_needs_cell_moment(patch_ib(i)) .or. cnt(i, 1) < 1._wp) cycle
+            if (.not. f_needs_cell_moment(patch_ib(i)) .or. cnt(i, 1) <= 0._wp) cycle
             s_w = reshape([s_diag(i, 1), s_off(i, 1), s_off(i, 2), s_off(i, 1), s_diag(i, 2), s_off(i, 3), s_off(i, 2), s_off(i, &
                           & 3), s_diag(i, 3)], [3, 3])/cnt(i, 1)
             ! rotation_matrix maps body-frame vectors to the lab frame, so S_body = R^T S_lab R
@@ -4760,7 +4792,8 @@ contains
         do patch_id = 1, num_ibs
             ! check domain wraps in x, y,
             #:for X, DIR in [('x', 1), ('y', 2), ('z', 3)]
-                if (num_dims >= ${DIR}$) then
+                ! 3D cylindrical: y and z are Cartesian coordinates of the body, not the grid's r and theta
+                if (num_dims >= ${DIR}$ .and. (grid_geometry /= 3 .or. ${DIR}$ == 1)) then
                     ! check for periodicity
                     if (ib_bc_${X}$%beg == BC_PERIODIC) then
                         ! check if the boundary has left the domain, and then correct
@@ -5230,17 +5263,22 @@ contains
     !! (a body of revolution about the axis) or not at all
     impure subroutine s_check_axis_rings()
 
-        integer :: i, j
+        integer :: i, j, l, nbad, jmax
 
         if (grid_geometry /= 3 .or. bc_y%beg >= 0) return
-        do j = 0, min(fourier_rings, n)
-            do i = 0, m
-                if (any((ib_markers%sf(i, j,0:p) /= 0) .neqv. (ib_markers%sf(i, j, 0) /= 0))) then
-                    call s_mpi_abort('IBM: in 3D cylindrical coordinates a body must cover whole rings, or none, within ' &
-                                     & // 'fourier_rings cells of the axis, where the azimuthal filter acts')
-                end if
+        ! on the device: a moving body is placed again at every stage
+        nbad = 0; jmax = min(fourier_rings, n)
+        $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=3, reduction='[[nbad]]', reductionOp='[+]', copyin='[jmax]')
+        do l = 1, p
+            do j = 0, jmax
+                do i = 0, m
+                    if ((ib_markers%sf(i, j, l) /= 0) .neqv. (ib_markers%sf(i, j, 0) /= 0)) nbad = nbad + 1
+                end do
             end do
         end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (nbad > 0) call s_mpi_abort('IBM: in 3D cylindrical coordinates a body must cover whole rings, or none, within ' &
+            & // 'fourier_rings cells of the axis, where the azimuthal filter acts')
 
     end subroutine s_check_axis_rings
 

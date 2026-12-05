@@ -421,6 +421,7 @@ def _visc_rate_cases(cases):
     _csf_drop_checks(cases)
     _ib_axisym_force_check(cases)
     _ib_cyl3d_force_check(cases)
+    _ib_cyl3d_released(cases)
 
 
 def _axisym_drop(**mods) -> dict:
@@ -814,6 +815,85 @@ def _ib_cyl3d_force_check(cases):
     params = {f"{name}, {label}": ({**base, **body}, V, g) for name, (body, V) in bodies.items() for label, g in (("uniform p", (0.0, 0.0, 0.0)), ("p = 1 + G . X", G))}
     spec = ConvergenceSpec(runner=run_ib_force_at_rest, case_path="", expected_order=0.0, tol=2.0e-2, params=params)
     cases.append(define_convergence_case("Convergence -> IBM -> 3D cylindrical -> markers and force on a body at rest", spec))
+
+
+def _ib_cyl3d_released(cases):
+    """3D cylindrical: a two-way slip sphere (mass 2 rho V) released under g_x from the hydrostatic state, as the 2D axisymmetric
+    case: buoyancy and the added mass rho V/2 give a = 0.4 g (0.5 g without added mass). On the axis and off it, where the body
+    must also keep moving along x, 5 cells per radius: a/g = 0.388 on the axis and 0.397 off it (0.396 in 3D Cartesian), and the
+    transverse speed off the axis stays below 1e-3 of the axial one (roundoff in Cartesian coordinates)."""
+    L, N, g, R = 2.0, 20, 0.01, 0.25
+    V = 4.0 / 3.0 * math.pi * R**3
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": -L,
+        "x_domain%end": L,
+        "y_domain%beg": 0.0,
+        "y_domain%end": L,
+        "z_domain%beg": 0.0,
+        "z_domain%end": 2.0 * math.pi,
+        "m": int(2 * L * N) - 1,
+        "n": int(L * N) - 1,
+        "cyl_coord": "T",
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "weno_order": 5,
+        "weno_eps": 1.0e-16,
+        "mapped_weno": "T",
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%beg": -14,
+        "bc_y%end": -3,
+        "bc_z%beg": -1,
+        "bc_z%end": -1,
+        "format": 1,
+        "precision": 2,
+        "patch_icpp(1)%geometry": 9,
+        "patch_icpp(1)%x_centroid": 0.0,
+        "patch_icpp(1)%y_centroid": 0.0,
+        "patch_icpp(1)%z_centroid": 0.0,
+        "patch_icpp(1)%length_x": 2 * L,
+        "patch_icpp(1)%length_y": 2 * L,
+        "patch_icpp(1)%length_z": 2 * L,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%vel(3)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 1.0 / (1.4 - 1.0),
+        "fluid_pp(1)%pi_inf": 0.0,
+        "ib": "T",
+        "num_ibs": 1,
+        "fd_order": 2,
+        "ib_force_wrt": "T",
+        "patch_ib(1)%geometry": 8,
+        "patch_ib(1)%radius": R,
+        "patch_ib(1)%x_centroid": _OFF_X / N,
+        "patch_ib(1)%moving_ibm": 2,
+        "patch_ib(1)%mass": 2.0 * V,
+        "patch_ib(1)%slip": "T",
+        "bf_x": "T",
+        "k_x": 0.0,
+        "w_x": 0.0,
+        "p_x": 0.0,
+        "g_x": g,
+        "time_stepper": 3,
+        "dt": 0.01,
+        "t_step_stop": 200,
+        "t_step_save": 200,
+    }
+    on_axis = {**base, "p": 31, "patch_ib(1)%y_centroid": 0.0, "patch_ib(1)%z_centroid": 0.0}
+    off_axis = {**base, "p": 63, "patch_ib(1)%y_centroid": -0.35, "patch_ib(1)%z_centroid": 0.45}
+    for label, case, extra in (("on the axis", on_axis, {}), ("off the axis", off_axis, {"perp_tol": 1.0e-2})):
+        spec = ConvergenceSpec(runner=run_ib_axisym_added_mass, case_path="", expected_order=0.0, tol=5.0e-2, params={"case": case, "V": V, "window": (0.5, 1.5), **extra})
+        cases.append(define_convergence_case(f"Convergence -> IBM -> 3D cylindrical -> released sphere {label} -> buoyancy and added mass", spec))
 
 
 def _cbc_hoop_check(cases):
@@ -1960,6 +2040,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         seam = {"patch_ib(1)%x_centroid": 2.5 + _OFF_X / 6, "patch_ib(1)%y_centroid": 0.05, "patch_ib(1)%z_centroid": 0.6, "patch_ib(1)%radius": 0.25}
         cases.append(define_case_d(stack, "IBM -> Fixed Sphere on the Axis", {**cyl_ib, **on_axis}))
         cases.append(define_case_d(stack, "IBM -> Fixed Sphere across theta = 0", {**cyl_ib, **seam}))
+        # Moving bodies: velocities are Cartesian. The sphere crosses theta = 0 spinning, the two-way sphere moves along the axis, and
+        # the cuboid spins about x off the axis (its inertia tensor from the cells' volumes r dr dtheta dx)
+        moving = {"patch_ib(1)%moving_ibm": 1, "patch_ib(1)%vel(2)": -0.5, "patch_ib(1)%angular_vel(1)": 2.0}
+        cases.append(define_case_d(stack, "IBM -> Moving Sphere across theta = 0", {**cyl_ib, **seam, **moving}))
+        cases.append(define_case_d(stack, "IBM -> Two-Way Sphere on the Axis", {**cyl_ib, **on_axis, "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 0.05}))
+        cuboid = {"patch_ib(1)%geometry": 9, "patch_ib(1)%length_x": 0.5, "patch_ib(1)%length_y": 0.3, "patch_ib(1)%length_z": 0.2}
+        cuboid.update({"patch_ib(1)%x_centroid": 2.5 + _OFF_X / 6, "patch_ib(1)%y_centroid": 0.3, "patch_ib(1)%z_centroid": 0.45})
+        cases.append(define_case_d(stack, "IBM -> Two-Way Spinning Cuboid", {**cyl_ib, **cuboid, "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 0.02, "patch_ib(1)%angular_vel(1)": 3.0}))
 
         # Base patches vary in x only, leaving the azimuthal flux zero. Patch 4 adds theta dependence geometrically:
         # with grid_geometry == 3 a cuboid tests Cartesian coordinates, so one offset from the axis covers an (r, theta)

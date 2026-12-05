@@ -1685,7 +1685,10 @@ class TestCylindricalRejections(ConstraintTestCase):
             self.assertAccepts({**sphere, "patch_ib(1)%geometry": geometry, "patch_ib(1)%length_x": 0.2, "patch_ib(1)%length_y": 0.2, "patch_ib(1)%length_z": 0.2})
         for geometry in (11, 12):
             self.assertRejects({**sphere, "patch_ib(1)%geometry": geometry}, "patch_ib(1)%geometry must be 8, 9, 10 or 13")
-        self.assertRejects({**sphere, "patch_ib(1)%moving_ibm": 1}, "moving immersed boundaries are not supported in 3D cylindrical coordinates")
+        for moving in (1, 2):
+            self.assertAccepts({**sphere, "patch_ib(1)%moving_ibm": moving, "patch_ib(1)%mass": 1.0, "patch_ib(1)%vel(2)": 0.1})
+        self.assertRejects({**sphere, "patch_ib(1)%moving_ibm": 2, "patch_ib(1)%mass": 1.0, "collision_model": 1}, "IB collisions (collision_model) are not supported")
+        self.assertRejects({**sphere, "patch_ib(1)%moving_ibm": 1, "patch_ib(1)%kin_model": 1, "patch_ib(1)%kin_freq": 1.0}, "kin_model is not supported in 3D cylindrical")
         self.assertRejects({**sphere, "ib_ip_interp": 1}, "3D cylindrical immersed boundaries require TSC image points")
         self.assertRejects({**sphere, "ib_second_order_vel": "T"}, "3D cylindrical immersed boundaries require TSC image points")
 
