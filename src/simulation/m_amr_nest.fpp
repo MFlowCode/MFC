@@ -68,6 +68,8 @@ contains
             do kc = 1, ncb
                 clo = merge(max(cboxes(kc)%lo - f_amr_level_pad(lev), 0), 0, amr_dim)
                 chi = merge(min(cboxes(kc)%hi + f_amr_level_pad(lev), [m_glb, n_glb, p_glb]), 0, amr_dim)
+                ! axisymmetric: a child within buff_size of the axis rests on it (as level-1 boxes do); the fit undoes it if uncovered
+                if (amr_axis_bc /= 0 .and. clo(2) < buff_size) clo(2) = 0
                 if (ib) call s_amr_expand_box_over_bodies(clo, chi)
                 call s_amr_nest_fit(boxes, plo, phi, clo, chi, ok)
                 if (ok) call s_amr_nest_cut(boxes, plo, phi, clo, chi, lev, nboxes, box_level)
@@ -233,6 +235,7 @@ contains
     end subroutine s_amr_nest_near
 
     !> Cells of [lo:hi] grown by amr_cpat_mar that the disjoint boxes pl(1:np) do not cover (cells outside the domain count).
+    !! Axisymmetric: rows below the axis mirror rows 0 and up (s_amr_axis_mirror_patch), so they are not counted.
     pure integer(8) function f_amr_nest_uncov(boxes, pl, np, lo, hi) result(v)
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: pl(:), np, lo(3), hi(3)
@@ -240,6 +243,7 @@ contains
 
         m = merge(amr_cpat_mar, 0, amr_dim)
         glo = lo - m; ghi = hi + m
+        if (amr_axis_bc /= 0) glo(2) = max(glo(2), 0)
         v = product(int(ghi - glo + 1, 8))
         do i = 1, np
             e = min(ghi, boxes(pl(i))%hi) - max(glo, boxes(pl(i))%lo) + 1

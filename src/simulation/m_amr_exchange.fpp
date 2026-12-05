@@ -406,6 +406,30 @@ contains
 
     end subroutine s_amr_axis_mirror_cons
 
+    !> Axisymmetric: the parent patch rows below the axis (parent-fine row amr_cpat_off(2) + g2 < 0) as the mirror of the rows above
+    !! (radial momentum negated), so a child near the axis prolongs as from s_amr_axis_mirror_cons on level 0.
+    impure subroutine s_amr_axis_mirror_patch(w1, w3)
+
+        integer, intent(in) :: w1, w3
+        integer             :: i, g1, g2, g3, ivr, o2
+        real(wp)            :: sg
+
+        ivr = eqn_idx%mom%beg + 1; o2 = amr_cpat_off(2)
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr, o2]')
+        do i = 1, amr_nst
+            do g3 = 0, w3
+                do g2 = 0, -1 - o2
+                    do g1 = 0, w1
+                        sg = 1._wp; if (i == ivr) sg = -1._wp
+                        amr_cg(i)%sf(g1, g2, g3) = real(sg*real(amr_cg(i)%sf(g1, -1 - g2 - 2*o2, g3), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_axis_mirror_patch
+
     !> Level-1 fill wave, exchange phase: each level-1 box's padded coarse patch (region +/- amr_cpat_mar) is assembled on its owner
     !! from the coarse owners, one message per peer; both sides derive the transfers from replicated metadata. Slices are
     !! ring-clipped to the hollow shell unless full (init, regrid). Consume with s_amr_l1_fill_consume per owned box ascending.
@@ -656,7 +680,7 @@ contains
                         do ddj = 0, dj_hi
                             ! axisymmetric: volume-weighted, the child's r*dr over the mean child's
                             wy = 1._wp
-                            if (cyl) wy = f_amr_cyl_child_w(cj, ddj, rr)
+                            if (cyl) wy = f_amr_cyl_child_w(cj, ddj, rr, 1)
                             do ddi = 0, rr - 1
                                 acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
                             end do
@@ -914,6 +938,8 @@ contains
             @:ASSERT(amr_wcur <= amr_wrecv%nx .and. amr_wrecv%blk(amr_wcur) == k, "parent-fill wave: missing recv transfer")
             call s_amr_fill_drain(k, [0, 0, 0])
         end if
+        ! axisymmetric: a parent on the axis holds no conserved rows below it (its advance mirrors only the primitives)
+        if (amr_axis_bc /= 0 .and. amr_region_lo_all(2, pblk) == 0 .and. amr_cpat_off(2) < 0) call s_amr_axis_mirror_patch(w1, w3)
         call s_phase_toc(PH_GATHER)
 
     end subroutine s_amr_parent_fill_consume

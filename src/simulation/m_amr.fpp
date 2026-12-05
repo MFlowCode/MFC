@@ -96,27 +96,28 @@ contains
 
     end subroutine s_amr_init_axis
 
-    !> amr_cyl_g(j) = y_cc/dy of global level-0 row j over the rows a level-1 patch reaches: mirrored below the axis, extended at
-    !! the uniform spacing past the other edges (only ghost children read those).
+    !> amr_cyl_g(j) = y_cc/dy and amr_cyl_h(j) = dy of global level-0 row j over the rows a patch reaches: mirrored below the axis,
+    !! extended at the uniform spacing past the other edges (only ghost children read those).
     impure subroutine s_amr_init_cyl_weights()
 
         integer :: j, ng
 
         if (.not. amr_cyl) return
         ng = buff_size + 2*amr_ref_ratio
-        @:ALLOCATE(amr_cyl_g(-ng:n_glb + ng))
+        @:ALLOCATE(amr_cyl_g(-ng:n_glb + ng), amr_cyl_h(-ng:n_glb + ng))
         do j = 0, n_glb
-            amr_cyl_g(j) = 0.5_wp*(amr_gycb(j - 1) + amr_gycb(j))/(amr_gycb(j) - amr_gycb(j - 1))
+            amr_cyl_h(j) = amr_gycb(j) - amr_gycb(j - 1)
+            amr_cyl_g(j) = 0.5_wp*(amr_gycb(j - 1) + amr_gycb(j))/amr_cyl_h(j)
         end do
         do j = 1, ng
-            amr_cyl_g(n_glb + j) = amr_cyl_g(n_glb) + real(j, wp)
+            amr_cyl_g(n_glb + j) = amr_cyl_g(n_glb) + real(j, wp); amr_cyl_h(n_glb + j) = amr_cyl_h(n_glb)
             if (amr_axis_bc /= 0) then
-                amr_cyl_g(-j) = -amr_cyl_g(j - 1)
+                amr_cyl_g(-j) = -amr_cyl_g(j - 1); amr_cyl_h(-j) = amr_cyl_h(j - 1)
             else
-                amr_cyl_g(-j) = amr_cyl_g(0) - real(j, wp)
+                amr_cyl_g(-j) = amr_cyl_g(0) - real(j, wp); amr_cyl_h(-j) = amr_cyl_h(0)
             end if
         end do
-        $:GPU_UPDATE(device='[amr_cyl_g]')
+        $:GPU_UPDATE(device='[amr_cyl_g, amr_cyl_h]')
 
     end subroutine s_amr_init_cyl_weights
 
@@ -231,7 +232,7 @@ contains
         ! CCE OpenMP-offload: allocating a bare module-scope scalar_field array aborts (lib-4425); allocate a local, then
         ! move_alloc.
         allocate (tmp_cg(1:amr_nst))
-        @:ALLOCATE(amr_slab_tab(1:15, 1:64))
+        @:ALLOCATE(amr_slab_tab(1:17, 1:64))
         @:ALLOCATE(amr_cfl_rf(0:m, 0:n, 0:p))
         @:ALLOCATE(amr_cov_box(1:6, 1:amr_max_blocks))
         call move_alloc(tmp_cg, amr_cg)
@@ -339,7 +340,7 @@ contains
         @:DEALLOCATE(amr_cfl_rf)
         @:DEALLOCATE(amr_cov_box)
         if (allocated(amr_cyl_g)) then
-            @:DEALLOCATE(amr_cyl_g)
+            @:DEALLOCATE(amr_cyl_g, amr_cyl_h)
         end if
         if (allocated(amr_pc)) then
             @:DEALLOCATE(amr_pc)
