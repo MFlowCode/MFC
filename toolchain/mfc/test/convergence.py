@@ -961,6 +961,136 @@ def run_transpose_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, f"  max relative difference of x and transposed y: {rel:.3e} (need <= {spec.tol:.1e})  {'OK' if passed else 'FAIL'}\n"
 
 
+def run_rest_step(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Each spec.params[tag] (1 rank, serial I/O, cylindrical, one fluid, first order): uniform density at rest, its pressure
+    stepped by 1% across one cell face normal to x, r or theta (written into pre_process's initial state), one forward-Euler
+    step. At rest the geometric source of the radial momentum is rho u_n^2 / r of the face states, second order in the jump:
+    the momentum change across the r step must be that across the x step, and the theta step must leave the radial momentum
+    at rest (rows k >= 2), each within spec.tol of the x step's. Taking the HLLC face flux minus the side pressure, not the star
+    pressure, left the acoustic part of the face pressure in that source: 1/(2k) of the step's change on row k."""
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for tag, case_params in spec.params.items():
+            params = {**case_params, "parallel_io": "F", "time_stepper": 1, "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1}
+            nd = 3 if int(params.get("p", 0)) > 0 else 2
+            shape = (int(params.get("p", 0)) + 1, int(params["n"]) + 1, int(params["m"]) + 1)  # (theta, r, x)
+            G = 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+            dflux = {}
+            for ax in "xyz"[:nd]:
+                run_dir = os.path.join(tmpdir, f"{tag}_{ax}")
+                os.makedirs(run_dir)
+                case = _write_case(run_dir, spec, params)
+                for target in ("pre_process", "simulation"):
+                    if target == "simulation":
+                        # step between the cells below and above the middle of the axis (0 x, 1 r, 2 theta)
+                        i = "zyx".index(ax)
+                        hi = (np.arange(shape[i]) >= shape[i] // 2).reshape([-1 if d == i else 1 for d in range(3)])
+                        pres = 1.0 + 0.01 * hi * np.ones(shape)
+                        _write_field(run_dir, 0, nd + 2, (pres / (G - 1.0)).ravel())
+                    run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+                    if run.returncode != 0:
+                        raise common.MFCException(f"./mfc.sh run -t {target} failed for {tag} {ax}\n{run.stdout[-3000:]}\n{run.stderr}")
+                cb = [_record(os.path.join(run_dir, "p_all", "p0", "0", f"{d}_cb.dat")) for d in "xyz"[:nd]]
+                h = [np.diff(b) for b in cb]
+                rate = [(_read_field(run_dir, 1, 2 + d, 1, int(np.prod(shape))) - _read_field(run_dir, 0, 2 + d, 1, int(np.prod(shape)))).reshape(shape) / params["dt"] for d in range(nd)]
+                # momentum change per unit face area: rate times the cell width normal to the face (r dtheta for theta)
+                rc = 0.5 * (cb[1][1:] + cb[1][:-1])
+                width = {"x": h[0][None, None, :], "y": h[1][None, :, None], "z": (h[2][:, None, None] * rc[None, :, None]) if nd == 3 else None}
+                dflux[ax] = {d: rate[i] * width[d] for i, d in enumerate("xyz"[:nd])}
+            mid = shape[2] // 2
+            ref = np.mean(dflux["x"]["x"][:, 2:, mid - 1 : mid + 1], axis=(0, 1))  # the two cells at the x step
+            scale = float(np.max(np.abs(ref)))
+            k = shape[1] // 2
+            got = np.mean(dflux["y"]["y"][:, k - 1 : k + 1, :], axis=(0, 2))
+            err = float(np.max(np.abs(got - ref))) / scale
+            ok = err <= spec.tol
+            passed = passed and ok
+            lines.append(
+                f"  {tag:<4} r step: radial momentum change {got[0]:+.6e} {got[1]:+.6e}, x step {ref[0]:+.6e} {ref[1]:+.6e}  rel. diff {err:.2e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}"
+            )
+            if nd == 3:
+                err = float(np.max(np.abs(dflux["z"]["y"][:, 2:, :]))) / scale
+                ok = err <= spec.tol
+                passed = passed and ok
+                lines.append(f"  {tag:<4} theta step: largest radial momentum change (k >= 2) / x step's {err:.2e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def run_capillary_work(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Each spec.params[tag] (1 rank, serial I/O, two fluids, surface tension): a drop with a sheared velocity field written into
+    pre_process's initial state, one forward-Euler step with sigma and with sigma = 0. The capillary force does work only on
+    the motion: the energy change it makes must be u.(the momentum change it makes) with the cell velocity, within spec.tol of
+    the largest. As a face flux with the Riemann face velocities, the work also heated or cooled interface cells wherever those
+    velocities differ from the cell's, at a steady drop's interface without end. With AMR (one static level-1 block) only the
+    uncovered level-0 cells are checked: those next to the block take the refluxed capillary momentum, and its work."""
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for tag, case_params in spec.params.items():
+            nd = 3 if int(case_params.get("p", 0)) > 0 else 2
+            shape = (int(case_params.get("p", 0)) + 1, int(case_params["n"]) + 1, int(case_params["m"]) + 1)
+            size = int(np.prod(shape))
+            rate = {}
+            for sig in (case_params["sigma"], 0.0):
+                params = {**case_params, "sigma": sig, "parallel_io": "F", "time_stepper": 1, "t_step_start": 0, "t_step_stop": 1, "t_step_save": 1}
+                run_dir = os.path.join(tmpdir, f"{tag}_{sig:g}")
+                os.makedirs(run_dir)
+                case = _write_case(run_dir, spec, params)
+                for target in ("pre_process", "simulation"):
+                    if target == "simulation":
+                        cb = [_record(os.path.join(run_dir, "p_all", "p0", "0", f"{d}_cb.dat")) for d in "xyz"[:nd]]
+                        cc = [0.5 * (b[1:] + b[:-1]) for b in cb] + [np.zeros(1)] * (3 - nd)
+                        Z, Y, X = np.meshgrid(cc[2], cc[1], cc[0], indexing="ij")
+                        rho = _read_field(run_dir, 0, 1, 1, size).reshape(shape) + _read_field(run_dir, 0, 2, 1, size).reshape(shape)
+                        vel = [0.05 * Y, 0.03 * X * Y, 0.02 * Y * np.cos(Z)][:nd]
+                        E = _read_field(run_dir, 0, nd + 3, 1, size).reshape(shape) + 0.5 * rho * sum(v**2 for v in vel)
+                        for d, v in enumerate(vel):
+                            _write_field(run_dir, 0, 3 + d, (rho * v).ravel())
+                        _write_field(run_dir, 0, nd + 3, E.ravel())
+                    run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+                    if run.returncode != 0:
+                        raise common.MFCException(f"./mfc.sh run -t {target} failed for {tag}\n{run.stdout[-3000:]}\n{run.stderr}")
+                rate[sig] = [(_read_field(run_dir, 1, i, 1, size) - _read_field(run_dir, 0, i, 1, size)).reshape(shape) / params["dt"] for i in range(3, nd + 4)]
+            keep = np.ones(shape, dtype=bool)
+            if case_params.get("amr") == "T":
+                keep[:, int(case_params["amr_block_beg(2)"]) : int(case_params["amr_block_end(2)"]) + 1, int(case_params["amr_block_beg(1)"]) : int(case_params["amr_block_end(1)"]) + 1] = False
+            dE = (rate[case_params["sigma"]][nd] - rate[0.0][nd]) * keep
+            work = sum(v * (rate[case_params["sigma"]][d] - rate[0.0][d]) for d, v in enumerate(vel)) * keep
+            scale = float(np.max(np.abs(work)))
+            err = float(np.max(np.abs(dE - work))) / scale
+            ok = err <= spec.tol
+            passed = passed and ok
+            lines.append(f"  {tag:<8} capillary energy change - u.(capillary momentum change): {err:.2e} of its largest {scale:.3e} (need <= {spec.tol:.0e})  {'OK' if ok else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def run_drop_mode2(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """spec.params: a 2D axisymmetric drop of radius 1 centred on the axis at x = 0, started in a mode-2 shape (1 rank, serial
+    I/O). D = (<x^2> - <r^2>/2) / (<x^2> + <r^2>/2), moments of the color function over the cell volumes, oscillates about 0
+    and, without viscosity, decays only through numerical dissipation: over the last 30% of the run (the second period) |D|
+    must stay below spec.tol times its initial value. The side pressure in the HLLC geometric source pumped the mode: |D| grew
+    to 3 times its initial value in two periods."""
+    params = {**spec.params, "parallel_io": "F"}
+    nf = int(params["num_fluids"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_case(spec, params, tmpdir)
+        p0 = os.path.join(tmpdir, "p_all", "p0")
+        xb, yb = (_record(os.path.join(p0, "0", f"{d}_cb.dat")) for d in "xy")
+        x, r = 0.5 * (xb[1:] + xb[:-1]), 0.5 * (yb[1:] + yb[:-1])
+        W = np.pi * np.outer(np.diff(yb**2), np.diff(xb))
+        mx, mr = W * x[None, :] ** 2, 0.5 * W * r[:, None] ** 2
+        t, D = [], []
+        for step in _saves(params):
+            c = _read_field(tmpdir, step, 2 * nf + 4, 1, W.size).reshape(W.shape)
+            a, b = float(np.sum(c * mx)), float(np.sum(c * mr))
+            t.append(step / int(params["t_step_stop"]))
+            D.append((a - b) / (a + b))
+    late = max(abs(d) for ti, d in zip(t, D) if ti >= 0.7)
+    passed = late <= spec.tol * abs(D[0])
+    lines = ["  t/T     D"] + [f"  {ti:5.2f}  {d:+.5f}" for ti, d in zip(t, D)][:: max(1, len(t) // 20)]
+    lines.append(f"\n  max |D| over the last 30%: {late:.4f}, {late / abs(D[0]):.2f} of D(0) = {D[0]:+.4f} (need <= {spec.tol:.2f})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_capillary_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """2D axisymmetric, spec.params on x in [-1, 1], r in [0, 1] with 2N x N cells for each N in spec.resolutions: a uniform
     mixture at rest at uniform pressure, its color function replaced by a drop c = (1 - tanh((rho - R)/d))/2 centred on the
