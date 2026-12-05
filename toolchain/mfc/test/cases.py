@@ -1404,6 +1404,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("Azimuthal", {**theta_wedge, **uniform_mixture, "patch_icpp(4)%pres": 1.0, **{f"patch_icpp({i})%vel(3)": 0.1 for i in range(1, 5)}})
         cases.append(define_case_d(stack, "HLL", {"riemann_solver": 1}))
         cases.append(define_case_d(stack, "HLLC", {"riemann_solver": 2}))
+        # Probe acceleration with swirl: the centrifugal term -u_theta^2/r enters once, not once per stencil point
+        swirl_probes = {"probe_wrt": "T", "fd_order": 2, "num_probes": 2, **{f"probe({i})%{d}": v for i, pt in enumerate([(2.5, 0.45, 1.0), (1.2, 0.75, 3.5)], 1) for d, v in zip("xyz", pt)}}
+        cases.append(define_case_d(stack, "HLLC -> probe", {"riemann_solver": 2, **swirl_probes}))
         cases.append(define_case_d(stack, "LF", {"riemann_solver": 5}))
         stack.pop()
 
@@ -3789,6 +3792,19 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         )
                     )
 
+        # Surface tension on the HLLC branch: the color function takes no -c v/r geometric source. Patch 2 stops short of the outer
+        # wall so the flow has a radial component.
+        st_cfg = {
+            **base_configs["2D -> Axisymmetric -> Hypoelasticity"],
+            "patch_icpp(2)%y_centroid": 0.35685,
+            "patch_icpp(2)%length_y": 0.7137,
+            "surface_tension": "T",
+            "sigma": 1.0,
+            "patch_icpp(1)%cf_val": 1,
+            "patch_icpp(2)%cf_val": 0,
+        }
+        cases.append(define_case_f("2D -> Axisymmetric -> Hypoelasticity -> HLLC -> surface_tension", "", mods={}, functor=lambda case: apply_solver(case, st_cfg, {"riemann_solver": 2}, "F")))
+
         multifluid_cfg = {
             **base_configs["2D -> Hypoelasticity"],
             "num_fluids": 3,
@@ -5088,6 +5104,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         visc = {"viscous": "T", "fluid_pp(1)%Re(1)": 5.0e4, "patch_icpp(2)%y_centroid": 0.0, "patch_icpp(2)%length_y": 0.06e-3}
         cases.append(define_case_d(stack, "2D Axisymmetric -> Viscous", {**cyl_2d, **visc, "m": 25, "n": 25}, override_tol=10 ** (-10)))
         cases.append(define_case_d(stack, "3D Cylindrical -> Viscous", {**cyl_3d, **visc, "patch_icpp(2)%z_centroid": 0.0, "patch_icpp(2)%length_z": 0.06e-3}, override_tol=10 ** (-10)))
+        # Radial flow: each solver's species rows take the same -rho Y v/r geometric source as the density row
+        radial = {f"patch_icpp({i})%vel(2)": 10.0 for i in (1, 2)}
+        for solver, rs in (("HLLC", 2), ("HLL", 1), ("LF", 5)):
+            cases.append(define_case_d(stack, f"2D Axisymmetric -> Radial Flow -> {solver}", {**cyl_2d, **radial, "riemann_solver": rs}, override_tol=10 ** (-10)))
         stack.pop()
 
     foreach_dimension()

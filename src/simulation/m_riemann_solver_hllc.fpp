@@ -1588,6 +1588,8 @@ contains
                                                     do i = 1, sys_size
                                                         flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                                     end do
+                                                    ! The color function's c div(u) correction in m_rhs already carries no v/r
+                                                    if (surface_tension) flux_gsrc_rs_vf(${SF('')}$, eqn_idx%c) = 0._wp
                                                     if (s_L >= 0._wp) then
                                                         p_face = pres_L; tau_qq_face = tau_qq_L
                                                     else if (s_R <= 0._wp) then
@@ -1612,6 +1614,14 @@ contains
                                                     do i = 1, eqn_idx%E
                                                         flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                                     end do
+                                                    ! Species are advected like the mixture density, so they take the same -rho Y
+                                                    ! v/r source
+                                                    if (chemistry) then
+                                                        $:GPU_LOOP(parallelism='[seq]')
+                                                        do i = eqn_idx%species%beg, eqn_idx%species%end
+                                                            flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
+                                                        end do
+                                                    end if
                                                     ! Recalculating the radial momentum geometric source flux
                                                     flux_gsrc_rs_vf(${SF('')}$, &
                                                                     & eqn_idx%cont%end + dir_idx(1)) &
