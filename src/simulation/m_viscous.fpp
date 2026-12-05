@@ -26,6 +26,7 @@ module m_viscous
     use m_variables_conversion, only: s_compute_mixture_coefficients
     use m_constants, only: model_eqns_5eq, recon_type_weno, recon_type_muscl
     use m_hb_function
+    use m_riemann_state, only: f_cyl_axis
 
     private; public s_get_viscous, s_compute_viscous_stress_cylindrical_boundary, s_compute_axisym_viscous_hoop, &
         & s_initialize_viscous_module, s_reconstruct_cell_boundary_values_visc_deriv, s_compact_ib_viscous_gradients, &
@@ -770,7 +771,64 @@ contains
             end if
         end if
 
+        if (f_cyl_axis()) call s_cyl_axis_gradients(q_prim_qp%vf(iv%beg:iv%end), dq_prim_dy_qp(1)%vf(iv%beg:iv%end), &
+            & dqL_prim_dx_n(2)%vf(iv%beg:iv%end), dqR_prim_dx_n(2)%vf(iv%beg:iv%end), dqL_prim_dx_n(1)%vf(iv%beg:iv%end), &
+            & dqR_prim_dx_n(1)%vf(iv%beg:iv%end), dqL_prim_dy_n(2)%vf(iv%beg:iv%end), dqR_prim_dy_n(2)%vf(iv%beg:iv%end))
+
     end subroutine s_get_viscous
+
+    !> Cylindrical axis: replace the cell-centred radial gradient at cells -1..1 by the distance-weighted central difference (exact
+    !! for quadratics) across the axis, whose ghost cells hold the reflected (2D) or opposite-theta (3D) flow; the weno_Re_flux
+    !! gradient from reconstructed face values is first order there, and so is the plain difference in 2D, whose cell 0 is
+    !! half-width (r = 0 to dy/2). In 2D with weno_Re_flux = F also evaluate the gradients on the r = dy/2 face at the face: the
+    !! normal one from the quadratic through cells -1..1, the axial one interpolated between cells 0 and 1.
+    subroutine s_cyl_axis_gradients(q_vf, dq_dy, dqL_dx_f, dqR_dx_f, dqL_dx_c, dqR_dx_c, dqL_dy_f, dqR_dy_f)
+
+        type(scalar_field), dimension(iv%beg:iv%end), intent(in)    :: q_vf, dqL_dx_c, dqR_dx_c
+        type(scalar_field), dimension(iv%beg:iv%end), intent(inout) :: dq_dy, dqL_dx_f, dqR_dx_f, dqL_dy_f, dqR_dy_f
+        real(wp)                                                    :: dr_l, dr_r, d_a, d_b, w
+        integer                                                     :: i, j, k, l
+
+        ! 3D with weno_Re_flux = F: s_compute_fd_gradient already takes this central difference on the uniform radial grid
+
+        if (grid_geometry == 2 .or. weno_Re_flux) then
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, dr_l, dr_r]')
+            do l = idwbuff(3)%beg, idwbuff(3)%end
+                do k = -1, 1
+                    do j = idwbuff(1)%beg, idwbuff(1)%end
+                        dr_l = y_cc(k) - y_cc(k - 1)
+                        dr_r = y_cc(k + 1) - y_cc(k)
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do i = iv%beg, iv%end
+                            dq_dy(i)%sf(j, k, l) = ((q_vf(i)%sf(j, k, l) - q_vf(i)%sf(j, k - 1, l))*dr_r/dr_l + (q_vf(i)%sf(j, &
+                                  & k + 1, l) - q_vf(i)%sf(j, k, l))*dr_l/dr_r)/(dr_l + dr_r)
+                        end do
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+
+        if (grid_geometry /= 2 .or. weno_Re_flux) return
+
+        ! Face r = y_cb(0) is the right face of cell 0 (R arrays) and the left face of cell 1 (L arrays)
+        $:GPU_PARALLEL_LOOP(private='[i, j, d_a, d_b, w]')
+        do j = idwbuff(1)%beg + 1, idwbuff(1)%end - 1
+            w = (y_cc(1) - y_cb(0))/(y_cc(1) - y_cc(0))
+            $:GPU_LOOP(parallelism='[seq]')
+            do i = iv%beg, iv%end
+                d_a = (q_vf(i)%sf(j, 0, 0) - q_vf(i)%sf(j, -1, 0))/(y_cc(0) - y_cc(-1))
+                d_b = (q_vf(i)%sf(j, 1, 0) - q_vf(i)%sf(j, 0, 0))/(y_cc(1) - y_cc(0))
+                dqR_dy_f(i)%sf(j, 0, 0) = d_b + (y_cb(0) - 0.5_wp*(y_cc(0) + y_cc(1)))*(d_b - d_a)/(0.5_wp*(y_cc(1) - y_cc(-1)))
+                dqL_dy_f(i)%sf(j, 1, 0) = dqR_dy_f(i)%sf(j, 0, 0)
+                dqR_dx_f(i)%sf(j, 0, 0) = 0.5_wp*(w*(dqL_dx_c(i)%sf(j, 0, 0) + dqR_dx_c(i)%sf(j, 0, &
+                         & 0)) + (1._wp - w)*(dqL_dx_c(i)%sf(j, 1, 0) + dqR_dx_c(i)%sf(j, 1, 0)))
+                dqL_dx_f(i)%sf(j, 1, 0) = dqR_dx_f(i)%sf(j, 0, 0)
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_cyl_axis_gradients
 
     !> Reconstruct left and right cell-boundary values of viscous primitive variables. Keep in sync with
     !! s_reconstruct_cell_boundary_values_visc_deriv.
