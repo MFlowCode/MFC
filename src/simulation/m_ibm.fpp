@@ -798,7 +798,7 @@ contains
 
         real(wp), dimension(3) :: vel_b          !< ib_flux_wall: an injection port's blowing velocity
         real(wp), dimension(3) :: vel_g          !< Velocity of GP
-        real(wp), dimension(3) :: vel_b          !< Velocity of a body cell
+        real(wp), dimension(3) :: vel_b          !< Cartesian velocity of a body cell or ghost, before rotation into (x, r, theta)
         real(wp), dimension(3) :: radial_vector  !< vector from centroid to ghost point
         real(wp)               :: nbub
         real(wp)               :: buf, buf_prim
@@ -826,7 +826,7 @@ contains
 
                             ! Sets the momentum; 3D cylindrical: the body's velocity in the cell's (x, r, theta) basis
                             vel_b = patch_ib(patch_id)%vel
-                            if (grid_geometry == 3) vel_b = f_cart_vec_to_cyl(vel_b, z_cc(l))
+                            if (grid_geometry == 3) vel_b = f_cart_vec_to_cyl(patch_ib(patch_id)%vel, z_cc(l))
                             do i = 1, num_dims
                                 q_cons_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l) = vel_b(i)*rho
                                 q_prim_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l) = vel_b(i)
@@ -1109,7 +1109,10 @@ contains
                 end if
 
                 ! Set momentum; 3D cylindrical: in the ghost's (x, r, theta) basis
-                if (grid_geometry == 3) vel_g = f_cart_vec_to_cyl(vel_g, z_cc(l))
+                if (grid_geometry == 3) then
+                    vel_b = vel_g
+                    vel_g = f_cart_vec_to_cyl(vel_b, z_cc(l))
+                end if
                 vel_sum_g = 0._wp
                 $:GPU_LOOP(parallelism='[seq]')
                 do q = eqn_idx%mom%beg, eqn_idx%mom%end
@@ -2864,7 +2867,8 @@ contains
         real(wp)                        :: dist
         real(wp)                        :: min_cell_width
         real(wp)                        :: temp_loc
-        real(wp), dimension(3)          :: temp_xyz    !< 3D cylindrical: the image point, Cartesian then grid coordinates
+        real(wp), dimension(3)          :: temp_xyz    !< 3D cylindrical: the image point in Cartesian space
+        real(wp), dimension(3)          :: temp_grid   !< 3D cylindrical: the image point in grid coordinates
         real(wp), pointer, dimension(:) :: s_cc => null()
         integer                         :: bound
         type(ghost_point)               :: gp
@@ -2878,7 +2882,7 @@ contains
         bounds_error = .false.
 
         $:GPU_PARALLEL_LOOP(private='[q, gp, i, j, k, patch_id, dist, min_cell_width, dim, bound, dir, index, temp_loc, temp_xyz, &
-                            & s_cc]', copy='[bounds_error]', present='[ghost_points]')
+                            & temp_grid, s_cc]', copy='[bounds_error]', present='[ghost_points]')
         do q = 1, num_gps
             gp = ghost_points(q)
             i = gp%loc(1)
@@ -2897,11 +2901,12 @@ contains
             end if
             if (grid_geometry == 3) then
                 ! 3D cylindrical: the image point is found in Cartesian space and located in grid coordinates (x, r, theta)
-                temp_xyz = f_ib_cell_xyz(i, j, k) + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm
-                temp_xyz = f_ib_grid_loc(temp_xyz)
-                ghost_points(q)%ip_loc(1) = temp_xyz(1)
-                ghost_points(q)%ip_loc(2) = temp_xyz(2)
-                ghost_points(q)%ip_loc(3) = temp_xyz(3)
+                temp_xyz = f_ib_cell_xyz(i, j, k)
+                temp_xyz = temp_xyz + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm
+                temp_grid = f_ib_grid_loc(temp_xyz)
+                ghost_points(q)%ip_loc(1) = temp_grid(1)
+                ghost_points(q)%ip_loc(2) = temp_grid(2)
+                ghost_points(q)%ip_loc(3) = temp_grid(3)
             else
                 ! Per-component scalar stores: the array-valued form of this assignment was intermittently overwritten by another
                 ! thread on AMD GPUs (a few ip_loc(2) of ~4000 per call), which sent the image-point search past the halo
@@ -4233,7 +4238,7 @@ contains
         integer, intent(in) :: idir, stage
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
         type(integer_field), intent(in) :: markers  !< ib_markers, or ib_markers_fine on an AMR fine frame
-        real(wp), dimension(3) :: f, r, tq, vb, e_n
+        real(wp), dimension(3) :: f, r, tq, vb, e_n, cyl, mom_f, mom_c
         real(wp) :: area, w, f_E, f_m, f_mom, wt, vn, th
         integer :: i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g
         integer :: j0, k0, l0, fj, fk, fl, ibm, jl, kl, ll, sd, bw, cov, cv, nc, sh, c
@@ -4299,8 +4304,8 @@ contains
 
         ! Face (j, k, l) lies between that cell and the next one along idir
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g, area, &
-                            & f, r, tq, vb, e_n, vn, th, f_E, f_m, f_mom, hatR, fj, fk, fl, ibm, jl, kl, ll, covd, sh, ft, &
-                            & keep]', firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, sub, wt, wm]')
+                            & f, r, tq, vb, e_n, cyl, mom_f, mom_c, vn, th, f_E, f_m, f_mom, hatR, fj, fk, fl, ibm, jl, kl, ll, &
+                            & covd, sh, ft, keep]', firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, sub, wt, wm]')
         do l = l0, p
             do k = k0, n
                 do j = j0, m
@@ -4354,10 +4359,10 @@ contains
                                         & ibm) - (patch_ib(ib_id)%z_centroid + real(zp, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
                                 else if (grid_geometry == 3) then
                                     ! 3D cylindrical: the face centre (x, r, theta) in Cartesian space
-                                    r(1) = merge(x_cb(j), x_cc(j), idir == 1)
-                                    r(2) = merge(y_cb(k), y_cc(k), idir == 2)
-                                    r(3) = merge(z_cb(l), z_cc(l), idir == 3)
-                                    r = f_cyl_to_cart(r)
+                                    cyl(1) = merge(x_cb(j), x_cc(j), idir == 1)
+                                    cyl(2) = merge(y_cb(k), y_cc(k), idir == 2)
+                                    cyl(3) = merge(z_cb(l), z_cc(l), idir == 3)
+                                    r = f_cyl_to_cart(cyl)
                                     r(1) = r(1) - (patch_ib(ib_id)%x_centroid + real(xp, &
                                       & wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
                                     r(2) = r(2) - patch_ib(ib_id)%y_centroid
@@ -4384,16 +4389,20 @@ contains
                                 vn = vb(idir)
                                 if (grid_geometry == 3) then
                                     th = merge(z_cb(l), z_cc(l), idir == 3)
-                                    f = f_cyl_vec_to_cart(f, th)
-                                    e_n = 0._wp; e_n(idir) = 1._wp
-                                    vn = dot_product(vb, f_cyl_vec_to_cart(e_n, th))
+                                    cyl = f
+                                    f = f_cyl_vec_to_cart(cyl, th)
+                                    cyl = 0._wp; cyl(idir) = 1._wp
+                                    e_n = f_cyl_vec_to_cart(cyl, th)
+                                    vn = dot_product(vb, e_n)
                                 end if
                                 ! A moving wall's force is the momentum flux through a face moving with it, (rho u_i)(u_n - V_n) + p
                                 ! n_i: the lab flux carries rho u_i u_n, so remove the face momentum (mean of the fluid and body
                                 ! cell) times the wall's normal velocity V_n
                                 if (patch_ib(ib_id)%moving_ibm > 0) then
-                                    f = f - 0.5_wp*vn*(f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, fj, fk, &
-                                                       & fl) + f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, ci, cj, ck))
+                                    ! array results into privates, not an expression (Silent-Failure Traps: NVHPC)
+                                    mom_f = f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, fj, fk, fl)
+                                    mom_c = f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, ci, cj, ck)
+                                    f = f - 0.5_wp*vn*(mom_f + mom_c)
                                 end if
                                 f = real(side, wp)*area*f
                                 call s_cross_product(r, f, tq)
