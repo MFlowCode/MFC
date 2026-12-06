@@ -1833,7 +1833,6 @@ class CaseValidator:
 
         muscl_order = self.get("muscl_order")
         muscl_lim = self.get("muscl_lim")
-        muscl_eps = self.get("muscl_eps")
 
         # s_cbc computes characteristic fluxes for WENO only, so MUSCL would silently ignore a CBC
         for name in self._characteristic_bcs():
@@ -1851,8 +1850,6 @@ class CaseValidator:
 
         self.prohibit(muscl_order == 2 and muscl_lim is None, "muscl_lim must be defined if using muscl_order = 2")
         self.prohibit(muscl_lim is not None and (muscl_lim < 0 or muscl_lim > 5), "muscl_lim must be 0 (unlimited), 1, 2, 3, 4, or 5")
-        if muscl_eps is not None:
-            self.prohibit(muscl_eps < 0, "muscl_eps must be >= 0 (use 0 for textbook limiter behavior)")
 
     def check_mpp_lim(self):
         """Advisory (#2476): mpp_lim breaks interface pressure equilibrium. AMR requires it, and with Euler-Euler

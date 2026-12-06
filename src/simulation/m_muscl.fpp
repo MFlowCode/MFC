@@ -184,26 +184,26 @@ contains
                                     if (muscl_lim == muscl_lim_unlimited) then  ! unlimited (central difference)
                                         slope = 5e-1_wp*(slopeL + slopeR)
                                     else if (muscl_lim == muscl_lim_minmod) then  ! minmod
-                                        if (slopeL*slopeR > muscl_eps) then
+                                        if (slopeL*slopeR > 0._wp) then
                                             slope = min(abs(slopeL), abs(slopeR))
                                         end if
                                         if (slopeL < 0._wp) slope = -slope
                                     else if (muscl_lim == muscl_lim_mc) then  ! MC
-                                        if (slopeL*slopeR > muscl_eps) then
+                                        if (slopeL*slopeR > 0._wp) then
                                             slope = min(2._wp*abs(slopeL), 2._wp*abs(slopeR))
                                             slope = min(slope, 5e-1_wp*(abs(slopeL) + abs(slopeR)))
                                         end if
                                         if (slopeL < 0._wp) slope = -slope
                                     else if (muscl_lim == muscl_lim_van_albada) then  ! Van Albada
-                                        if (slopeL*slopeR > muscl_eps) then
+                                        if (slopeL*slopeR > 0._wp) then
                                             slope = ((slopeL + slopeR)*slopeL*slopeR)/(slopeL**2._wp + slopeR**2._wp)
                                         end if
                                     else if (muscl_lim == muscl_lim_van_leer) then  ! Van Leer
-                                        if (slopeL*slopeR > muscl_eps) then
+                                        if (slopeL*slopeR > 0._wp) then
                                             slope = 2._wp*slopeL*slopeR/(slopeL + slopeR)
                                         end if
                                     else if (muscl_lim == muscl_lim_superbee) then  ! SUPERBEE
-                                        if (slopeL*slopeR > muscl_eps) then
+                                        if (slopeL*slopeR > 0._wp) then
                                             slope = -1._wp*min(-min(2._wp*abs(slopeL), abs(slopeR)), -min(abs(slopeL), &
                                                                & 2._wp*abs(slopeR)))
                                         end if
