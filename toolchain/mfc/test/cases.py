@@ -6957,6 +6957,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "two levels", {"amr_max_level": 2, "amr_max_blocks": 8}))
+        # three levels under regrid: level-3 tags come from level-2 blocks (4 fine cells per base cell)
+        cases.append(define_case_d(stack, "three levels -> regrid", {"amr_max_level": 3, "amr_max_blocks": 16, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "across face", {"acoustic(1)%loc(1)": 0.25}))
         cases.append(define_case_d(stack, "across face -> regrid", {"acoustic(1)%loc(1)": 0.25, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         stack.pop()
@@ -7300,6 +7302,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # dynamic regrid with a static body: boxes expand to contain the body + margin and the fine IB state rebuilds each regrid
         stack.push("dynamic regrid", {"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "t_step_stop": 20, "t_step_save": 20})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}))
+        # 4 ranks (split in y): the body is two rank hops from rank 0, its block's SFC owner, and ranks hold only bodies one hop
+        # away (ib_neighborhood_radius), so the block goes to the body's rank (matches np=1 bitwise)
+        far = {"m": 255, "n": 47, "x_domain%end": 4.0, "y_domain%end": 0.75, "patch_icpp(1)%x_centroid": 2.0, "patch_icpp(1)%y_centroid": 0.375}
+        far.update({"patch_icpp(1)%length_x": 4.0, "patch_icpp(1)%length_y": 0.75, "patch_ib(1)%x_centroid": 3.5, "patch_ib(1)%y_centroid": 0.375})
+        far.update({"amr_max_grid_size": 32, **{f"amr_block_{e}({d})": v for d, b in ((1, 216), (2, 16)) for e, v in (("beg", b), ("end", b + 15))}})
+        cases.append(define_case_d(stack, "body far from its SFC owner np=4", far, ppn=4))
         # a non-box body: the containment box is the bounding radius the marker drawing uses (#2241)
         cases.append(define_case_d(stack, "ellipse", {"amr_max_grid_size": 32, "patch_ib(1)%geometry": 6, "patch_ib(1)%length_x": 0.26, "patch_ib(1)%length_y": 0.14}))
         # an STL body: the containment box is the model's rotated box
@@ -7960,6 +7968,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # unexercised. The 2x2 split adds y seams and multi-peer coarse gathers.
         stack.push("AMR -> 2D -> churn growth np=4", churn_blast)
         cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))  # same tag-flip exposure as the np=2 twin
+        stack.pop()
+
+        # Three levels at np=4: the blast straddles both rank seams (x = y = 0.5), so union nesting clusters tags gathered from all
+        # four ranks and cuts level-2/3 boxes at parent faces owned by different ranks. dt keeps level 3 (8x finer) under ICFL 1.
+        three = {**churn_blast, "patch_icpp(2)%x_centroid": 0.42, "patch_icpp(2)%y_centroid": 0.42, "dt": 1.0e-4}
+        three.update({"amr_max_level": 3, "amr_max_grid_size": 16, "amr_max_blocks": 512})
+        stack.push("AMR -> 2D -> three levels churn np=4", three)
+        cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))
+        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}, ppn=4, override_tol=1e-11))
         stack.pop()
 
         # multi-level + dynamic regrid at np=2 with a wide level-2 feature that max_grid_size tiles into same-parent L2 sub-blocks.
