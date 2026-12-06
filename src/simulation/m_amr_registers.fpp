@@ -885,8 +885,8 @@ contains
             ! separate launches: one block's high outside cell can be another's low outside cell
             do side = 0, 1
                 $:GPU_PARALLEL_LOOP(collapse=4, private='[c1, c2, f10, f20, dd1, dd2, fb, du, cu, sc, ke, en, rh, f, oo, usrc, &
-                                    & arho, alf, i2, i3, ich, ig]', firstprivate='[iu, ab, ae, ib, ie, ic, ext, altss, amode, icw, &
-                                    & ieg]')
+                                    & arho, alf, i2, i3, ich, ig]', firstprivate='[iu, ab, ae, ib, ie, ic, ext, altss, amode, &
+                                    & icw, ieg]')
                 do k = 1, amr_reg_n
                     do c2w = 0, gmax2
                         do c1w = 0, gmax1
