@@ -4274,7 +4274,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
         type(integer_field), intent(in) :: markers  !< ib_markers, or ib_markers_fine on an AMR fine frame
         real(wp), dimension(3) :: f, r, tq, vb
-        real(wp) :: area, w, f_E, f_m, f_mom, wt
+        real(wp) :: area, f_E, f_m, f_mom, wt
         integer :: i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g
         integer :: j0, k0, l0, fj, fk, fl, ibm, jl, kl, ll, sd, bw, cov, cv, nc, sh, c
         logical :: has_src, has_src_E, do_ft, all_ibs, dual_pass, hatR, fine, heat, covd, sub, ft, keep, mass
@@ -4329,7 +4329,6 @@ contains
         has_src = viscous .or. surface_tension .or. heat_conduction
         has_src_E = has_src .or. chem_params%diffusion
         dual_pass = hypo_nc_mode == hypo_nc_mode_dual_pass
-        w = f_ib_stage_weight(stage)
         j0 = 0; k0 = 0; l0 = 0
         if (.not. fine) then
             if (idir == 1) j0 = -1
@@ -4464,17 +4463,18 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         ! Wall columns: the body books the column's flux, i.e. the gas faces' flux plus the guard's cut of the gas drain (once per
-        ! stage)
+        ! stage), on the finest level holding the column's ghost, weighted as the faces are
         if (ib_wall_col .and. heat .and. all_ibs .and. idir == 1 .and. n_wc > 0) then
-            $:GPU_PARALLEL_LOOP(private='[i, c, g, sh]', copyin='[w]', present='[ghost_points]')
+            $:GPU_PARALLEL_LOOP(private='[i, c, g, sh]', copyin='[wm, cv, nc]', present='[ghost_points]')
             do c = 1, n_wc
                 ! unconditional: a private scalar set only under an if is undefined on NVHPC GPUs
                 i = max(wc_gp(c), 1)
                 g = max(ghost_points(i)%ib_patch_id, 0)  ! local body slot, as ib_part is indexed since #2330
                 sh = f_ib_shard(ghost_points(i)%loc(1), ghost_points(i)%loc(2), ghost_points(i)%loc(3))
-                if (wc_on(c) == 1) then
+                if (wc_on(c) == 1 .and. .not. f_ib_covered(ghost_points(i)%loc(1), ghost_points(i)%loc(2), &
+                    & ghost_points(i)%loc(3), cv, nc)) then
                     $:GPU_ATOMIC(atomic='update')
-                    ib_part(1, sh, g) = ib_part(1, sh, g) + w*wc_cut(c)
+                    ib_part(1, sh, g) = ib_part(1, sh, g) + wm*wc_cut(c)
                 end if
             end do
             $:END_GPU_PARALLEL_LOOP()
