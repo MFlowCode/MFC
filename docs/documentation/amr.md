@@ -38,8 +38,7 @@ AMR is implemented in `simulation` (`src/simulation/m_amr*.fpp`). post_process c
   that halves per level for a resolved vortex. Berger-Rigoutsos bisection clusters the tags into boxes that have a tag
   efficiency of at least `amr_cluster_eff` and are at least `amr_blocking_factor` cells wide. Each box is padded by
   `amr_buf` cells and capped at `amr_max_grid_size` cells per dimension. Levels nest properly (a level-2 box lies inside
-  one level-1 box). Boxes that end on either side of a seam between two parent blocks with the same extents along it are
-  joined across the seam.
+  one level-1 box). Clusters span parent seams and are cut at them (see @ref amr-limitations).
 - **Prolongation.** New blocks and fine ghost cells are filled from the parent level by conservative minmod-limited
   linear interpolation (`amr_prolong = 1`) or conservative quartic interpolation (`amr_prolong = 2`). The quartic fill
   falls back to limited linear wherever it would give non-positive density or internal energy and in a cell whose
@@ -397,14 +396,14 @@ uniform run completes.
   more ranks than wrote the checkpoint. The serial format needs the rank count that wrote it. The file header records
   `amr_ref_ratio`, `amr_max_level` and the storage precision, which must match (the level count may only grow). A
   missing fine-level file aborts the restart.
-- **Nesting.** A level-2 or deeper block lies inside one block of the level above. Regrid builds each block's children
-  inside it and a few coarse cells from its edge. Where a feature crosses the seam between two parent blocks, the
-  children on the two sides are joined across it when their extents along it are equal. The tag buffer usually makes
-  these extents equal, also for a disc crossing the seam off its centre. To join the children, each one is extended to
-  the seam. Where this extension would exceed its level's size cap, a thin block of its own fills the gap. If the
-  extents differ, a strip a few coarse cells wide on each side of the seam stays at the parent's resolution. The same
-  holds at every seam with immersed boundaries, or with `amr_prolong = 2` on a scheme with fewer than 4 ghost cells
-  (WENO3 and below). A larger `amr_max_grid_size` gives fewer seams.
+- **Nesting.** A level-2 or deeper block lies inside one block of the level above, and its extent grown by the coarse
+  stencil reach lies inside that level's union. Regrid gathers each level's tags over all ranks, clusters them, fits
+  each cluster into the union of the level above and cuts it at that level's block faces. The pieces meet on exact
+  seams, so a feature crossing a parent seam is refined on both sides. When the block pool (`amr_max_blocks`) is full,
+  regrid drops a whole cluster and warns.
+- **Positivity.** A strong shock approaching a coarse/fine face, most often of a static (`amr_regrid_int = 0`) block,
+  meets coarse ghost data whose smeared precursor WENO can overshoot into a negative face pressure. Set `face_bound`
+  (1 or 2) for such runs; uniform grids of either resolution pass without it.
 - **Regrid.** When no cell is tagged, regrid replaces the hierarchy with one small dormant level-1 block (one coarse
   cell at the domain center, padded by `amr_buf`), since the solver needs at least one block. At every level, the part
   of a new block that an old block of the same level covered keeps the old data. The rest is prolonged from the parent.
