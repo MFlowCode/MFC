@@ -69,7 +69,7 @@ contains
             do kc = 1, ncb
                 clo = merge(max(cboxes(kc)%lo - f_amr_level_pad(lev), 0), 0, amr_dim)
                 chi = merge(min(cboxes(kc)%hi + f_amr_level_pad(lev), [m_glb, n_glb, p_glb]), 0, amr_dim)
-                ! axisymmetric: a child within buff_size of the axis rests on it (as level-1 boxes do); the fit undoes it if uncovered
+                ! axisymmetric: a child within buff_size of the axis rests on it; the fit undoes it if uncovered
                 if (amr_axis_bc /= 0 .and. clo(2) < buff_size) clo(2) = 0
                 if (ib) call s_amr_expand_box_over_bodies(clo, chi)
                 call s_amr_nest_fit(boxes, plo, phi, clo, chi, ok)
