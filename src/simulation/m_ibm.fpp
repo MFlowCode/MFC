@@ -5949,20 +5949,28 @@ contains
 
         integer, dimension(3) :: lo, hi, c, dst, src_c
         integer               :: d, loc, edge, nd, j, k, l, q
+        type(int_bounds_info) :: bc_d
 
         do d = 1, num_dims
+            select case (d)
+            case (1)
+                bc_d = bc_x; nd = m
+            case (2)
+                bc_d = bc_y; nd = n
+            case default
+                bc_d = bc_z; nd = p
+            end select
+            ! Both sides at once, by every rank with an MPI neighbour in d (as s_populate_variables_buffers). The MPI halo buffers
+            ! hold sys_size variables; ibw_a can be larger (no chemistry: 8 slots)
+            if (max(bc_d%beg, bc_d%end) >= 0) then
+                do q = 1, ibw_a, sys_size
+                    call s_mpi_sendrecv_variables_buffers(ib_wall_src(q:min(q + sys_size - 1, ibw_a)), d, 0, min(sys_size, &
+                                                          & ibw_a - q + 1))
+                end do
+            end if
             do loc = -1, 1, 2
-                select case (d)
-                case (1)
-                    edge = merge(bc_x%beg, bc_x%end, loc == -1); nd = m
-                case (2)
-                    edge = merge(bc_y%beg, bc_y%end, loc == -1); nd = n
-                case default
-                    edge = merge(bc_z%beg, bc_z%end, loc == -1); nd = p
-                end select
-                if (edge >= 0) then
-                    call s_mpi_sendrecv_variables_buffers(ib_wall_src, d, loc, ibw_a)
-                else if (edge == BC_PERIODIC) then
+                edge = merge(bc_d%beg, bc_d%end, loc == -1)
+                if (edge == BC_PERIODIC) then
                     lo = [idwbuff(1)%beg, idwbuff(2)%beg, idwbuff(3)%beg]
                     hi = [idwbuff(1)%end, idwbuff(2)%end, idwbuff(3)%end]
                     lo(d) = 1; hi(d) = buff_size
