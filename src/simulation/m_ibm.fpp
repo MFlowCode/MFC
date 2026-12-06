@@ -156,13 +156,6 @@ module m_ibm
     integer, allocatable, dimension(:) :: gp_slab
     $:GPU_DECLARE(create='[gp_col, gp_slab]')
 
-    !> Surface record per ghost point from the latest s_ibm_correct_state, kept when ib_surface_wrt: (1) area weight, (2) wall
-    !! temperature, (3) gasified mass flux. Only ghost points within two cells of the surface carry a weight, so summing weight*flux
-    !! over them integrates over the surface; see s_record_gp_surface.
-    integer, parameter                    :: ib_surf_nvars = 3
-    real(wp), allocatable, dimension(:,:) :: gp_surf
-    $:GPU_DECLARE(create='[gp_surf]')
-
     !> ib_flux_wall: per ghost point with a fluid face neighbor of a body, from its surface solve (zero for an inert body), the
     !! species mass fluxes into the gas (1:num_species), the energy flux (ibw_e), the blowing velocity (ibw_u:ibw_u + 2) and the
     !! wall area per face area, 1/sum|n_i| (ibw_a, 0 off a wall); ib_wall_theta: each fluid cell's positivity factor on its wall
@@ -194,7 +187,9 @@ module m_ibm
     logical, public                       :: inj_ctl = .false.  !< Some body has inj_tau > 0
     $:GPU_DECLARE(create='[inj_scale, inj_flow, inj_ctl]')
 
-    !> gp_surf is filled when it is written (ib_surface_wrt) or integrated (ib_exchange).
+    !> ghost_point%surf, the surface record of the latest s_ibm_correct_state, is filled when it is written (ib_surface_wrt) or
+    !! integrated (ib_exchange). Only ghost points within two cells of the surface carry a weight, so summing weight*flux over them
+    !! integrates over the surface; see s_record_gp_surface. It travels with the list, so each AMR block keeps its own in gp_park.
     logical         :: record_surface
     logical, public :: ib_exchange = .false.   !< ib_heat is accumulated: some IB has thermal_bc = 3, ib_heat_wrt or ib_mass_relax
     logical         :: ib_mass_only = .false.  !< only the mass is accumulated, from fixed bodies without AMR (s_accumulate_ib_mass)
@@ -202,11 +197,11 @@ module m_ibm
     $:GPU_DECLARE(create='[record_surface]')
 
     !> Per patch_ib slot (the bodies this rank holds, not global ids), for the thermal_bc = 3 update, ib_heat_wrt and ib_mass_relax:
-    !! (1) surface area and (4) gasification rate, from gp_surf; (2) energy into the solid and (3) mass out of it, both summed over
-    !! the faces between the body's cells and fluid cells with the RK stage weights, so over a step they are exactly the energy and
-    !! mass the fluid exchanged with the body; (5) the gas mass of the body's ib_mass_relax shell; (6) a copy of the body's bank
-    !! (patch_ib%mass_bank) and (7) the share of it released this step, for the multi-rank exchange. Rows 1:5 are this rank's
-    !! partial sums until s_ib_exchange_heat adds them over the ranks that hold the body, through its owner.
+    !! (1) surface area and (4) gasification rate, from the surface records; (2) energy into the solid and (3) mass out of it, both
+    !! summed over the faces between the body's cells and fluid cells with the RK stage weights, so over a step they are exactly the
+    !! energy and mass the fluid exchanged with the body; (5) the gas mass of the body's ib_mass_relax shell; (6) a copy of the
+    !! body's bank (patch_ib%mass_bank) and (7) the share of it released this step, for the multi-rank exchange. Rows 1:5 are this
+    !! rank's partial sums until s_ib_exchange_heat adds them over the ranks that hold the body, through its owner.
     integer, parameter                    :: ib_nheat = 7
     real(wp), allocatable, dimension(:,:) :: ib_heat
     $:GPU_DECLARE(create='[ib_heat]')
@@ -429,11 +424,6 @@ contains
             & .or. moving_immersed_boundary_flag .or. amr .or. hypo_nc_mode == hypo_nc_mode_dual_pass)
         record_surface = ib_surface_wrt .or. ib_exchange
         $:GPU_UPDATE(device='[record_surface]')
-        if (record_surface) then
-            @:ALLOCATE(gp_surf(ib_surf_nvars, 1:max_num_gps))
-            gp_surf = 0._wp
-            $:GPU_UPDATE(device='[gp_surf]')
-        end if
         if (ib_exchange) then
             ! One slot per body this rank holds (patch_ib slots), with room for the count to change as bodies move between ranks
             call s_mpi_allreduce_max(real(num_ibs, wp), max_num_gps_rank)
@@ -767,6 +757,7 @@ contains
         real(wp) :: c_IP
         type(wall_fill) :: wf  !< Quadratic wall-normal fill of the current ghost point
         integer :: nf1, nf2, nf3  !< Per-call fill-tier tallies
+        integer :: cv, nc  !< f_ib_covered mode and child-box count of the frame (surface records)
 
         #:if not MFC_CASE_OPTIMIZATION and USING_AMD
             real(wp), dimension(amd_num_fluids_max) :: alpha_rho_IP, alpha_IP, alpha_rho_GP
@@ -839,6 +830,7 @@ contains
         n_not_converged = 0
         n_ill_posed = 0
         nf1 = 0; nf2 = 0; nf3 = 0
+        cv = f_ib_cov_mode(lvl > 0); nc = amr_cov_n
 
         if (num_gps > 0) then
             ! Seed the staging buffer, so a component no ghost point writes survives the flush unchanged.
@@ -857,14 +849,9 @@ contains
                                 & mw_IP, e_IP, Ys_g, Ys_s, T_s, T_g, T_adv, mw_s, mw_g, rho_s, rho_g, mdot_s, v_stefan, d, &
                                 & surface_converged, vel_sum_g, E_ghost, alpha_q, alpha_rho_q, e_q, mdot_k, h_w, e_s, nrm_l, wf, &
                                 & h_IP, dh_ccst, p_ratio, use_ccst, inj_gp]', reduction='[[nf1, nf2, nf3]]', reductionOp='[+]', &
-                                & copy='[n_not_converged, n_ill_posed]', present='[ghost_points]')
+                                & copy='[n_not_converged, n_ill_posed]', firstprivate='[cv, nc]', present='[ghost_points]')
             do i = 1, num_gps
-                if (record_surface) then
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do q = 1, ib_surf_nvars
-                        gp_surf(q, i) = 0._wp
-                    end do
-                end if
+                if (record_surface) ghost_points(i)%surf(1) = 0._wp
                 ghost_points(i)%T_cond = T_cond_unset
                 gp = ghost_points(i)
                 if (.not. gp%interp_valid) cycle
@@ -1000,7 +987,7 @@ contains
                         if (f_holds_twall(patch_ib(patch_id)%thermal_bc)) T_s = patch_ib(patch_id)%Twall
                     end if
 
-                    if (record_surface) call s_record_gp_surface(i, gp, T_s, mdot_s, surface_converged)
+                    if (record_surface) call s_record_gp_surface(i, gp, T_s, mdot_s, surface_converged, cv, nc)
 
                     ! The mirror T_g goes to the wall conduction (T_cond) with only the face bound, no window. The advected ghost is
                     ! wall gas at T_s; a moving wall's lab-frame faces advect it into the fluid, where wall gas cut the heat flux
@@ -2278,13 +2265,14 @@ contains
 
     end subroutine s_report_ibm_surface
 
-    !> Store ghost point i's surface record in gp_surf. The weight is the surface area the point stands for. Ghost points within two
-    !! cell sizes h = dV^(1/d) of the surface fill a band of volume ~2hA, so dV/(2h) each sums to the area A (a length in 2D)
-    !! whatever the surface's orientation to the grid. The band lies inside the solid, where a layer at depth s has area A (1 -
+    !> Store ghost point i's surface record (ghost_point%surf). The weight is the surface area the point stands for. Ghost points
+    !! within two cell sizes h = dV^(1/d) of the surface fill a band of volume ~2hA, so dV/(2h) each sums to the area A (a length in
+    !! 2D) whatever the surface's orientation to the grid. The band lies inside the solid, where a layer at depth s has area A (1 -
     !! s/R)^(d-1) on a curved surface; for circles, spheres and cylinders the weight is scaled back by (R/(R - s))^(d-1), which
     !! removes that bias (sampled on random lattice offsets: < 0.1% mean, 0.3% spread for a sphere at R = 12h). The factor is
-    !! limited to R/(R - s) <= 2, so a body of only a few cells cannot give an infinite or negative weight.
-    subroutine s_record_gp_surface(i, gp, T_s, mdot_s, reacting)
+    !! limited to R/(R - s) <= 2, so a body of only a few cells cannot give an infinite or negative weight. A ghost point under a
+    !! finer AMR level (f_ib_covered mode cv, nc child boxes) records nothing: that level's ghost points stand for its surface.
+    subroutine s_record_gp_surface(i, gp, T_s, mdot_s, reacting, cv, nc)
 
         $:GPU_ROUTINE(parallelism='[seq]')
 
@@ -2292,6 +2280,7 @@ contains
         type(ghost_point), intent(in) :: gp
         real(wp), intent(in)          :: T_s, mdot_s
         logical, intent(in)           :: reacting
+        integer, intent(in)           :: cv, nc
         real(wp)                      :: d, dV, h, R, curv, axial
         real(wp), dimension(3)        :: axis
 
@@ -2300,47 +2289,53 @@ contains
         if (num_dims == 3) dV = dV*dz(gp%loc(3))
         h = dV**(1._wp/real(num_dims, wp))
         if (.not. (d > 0._wp .and. d <= 2._wp*h)) return
+        if (f_ib_covered(gp%loc(1), gp%loc(2), gp%loc(3), cv, nc)) return
 
-        gp_surf(1, i) = dV/(2._wp*h)
+        ghost_points(i)%surf(1) = dV/(2._wp*h)
         R = patch_ib(gp%ib_patch_id)%radius
         curv = 1._wp
         if (R > 0._wp) curv = R/max(R - d, 0.5_wp*R)
         select case (patch_ib(gp%ib_patch_id)%geometry)
         case (ib_circle, ib_sphere)
-            gp_surf(1, i) = gp_surf(1, i)*curv**(num_dims - 1)
+            ghost_points(i)%surf(1) = ghost_points(i)%surf(1)*curv**(num_dims - 1)
         case (ib_cylinder)
             ! A cylinder's axis is its body-frame x, which rotation_matrix maps to its first column in the lab frame. A normal
             ! along the axis is a flat cap, which needs no correction.
             axis(:) = patch_ib(gp%ib_patch_id)%rotation_matrix(:,1)
             axial = abs(dot_product(axis, gp%levelset_norm))
-            if (axial < 0.5_wp) gp_surf(1, i) = gp_surf(1, i)*curv
+            if (axial < 0.5_wp) ghost_points(i)%surf(1) = ghost_points(i)%surf(1)*curv
         end select
 
         ! ib_flux_wall: a reacting body's records come only from the ghosts that set its face fluxes, with their faces' wall area
         if (ib_flux_wall) then
-            if (patch_ib(gp%ib_patch_id)%surface_reaction == 1) gp_surf(1, i) = f_flux_wall_record_area(ib_wall_src, &
+            if (patch_ib(gp%ib_patch_id)%surface_reaction == 1) ghost_points(i)%surf(1) = f_flux_wall_record_area(ib_wall_src, &
                 & ib_wall_theta, ib_markers, gp%loc)
         end if
 
-        gp_surf(2, i) = T_s
-        gp_surf(3, i) = 0._wp
-        if (reacting) gp_surf(3, i) = mdot_s
+        ghost_points(i)%surf(2) = T_s
+        ghost_points(i)%surf(3) = 0._wp
+        if (reacting) ghost_points(i)%surf(3) = mdot_s
+        ghost_points(i)%surf(4) = x_cc(gp%loc(1))
+        ghost_points(i)%surf(5) = y_cc(gp%loc(2))
+        ghost_points(i)%surf(6) = 0._wp
+        if (num_dims == 3) ghost_points(i)%surf(6) = z_cc(gp%loc(3))
 
     end subroutine s_record_gp_surface
 
-    !> Write this rank's surface records to D/ib_surface_<rank>_<save>.dat, one line per weighted ghost point.
+    !> Write this rank's surface records to D/ib_surface_<rank>_<save>.dat, one line per weighted ghost point: the coarse list in
+    !! location order, then each AMR block's (parked in gp_park).
     impure subroutine s_write_ib_surface(save_count)
 
         integer, intent(in)                  :: save_count
         character(LEN=path_len + 2*name_len) :: file_loc
-        real(wp)                             :: x(3)
-        integer                              :: i, g, unit
+        integer                              :: i, unit, islot, n_f
+        integer(kind=8)                      :: off
         integer, allocatable                 :: order(:)
 
-        if (.not. allocated(gp_surf)) return
+        if (.not. record_surface) return
 
         if (num_gps > 0) then
-            $:GPU_UPDATE(host='[gp_surf(:, 1:num_gps), ghost_points(1:num_gps)]')
+            $:GPU_UPDATE(host='[ghost_points(1:num_gps)]')
         end if
 
         call s_sort_gps_by_location(order)
@@ -2348,18 +2343,34 @@ contains
         write (file_loc, '(A,I0,A,I0,A)') trim(case_dir) // '/D/ib_surface_', proc_rank, '_', save_count, '.dat'
         open (newunit=unit, file=trim(file_loc), status='replace', action='write')
         do i = 1, num_gps
-            g = order(i)
-            if (.not. gp_surf(1, g) > 0._wp) cycle
-            x = 0._wp
-            x(1) = x_cc(ghost_points(g)%loc(1))
-            x(2) = y_cc(ghost_points(g)%loc(2))
-            if (num_dims == 3) x(3) = z_cc(ghost_points(g)%loc(3))
-            write (unit, '(3ES16.8,1X,I0,3ES15.6,3ES16.8)') x, patch_ib(ghost_points(g)%ib_patch_id)%gbl_patch_id, &
-                   & ghost_points(g)%levelset_norm, gp_surf(:,g)
+            call s_write_gp_surface(unit, ghost_points(order(i)))
         end do
+        if (allocated(ib_fine)) then
+            do islot = 1, ib_coarse_slot - 1
+                n_f = ib_fine(islot)%num_gps
+                if (n_f == 0) cycle
+                off = ib_fine(islot)%off
+                $:GPU_UPDATE(host='[gp_park(off + 1:off + n_f)]')
+                do i = 1, n_f
+                    call s_write_gp_surface(unit, gp_park(off + i))
+                end do
+            end do
+        end if
         close (unit)
 
     end subroutine s_write_ib_surface
+
+    !> One line of D/ib_surface: a weighted ghost point's centre, body, normal and record
+    impure subroutine s_write_gp_surface(unit, gp)
+
+        integer, intent(in)           :: unit
+        type(ghost_point), intent(in) :: gp
+
+        if (.not. gp%surf(1) > 0._wp) return
+        write (unit, '(3ES16.8,1X,I0,3ES15.6,3ES16.8)') gp%surf(4:6), patch_ib(gp%ib_patch_id)%gbl_patch_id, gp%levelset_norm, &
+               & gp%surf(1:3)
+
+    end subroutine s_write_gp_surface
 
     !> The surface temperature is held at Twall: prescribed (thermal_bc = 1) or evolved by the heat balance (thermal_bc = 3).
     pure logical function f_holds_twall(thermal_bc)
@@ -2428,16 +2439,17 @@ contains
         if (num_gps > 0) then
             $:GPU_PARALLEL_LOOP(private='[i, g]')
             do i = 1, num_gps
-                if (gp_surf(1, i) > 0._wp) then
+                if (ghost_points(i)%surf(1) > 0._wp) then
                     g = ghost_points(i)%ib_patch_id
                     $:GPU_ATOMIC(atomic='update')
-                    ib_heat(1, g) = ib_heat(1, g) + gp_surf(1, i)
+                    ib_heat(1, g) = ib_heat(1, g) + ghost_points(i)%surf(1)
                     $:GPU_ATOMIC(atomic='update')
-                    ib_heat(4, g) = ib_heat(4, g) + gp_surf(1, i)*gp_surf(3, i)
+                    ib_heat(4, g) = ib_heat(4, g) + ghost_points(i)%surf(1)*ghost_points(i)%surf(3)
                 end if
             end do
             $:END_GPU_PARALLEL_LOOP()
         end if
+        if (allocated(ib_fine)) call s_add_fine_surface_records()
         if (ib_mass_relax > 0) call s_ib_shell_mass(q_cons_vf, .false.)
         $:GPU_PARALLEL_LOOP(private='[g, i]')
         do g = 1, num_ibs
@@ -2509,6 +2521,33 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_update_ib_temperatures
+
+    !> AMR: add each block's surface records (gp_park) to ib_heat(1) and (4), as s_update_ib_temperatures does the coarse list's
+    impure subroutine s_add_fine_surface_records()
+
+        integer         :: islot, a, g, n_f
+        integer(kind=8) :: off
+
+        do islot = 1, ib_coarse_slot - 1
+            n_f = ib_fine(islot)%num_gps
+            off = ib_fine(islot)%off
+            ! an if, not a cycle: NVHPC OpenMP rejects a cycle around the kernel
+            if (n_f > 0) then
+                $:GPU_PARALLEL_LOOP(private='[a, g]', firstprivate='[n_f, off]')
+                do a = 1, n_f
+                    if (gp_park(off + a)%surf(1) > 0._wp) then
+                        g = gp_park(off + a)%ib_patch_id
+                        $:GPU_ATOMIC(atomic='update')
+                        ib_heat(1, g) = ib_heat(1, g) + gp_park(off + a)%surf(1)
+                        $:GPU_ATOMIC(atomic='update')
+                        ib_heat(4, g) = ib_heat(4, g) + gp_park(off + a)%surf(1)*gp_park(off + a)%surf(3)
+                    end if
+                end do
+                $:END_GPU_PARALLEL_LOOP()
+            end if
+        end do
+
+    end subroutine s_add_fine_surface_records
 
     !> One step of an ib_mass_relax bank: add the mass gained beyond gasification, dm, and release 1/ib_mass_relax of the sum.
     pure subroutine s_ib_bank_step(bank, rel, dm, n_relax)
@@ -3221,6 +3260,7 @@ contains
                             c = c + 1
                             ghost_points(c)%loc(1) = i; ghost_points(c)%loc(2) = j; ghost_points(c)%loc(3) = k
                             ghost_points(c)%T_cond = T_cond_unset
+                            ghost_points(c)%surf(1) = 0._wp
                             encoded_patch_id = ib_markers%sf(i, j, k)
                             call s_decode_patch_periodicity(encoded_patch_id, patch_id, xp, yp, zp)
                             call s_get_neighborhood_idx(patch_id, neighborhood_patch_id)
@@ -4249,14 +4289,14 @@ contains
         all_ibs = ib_heat_wrt .or. ib_mass_relax > 0
         ! AMR: each face counts on the finest level covering its fluid cell. The coarse pass of a stage starts the sums and skips
         ! covered cells (cov = 1, the cell map); a fine frame adds its faces, skipping those under its own children (cov = 2, their
-        ! boxes). A fine frame takes interior faces only (its markers have no ghosts; bodies sit inside their blocks) and no
-        ! heat exchange (thermal walls are rejected with amr). Subcycled with a force-driven body (sub): the coarse stages move it
-        ! on all their faces; ib_ft_sub collects the step's impulse correction, the fine faces times dt_l and the stage weight
-        ! less the covered coarse faces times dt and the stage weight (s_correct_ib_subcycle_impulse). The mass (ib_exchange) is
-        ! taken on the finest level in every mode, a subcycled fine face weighted by ib_dt_frac.
+        ! boxes). A fine frame takes interior faces only (its markers have no ghosts; bodies sit inside their blocks), and the heat
+        ! of fixed bodies only (it has no wall velocity without the forces). Subcycled with a force-driven body (sub): the coarse
+        ! stages move it on all their faces; ib_ft_sub collects the step's impulse correction, the fine faces times dt_l and the
+        ! stage weight less the covered coarse faces times dt and the stage weight (s_correct_ib_subcycle_impulse). The mass and
+        ! heat (ib_exchange) are taken on the finest level in every mode, a subcycled fine face weighted by ib_dt_frac.
         fine = amr_in_fine_advance
         mass = ib_exchange
-        heat = mass .and. .not. fine
+        heat = mass .and. .not. (fine .and. moving_immersed_boundary_flag)
         sub = amr .and. amr_subcycle .and. any(patch_ib(1:num_ibs)%moving_ibm >= 2)
         cov = 0
         if (amr .and. (sub .or. .not. amr_subcycle)) cov = merge(2, 1, fine)
@@ -4331,7 +4371,7 @@ contains
                         covd = f_ib_covered(fj, fk, fl, cv, nc)
                         keep = .not. (cov /= 0 .and. covd .and. (fine .or. .not. sub))
                         ft = do_ft .and. keep .and. (cov /= 0 .or. .not. fine)
-                        if (.not. (ft .or. (heat .and. keep) .or. (mass .and. .not. covd))) side = 0
+                        if (.not. (ft .or. (mass .and. .not. covd))) side = 0
                     end if
                     if (side /= 0) then
                         call s_decode_patch_periodicity(markers%sf(ci, cj, ck), ib_tmp, xp, yp, zp)
@@ -4393,7 +4433,7 @@ contains
                                     end if
                                 end do
                             end if
-                            if (heat .and. keep .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3)) then
+                            if (heat .and. .not. covd .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3)) then
                                 f_E = f_ib_face_flux(hatR, j, k, l, eqn_idx%E)
                                 if (has_src_E) f_E = f_E + flux_src_rs_vf(j, k, l, eqn_idx%E)
                                 if (patch_ib(ib_id)%moving_ibm > 0) then
@@ -4409,7 +4449,7 @@ contains
                                 end if
                                 sh = f_ib_shard(j, k, l)
                                 $:GPU_ATOMIC(atomic='update')
-                                ib_part(1, sh, ib_id) = ib_part(1, sh, ib_id) + real(side, wp)*w*area*f_E
+                                ib_part(1, sh, ib_id) = ib_part(1, sh, ib_id) + real(side, wp)*wm*area*f_E
                             end if
                             if (mass .and. .not. covd .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3)) then
                                 sh = f_ib_shard(j, k, l)
@@ -5672,9 +5712,6 @@ contains
         end if
         if (allocated(gp_tc_rec)) then
             @:DEALLOCATE(gp_tc_rec)
-        end if
-        if (allocated(gp_surf)) then
-            @:DEALLOCATE(gp_surf)
         end if
         ! gp_park is device-mapped (GPU_ENTER_DATA); @:DEALLOCATE unmaps and frees it
         if (allocated(gp_park)) then

@@ -321,10 +321,10 @@ PHYSICS_DOCS = {
             "number of levels. Euler-Euler bubbles (QBMM included) need one fluid, amr_prolong = 1, no adap_dt and no ib. IGR needs "
             "num_procs = 1. Incompatible with cylindrical coordinates, stretched grids, 2D/3D MHD, airfoil patches, and "
             "Riemann-extrapolation boundaries (bc = -4) under null_weights; characteristic boundaries are supported. Operator-split "
-            "reaction and burn substeps also run on each block. No immersed body may have thermal_bc = 3 or a wall column, nor a "
-            "reacting surface under ib_mass_relax; ib_flux_wall runs without ib_surface_wrt, ib_heat_wrt or inj_tau. The isothermal "
-            "wall (thermal_bc = 1), with or without chemistry, its thermal layer and the energy balance (thermal_bc = 2) are "
-            "supported. amr_subcycle excludes force-driven particle clouds. Lagrangian bubbles and "
+            "reaction and burn substeps also run on each block. No immersed body may have a reacting surface under ib_mass_relax; "
+            "wall columns need static blocks, and ib_flux_wall runs without ib_surface_wrt, ib_heat_wrt, thermal_bc = 3 or inj_tau. The "
+            "isothermal wall (thermal_bc = 1), with or without chemistry, its thermal layer, the energy balance (thermal_bc = 2) and "
+            "the lumped wall (thermal_bc = 3) are supported. amr_subcycle excludes force-driven particle clouds. Lagrangian bubbles and "
             "particles live under level-1 blocks in lock-step runs with amr_max_level = 1 and a fixed dt (particles without added "
             "mass or four-way coupling); otherwise the blocks are kept clear of the cloud. The pressure tag "
             "(amr_tag_var = 4) excludes relativity. Dynamic regrid (amr_regrid_int > 0) requires amr_tag_eps > 0 "
@@ -1019,7 +1019,10 @@ class CaseValidator:
         lumped = any((self.get(f"patch_ib({i})%thermal_bc", 0) or 0) == 3 for i in range(1, (num_ibs or 0) + 1))
         # The face sums are Cartesian; a moving body also books the cells it sweeps (s_add_swept_cells, no amr)
         self.prohibit(ib and (ib_heat_wrt or lumped) and self.get("cyl_coord", "F") == "T", "ib_heat_wrt and thermal_bc = 3 require Cartesian coordinates")
-        self.prohibit(ib and ib_heat_wrt and moving and self.get("amr", "F") == "T", "ib_heat_wrt with a moving immersed boundary is not supported with amr")
+        self.prohibit(
+            ib and (ib_heat_wrt or ib_surface_wrt) and moving and self.get("amr", "F") == "T",
+            "ib_heat_wrt and ib_surface_wrt with a moving immersed boundary are not supported with amr",
+        )
 
         # Body geometry, image points and the force/volume/inertia sums are Cartesian (#2592)
         cyl_coord = self.get("cyl_coord", "F") == "T"
@@ -2500,14 +2503,6 @@ class CaseValidator:
                 any(((self.get(f"patch_ib({i})%moving_ibm") or 0) != 0 or (amr_regrid_int or 0) > 0) and self.get(f"patch_ib({i})%geometry") not in bbox_geoms for i in range(1, num_ibs + 1)),
                 "amr with a moving immersed body or dynamic regrid needs a geometry with a block containment bounding box",
             )
-            # The adiabatic, isothermal and energy-balance walls, reacting or not, set only the ghost state, which each fine block
-            # corrects itself (with chemistry the fine RHS takes each block's own markers and T_cond). The lumped wall's records are
-            # not checked on blocks.
-            tbc = [self.get(f"patch_ib({i})%thermal_bc") or 0 for i in range(1, num_ibs + 1)]
-            self.prohibit(any(t not in (0, 1, 2) for t in tbc), "amr with ib supports patch_ib thermal_bc = 0, 1 or 2 (no thermal_bc = 3)")
-            # gp_surf is sized for the coarse ghost points; fine blocks swap in their own
-            for wrt in ("ib_surface_wrt", "ib_heat_wrt"):
-                self.prohibit(self.get(wrt, "F") == "T", f"amr with ib does not support {wrt} (not yet validated)")
             # the static level-2 block is a fixed inset of block 1, blind to the body; dynamic regrid nests every level over it
             self.prohibit(
                 amr_max_level is not None and amr_max_level > 1 and moving and (amr_regrid_int or 0) == 0,
