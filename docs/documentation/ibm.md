@@ -41,7 +41,7 @@ Drag and Nusselt number of a cylinder: @ref validation_cyl_drag_nu. Interpolatio
 | `inj_profile`, `inj_swirl` | the port's speed profile (uniform, parabolic, power law) and swirl (3D) |
 | `inj_tau` | with `ib_flux_wall`, the relaxation time of the control that holds a port's mass flow at \f$\rho_{inj} v_{blow} A\f$ |
 
-Examples: `examples/2D_ibm_burning_grain`, `examples/2D_ibm_flameholder`, `examples/2D_ibm_liquid_injector`.
+Examples: `examples/2D_ibm_burning_grain`, `examples/2D_ibm_flameholder`, `examples/2D_ibm_liquid_injector`, `examples/2D_ibm_cavity_flameholder` (two H2 ports in a cavity under a hot O2/Ar crossflow, with chemistry), `examples/2D_ibm_cavity_sidewall_ports` (the same, with the ports in the cavity side walls facing each other), `examples/2D_ibm_cavity_injectors` (the same cavity without chemistry, three fluids, and a water jet on the upstream wall; every port held at its mass flow by `inj_tau`).
 
 ## Heat transfer and chemistry
 
