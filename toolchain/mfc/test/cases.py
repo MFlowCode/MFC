@@ -7817,6 +7817,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))  # same tag-flip exposure as the np=2 twin
         stack.pop()
 
+        # Three levels at np=4: the blast straddles both rank seams (x = y = 0.5), so union nesting clusters tags gathered from all
+        # four ranks and cuts level-2/3 boxes at parent faces owned by different ranks. dt keeps level 3 (8x finer) under ICFL 1.
+        three = {**churn_blast, "patch_icpp(2)%x_centroid": 0.42, "patch_icpp(2)%y_centroid": 0.42, "dt": 1.0e-4}
+        three.update({"amr_max_level": 3, "amr_max_grid_size": 16, "amr_max_blocks": 512})
+        stack.push("AMR -> 2D -> three levels churn np=4", three)
+        cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))
+        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}, ppn=4, override_tol=1e-11))
+        stack.pop()
+
         # multi-level + dynamic regrid at np=2 with a wide level-2 feature that max_grid_size tiles into same-parent L2 sub-blocks.
         # The only golden of the L2 fine-fine seam: halo uses the level-aware fine extent, and L2->L1 reflux skips sibling seam faces.
         # Closed walls (bc=-2) give clean conservation; eps=1e-4 keeps tags far from the threshold.
