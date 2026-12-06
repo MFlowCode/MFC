@@ -461,6 +461,7 @@ AMR_VETTED_FLAGS = (
     "ib_visc_compact",
     "many_ib_patch_parallelism",
     "patch_ib(*)%slip",
+    "patch_ib(*)%wall_column",
     "igr",
     "igr_pres_lim",
     "mapped_weno",
@@ -1157,7 +1158,8 @@ class CaseValidator:
                 self.prohibit(surface_reaction != 0, f"{pre} requires surface_reaction = 0")
                 self.prohibit(self.get(f"patch_ib({i})%geometry", 0) not in (2, 8), f"{pre} requires a circle (geometry 2) or sphere (geometry 8)")
                 self.prohibit(moving, f"{pre} requires every immersed boundary to be fixed (moving_ibm = 0)")
-                self.prohibit(self.get("amr", "F") == "T", f"{pre} is not supported with amr")
+                # the columns live with the ghosts of a block set built once: no carry across a regrid yet
+                self.prohibit(self.get("amr", "F") == "T" and (self.get("amr_regrid_int", 0) or 0) != 0, f"{pre} with amr requires static blocks (amr_regrid_int = 0)")
                 self.prohibit(self.get("cfl_adap_dt", "F") != "T" and self.get("cfl_const_dt", "F") != "T", f"{pre} requires cfl_adap_dt or cfl_const_dt (the WCOL time-step limit)")
                 self.prohibit(not 0 < self.get("wall_column_dt_frac", 0.1) <= 1, "wall_column_dt_frac must be in (0, 1]")
 
