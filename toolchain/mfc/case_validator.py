@@ -2380,11 +2380,9 @@ class CaseValidator:
 
         # PHYSICS_DOCS: the fine advance is batched (one solver call over a stacked slab of equal-shape blocks), which needs
         # a Cartesian uniform grid and excludes every per-block hook a single call cannot dispatch per member:
-        # force-driven particle clouds under amr_subcycle and the null_weights edit of the WENO weights at bc = -4 faces (the
-        # slab applies it at the slab ends only; bc = -4 without null_weights is fine, the fine frames skip its edge-state
-        # copy). MHD, relativity, hypoelasticity, continuum damage, Lagrangian and single-fluid Euler bubbles (QBMM included;
-        # non-polytropic QBMM's pb/mv ride in the block store), chemistry, IGR, the 6-equation model, surface tension and
-        # prescribed-motion immersed bodies are supported.
+        # force-driven particle clouds under amr_subcycle. MHD, relativity, hypoelasticity, continuum damage, Lagrangian and
+        # single-fluid Euler bubbles (QBMM included; non-polytropic QBMM's pb/mv ride in the block store), chemistry, IGR, the
+        # 6-equation model, surface tension and prescribed-motion immersed bodies are supported.
         self.prohibit(self.get("cyl_coord", "F") == "T", "amr requires Cartesian coordinates (cyl_coord = F)")
         self.prohibit(
             any(self.get(k, "F") == "T" for k in ("stretch_x", "stretch_y", "stretch_z")),
@@ -2396,13 +2394,6 @@ class CaseValidator:
             self.prohibit((self.get("num_fluids") or 1) > 1, "amr with bubbles_euler requires num_fluids = 1 (not yet validated)")
             self.prohibit(self.get("amr_prolong", 1) == 2, "amr with bubbles_euler requires amr_prolong = 1 (not yet validated)")
             self.prohibit(self.get("ib", "F") == "T", "amr with bubbles_euler does not support ib (not yet validated)")
-        for d in ("x", "y", "z"):
-            for e in ("beg", "end"):
-                bc = self.get(f"bc_{d}%{e}")
-                self.prohibit(
-                    bc is not None and bc == -4 and self.get("null_weights", "F") == "T",
-                    f"amr is incompatible with bc_{d}%{e} = -4 under null_weights (block-face WENO weight edits)",
-                )
 
         unvetted = amr_unvetted_flags(self.params, _logical_switch_names())
         self.prohibit(bool(unvetted), f"amr has not been validated with {', '.join(unvetted)} = T (see the grid-swap contract in amr_implementation.md)")

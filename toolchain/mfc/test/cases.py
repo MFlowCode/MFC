@@ -6768,6 +6768,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "teno", {"teno": "T", "teno_CT": 1.0e-6}))
         cases.append(define_case_d(stack, "wenoz", {"wenoz": "T"}))
         cases.append(define_case_d(stack, "null_weights", {"null_weights": "T"}))
+        # bc = -4 edits the weights at the rank's boundary columns; the block (64 fine cells, wider than the subdomain) must not see
+        # them, so the patch interfaces sit beside its faces (x = 0.27 and 0.73), where the weights matter
+        nw4 = {"null_weights": "T", "bc_x%beg": -4, "bc_x%end": -4}
+        nw4.update({f"patch_icpp({i})%{k}": v for i, c, w in ((1, 0.135, 0.27), (2, 0.5, 0.46), (3, 0.865, 0.27)) for k, v in (("x_centroid", c), ("length_x", w))})
+        cases.append(define_case_d(stack, "null_weights -> bc = -4", nw4))
+        cases.append(define_case_d(stack, "null_weights -> bc = -4 -> 2 MPI Ranks", nw4, ppn=2))
         cases.append(define_case_d(stack, "hll_u_interface", {"riemann_solver": 1, "hll_u_interface": "T"}))
         cases.append(define_case_d(stack, "alt_soundspeed", {**amr_two_fluid, "alt_soundspeed": "T"}))
         stack.pop()
