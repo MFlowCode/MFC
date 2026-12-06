@@ -713,13 +713,19 @@ In component form, with \f$\hat{w}_i = (\partial c / \partial x_i) / \|\nabla c\
 
 \f[\Omega_{xx} = -\sigma\,(\hat{w}_y^2 + \hat{w}_z^2)\,\|\nabla c\|, \qquad \Omega_{xy} = \sigma\,\hat{w}_x\,\hat{w}_y\,\|\nabla c\|\f]
 
-The capillary stress divergence is added to the momentum and energy equations. The total energy equation becomes
+The capillary stress divergence is added to the momentum equation, \f$\partial(\rho\mathbf{u})/\partial t + \nabla\cdot(\rho\mathbf{u}\otimes\mathbf{u} + p\mathbf{I} + \boldsymbol{\Omega} - \boldsymbol{\tau}^v) = 0\f$. In the model's total energy, which includes the capillary mixture energy
+
+\f[\varepsilon_0 = \sigma\,\|\nabla c\|\f]
+
+the energy equation is
 
 \f[\frac{\partial (\rho E + \varepsilon_0)}{\partial t} + \nabla \cdot \bigl[(\rho E + \varepsilon_0 + p)\,\mathbf{u} + (\boldsymbol{\Omega} - \boldsymbol{\tau}^v) \cdot \mathbf{u}\bigr] = 0\f]
 
-**Capillary mixture energy:**
+MFC's energy variable is \f$\rho E\f$ without \f$\varepsilon_0\f$ (the pressure is computed from it), and it takes the capillary force's work on the motion:
 
-\f[\varepsilon_0 = \sigma\,\|\nabla c\|\f]
+\f[\frac{\partial (\rho E)}{\partial t} + \nabla \cdot \bigl[(\rho E + p)\,\mathbf{u} - \boldsymbol{\tau}^v \cdot \mathbf{u}\bigr] = -(\nabla\cdot\boldsymbol{\Omega})\cdot\mathbf{u}\f]
+
+so the capillary terms leave the internal energy unchanged, as in the model. The work is evaluated with the cell velocity that receives the force. A face flux \f$\boldsymbol{\Omega}\cdot\mathbf{u}\f$ with the Riemann face velocities differs from it wherever the face and cell velocities differ, as across a diffuse interface at its Laplace pressure jump, and the difference heated or cooled the interface cells. The work term is non-conservative, so the jump conditions of a shock inside the interface band depend on the discretisation; the effect is small unless the Weber number is of order one.
 
 ---
 

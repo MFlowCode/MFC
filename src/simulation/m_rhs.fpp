@@ -2205,7 +2205,7 @@ contains
                 end if
             end if
 
-            if (surface_tension .and. grid_geometry == 2) call s_compute_capillary_hoop_source(rhs_vf)
+            if (surface_tension .and. grid_geometry == 2) call s_compute_capillary_hoop_source(q_prim_vf, rhs_vf)
         else if (idir == 3) then  ! z-direction
             ! In 3D cylindrical z is theta (dz in radians): the divergence is (1/r) dF/dtheta, as in the advection path
             if (surface_tension) then
@@ -2274,6 +2274,8 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
             end if
         end if
+
+        if (surface_tension) call s_compute_capillary_work(idir, q_prim_vf, rhs_vf)
 
     end subroutine s_compute_additional_physics_rhs
 
