@@ -127,9 +127,9 @@ contains
             real(wp)               :: fw_a, fw_m  !< signed share of the wall rates, their mass flux
             !> without chemistry: signed normal velocity of an injection face; a fluid's volume fraction in it
             real(wp) :: fw_v, fw_al
-            integer  :: fw_f           !< without chemistry: the injected fluid (0 = impermeable)
+            integer  :: fw_f                !< without chemistry: the injected fluid (0 = impermeable)
             real(wp) :: csf_dp_L, csf_dp_R  !< face capillary pressure sigma*kappa_f*c (surface_tension_model = 2)
-            integer  :: i, j, k, l, q  !< Generic loop iterators
+            integer  :: i, j, k, l, q       !< Generic loop iterators
 
             ! HLLC star-state helpers
             ! Constant upper bound: sys_size is a runtime value even under case optimization (a per-thread heap array)
