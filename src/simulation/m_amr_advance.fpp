@@ -126,11 +126,18 @@ contains
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_b
         real(stp), dimension(:,:,:,:,:), intent(inout)           :: pb_in, mv_in  !< unread: amr excludes ib with bubbles
         integer                                                  :: loc_cur  !< plain scalars for device routines (NVHPC -Minline)
+        integer                                                  :: lead
 
         if (.not. ib) return
         if (.not. amr_rank_owns_block) return
         ! the swap moves the whole marker field through the host, and a block with no ghost point needs no correction
         if (f_ibm_fine_gps(amr_cur) == 0) return
+        ! the surface records skip the ghost points under the block's children
+        if (ib_surface_wrt .or. ib_exchange) then
+            lead = amr_bat_blk(1)
+            call s_amr_block_cov_tables()
+            amr_bat_blk(1) = lead
+        end if
         call s_amr_swap_to_fine()
         call s_ibm_swap_to_fine(amr_cur, gps_on_device=.true.)
         loc_cur = amr_loc_of(amr_cur)

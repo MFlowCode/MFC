@@ -6041,6 +6041,22 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         )
     )
 
+    # The surface records, the face heat and mass, and the lumped wall inside the static AMR block of the reacting-surface AMR case:
+    # each is taken on the block, the coarse ghost points and faces under it skipped. On 2 ranks the rank seam crosses the block.
+    react_amr_mods = {"m": 48, "n": 48, "parallel_io": "F", "t_stop": 1.0e-5, "t_save": 1.0e-5, "bc_x%beg": -3, "bc_x%grcbc_in": "F", **react_amr}
+    lumped_amr = {"patch_ib(1)%thermal_bc": 3, "patch_ib(1)%rho_solid": 10.0, "patch_ib(1)%cp_solid": 1000.0, "ib_heat_wrt": "T"}
+    for label, extra in (("Surface Output", {"ib_surface_wrt": "T"}), ("Heat Output", {"ib_heat_wrt": "T"}), ("Lumped Wall", lumped_amr)):
+        for ppn in (1, 2):
+            cases.append(
+                define_case_f(
+                    f"2D -> Chemistry -> IBM Reacting Surface -> {label} -> AMR" + (" -> 2 MPI Ranks" if ppn == 2 else ""),
+                    "examples/2D_ibm_reacting_surface/case.py",
+                    mods={**react_amr_mods, **extra},
+                    ppn=ppn,
+                    override_tol=1e-6,
+                )
+            )
+
     # The thermostat on the reacting-surface cylinder in a periodic box: the source and the controller's sums skip the body.
     ibm_thermostat_mods = {
         "m": 24,
