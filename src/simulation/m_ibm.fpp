@@ -3154,7 +3154,7 @@ contains
         do l = lo3, hi3
             do k = lo2, hi2
                 do j = lo1, hi1
-                    corrected_gps%sf(j, k, l) = nint(corrected_gps_r(1)%sf(j, k, l))
+                    corrected_gps%sf(j, k, l) = nint(real(corrected_gps_r(1)%sf(j, k, l), kind=wp))
                 end do
             end do
         end do

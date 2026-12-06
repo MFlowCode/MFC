@@ -32,7 +32,8 @@ module m_precision_select
     integer, parameter :: stp = wp
 #endif
 
-    ! Set the kind of integer fields (patch ids, bc types) to one byte if mixed precision is requested
+    ! Set the kind of patch-id bookkeeping (patch_id_fp) to one byte if mixed precision is requested.
+    ! integer_field (bc types, IB markers) stays default integer: it feeds MPI_INTEGER I/O and GPU atomics.
 #ifdef MFC_MIXED_PRECISION
     integer, parameter :: pid_kind = 1
 #else
