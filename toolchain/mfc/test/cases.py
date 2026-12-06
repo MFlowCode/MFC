@@ -8526,13 +8526,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.pop()
         # r dr-weighted totals to round-off over 30 steps for a drop ring off the axis (centre r = 0.5, radius 0.15) cut by the
         # block's axial face x = 0, so the capillary flux there is refluxed area-weighted (the axis-row capillary terms, not
-        # conservative on a uniform grid either, stay out of it)
+        # conservative on a uniform grid either, stay out of it). Not the energy: the capillary work u.F is a cell source (#2609),
+        # which trades the fluid's energy with the surface's
         st_ring = {**BASE_CFG, **axi_st, "t_step_stop": 30, "t_step_save": 5, "patch_icpp(2)%y_centroid": 0.5, "patch_icpp(2)%radius": 0.15}
         st_ring.update({"amr_block_beg(1)": 32, "amr_block_end(1)": 47, "amr_block_beg(2)": 10, "amr_block_end(2)": 25})
         st_regrid = {"amr_regrid_int": 5, "amr_tag_var": 2, "amr_tag_eps": 0.05, "amr_max_blocks": 16}
         for label, mods in (("static", {}), ("regrid", st_regrid), ("subcycle", {"amr_subcycle": "T"})):
             spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params={**st_ring, **mods})
-            spec.cons_vars = [("mass 1", 1), ("mass 2", 2), ("x-momentum", 3), ("energy", 5)]
+            spec.cons_vars = [("mass 1", 1), ("mass 2", 2), ("x-momentum", 3)]
             cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> Axisymmetric -> surface tension ring -> {label}", spec))
 
         # Validation examples at small sizes (docs/documentation/validation_amr.md): Sod with two levels following the shock and the
