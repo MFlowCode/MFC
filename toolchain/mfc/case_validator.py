@@ -1076,6 +1076,38 @@ class CaseValidator:
                     f"patch_ib({i})%Twall must be within [{t_min:g}, {t_max:g}] K when thermal_bc = 1 or 3",
                 )
 
+            # Injection of a chosen fluid without chemistry: the ghost cells of the port hold that fluid at inj_rho with the
+            # image-point pressure (a subsonic inflow); the 5- and 6-equation ghost fills support it. A port profile or swirl needs
+            # a port (inj_radius), and swirl a third dimension to turn in.
+            v_blow = self.get(f"patch_ib({i})%v_blow", 0.0) or 0.0
+            inj_fluid = self.get(f"patch_ib({i})%inj_fluid", 0) or 0
+            inj_radius = self.get(f"patch_ib({i})%inj_radius", 0.0) or 0.0
+            self.prohibit(inj_radius < 0, f"patch_ib({i})%inj_radius must be >= 0")
+            self.prohibit(inj_radius > 0 and v_blow <= 0, f"patch_ib({i})%inj_radius > 0 requires v_blow > 0")
+            inj_center = [self.get(f"patch_ib({i})%inj_center({k})", 0.0) or 0.0 for k in (1, 2, 3)]
+            self.prohibit(
+                inj_radius > 0 and not any(inj_center),
+                f"patch_ib({i})%inj_radius > 0 requires a nonzero inj_center: the port axis runs from the centroid through it",
+            )
+            inj_profile = self.get(f"patch_ib({i})%inj_profile", 0) or 0
+            inj_swirl = self.get(f"patch_ib({i})%inj_swirl", 0.0) or 0.0
+            self.prohibit(inj_profile not in (0, 1, 2), f"patch_ib({i})%inj_profile must be 0, 1 or 2")
+            self.prohibit(inj_profile != 0 and inj_radius <= 0, f"patch_ib({i})%inj_profile requires inj_radius > 0")
+            self.prohibit(inj_swirl != 0 and inj_radius <= 0, f"patch_ib({i})%inj_swirl requires inj_radius > 0")
+            self.prohibit(inj_swirl != 0 and (self.get("p") or 0) == 0, f"patch_ib({i})%inj_swirl requires a 3D case")
+            if inj_fluid != 0:
+                pre = f"patch_ib({i})%inj_fluid"
+                self.prohibit(not 1 <= inj_fluid <= (self.get("num_fluids") or 1), f"{pre} must be in [1, num_fluids]")
+                self.prohibit(chemistry, f"{pre} is not supported with chemistry; use inj_species")
+                self.prohibit((self.get("model_eqns") or 2) not in (2, 3), f"{pre} requires model_eqns = 2 or 3")
+                self.prohibit(v_blow <= 0, f"{pre} requires v_blow > 0")
+                self.prohibit((self.get(f"patch_ib({i})%inj_rho", 0.0) or 0.0) <= 0, f"{pre} requires inj_rho > 0")
+                self.prohibit(thermal_bc != 0, f"{pre} cannot be combined with thermal_bc /= 0")
+                self.prohibit(
+                    any(self.get(k, "F") == "T" for k in ("bubbles_euler", "surface_tension", "hypoelasticity", "mhd")),
+                    f"{pre} is not supported with bubbles_euler, surface_tension, hypoelasticity or mhd",
+                )
+
             self.prohibit(thermal_bc == 2 and surface_reaction != 1, f"patch_ib({i})%thermal_bc = 2 requires surface_reaction = 1")
 
             # thermal_bc = 3 evolves Twall as one lumped body, so it needs the body's heat capacity and volume. Moving bodies are
@@ -1140,19 +1172,30 @@ class CaseValidator:
             self.prohibit(kin_model == 2 and (self.get(f"patch_ib({i})%kin_smooth", 0) or 0) <= 0, f"patch_ib({i})%kin_smooth must be > 0 when kin_model = 2")
             self.prohibit(kin_model == 2 and (self.get(f"patch_ib({i})%kin_theta0", 0) or 0) <= 0, f"patch_ib({i})%kin_theta0 must be > 0 when kin_model = 2")
         ib_flux_wall = self.get("ib_flux_wall", "F") == "T"
-        self.prohibit(ib_flux_wall and not (ib and self.get("chemistry", "F") == "T"), "ib_flux_wall requires ib and chemistry")
+        chem = self.get("chemistry", "F") == "T"
+        self.prohibit(ib_flux_wall and not ib, "ib_flux_wall requires ib")
         self.prohibit(ib_flux_wall and self.get("igr", "F") == "T", "ib_flux_wall is not supported with igr")
         self.prohibit(ib_flux_wall and self.get("model_eqns", 2) != 2, "ib_flux_wall requires model_eqns = 2")
-        self.prohibit(ib_flux_wall and self.get("num_fluids", 1) != 1, "ib_flux_wall requires num_fluids = 1")
+        self.prohibit(ib_flux_wall and chem and self.get("num_fluids", 1) != 1, "ib_flux_wall with chemistry requires num_fluids = 1")
+        self.prohibit(
+            ib_flux_wall and any(self.get(k, "F") == "T" for k in ("bubbles_euler", "surface_tension", "mhd")),
+            "ib_flux_wall is not supported with bubbles_euler, surface_tension or mhd",
+        )
         self.prohibit(ib_flux_wall and self.get("riemann_solver", 2) != 2, "ib_flux_wall requires riemann_solver = 2 (HLLC)")
         self.prohibit(ib_flux_wall and self.get("cyl_coord", "F") == "T", "ib_flux_wall requires Cartesian coordinates")
         self.prohibit(ib_flux_wall and num_particle_clouds > 0, "ib_flux_wall is not supported with particle clouds")
         bodies = range(1, (num_ibs or 0) + 1)
         reacting = [i for i in bodies if (self.get(f"patch_ib({i})%surface_reaction", 0) or 0) == 1]
         blows = {i: (self.get(f"patch_ib({i})%v_blow", 0.0) or 0.0) > 0 or (self.get(f"patch_ib({i})%inj_species", 0) or 0) > 0 for i in bodies}
-        # An inert body takes part only if it is no-slip and not blowing; otherwise it keeps the ghost-state wall
-        walls = [i for i in bodies if i in reacting or (self.get(f"patch_ib({i})%slip", "F") != "T" and not blows[i])]
-        self.prohibit(ib_flux_wall and not walls, "ib_flux_wall requires a patch_ib with surface_reaction = 1, or a no-slip, non-blowing one")
+        # An inert body takes part where it is no-slip and not blowing (off a port), and, without chemistry, at an injected fluid's
+        # port; the rest keeps the ghost-state wall
+        ported = {i: (self.get(f"patch_ib({i})%inj_radius", 0.0) or 0.0) > 0 for i in bodies}
+        injects = {i: not chem and (self.get(f"patch_ib({i})%inj_fluid", 0) or 0) > 0 for i in bodies}
+        walls = [i for i in bodies if i in reacting or injects[i] or (self.get(f"patch_ib({i})%slip", "F") != "T" and (not blows[i] or ported[i]))]
+        self.prohibit(
+            ib_flux_wall and not walls,
+            "ib_flux_wall requires a patch_ib with surface_reaction = 1, a no-slip one not blowing over its whole surface, or one with inj_fluid",
+        )
         # The wall area per face is set once at setup, so a moving body of any kind would leave stale or missing wall faces
         moving_any = any((self.get(f"patch_ib({i})%moving_ibm", 0) or 0) != 0 for i in bodies)
         self.prohibit(ib_flux_wall and moving_any, "ib_flux_wall requires every immersed boundary to be fixed (moving_ibm = 0)")
@@ -1161,6 +1204,12 @@ class CaseValidator:
         self.prohibit(ib_flux_wall and self.get("amr", "F") == "T", "ib_flux_wall is not supported with amr (#2230)")
         for i in reacting:
             self.prohibit(ib_flux_wall and blows[i], f"ib_flux_wall: reacting patch_ib({i}) cannot also blow (v_blow, inj_species)")
+        # The port's mass-flow control measures the flux-wall port faces and scales the injected fluid's blowing speed
+        for i in bodies:
+            inj_tau = self.get(f"patch_ib({i})%inj_tau", 0.0) or 0.0
+            self.prohibit(inj_tau < 0, f"patch_ib({i})%inj_tau must be >= 0")
+            self.prohibit(inj_tau > 0 and not ib_flux_wall, f"patch_ib({i})%inj_tau requires ib_flux_wall")
+            self.prohibit(inj_tau > 0 and not injects[i], f"patch_ib({i})%inj_tau requires inj_fluid > 0 (without chemistry)")
         self.prohibit(many_ib_patch_parallelism and not ib, "many_ib_patch_parallelism requires ib to be enabled")
         ib_second_order_vel = self.get("ib_second_order_vel", "F") == "T"
         friction_eps = self.get("ib_friction_slip_eps")
@@ -1203,8 +1252,7 @@ class CaseValidator:
         self.prohibit(ib_slip_ccst and self.get("chemistry", "F") == "T", "ib_slip_ccst is not supported with chemistry")
         self.prohibit(ib_slip_ccst and self.get("bubbles_euler", "F") == "T", "ib_slip_ccst is not supported with bubbles_euler")
         self.prohibit(ib_slip_ccst and ib_second_order_vel, "ib_slip_ccst sets the slip ghost velocity itself; it does not combine with ib_second_order_vel")
-        blowing = any((self.get(f"patch_ib({i})%v_blow", 0.0) or 0.0) > 0 for i in range(1, (num_ibs or 0) + 1))
-        self.prohibit(ib_slip_ccst and blowing, "ib_slip_ccst does not combine with a blowing patch_ib (v_blow)")
+        # A blowing ghost point keeps the plain slip state (m_ibm), so ib_slip_ccst applies to the rest of every slip wall
 
         for i in range(1, num_particle_clouds + 1):
             n = self.get("n", 0)
