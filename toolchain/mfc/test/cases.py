@@ -7278,7 +7278,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # min over the levels; on 2 ranks, and across restarts (ib_wcol_<n>_L1.dat beside the level-0 ib_wcol file)
         wcol = {**tc_rst, "patch_ib(1)%wall_column": "T", "cfl_adap_dt": "T", "cfl_target": 0.5, "n_start": 0, "t_save": 2.0e-7, "t_stop": 4.0e-7}
         cases.append(define_case_d(stack, "chemistry diffusion -> wall_column", wcol))
-        cases.append(define_case_d(stack, "chemistry diffusion -> wall_column -> 2 MPI Ranks", wcol, ppn=2))
+        # a static IB block fits a rank's subdomain: the domain doubled in y, split there, with the body on the rank seam
+        wcol2 = {**wcol, "n": 127, "y_domain%end": 2.0e-2, "patch_ib(1)%y_centroid": 1.0e-2, "amr_block_beg(2)": 52, "amr_block_end(2)": 75}
+        wcol2.update({f"patch_icpp({i})%{k}": v for i in (1, 2) for k, v in (("y_centroid", 1.0e-2), ("length_y", 2.0e-2))})
+        cases.append(define_case_d(stack, "chemistry diffusion -> wall_column -> 2 MPI Ranks", wcol2, ppn=2))
         cases.append(define_case_d(stack, "chemistry diffusion -> wall_column -> restart", wcol, restart_check=True))
         # Isothermal wall with chemistry: the fine ghosts' T_cond carries Twall into the diffusion flux; inert at 400 K, and at 1200 K
         # with the gas reactions on

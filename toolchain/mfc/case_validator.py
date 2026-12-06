@@ -461,6 +461,7 @@ AMR_VETTED_FLAGS = (
     "ib_visc_compact",
     "many_ib_patch_parallelism",
     "patch_ib(*)%slip",
+    "patch_ib(*)%wall_column",
     "igr",
     "igr_pres_lim",
     "mapped_weno",
