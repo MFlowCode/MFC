@@ -578,6 +578,7 @@ contains
                 amr_block_owner(aidx(a)) = aown(a); amr_myblk_dirty = .true.
             end do
         end do
+        if (ib) call s_amr_pin_body_blocks()
 
         call s_amr_validate_owner()
         call s_amr_report_balance(wt, maxlev)
@@ -585,6 +586,63 @@ contains
         deallocate (aidx, aown, key, akey, wt, cost, awt)
 
     end subroutine s_amr_assign_block_owners
+
+    !> IB: a rank holds only the bodies within ib_neighborhood_radius hops of its subdomain, so an SFC owner far from a body would
+    !! draw its block without it. Give each block under a body to the rank whose coarse interior holds the body's centre, then abort
+    !! if an owner still lacks a body under one of its blocks.
+    impure subroutine s_amr_pin_body_blocks()
+
+        integer, parameter   :: UNSET = -1000000000
+        integer, allocatable :: bb(:,:), home(:)
+        logical, allocatable :: held(:)
+        integer              :: nbody, i, gid, k, r, c(3), ilo(3), ihi(3)
+
+#ifdef MFC_MPI
+        integer :: ierr
+#endif
+
+        nbody = max(num_gbl_ibs, num_ibs, 1)
+        allocate (bb(6, nbody), home(nbody), held(nbody))
+        bb = UNSET; home = -1; held = .false.
+        do i = 1, num_ibs
+            gid = patch_ib(i)%gbl_patch_id
+            if (gid < 1 .or. gid > nbody) gid = i
+            call s_amr_body_bbox(i, 0, bb(1:3,gid), bb(4:6,gid))
+            held(gid) = .true.
+        end do
+#ifdef MFC_MPI
+        call MPI_ALLREDUCE(MPI_IN_PLACE, bb, size(bb), MPI_INTEGER, MPI_MAX, MPI_COMM_WORLD, ierr)
+#endif
+        do gid = 1, nbody
+            if (bb(1, gid) <= UNSET) cycle
+            c = (bb(1:3,gid) + bb(4:6,gid))/2
+            do r = 0, num_procs - 1
+                call s_amr_rank_interior(r, ilo, ihi)
+                if (all(.not. amr_dim .or. (c >= ilo .and. c <= ihi))) then
+                    home(gid) = r; exit
+                end if
+            end do
+        end do
+        do k = 1, amr_num_blocks
+            do gid = 1, nbody
+                if (home(gid) < 0) cycle
+                if (.not. f_amr_boxes_overlap(amr_region_lo_all(:,k), amr_region_hi_all(:,k), bb(1:3,gid), bb(4:6,gid))) cycle
+                amr_block_owner(k) = home(gid); exit
+            end do
+        end do
+        do k = 1, amr_num_blocks
+            if (amr_block_owner(k) /= proc_rank) cycle
+            do gid = 1, nbody
+                if (home(gid) < 0) cycle
+                if (.not. f_amr_boxes_overlap(amr_region_lo_all(:,k), amr_region_hi_all(:,k), bb(1:3,gid), bb(4:6,gid))) cycle
+                if (.not. held(gid)) &
+                    & call s_mpi_abort('amr with ib: a block holds two bodies more than ib_neighborhood_radius rank hops ' &
+                    & // 'apart; raise ib_neighborhood_radius')
+            end do
+        end do
+        deallocate (bb, home, held)
+
+    end subroutine s_amr_pin_body_blocks
 
     !> Install a recorded owner table instead of recomputing it (restart at the writer's rank count): the cost weights read live
     !! state (body markers) that differs between the regrid before the write and the restart. Each level's cut is the running max
@@ -712,7 +770,7 @@ contains
         integer :: k
 
         do k = 1, amr_num_blocks
-            if (amr_place_owner) cycle  ! placed owners are not SFC-contiguous
+            if (amr_place_owner .or. ib) cycle  ! placed and body-pinned owners are not SFC-contiguous
             if (f_amr_owner(k) /= amr_block_owner(k)) &
                 & call s_mpi_abort('SFC cut-point owner disagrees with amr_block_owner - cut capture or search is wrong')
         end do

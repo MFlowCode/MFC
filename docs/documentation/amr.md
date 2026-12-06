@@ -91,8 +91,10 @@ decomposition.
 One rank owns each block whole. The owners come from a cost-weighted space-filling-curve cut over the blocks that is
 recomputed at every regrid, where the cost is one per coarse cell plus `K_ib` per immersed-boundary cell. The setting
 `amr_place_owner = T` instead places each block on the rank that owns most of the coarse cells under it up to a load of
-5% above the mean, which cuts communication. A block may straddle rank boundaries, in which case its coarse-side
-coupling moves point-to-point between the owner and the ranks it overlaps. Because all exchanges are posted in a fixed
+5% above the mean, which cuts communication. Either way, a block under an immersed body goes to the rank whose coarse
+cells hold the body's center, since a rank keeps only the bodies within `ib_neighborhood_radius` rank hops. A block may
+straddle rank boundaries, in which case its coarse-side coupling moves point-to-point between the owner and the ranks it
+overlaps. Because all exchanges are posted in a fixed
 order, runs are deterministic.
 
 On GPUs, every block array is device-resident. A rank advances its blocks of equal level in batches stacked along the
