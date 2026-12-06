@@ -90,6 +90,7 @@ SIM_GPU_DECL_VARS = {
     "mp_weno",
     "mhd",
     "mpp_lim",
+    "muscl_char",
     "muscl_lim",
     "muscl_order",
     "muscl_polyn",

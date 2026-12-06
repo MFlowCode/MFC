@@ -1576,18 +1576,39 @@ class TestParticlesLagrange(ConstraintTestCase):
 
 
 class TestMusclCharacteristicBcs(ConstraintTestCase):
-    """s_cbc computes characteristic fluxes for WENO only, so MUSCL silently ignored a CBC."""
+    """s_cbc sizes its boundary stencils by the MUSCL order too, so a CBC works with MUSCL (it once ran WENO stencils only)."""
 
     MUSCL = {**{k: v for k, v in BASE.items() if not k.startswith("weno")}, "recon_type": 2, "muscl_order": 2, "muscl_lim": 1}
 
-    def test_rejects_cbc_with_muscl(self):
-        self.assertRejects({**self.MUSCL, "bc_x%end": -6}, "bc_x%end is not compatible with recon_type = 2 (MUSCL)")
+    def test_accepts_cbc_with_muscl(self):
+        for order in (1, 2):
+            for bc in (-5, -6, -7, -8):
+                self.assertAccepts({**self.MUSCL, "muscl_order": order, "bc_x%beg": bc, "bc_x%end": -6})
 
     def test_accepts_non_characteristic_bc_with_muscl(self):
         self.assertAccepts({**self.MUSCL, "bc_x%beg": -3, "bc_x%end": -3})
 
     def test_accepts_cbc_with_weno(self):
         self.assertAccepts({**BASE, "bc_x%beg": -6, "bc_x%end": -6})
+
+
+class TestMusclChar(ConstraintTestCase):
+    """muscl_char limits in characteristic variables of the 5-equation model's stiffened-gas mixture: second-order MUSCL only."""
+
+    MUSCL = TestMusclCharacteristicBcs.MUSCL
+
+    def test_accepts_muscl_char(self):
+        for bc in (-3, -6):
+            self.assertAccepts({**self.MUSCL, "muscl_char": "T", "bc_x%beg": bc, "bc_x%end": bc})
+
+    def test_rejects_muscl_char_with_weno(self):
+        self.assertRejects({**BASE, "muscl_char": "T"}, "muscl_char requires recon_type = 2 and muscl_order = 2")
+
+    def test_rejects_muscl_char_first_order(self):
+        self.assertRejects({**self.MUSCL, "muscl_order": 1, "muscl_char": "T"}, "muscl_char requires recon_type = 2 and muscl_order = 2")
+
+    def test_rejects_muscl_char_other_models(self):
+        self.assertRejects({**self.MUSCL, "muscl_char": "T", "model_eqns": 3}, "muscl_char requires model_eqns = 2")
 
 
 class TestCylinderAxis(ConstraintTestCase):

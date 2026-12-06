@@ -1881,15 +1881,19 @@ class CaseValidator:
 
     def check_muscl_simulation(self):
         """Checks MUSCL-specific constraints for simulation"""
+        if self.get("muscl_char", "F") == "T":
+            self.prohibit(self._get_recon_type() != 2 or self.get("muscl_order") != 2, "muscl_char requires recon_type = 2 and muscl_order = 2")
+            self.prohibit(self.get("model_eqns", 2) != 2, "muscl_char requires model_eqns = 2")
+            for flag in ["chemistry", "bubbles_euler", "mhd", "hypoelasticity", "hyperelasticity", "relativity", "cont_damage"]:
+                self.prohibit(self.get(flag, "F") == "T", f"muscl_char does not support {flag}")
+            state_dependent = {f.value for f in EOS_FAMILIES if f.state_dependent}
+            for i in range(1, (self.get("num_fluids", 1) or 1) + 1):
+                self.prohibit(self.get(f"fluid_pp({i})%eos") in state_dependent, "muscl_char requires stiffened-gas fluids")
         if self._get_recon_type() != 2:
             return
 
         muscl_order = self.get("muscl_order")
         muscl_lim = self.get("muscl_lim")
-
-        # s_cbc computes characteristic fluxes for WENO only, so MUSCL would silently ignore a CBC
-        for name in self._characteristic_bcs():
-            self.prohibit(True, f"Characteristic boundary condition {name} is not compatible with recon_type = 2 (MUSCL)")
 
         # MUSCL slopes ignore the grid spacing, so the half-width axis cell of the 2D axisymmetric grid gets a wrong slope
         # (axis-cell rates off by 12.5% on a linear u_r, at any resolution)

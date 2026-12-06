@@ -518,6 +518,7 @@ contains
         ! Simulation algorithm parameters (sim-specific)
         mpp_lim = .false.
         time_stepper = dflt_int
+        muscl_char = .false.
         weno_eps = dflt_real
         teno_CT = dflt_real
         mp_weno = .false.
@@ -1283,6 +1284,7 @@ contains
         #:endif
 
         $:GPU_UPDATE(device='[int_comp, ic_eps, ic_beta]')
+        $:GPU_UPDATE(device='[muscl_char]')
         $:GPU_UPDATE(device='[dir_idx, dir_flg, dir_idx_tau, stress_perm]')
 
         $:GPU_UPDATE(device='[relax, relax_model, palpha_eps, ptgalpha_eps]')
