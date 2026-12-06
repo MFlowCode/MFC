@@ -7274,6 +7274,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # mirror temperature, not the ghost's own
         tc_rst = {**chem_ib, "amr_max_grid_size": 32, "t_step_stop": 4, "t_step_save": 4, "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 400.0}
         cases.append(define_case_d(stack, "chemistry diffusion -> isothermal", tc_rst, restart_check=True))
+        # patch_ib%wall_column on the static block: the block's ghosts carry their own columns, the WCOL limit (cfl_adap_dt) takes the
+        # min over the levels; on 2 ranks, and across restarts (ib_wcol_<n>_L1.dat beside the level-0 ib_wcol file)
+        wcol = {**tc_rst, "patch_ib(1)%wall_column": "T", "cfl_adap_dt": "T", "cfl_target": 0.5, "n_start": 0, "t_save": 2.0e-7, "t_stop": 4.0e-7}
+        cases.append(define_case_d(stack, "chemistry diffusion -> wall_column", wcol))
+        cases.append(define_case_d(stack, "chemistry diffusion -> wall_column -> 2 MPI Ranks", wcol, ppn=2))
+        cases.append(define_case_d(stack, "chemistry diffusion -> wall_column -> restart", wcol, restart_check=True))
         # Isothermal wall with chemistry: the fine ghosts' T_cond carries Twall into the diffusion flux; inert at 400 K, and at 1200 K
         # with the gas reactions on
         for tag, tw, rx in (("isothermal", 400.0, "F"), ("isothermal -> reactions", 1200.0, "T")):

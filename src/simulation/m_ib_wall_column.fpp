@@ -18,8 +18,9 @@ module m_ib_wall_column
     implicit none
 
     private
-    public :: wc_n, wc_ntab, wc_guard, wc_len_frac, wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp, wc_slot, n_wc, &
-        & s_wc_step, f_wc_ell, f_wc_node, f_wc_target
+    public :: wc_n, wc_ntab, wc_guard, wc_len_frac, wc_nrec, wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp, wc_slot, n_wc, &
+        & wc_c0, wc_cur, wc_lo, s_wc_step, f_wc_ell, f_wc_node, f_wc_target, s_wc_lists_init, s_wc_reserve, s_wc_select, &
+        & s_wc_reset_fine, f_wc_count, s_wc_finalize
 
     integer, parameter  :: wc_n = 96              !< Column cells
     integer, parameter  :: wc_nsub = 16           !< SDIRK2 substeps per flow step
@@ -27,19 +28,127 @@ module m_ib_wall_column
     real(wp), parameter :: wc_ratio = 1.08_wp     !< Cell stretching from the wall
     real(wp), parameter :: wc_guard = 4._wp       !< Strength of the one-sided guard
     real(wp), parameter :: wc_len_frac = 0.15_wp  !< Default column length / radius
+    integer, parameter  :: wc_nrec = 5 + wc_n     !< Restart record of a column: ghost cell (i, j, k), wc_on, wc_q, wc_T
 
     !> Per column ghost (the first-layer ghosts of wall_column bodies, n_wc of them; wc_gp(c) is the ghost's index in ghost_points,
     !! wc_slot its inverse during setup): column temperatures at the cell centres (wc_T), step-mean wall heat flux into the body per
-    !! unit wall area (wc_q), guard heat booked to the body (wc_cut) and state (wc_on: -1 none, 0 the mirror this step, 1 active).
-    !! Per face (2 per direction): area times l-coordinate weight (wc_w), area/spacing (wc_g, 0 off a gas face) and the column
-    !! temperature averaged over the gas cell (wc_ext).
+    !! unit wall area (wc_q), guard heat booked to the body (wc_cut) and state (wc_on: -1 none, 0 the mirror this step, 1 active, 2
+    !! not advanced yet: it starts from the gas). Per face (2 per direction): area times l-coordinate weight (wc_w), area/spacing
+    !! (wc_g, 0 off a gas face) and the column temperature averaged over the gas cell (wc_ext).
     real(wp), allocatable, dimension(:,:) :: wc_T, wc_w, wc_g, wc_ext
     real(wp), allocatable, dimension(:)   :: wc_q, wc_cut
     integer, allocatable, dimension(:)    :: wc_on, wc_gp, wc_slot
     integer                               :: n_wc = 0
     $:GPU_DECLARE(create='[wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp, wc_slot]')
 
+    !> Column lists: list 0 holds the level-0 ghosts' columns, list l > 0 those of AMR fine slot l. Each is a segment of the arrays
+    !! above, wc_lo(l) + 1 .. wc_lo(l) + wc_ln(l); n_wc columns from wc_c0 + 1 are the active list wc_cur, which follows the IB
+    !! frame (s_ibm_swap_to_fine).
+    integer, allocatable, dimension(:) :: wc_lo, wc_ln
+    integer                            :: wc_c0 = 0, wc_cur = 0, wc_top = 0
+
 contains
+
+    !> Start the column lists 0..nl, all empty
+    impure subroutine s_wc_lists_init(nl)
+
+        integer, intent(in) :: nl
+
+        allocate (wc_lo(0:nl), wc_ln(0:nl))
+        wc_lo = 0; wc_ln = 0
+        wc_top = 0
+        call s_wc_select(0)
+
+    end subroutine s_wc_lists_init
+
+    !> Make list wc_cur n columns at the pool top and select it; the pool grows (host round trip) at setup only.
+    impure subroutine s_wc_reserve(n)
+
+        integer, intent(in)                   :: n
+        real(wp), allocatable, dimension(:,:) :: t2
+        real(wp), allocatable, dimension(:)   :: t1
+        integer, allocatable, dimension(:)    :: ti
+        integer                               :: k, cap
+
+        wc_lo(wc_cur) = wc_top
+        wc_ln(wc_cur) = n
+        wc_top = wc_top + n
+        cap = 0
+        if (allocated(wc_T)) cap = size(wc_q)
+        if (wc_top > cap .or. cap == 0) then
+            k = wc_top - n
+            cap = max(wc_top, 2*cap, 1)
+            if (allocated(wc_T)) then
+                $:GPU_UPDATE(host='[wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp]')
+                #:for X in ['wc_T', 'wc_w', 'wc_g', 'wc_ext']
+                    t2 = ${X}$(:,1:k)
+                    @:DEALLOCATE(${X}$)
+                    @:ALLOCATE(${X}$(size(t2, 1), cap))
+                    ${X}$(:,1:k) = t2
+                #:endfor
+                #:for X in ['wc_q', 'wc_cut']
+                    t1 = ${X}$(1:k)
+                    @:DEALLOCATE(${X}$)
+                    @:ALLOCATE(${X}$(cap))
+                    ${X}$(1:k) = t1
+                #:endfor
+                #:for X in ['wc_on', 'wc_gp']
+                    ti = ${X}$(1:k)
+                    @:DEALLOCATE(${X}$)
+                    @:ALLOCATE(${X}$(cap))
+                    ${X}$(1:k) = ti
+                #:endfor
+                $:GPU_UPDATE(device='[wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp]')
+            else
+                @:ALLOCATE(wc_T(wc_n, cap), wc_w(6, cap), wc_g(6, cap), wc_ext(6, cap), wc_q(cap), wc_cut(cap), wc_on(cap), &
+                           & wc_gp(cap))
+            end if
+        end if
+        call s_wc_select(wc_cur)
+
+    end subroutine s_wc_reserve
+
+    !> Make list l (0 level 0, else AMR fine slot l) the active one
+    impure subroutine s_wc_select(l)
+
+        integer, intent(in) :: l
+
+        if (.not. allocated(wc_lo)) return
+        wc_cur = l
+        wc_c0 = wc_lo(l)
+        n_wc = wc_ln(l)
+
+    end subroutine s_wc_select
+
+    !> Drop the fine lists (before the fine IB state is rebuilt), keeping list 0
+    impure subroutine s_wc_reset_fine()
+
+        if (.not. allocated(wc_lo)) return
+        wc_ln(1:) = 0
+        wc_lo(1:) = 0
+        wc_top = wc_ln(0)
+
+    end subroutine s_wc_reset_fine
+
+    !> Columns of list l
+    impure integer function f_wc_count(l) result(n)
+
+        integer, intent(in) :: l
+
+        n = 0
+        if (allocated(wc_ln)) n = wc_ln(l)
+
+    end function f_wc_count
+
+    impure subroutine s_wc_finalize()
+
+        if (allocated(wc_T)) then
+            @:DEALLOCATE(wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp)
+        end if
+        if (allocated(wc_lo)) deallocate (wc_lo, wc_ln)
+        n_wc = 0; wc_c0 = 0; wc_cur = 0; wc_top = 0
+
+    end subroutine s_wc_finalize
 
     !> Wall distance of column node k: 0 the wall, 1..wc_n the cell centres, wc_n + 1 the top s_m. Faces are geometric from the
     !! wall, f_k = s_m (r^k - 1)/(r^N - 1).

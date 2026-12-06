@@ -37,7 +37,7 @@ module m_time_steppers
     use m_constants, only: model_eqns_6eq, time_stepper_rk1, time_stepper_rk2, time_stepper_rk3, dflt_T_guess
     use m_amr_stage, only: s_amr_stage_begin, s_amr_stage_fine, s_amr_step_fold, s_amr_subcycle_fine, s_amr_split_fine, &
         & s_amr_igr_keep_sigma
-    use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_mass
+    use m_amr_advance, only: s_amr_fine_stage_ib, s_amr_ib_mass, f_amr_wall_column_dt
     use m_amr_state, only: amr_q0, amr_q0s
     use m_amr_registers, only: s_amr_set_rk_table
 
@@ -636,11 +636,7 @@ contains
                 ! update the ghost fluid properties point values based on IB state
                 call s_ibm_correct_state(q_cons_ts(1)%vf, q_prim_vf, pb_ts(1)%sf, mv_ts(1)%sf, 0)
 
-                ! Wall columns advance once per step, from the first stage's RHS state, and set each stage's conduction temperature
-                if (ib_wall_col) then
-                    if (s == 1) call s_ibm_advance_wall_columns(q_cons_ts(1)%vf, q_prim_vf, q_T_sf, dt)
-                    call s_wall_column_tcond(q_cons_ts(1)%vf, q_prim_vf, q_T_sf)
-                end if
+                call s_ibm_wall_columns(q_cons_ts(1)%vf, q_prim_vf, q_T_sf, s)
             end if
 
             call s_stage_hooks_post_ib(q_cons_ts(1)%vf, 0)
@@ -906,6 +902,7 @@ contains
         dt_candidates_loc(5) = coll_dt_local
         dt_candidates_loc(6) = huge(1.0_wp)
         if (ib_wall_col) dt_candidates_loc(6) = f_wall_column_dt(q_prim_vf, q_T_sf)
+        if (ib_wall_col .and. amr) dt_candidates_loc(6) = min(dt_candidates_loc(6), f_amr_wall_column_dt())
 
         if (num_procs == 1) then
             dt_candidates_glb = dt_candidates_loc

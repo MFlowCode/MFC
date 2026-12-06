@@ -87,7 +87,7 @@ module m_ibm
         & s_write_inj_port_state, s_update_ib_temperatures, s_ibm_alloc_fine, s_ibm_setup_fine, s_ibm_swap_to_fine, &
         & s_ibm_restore_from_fine, s_ibm_load_fine_markers, s_ibm_reset_fine_park, s_ibm_note_fine_memory, num_gps, &
         & f_ibm_fine_gps, s_conserve_ib_mass, s_add_swept_cells, s_fill_uncovered_cells, s_ibm_conduction_temperature, &
-        & s_write_ib_conduction_temperature, s_read_ib_conduction_temperature, s_ibm_advance_wall_columns, s_wall_column_tcond, &
+        & s_write_ib_conduction_temperature, s_read_ib_conduction_temperature, s_ibm_wall_columns, s_wc_records, s_wc_from_box, &
         & s_ibm_pack_fine_tcond, s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, &
         & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight, s_ib_check_poses_kept
 
@@ -193,7 +193,6 @@ module m_ibm
     logical, public :: ib_exchange = .false.   !< ib_heat is accumulated: some IB has thermal_bc = 3, ib_heat_wrt or ib_mass_relax
     logical         :: ib_mass_only = .false.  !< only the mass is accumulated, from fixed bodies without AMR (s_accumulate_ib_mass)
     logical, public :: ib_wall_col = .false.   !< Some IB has wall_column (m_ib_wall_column)
-    logical         :: wc_ready = .false.      !< Columns initialized (from the gas, at the first step of a run or restart)
     $:GPU_DECLARE(create='[record_surface]')
 
     !> Per patch_ib slot (the bodies this rank holds, not global ids), for the thermal_bc = 3 update, ib_heat_wrt and ib_mass_relax:
@@ -1304,23 +1303,33 @@ contains
     !> Wall columns (patch_ib%wall_column): give each first-layer ghost of such a body its gas faces' weights, area times (l(s_f) -
     !! l(s_g))/h with l the steady radial conduction coordinate (f_wc_ell) and s the signed wall distance of the face's gas cell and
     !! of the ghost. Over a circle these sum to its length to 1e-5 at 5-160 cells/R, where the face normals err by 0.3-5 %. The
-    !! ghost list of fixed bodies is built once, so the columns stay with their ghosts (and ranks).
+    !! ghost list of fixed bodies is built once, so the columns stay with their ghosts (and ranks). Level 0's list here; each AMR
+    !! block's in s_ibm_setup_fine.
     impure subroutine s_wall_column_setup()
 
-        integer(kind=8)        :: n_col
-        integer                :: i, c, f, dir, sgn
+        integer(kind=8) :: n_col
+
+        call s_mpi_allreduce_integer_sum(int(count(patch_ib(1:num_ibs)%wall_column), 8), n_col)
+        ib_wall_col = n_col > 0_8
+        if (.not. ib_wall_col) return
+        @:PROHIBIT(moving_immersed_boundary_flag, "patch_ib%wall_column requires fixed immersed boundaries")
+        call s_wc_lists_init(merge(ib_coarse_slot - 1, 0, allocated(ib_fine)))
+        call s_wall_column_list_setup()
+
+    end subroutine s_wall_column_setup
+
+    !> The columns of the ghost list in ghost_points, as column list wc_cur
+    impure subroutine s_wall_column_list_setup()
+
+        integer                :: i, c, f, dir, sgn, c0, c1
         integer, dimension(3)  :: nb
         real(wp)               :: kap, sg, sn, area, h, sm
         real(wp), dimension(3) :: cb, top, nrm, xc
         logical                :: off_halo
         type(ghost_point)      :: gp
 
-        call s_mpi_allreduce_integer_sum(int(count(patch_ib(1:num_ibs)%wall_column), 8), n_col)
-        ib_wall_col = n_col > 0_8
-        if (.not. ib_wall_col) return
-        @:PROHIBIT(moving_immersed_boundary_flag, "patch_ib%wall_column requires fixed immersed boundaries")
-
         ! The columns are held for the ghosts of column bodies only (wc_gp lists them), not for every ghost of the rank
+
         @:ALLOCATE(wc_slot(max(num_gps, 1)))
         $:GPU_PARALLEL_LOOP(private='[i]', present='[ghost_points]')
         do i = 1, max(num_gps, 1)
@@ -1331,24 +1340,22 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
         $:GPU_UPDATE(host='[wc_slot]')
-        n_wc = 0
+        c1 = 0
         do i = 1, num_gps
             if (wc_slot(i) == 0) cycle
-            n_wc = n_wc + 1
-            wc_slot(i) = n_wc
+            c1 = c1 + 1
+            wc_slot(i) = c1
         end do
-        @:ALLOCATE(wc_gp(max(n_wc, 1)))
-        wc_gp = 0
+        call s_wc_reserve(c1)
+        c0 = wc_c0; c1 = c0 + n_wc
         do i = 1, num_gps
-            if (wc_slot(i) > 0) wc_gp(wc_slot(i)) = i
+            if (wc_slot(i) > 0) wc_gp(c0 + wc_slot(i)) = i
         end do
-        $:GPU_UPDATE(device='[wc_slot, wc_gp]')
-        @:ALLOCATE(wc_T(wc_n, max(n_wc, 1)), wc_w(6, max(n_wc, 1)), wc_g(6, max(n_wc, 1)), wc_ext(6, max(n_wc, 1)))
-        @:ALLOCATE(wc_q(max(n_wc, 1)), wc_cut(max(n_wc, 1)), wc_on(max(n_wc, 1)))
+        $:GPU_UPDATE(device='[wc_gp]')
         off_halo = .false.
         $:GPU_PARALLEL_LOOP(private='[i, c, f, dir, sgn, nb, kap, sg, sn, area, h, sm, cb, top, nrm, xc, gp]', copy='[off_halo]', &
-                            & present='[ghost_points]')
-        do c = 1, max(n_wc, 1)
+                            & copyin='[c0, c1]', present='[ghost_points]')
+        do c = c0 + 1, c1
             wc_on(c) = -1
             wc_q(c) = 0._wp
             wc_cut(c) = 0._wp
@@ -1376,11 +1383,11 @@ contains
                     f = 2*dir - 1 + (sgn + 1)/2
                     wc_w(f, c) = area*(f_wc_ell(kap, sn) - f_wc_ell(kap, sg))/h
                     wc_g(f, c) = area/h
-                    wc_on(c) = 0
+                    wc_on(c) = 2
                 end do
             end do
             ! The column-top probe's TSC stencil has to lie inside the halo
-            if (wc_on(c) == 0) then
+            if (wc_on(c) == 2) then
                 call s_wc_axis(gp, sm, nrm, top)
                 top = top + sm*nrm
                 if (top(1) < x_cc(-buff_size + 2) .or. top(1) > x_cc(m + buff_size - 2) .or. top(2) < y_cc(-buff_size + 2) &
@@ -1394,13 +1401,13 @@ contains
         @:DEALLOCATE(wc_slot)
         @:PROHIBIT(off_halo, "patch_ib%wall_column: a column top lies beyond the halo; shorten wall_column_len or use fewer ranks")
 
-    end subroutine s_wall_column_setup
+    end subroutine s_wall_column_list_setup
 
     !> Advance every wall column over dt from the state of the step's first RHS, and set the columns' guard targets. T and p at the
     !! top s_m come through the Lagrange probe (s_lag3_weights); where its stencil has less than half its weight in the gas (a
     !! narrow gap) the ghost keeps the mirror this step. lambda and c_p are tabulated per column, at the ghost's (image-point)
-    !! composition, between the extremes of the column. On the first step of a run, restart included, the columns start from the gas
-    !! field sampled along their normals.
+    !! composition, between the extremes of the column. A column not advanced yet (wc_on = 2: a run's first step, or a restart
+    !! without its column file) starts from the gas field sampled along its normal.
     impure subroutine s_ibm_advance_wall_columns(q_cons_vf, q_prim_vf, q_T_sf, dt_step)
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
@@ -1413,17 +1420,18 @@ contains
         real(wp), dimension(3, 3)                           :: wd
         integer, dimension(3)                               :: ic, nb
         real(wp)                                            :: Tw, Tm, pm, mw, kap, sm, ff, Tlo, dTt, prop, qv, acc, rho_g
-        integer                                             :: i, c, j, k, f, dir, nsub, a1, a2, a3
+        integer                                             :: i, c, j, k, f, dir, nsub, a1, a2, a3, c0, c1
         logical                                             :: init
         type(ghost_point)                                   :: gp
 
         if (n_wc == 0) return
-        init = .not. wc_ready
-        wc_ready = .true.
+        c0 = wc_c0; c1 = c0 + n_wc
         $:GPU_PARALLEL_LOOP(private='[i, c, j, k, f, dir, nsub, a1, a2, a3, Tc, lam_t, cp_t, Ys, cb, nrm, foot, x, wdt, wd, ic, &
-                            & nb, Tw, Tm, pm, mw, kap, sm, ff, Tlo, dTt, prop, qv, acc, rho_g, gp]', copyin='[init, dt_step]', present='[ghost_points]')
-        do c = 1, n_wc
+                            & nb, Tw, Tm, pm, mw, kap, sm, ff, Tlo, dTt, prop, qv, acc, rho_g, gp, init]', copyin='[c0, c1, &
+                            & dt_step]', present='[ghost_points]')
+        do c = c0 + 1, c1
             if (wc_on(c) < 0) cycle
+            init = wc_on(c) == 2
             i = wc_gp(c)
             gp = ghost_points(i)
             call s_wc_axis(gp, sm, nrm, foot)
@@ -1521,13 +1529,14 @@ contains
         real(wp), dimension(${NUM_SPECIES}$)                :: Ys_g, Ys_f
         integer, dimension(3)                               :: nb
         real(wp)                                            :: rho, Tw, lam_g, lam_f, lam_e, Tf, Te, G, num, den, drain, cut
-        integer                                             :: i, c, f, q, dir
+        integer                                             :: i, c, f, q, dir, c0, c1
         type(ghost_point)                                   :: gp
 
         if (n_wc == 0) return
+        c0 = wc_c0; c1 = c0 + n_wc
         $:GPU_PARALLEL_LOOP(private='[i, c, f, q, dir, nb, Ys_g, Ys_f, rho, Tw, lam_g, lam_f, lam_e, Tf, Te, G, num, den, drain, &
-                            & cut, gp]', present='[ghost_points]')
-        do c = 1, n_wc
+                            & cut, gp]', copyin='[c0, c1]', present='[ghost_points]')
+        do c = c0 + 1, c1
             if (wc_on(c) /= 1) cycle
             i = wc_gp(c)
             gp = ghost_points(i)
@@ -1567,6 +1576,20 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_wall_column_tcond
+
+    !> Wall columns of the IB frame's ghosts after its ghost correction: advanced once per step, from the state of its first stage
+    !! (s = 1), and each stage's conduction temperature
+    impure subroutine s_ibm_wall_columns(q_cons_vf, q_prim_vf, q_T_sf, s)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
+        type(scalar_field), intent(in)                      :: q_T_sf
+        integer, intent(in)                                 :: s
+
+        if (.not. ib_wall_col) return
+        if (s == 1) call s_ibm_advance_wall_columns(q_cons_vf, q_prim_vf, q_T_sf, dt)
+        call s_wall_column_tcond(q_cons_vf, q_prim_vf, q_T_sf)
+
+    end subroutine s_ibm_wall_columns
 
     !> A wall column's length s_m = max(3h, L) (L = wall_column_len, default 0.15 R), unit normal and wall foot
     subroutine s_wc_axis(gp, sm, nrm, foot)
@@ -1661,19 +1684,19 @@ contains
         real(wp), dimension(${NUM_SPECIES}$)                :: Ys
         integer, dimension(3)                               :: nb
         real(wp)                                            :: Tw, Tf, pf, mw, cp_f, cp_w, lam_f, lam_w, rcv, sw, span, vol, lim
-        integer                                             :: i, c, f, q, dir
+        integer                                             :: i, c, f, q, dir, c0, c1
         real(wp)                                            :: frac
-        logical                                             :: ready
         type(ghost_point)                                   :: gp
 
         dt_lim = huge(1._wp)
         if (n_wc == 0) return
-        ready = wc_ready
+        c0 = wc_c0; c1 = c0 + n_wc
         frac = wall_column_dt_frac
         $:GPU_PARALLEL_LOOP(private='[i, c, f, q, dir, nb, Ys, Tw, Tf, pf, mw, cp_f, cp_w, lam_f, lam_w, rcv, sw, span, vol, lim, &
-                            & gp]', copyin='[ready, frac]', reduction='[[dt_lim]]', reductionOp='[min]', present='[ghost_points]')
-        do c = 1, n_wc
-            if (wc_on(c) < 0 .or. (ready .and. wc_on(c) /= 1)) cycle
+                            & gp]', copyin='[c0, c1, frac]', reduction='[[dt_lim]]', reductionOp='[min]', present='[ghost_points]')
+        do c = c0 + 1, c1
+            ! a column not advanced yet (2) from the semi-infinite start, an active one (1) from its last step
+            if (wc_on(c) < 1) cycle
             i = wc_gp(c)
             gp = ghost_points(i)
             ! the column's total face weight, and the gas cell of its last gas face
@@ -1697,7 +1720,7 @@ contains
             vol = dx(nb(1))*dy(nb(2))
             if (p > 0) vol = vol*dz(nb(3))
             rcv = pf*mw/(gas_constant*Tf)*(cp_f - gas_constant/mw)*vol
-            if (ready) then
+            if (wc_on(c) == 1) then
                 span = abs(wc_T(wc_n, c) - Tw)
                 lim = frac*rcv*span/max(abs(wc_q(c))*sw, tiny(1._wp))
             else
@@ -1875,20 +1898,22 @@ contains
     end subroutine s_ibm_unpack_fine_tcond
 
     !> Path of the T_cond file of a save: one shared file, or one file per rank with file_per_process (as ib_state). AMR level lev >
-    !! 0 (its fine ghosts) adds _L<lev>.
-    impure function f_tcond_file(t_step, lev) result(file_loc)
+    !! 0 (its fine ghosts) adds _L<lev>. Records of nr /= 4 reals are wall columns (ib_wcol).
+    impure function f_tcond_file(t_step, lev, nr) result(file_loc)
 
-        integer, intent(in)                  :: t_step, lev
+        integer, intent(in)                  :: t_step, lev, nr
         character(len=path_len + 2*name_len) :: file_loc
         character(len=16)                    :: tag
+        character(len=8)                     :: stem
 
         tag = ''
         if (lev > 0) write (tag, '(A,I0)') '_L', lev
+        stem = merge('ib_tcond', 'ib_wcol ', nr == 4)
         if (file_per_process) then
-            write (file_loc, '(A,I0,A,I0,A,I7.7,A)') trim(case_dir) // '/restart_data/lustre_', t_step, '/ib_tcond_', t_step, &
-                   & '_', proc_rank, trim(tag) // '.dat'
+            write (file_loc, '(A,I0,A,I0,A,I7.7,A)') trim(case_dir) // '/restart_data/lustre_', t_step, '/' // trim(stem) // '_', &
+                   & t_step, '_', proc_rank, trim(tag) // '.dat'
         else
-            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/ib_tcond_', t_step, trim(tag) // '.dat'
+            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/' // trim(stem) // '_', t_step, trim(tag) // '.dat'
         end if
 
     end function f_tcond_file
@@ -1902,15 +1927,21 @@ contains
     !! the primitive state at the start of the last stage, so it cannot be rebuilt from the saved conservative state. Collective.
     impure subroutine s_write_ib_conduction_temperature(t_step)
 
-        integer, intent(in) :: t_step
+        integer, intent(in)                   :: t_step
+        real(wp), allocatable, dimension(:,:) :: rec
 
         call s_pack_ghost_tcond()
+        if (ib_wall_col) then
+            allocate (rec(wc_nrec, max(f_wc_count(0), 1)))
+            call s_wc_records(0, rec)
+            call s_write_tcond_records(t_step, 0, rec, f_wc_count(0))
+        end if
         call s_write_tcond_records(t_step, 0, gp_tc_rec, num_gps)
 
     end subroutine s_write_ib_conduction_temperature
 
-    !> The file of s_write_ib_conduction_temperature for level lev from the records rec(1:4, 1:n_rec), keeping those with a T_cond
-    !! (rec is compacted in place). Collective.
+    !> The file of s_write_ib_conduction_temperature for level lev from the records rec(1:nr, 1:n_rec), keeping those with a T_cond
+    !! (rec is compacted in place). nr = 4, or wc_nrec for the wall columns (ib_wcol, the same layout). Collective.
     impure subroutine s_write_tcond_records(t_step, lev, rec, n_rec)
 
         integer, intent(in)                     :: t_step, lev, n_rec
@@ -1919,7 +1950,7 @@ contains
         character(len=10)                       :: t_step_string
         integer(kind=8)                         :: info(7), off
         integer(kind=8), allocatable            :: tab(:,:), hdr(:)
-        integer                                 :: i, n_loc, n_w
+        integer                                 :: i, n_loc, n_w, nr
         logical                                 :: lead
 
 #ifdef MFC_MPI
@@ -1930,6 +1961,7 @@ contains
         integer :: file_unit
 #endif
 
+        nr = size(rec, 1)
         n_loc = 0
         info = 0
         do i = 1, n_rec
@@ -1967,7 +1999,7 @@ contains
         end if
         call s_mpi_barrier()
         if (file_per_process) call s_delay_file_access(proc_rank)
-        file_loc = f_tcond_file(t_step, lev)
+        file_loc = f_tcond_file(t_step, lev, nr)
 
         allocate (hdr(4 + 7*n_w))
         if (lead) then
@@ -1980,12 +2012,12 @@ contains
                            & MPI_MODE_CREATE), mpi_info_int, ifile, ierr)
         call s_check_mpi_file_open(ierr, file_loc)
         call MPI_FILE_SET_SIZE(ifile, 0_MPI_OFFSET_KIND, ierr)
-        rb = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)*4
+        rb = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)*nr
         base = size(hdr, kind=MPI_OFFSET_KIND)*8 + int(off, MPI_OFFSET_KIND)*rb
         if (lead) call MPI_FILE_WRITE_AT(ifile, 0_MPI_OFFSET_KIND, hdr, size(hdr), MPI_INTEGER8, status, ierr)
         do k0 = 1, n_loc, tcond_chunk
             nc = min(tcond_chunk, n_loc - k0 + 1)
-            call MPI_FILE_WRITE_AT(ifile, base + int(k0 - 1, MPI_OFFSET_KIND)*rb, rec(:,k0:k0 + nc - 1), 4*nc, mpi_p, status, ierr)
+            call MPI_FILE_WRITE_AT(ifile, base + int(k0 - 1, MPI_OFFSET_KIND)*rb, rec(:,k0:k0 + nc - 1), nr*nc, mpi_p, status, ierr)
         end do
         call MPI_FILE_CLOSE(ifile, ierr)
 #else
@@ -2007,26 +2039,34 @@ contains
 
         integer, intent(in)                     :: t_step
         real(wp), allocatable, dimension(:,:,:) :: tc
+        real(wp), allocatable, dimension(:,:)   :: keep
         integer(kind=8)                         :: head(4)
         integer(kind=8), allocatable            :: tab(:,:)
         integer                                 :: file_unit, lo(3)
 
-        if (.not. f_tcond_open(t_step, 0, file_unit, head, tab)) return
         lo = 0
         lo(1:num_dims) = start_idx(1:num_dims)
+        call s_pack_ghost_tcond()
+        if (ib_wall_col) then
+            if (f_tcond_open(t_step, 0, file_unit, head, tab, wc_nrec)) then
+                call s_read_tcond_box(file_unit, head, tab, lo, lo + [m, n, p], tc, keep)
+                close (file_unit)
+                call s_wc_from_box(0, lo, tc, keep)
+            end if
+        end if
+        if (.not. f_tcond_open(t_step, 0, file_unit, head, tab, 4)) return
         call s_read_tcond_box(file_unit, head, tab, lo, lo + [m, n, p], tc)
         close (file_unit)
-        call s_pack_ghost_tcond()
         call s_tcond_from_box(tc, lo, num_gps)
         call s_unpack_ghost_tcond()
 
     end subroutine s_read_ib_conduction_temperature
 
-    !> Open the T_cond file of level lev and read its header (rank 0 broadcasts it unless file_per_process); false, with a warning,
-    !! if the save has none. Collective.
-    impure logical function f_tcond_open(t_step, lev, file_unit, head, tab) result(found)
+    !> Open the T_cond file (records of nr reals, see s_write_tcond_records) of level lev and read its header (rank 0 broadcasts it
+    !! unless file_per_process); false, with a warning, if the save has none. Collective.
+    impure logical function f_tcond_open(t_step, lev, file_unit, head, tab, nr) result(found)
 
-        integer, intent(in)                       :: t_step, lev
+        integer, intent(in)                       :: t_step, lev, nr
         integer, intent(out)                      :: file_unit
         integer(kind=8), intent(out)              :: head(4)
         integer(kind=8), allocatable, intent(out) :: tab(:,:)
@@ -2039,11 +2079,13 @@ contains
         integer :: ierr
 #endif
 
-        file_loc = f_tcond_file(t_step, lev)
+        file_loc = f_tcond_file(t_step, lev, nr)
         inquire (FILE=trim(file_loc), EXIST=found)
         if (.not. found) then
-            if (proc_rank == 0) print '(A)', &
+            if (proc_rank == 0 .and. nr == 4) print '(A)', &
                 & 'Warning: ' // trim(file_loc) // ' not found; the first stage conducts through the ghost temperature'
+            if (proc_rank == 0 .and. nr /= 4) print '(A)', &
+                & 'Warning: ' // trim(file_loc) // ' not found; the wall columns restart from the gas'
             return
         end if
 
@@ -2056,8 +2098,8 @@ contains
 #ifdef MFC_MPI
         if (.not. file_per_process) call MPI_BCAST(head, 4, MPI_INTEGER8, 0, MPI_COMM_WORLD, ierr)
 #endif
-        rb = int(storage_size(0._wp)/8, 8)*4
-        if (head(1) /= tcond_magic .or. head(2) /= tcond_version .or. head(3)*4 /= rb .or. head(4) < 1) then
+        rb = int(storage_size(0._wp)/8, 8)*nr
+        if (head(1) /= tcond_magic .or. head(2) /= tcond_version .or. head(3)*nr /= rb .or. head(4) < 1) then
             call s_mpi_abort(trim(file_loc) // ' is not an ib_tcond file of this format (an old file without a header, a ' &
                              & // 'different real precision, or a corrupt file): delete it to restart without the wall ' &
                              & // 'conduction temperature, or rerun the save that wrote it')
@@ -2076,31 +2118,48 @@ contains
     end function f_tcond_open
 
     !> T_cond of the cells lo:hi (global indices of the file's level) from the slabs of an open T_cond file whose bounding box meets
-    !! them, in blocks of tcond_chunk records; T_cond_unset where the file has none. Local.
-    impure subroutine s_read_tcond_box(file_unit, head, tab, lo, hi, tc)
+    !! them, in blocks of tcond_chunk records; T_cond_unset where the file has none. Local. With keep (a wall-column file): the
+    !! records in the box go to keep, and tc holds their index there.
+    impure subroutine s_read_tcond_box(file_unit, head, tab, lo, hi, tc, keep)
 
-        integer, intent(in)                                  :: file_unit, lo(3), hi(3)
-        integer(kind=8), intent(in)                          :: head(4), tab(:,:)
-        real(wp), allocatable, dimension(:,:,:), intent(out) :: tc
-        real(wp), allocatable, dimension(:,:)                :: buf
-        integer(kind=8)                                      :: pre, hbytes, rb, k0, cnt
-        integer                                              :: w, r, nc, ios, c(3)
+        integer, intent(in)                                          :: file_unit, lo(3), hi(3)
+        integer(kind=8), intent(in)                                  :: head(4), tab(:,:)
+        real(wp), allocatable, dimension(:,:,:), intent(out)         :: tc
+        real(wp), allocatable, dimension(:,:), intent(out), optional :: keep
+        real(wp), allocatable, dimension(:,:)                        :: buf
+        integer(kind=8)                                              :: pre, hbytes, rb, k0, cnt
+        integer                                                      :: w, r, nc, ios, c(3), nr, nk
+        logical, allocatable, dimension(:)                           :: meets
 
-        rb = int(storage_size(0._wp)/8, 8)*4
+        nr = merge(wc_nrec, 4, present(keep))
+        rb = int(storage_size(0._wp)/8, 8)*nr
         hbytes = 8*(4 + 7*head(4))
-        allocate (tc(0:hi(1) - lo(1),0:hi(2) - lo(2),0:hi(3) - lo(3)), buf(4, tcond_chunk))
+        allocate (tc(0:hi(1) - lo(1),0:hi(2) - lo(2),0:hi(3) - lo(3)), buf(nr, tcond_chunk))
+        allocate (meets(head(4)))
+        do w = 1, int(head(4))
+            meets(w) = tab(1, w) > 0 .and. all(tab(2:4,w) <= hi) .and. all(tab(5:7,w) >= lo)
+        end do
+        if (present(keep)) allocate (keep(nr, max(sum(tab(1,:), mask=meets), 1_8)))
+        nk = 0
         tc = T_cond_unset
         pre = 0
         do w = 1, int(head(4))
             cnt = tab(1, w)
-            if (cnt > 0 .and. all(tab(2:4,w) <= hi) .and. all(tab(5:7,w) >= lo)) then
+            if (meets(w)) then
                 do k0 = 0, cnt - 1, tcond_chunk
                     nc = int(min(int(tcond_chunk, 8), cnt - k0))
                     read (file_unit, iostat=ios, pos=hbytes + (pre + k0)*rb + 1) buf(:,1:nc)
                     if (ios /= 0) call s_mpi_abort('Error reading an ib_tcond file')
                     do r = 1, nc
                         c = nint(buf(1:3,r)) - lo
-                        if (all(c >= 0) .and. all(c <= hi - lo)) tc(c(1), c(2), c(3)) = buf(4, r)
+                        if (.not. (all(c >= 0) .and. all(c <= hi - lo))) cycle
+                        if (present(keep)) then
+                            nk = nk + 1
+                            keep(:,nk) = buf(:,r)
+                            tc(c(1), c(2), c(3)) = real(nk, wp)
+                        else
+                            tc(c(1), c(2), c(3)) = buf(4, r)
+                        end if
                     end do
                 end do
             end if
@@ -2122,6 +2181,50 @@ contains
         end do
 
     end subroutine s_tcond_from_box
+
+    !> Restart records (wc_nrec reals: ghost cell, wc_on, wc_q, wc_T) of column list l, after its ghosts' cells were packed in
+    !! gp_tc_rec (s_pack_ghost_tcond, s_ibm_pack_fine_tcond)
+    impure subroutine s_wc_records(l, rec)
+
+        integer, intent(in)                     :: l
+        real(wp), dimension(:,:), intent(inout) :: rec
+        integer                                 :: c, c0
+
+        if (f_wc_count(l) == 0) return
+        $:GPU_UPDATE(host='[wc_T, wc_q, wc_on]')
+        c0 = wc_lo(l)
+        do c = 1, f_wc_count(l)
+            rec(1:3,c) = gp_tc_rec(1:3,wc_gp(c0 + c))
+            rec(4, c) = real(wc_on(c0 + c), wp)
+            rec(5, c) = wc_q(c0 + c)
+            rec(6:,c) = wc_T(:,c0 + c)
+        end do
+
+    end subroutine s_wc_records
+
+    !> Restore column list l from the box tc / records keep of its level's ib_wcol file (box origin lo), after its ghosts' cells
+    !! were packed in gp_tc_rec. A column the file lacks starts from the gas.
+    impure subroutine s_wc_from_box(l, lo, tc, keep)
+
+        integer, intent(in)                       :: l, lo(3)
+        real(wp), dimension(0:,0:,0:), intent(in) :: tc
+        real(wp), dimension(:,:), intent(in)      :: keep
+        integer                                   :: c, c0, r, x(3)
+
+        if (f_wc_count(l) == 0) return
+        $:GPU_UPDATE(host='[wc_T, wc_q, wc_on]')
+        c0 = wc_lo(l)
+        do c = c0 + 1, c0 + f_wc_count(l)
+            x = nint(gp_tc_rec(1:3,wc_gp(c))) - lo
+            r = nint(max(tc(x(1), x(2), x(3)), 0._wp))
+            if (r == 0 .or. wc_on(c) < 0) cycle
+            wc_on(c) = nint(keep(4, r))
+            wc_q(c) = keep(5, r)
+            wc_T(:,c) = keep(6:,r)
+        end do
+        $:GPU_UPDATE(device='[wc_T, wc_q, wc_on]')
+
+    end subroutine s_wc_from_box
 
     !> One line at the end of a run if the reacting surface ever failed to solve. Silence means every ghost point on every step
     !! reached the surface-balance tolerance, i.e. the surface chemistry was actually applied everywhere it was asked for.
@@ -4316,7 +4419,7 @@ contains
 
         ! Wall columns: the body books the column's flux, i.e. the gas faces' flux plus the guard's cut of the gas drain (once per
         ! stage)
-        if (ib_wall_col .and. all_ibs .and. idir == 1 .and. n_wc > 0) then
+        if (ib_wall_col .and. heat .and. all_ibs .and. idir == 1 .and. n_wc > 0) then
             $:GPU_PARALLEL_LOOP(private='[i, c, g, sh]', copyin='[w]', present='[ghost_points]')
             do c = 1, n_wc
                 ! unconditional: a private scalar set only under an if is undefined on NVHPC GPUs
@@ -5300,6 +5403,7 @@ contains
         ib_fine(:)%off = 0_8
         ib_fine(:)%cap = 0_8
         park_top = park_coarse
+        call s_wc_reset_fine()
 
     end subroutine s_ibm_reset_fine_park
 
@@ -5396,6 +5500,7 @@ contains
             call s_ibm_rebuild_corrected_gps(n_f)
         end if
         $:GPU_UPDATE(device='[num_gps]')
+        call s_wc_select(islot)
 
     end subroutine s_ibm_swap_to_fine
 
@@ -5431,6 +5536,7 @@ contains
         $:END_GPU_PARALLEL_LOOP()
         call s_ibm_rebuild_corrected_gps(n_c)
         $:GPU_UPDATE(device='[num_gps]')
+        call s_wc_select(0)
 
     end subroutine s_ibm_restore_from_fine
 
@@ -5515,6 +5621,7 @@ contains
         ! on a declare-target symbol (NVFORTRAN-S-0155 "Load of NULL symbol").
         n_g = num_gps
         call s_ibm_rebuild_corrected_gps(n_g)
+        if (ib_wall_col) call s_wall_column_list_setup()
 
     end subroutine s_ibm_setup_fine
 
@@ -5576,11 +5683,7 @@ contains
         if (associated(ib_markers_prev%sf)) then
             @:DEALLOCATE(ib_markers_prev%sf)
         end if
-        if (allocated(wc_T)) then
-            @:DEALLOCATE(wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp)
-        end if
-        n_wc = 0
-        wc_ready = .false.
+        call s_wc_finalize()
         call s_finalize_ib_patches()
 #ifdef MFC_MPI
         if (allocated(ib_nbrs)) deallocate (ib_nbrs, ib_send_counts, ib_reqs, ib_stats, ib_send_bufs, ib_recv_bufs, &
