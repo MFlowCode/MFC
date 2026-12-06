@@ -90,9 +90,12 @@ contains
                             do k = kl, kr
                                 do j = jl, jr
                                     do i = il, ir
-                                        ! get coordinate frame centered on IB; the result into a private first (Silent-Failure
-                                        ! Traps: NVHPC)
-                                        xyz_local = f_ib_cell_xyz(i, j, k)
+                                        ! get coordinate frame centered on IB
+                                        ! inline, not f_ib_cell_xyz: called here, it makes NVHPC OpenACC mark no cells
+                                        xyz_local(1) = x_cc(i); xyz_local(2) = y_cc(j); xyz_local(3) = z_cc(k)
+                                        if (grid_geometry == 3) then
+                                            xyz_local(2) = y_cc(j)*sin(z_cc(k)); xyz_local(3) = y_cc(j)*cos(z_cc(k))
+                                        end if
                                         xyz_local = xyz_local - center
                                         ! rotate the frame into the IB's coordinates
                                         xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
@@ -172,9 +175,9 @@ contains
                                             & encoded_patch_id, center]', collapse=2)
                         do j = jl, jr
                             do i = il, ir
-                                ! get coordinate frame centered on IB; the result into a private first (Silent-Failure Traps: NVHPC)
-                                xyz_local = f_ib_cell_xyz(i, j, 0)
-                                xyz_local = xyz_local - center
+                                ! get coordinate frame centered on IB
+                                xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
+                                xyz_local(3) = 0._wp
                                 ! rotate the frame into the IB's coordinates
                                 xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
@@ -259,9 +262,12 @@ contains
                                         k = ib_box(5, patch_id, xp, yp, zp) + kk
                                         if (i > ib_box(2, patch_id, xp, yp, zp) .or. j > ib_box(4, patch_id, xp, yp, &
                                             & zp) .or. k > ib_box(6, patch_id, xp, yp, zp)) cycle
-                                        ! get coordinate frame centered on IB; the result into a private first (Silent-Failure
-                                        ! Traps: NVHPC)
-                                        xyz_local = f_ib_cell_xyz(i, j, k)
+                                        ! get coordinate frame centered on IB
+                                        ! inline, not f_ib_cell_xyz: called here, it makes NVHPC OpenACC mark no cells
+                                        xyz_local(1) = x_cc(i); xyz_local(2) = y_cc(j); xyz_local(3) = z_cc(k)
+                                        if (grid_geometry == 3) then
+                                            xyz_local(2) = y_cc(j)*sin(z_cc(k)); xyz_local(3) = y_cc(j)*cos(z_cc(k))
+                                        end if
                                         xyz_local = xyz_local - center
                                         ! rotate the frame into the IB's coordinates
                                         xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
@@ -349,9 +355,9 @@ contains
                                 i = ib_box(1, patch_id, xp, yp, 0) + ii
                                 j = ib_box(3, patch_id, xp, yp, 0) + jj
                                 if (i > ib_box(2, patch_id, xp, yp, 0) .or. j > ib_box(4, patch_id, xp, yp, 0)) cycle
-                                ! get coordinate frame centered on IB; the result into a private first (Silent-Failure Traps: NVHPC)
-                                xyz_local = f_ib_cell_xyz(i, j, 0)
-                                xyz_local = xyz_local - center
+                                ! get coordinate frame centered on IB
+                                xyz_local(1) = x_cc(i) - center(1); xyz_local(2) = y_cc(j) - center(2)
+                                xyz_local(3) = 0._wp
                                 ! rotate the frame into the IB's coordinates
                                 xyz_local = matmul(patch_ib(patch_id)%rotation_matrix_inverse, xyz_local)
 
