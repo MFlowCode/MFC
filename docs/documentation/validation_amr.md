@@ -178,11 +178,29 @@ Limits:
 - Save times come from `run_time.inf`, which has four significant digits (0.04 % in R).
 - Only the radius and the peak density are checked. The interior profiles are not compared.
 
+### Two and three levels {#sec-validation-amr-sedov-levels}
+
+The same blast, with the 384^3 fine resolution reached through two levels from a 96^3 base (`--levels 2`) and three from a 48^3 base (`--levels 3`), on 8 MI250X GCDs. Shock radius error against uniform 384^3 and the one-level AMR run on a 192^3 base:
+
+| t | uniform 384^3 | 1 level, 192^3, subcycled | 2 levels, 96^3, lock-step | 2 levels, 96^3, subcycled | 3 levels, 48^3, lock-step | 3 levels, 48^3, subcycled |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.02 | +1.38 % | +1.35 % | +1.36 % | +1.36 % | +1.34 % | +1.23 % |
+| 0.06 | +0.95 % | +0.94 % | +0.97 % | +0.96 % | +0.97 % | +0.95 % |
+| 0.10 | +0.79 % | +0.79 % | +0.78 % | +0.79 % | +0.88 % | +0.94 % |
+| 0.14 | +0.72 % | +0.74 % | +0.72 % | +0.72 % | +1.04 % | +1.07 % |
+| 0.16 | +0.73 % | +0.74 % | +0.73 % | +0.73 % | +1.17 % | +1.19 % |
+
+- Two levels match uniform 384^3 within 0.02 percentage points at every save, and the peak density at t = 0.16 (4.58) within 0.4 %.
+- Three levels match through t = 0.06. Later, the shock outruns level 3: each level keeps a few coarse cells inside the one above and level 1 a few inside the domain, so on a 48^3 base level 3 reaches a radius of about 0.35, which the shock passes near t = 0.06. Level 3 then stops at that radius and the error grows to the resolution of the levels below. A larger domain or base grid avoids this.
+- Linear prolongation of the blast's steep centre into the new level-3 blocks at the first regrid can give children negative internal energy; there, the parent cell gives its children its own state (see @ref amr-algorithm). Without this, the three-level lock-step run goes NaN at that regrid.
+- The runs took 14 (two levels, subcycled), 16 (two levels, lock-step), 9.5 (three levels, subcycled) and 12 (three levels, lock-step) minutes.
+
 ### Reproduce {#sec-validation-amr-sedov-run}
 
 ```
 ./mfc.sh run examples/3D_amr_sedov/case.py -t pre_process simulation -n 1 -- --N 96 --mode amr --subcycle
 ./mfc.sh run examples/3D_amr_sedov/case.py -t pre_process simulation -n 1 -- --N 96 --mode uniform --fine
+./mfc.sh run examples/3D_amr_sedov/case.py -t pre_process simulation -n 8 -- --N 48 --levels 3 --mode amr --subcycle
 python3 examples/3D_amr_sedov/check_sedov.py <run directories>
 ```
 

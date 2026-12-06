@@ -43,10 +43,11 @@ AMR is implemented in `simulation` (`src/simulation/m_amr*.fpp`). post_process c
   linear interpolation (`amr_prolong = 1`) or conservative quartic interpolation (`amr_prolong = 2`). The quartic fill
   falls back to limited linear wherever it would give non-positive density or internal energy and in a cell whose
   children would leave the range of the neighbouring coarse averages. The range is widened only where the second
-  differences share a sign, namely at a smooth local extremum and next to one. As a result, a smooth extremum keeps the
-  quartic, a steep monotone front stays monotone and an overshoot next to a front is not amplified. Volume fractions are
-  renormalized to sum to one and species mass fractions to `sum(Y) = 1, Y >= 0`. A block that survives a regrid keeps
-  its own fine solution.
+  differences share a sign, namely at a smooth local extremum and next to one. As a result, a smooth extremum keeps
+  the quartic, a steep monotone front stays monotone and an overshoot next to a front is not amplified. In a new
+  block, a parent cell whose linear children still include a non-positive density or internal energy gives all of them
+  its own state, which keeps the fill conservative. Volume fractions are renormalized to sum to one and species mass
+  fractions to `sum(Y) = 1, Y >= 0`. A block that survives a regrid keeps its own fine solution.
 - **Advance.** Lock-step (default): every level takes each step at `dt`. Thus, `dt` must satisfy the finest level's CFL
   limit. For a CFL-based time step (`cfl_adap_dt`, `cfl_const_dt`), each coarse cell takes the limit of the finest cell
   covering it, which makes `dt` decrease where blocks appear. The reported ICFL is also that of the finest level. For a
