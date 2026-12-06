@@ -618,8 +618,8 @@ contains
         rv = f_ib_cell_xyz(gp%loc(1), gp%loc(2), gp%loc(3))
         rv(1) = rv(1) - (patch_ib(pid)%x_centroid + real(gp%x_periodicity, wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
         rv(2) = rv(2) - (patch_ib(pid)%y_centroid + real(gp%y_periodicity, wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
-        if (num_dims == 3) rv(3) = rv(3) - (patch_ib(pid)%z_centroid + real(gp%z_periodicity, wp)*(glb_bounds(3)%end &
-            & - glb_bounds(3)%beg))
+        if (num_dims == 3) rv(3) = rv(3) - (patch_ib(pid)%z_centroid + real(gp%z_periodicity, &
+            & wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
 
     end function f_gp_radial_vector
 
@@ -796,9 +796,8 @@ contains
         real(wp), dimension(3) :: norm  !< Levelset normal at the ghost point, normalized below with buf
         ! Primitive variables at the image point associated with a ghost point, interpolated from surrounding fluid cells.
 
-        real(wp), dimension(3) :: vel_b          !< ib_flux_wall: an injection port's blowing velocity
-        real(wp), dimension(3) :: vel_g          !< Velocity of GP
-        real(wp), dimension(3) :: vel_b          !< Cartesian velocity of a body cell or ghost, before rotation into (x, r, theta)
+        real(wp), dimension(3) :: vel_g  !< Velocity of GP
+        real(wp), dimension(3) :: vel_b  !< injection port's blowing velocity; 3D cylindrical: Cartesian velocity before rotation
         real(wp), dimension(3) :: radial_vector  !< vector from centroid to ghost point
         real(wp)               :: nbub
         real(wp)               :: buf, buf_prim
