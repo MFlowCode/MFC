@@ -402,6 +402,7 @@ CONSTRAINTS = {
     # Physics (must be non-negative)
     "R0ref": {"min": 0},
     "sigma": {"min": 0},
+    "curvature_cap": {"min": 0},
     # Counts (must be positive)
     "num_fluids": {"min": 1, "max": NF},
     "num_patches": {"min": 0, "max": NUM_PATCHES_MAX},
@@ -693,6 +694,7 @@ def _load():
     _r("sigma", REAL, {"surface_tension"}, math=r"\f$\sigma\f$")
     _r("surface_tension", LOG, {"surface_tension"})
     _r("surface_tension_model", INT, {"surface_tension"})
+    _r("curvature_cap", REAL, {"surface_tension"})
 
     # Chemistry
     _r("cantera_file", STR, {"chemistry"})
@@ -1465,6 +1467,7 @@ _nv(
     "hypoelasticity",
     "surface_tension",
     "surface_tension_model",
+    "curvature_cap",
     "relativity",
     "ib",
     "num_ibs",

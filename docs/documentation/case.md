@@ -675,6 +675,7 @@ See @ref equations "Equations" for the mathematical models these parameters cont
 | `t_stop`                   | Real    | Simulation stop time |
 | `surface_tension`          | Logical | Activate surface tension |
 | `surface_tension_model`    | Integer | Surface tension model: [1] Capillary stress (default); [2] Balanced-force CSF |
+| `curvature_cap`            | Real    | Largest interface curvature times the local cell width; the capillary force is capped above it (default: no cap) |
 | `viscous`                  | Logical | Activate viscosity |
 | `hypoelasticity`           | Logical | Activate hypoelasticity* |
 | `riemann_hypo_ADC`         | Logical | Enable hypo anti-diffusion correction for HLLC/HLLD (default F) |
@@ -798,7 +799,9 @@ The validator rejects `weno_Re_flux = T` with `weno_avg = F`. Without the averag
 
 - `surface_tension` activates surface tension when set to ``'T'``. Requires `sigma` to be set and `num_fluids`. The color function in each patch should be assigned such that `patch_icpp(i)%%cf_val = 1` in patches where `patch_icpp(i)%%alpha = 1 - eps` and `patch_icpp(i)%%cf_val = 0` in patches where `patch_icpp(i)%%alpha = eps`.
 
-- `surface_tension_model` selects how the capillary force enters. `1` (default) adds the capillary stress tensor of Schmidmayer et al. as a momentum flux and its work as an energy source. `2` is a balanced-force continuum surface force: the HLLC flux takes the pressure less the face capillary pressure \f$\sigma\kappa_f c\f$, with the interface curvature \f$\kappa = -\nabla\cdot(\nabla c/|\nabla c|)\f$, so a drop at its Laplace pressure stays at rest when its curvature is uniform. In 2D axisymmetric coordinates the curvature includes the azimuthal term \f$-n_r/r\f$ and the capillary stress axis and hoop terms are not used. It requires `model_eqns = 2`, HLLC and `wave_speeds = 1`, and does not yet support 3D cylindrical coordinates or AMR.
+- `surface_tension_model` selects how the capillary force enters. `1` (default) adds the capillary stress tensor of Schmidmayer et al. as a momentum flux and its work as an energy source. `2` is a balanced-force continuum surface force: the HLLC flux takes the pressure less the face capillary pressure \f$\sigma\kappa_f c\f$, with the interface curvature \f$\kappa = -\nabla\cdot(\nabla c/|\nabla c|)\f$, so a drop at its Laplace pressure stays at rest when its curvature is uniform. In 2D axisymmetric coordinates the curvature includes the azimuthal term \f$-n_r/r\f$ and the capillary stress axis and hoop terms are not used. It requires `model_eqns = 2`, HLLC and `wave_speeds = 1`, and does not yet support 3D cylindrical coordinates or AMR. 
+
+- `curvature_cap` \f$C\f$ bounds the capillary pressure jump at \f$\sigma C/h\f$, \f$h\f$ the smallest width of the cell, for either model: a radius of curvature below \f$h/C\f$ (a fragment of a few cells) is not resolved by the curvature estimate, which then sets an unbounded capillary pressure. Model 2 caps \f$|\kappa|\f$ at \f$C/h\f$. Model 1 has no curvature of its own: it scales \f$\nabla c\f$ by \f$\min(1, C/(h|\kappa|))\f$ with the curvature \f$\kappa\f$ of model 2, which scales its stress (homogeneous of degree one in \f$\nabla c\f$) and so keeps it conservative. On an interface resolved by more than \f$1/C\f$ cells per radius the cap does not act. It does not support AMR or 3D cylindrical coordinates.
 
 - `viscous` activates viscosity when set to ``'T'``, which requires `Re(1)` and `Re(2)` to be set.
 

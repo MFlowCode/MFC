@@ -117,6 +117,7 @@ SIM_GPU_DECL_VARS = {
     "sigma",
     "surface_tension",
     "surface_tension_model",
+    "curvature_cap",
     "synth_U_inf",
     "synthetic_turbulence",
     "tau_star",

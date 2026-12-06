@@ -1179,6 +1179,45 @@ def run_csf_drop_period(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return passed, "\n".join(lines) + "\n"
 
 
+def run_curvature_cap(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """spec.params["small"][tag]: a drop of radius below two cells at uniform pressure with curvature_cap = C (1 rank, serial
+    I/O). Its core - far pressure, averaged over the saves from the second on, must lie within [0.5, 1 + spec.tol] of the capped
+    jump sigma C/h (h the cell width), below the uncapped sigma/R. spec.params["resolved"][tag]: a resolved drop, whose saves
+    must be identical with and without curvature_cap = C, which then never acts."""
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for tag, params in spec.params["small"].items():
+            run_dir = os.path.join(tmpdir, f"small_{tag}")
+            os.makedirs(run_dir)
+            _run_case(spec, params, run_dir)
+            h = (params["x_domain%end"] - params["x_domain%beg"]) / (params["m"] + 1)
+            cap = params["sigma"] * params["curvature_cap"] / h
+            dps = []
+            for step in _saves(params)[2:]:
+                f = _drop_fields(run_dir, params, step)
+                dist = np.sqrt(sum(g**2 for g in f["x"]))
+                core, far = dist < h, dist > 0.6
+                dps.append(float(np.mean(f["p"][core]) - np.mean(f["p"][far])))
+            ratio = float(np.mean(dps)) / cap
+            ok = 0.5 <= ratio <= 1.0 + spec.tol
+            passed = passed and ok
+            uncapped = params["sigma"] / params["patch_icpp(2)%radius"]
+            lines.append(f"  {tag:<7} small drop: core - far pressure {ratio:.3f} of sigma C/h (uncapped sigma/R: {uncapped / cap:.3f}), need 0.5 to {1 + spec.tol:.2f}  {'OK' if ok else 'FAIL'}")
+        for tag, params in spec.params["resolved"].items():
+            fields = []
+            for capped in (True, False):
+                run_dir = os.path.join(tmpdir, f"resolved_{tag}_{capped}")
+                os.makedirs(run_dir)
+                _run_case(spec, params if capped else {k: v for k, v in params.items() if k != "curvature_cap"}, run_dir)
+                fields.append(_drop_fields(run_dir, params, int(params["t_step_stop"])))
+            pairs = [(fields[0][k], fields[1][k]) for k in ("p", "rho", "c")] + list(zip(fields[0]["vel"], fields[1]["vel"]))
+            diff = max(float(np.max(np.abs(a - b))) for a, b in pairs)
+            ok = diff == 0.0
+            passed = passed and ok
+            lines.append(f"  {tag:<7} resolved drop: largest change from the cap {diff:.1e} (need 0)  {'OK' if ok else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_capillary_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """2D axisymmetric, spec.params on x in [-1, 1], r in [0, 1] with 2N x N cells for each N in spec.resolutions: a uniform
     mixture at rest at uniform pressure, its color function replaced by a drop c = (1 - tanh((rho - R)/d))/2 centred on the

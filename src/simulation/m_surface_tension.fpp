@@ -68,7 +68,7 @@ contains
         @:ALLOCATE(gR_x(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                    & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, num_dims + 1))
 
-        if (surface_tension_model == surface_tension_model_csf) then
+        if (surface_tension_model == surface_tension_model_csf .or. curvature_cap > 0._wp) then
             @:ALLOCATE(csf_cs(1:1), csf_kappa_raw(1:1), csf_kappa(1:1))
             @:ALLOCATE(csf_cs(1)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
@@ -79,6 +79,8 @@ contains
             @:ALLOCATE(csf_kappa(1)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(csf_kappa(1))
+        end if
+        if (surface_tension_model == surface_tension_model_csf) then
             @:ALLOCATE(csf_pc_face(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
         end if
@@ -642,6 +644,9 @@ contains
                         end do
                     end do
                     if (ws > 0._wp) kap = kap/ws
+                    if (surface_tension_model == surface_tension_model_csf .and. curvature_cap > 0._wp) then
+                        kap = sign(min(abs(kap), curvature_cap/f_cell_width(j, k, l)), kap)
+                    end if
                     csf_kappa(1)%sf(j, k, l) = kap
                 end do
             end do
@@ -688,6 +693,60 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_compute_csf_source
+
+    !> Smallest width of cell (j, k, l), the arc r dtheta in 3D cylindrical coordinates
+    function f_cell_width(j, k, l) result(h)
+
+        $:GPU_ROUTINE(function_name='f_cell_width', parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in) :: j, k, l
+        real(wp)            :: h
+
+        h = dx(j)
+        if (n > 0) h = min(h, dy(k))
+        if (p > 0) then
+            if (grid_geometry == 3) then
+                h = min(h, y_cc(k)*dz(l))
+            else
+                h = min(h, dz(l))
+            end if
+        end if
+
+    end function f_cell_width
+
+    !> Curvature cap of the capillary stress model: the stress is homogeneous of degree one in grad c, so scaling grad c by min(1,
+    !! curvature_cap/(h |kappa|)) caps the capillary pressure jump at sigma*curvature_cap/h, as surface_tension_model = 2 caps
+    !! kappa, while every consumer (the flux, its work, the axis and hoop terms) keeps reading one conservative stress. kappa is the
+    !! curvature of the balanced-force model.
+    impure subroutine s_cap_capillary_stress(q_prim_vf, bc_type)
+
+        type(scalar_field), dimension(sys_size), intent(in)        :: q_prim_vf
+        type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
+        real(wp)                                                   :: f, kh
+        integer                                                    :: i, j, k, l
+
+        call s_compute_csf_curvature(q_prim_vf, bc_type)
+
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, f, kh]')
+        do l = 0, p
+            do k = 0, n
+                do j = 0, m
+                    kh = abs(csf_kappa(1)%sf(j, k, l))*f_cell_width(j, k, l)
+                    if (kh > curvature_cap) then
+                        f = curvature_cap/kh
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do i = 1, num_dims + 1
+                            c_divs(i)%sf(j, k, l) = f*c_divs(i)%sf(j, k, l)
+                        end do
+                    end if
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        call s_populate_capillary_buffers(c_divs, bc_type, bc_xyz_info(bc_x, bc_y, bc_z))
+
+    end subroutine s_cap_capillary_stress
 
     !> Compute color-function gradients and reconstruct them at cell boundaries
     impure subroutine s_get_capillary(q_prim_vf, bc_type)
@@ -763,6 +822,10 @@ contains
         ! grid's boundary fill would apply at the block faces
         if (.not. amr_in_fine_advance) call s_populate_capillary_buffers(c_divs, bc_type, bc_xyz_info(bc_x, bc_y, bc_z))
 
+        if (surface_tension_model == surface_tension_model_stress .and. curvature_cap > 0._wp) then
+            call s_cap_capillary_stress(q_prim_vf, bc_type)
+        end if
+
         iv%beg = 1; iv%end = num_dims + 1
 
         if (surface_tension_model == surface_tension_model_csf) then
@@ -813,9 +876,12 @@ contains
 
         @:DEALLOCATE(gL_x, gR_x)
 
-        if (surface_tension_model == surface_tension_model_csf) then
+        if (surface_tension_model == surface_tension_model_csf .or. curvature_cap > 0._wp) then
             @:DEALLOCATE(csf_cs(1)%sf, csf_kappa_raw(1)%sf, csf_kappa(1)%sf)
-            @:DEALLOCATE(csf_cs, csf_kappa_raw, csf_kappa, csf_pc_face)
+            @:DEALLOCATE(csf_cs, csf_kappa_raw, csf_kappa)
+        end if
+        if (surface_tension_model == surface_tension_model_csf) then
+            @:DEALLOCATE(csf_pc_face)
         end if
 
     end subroutine s_finalize_surface_tension_module

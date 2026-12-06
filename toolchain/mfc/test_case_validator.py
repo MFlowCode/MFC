@@ -547,6 +547,22 @@ class TestSurfaceTensionBalancedForce(ConstraintTestCase):
         self.assertNotEqual(self.errors_for({**self.CASE, "surface_tension_model": 3}), "")
 
 
+class TestCurvatureCap(ConstraintTestCase):
+    """curvature_cap caps the capillary force of either model, outside AMR and 3D cylindrical coordinates."""
+
+    CASE = {**TestSurfaceTensionBalancedForce.CASE, "curvature_cap": 0.5}
+
+    def test_accepts_both_models(self):
+        self.assertAccepts(self.CASE)
+        self.assertAccepts({**self.CASE, "surface_tension_model": 1})
+
+    def test_rejects(self):
+        st = {k: self.CASE[k] for k in ("model_eqns", "riemann_solver", "wave_speeds", "surface_tension", "sigma", "curvature_cap")}
+        for case, msg in (({**self.CASE, "curvature_cap": 0.0}, "curvature_cap must be positive"), ({**CYL_3D, **st}, "curvature_cap does not support 3D cylindrical")):
+            with self.subTest(msg=msg):
+                self.assertRejects(case, msg)
+
+
 class TestHllMethodTwoGeometry(ConstraintTestCase):
     MSG = "HLL Method 2 is not supported for 3D cylindrical geometry"
 

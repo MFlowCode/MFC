@@ -32,6 +32,7 @@ from .convergence import (
     run_cbc_hoop,
     run_csf_drop_period,
     run_csf_static_drop,
+    run_curvature_cap,
     run_cyl_wall_swirl,
     run_drop_mode2,
     run_dt_sweep,
@@ -516,6 +517,11 @@ def _csf_drop_checks(cases):
     mode2 = _axisym_drop(**csf, **{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 3000, "t_step_save": 30})
     spec = ConvergenceSpec(runner=run_csf_drop_period, case_path="", expected_order=0.0, tol=0.06, params=mode2)
     cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> axisymmetric mode-2 period", spec))
+    # curvature cap: a drop of radius 0.15 (1.95 cells) at uniform pressure, and the static drop of 13 cells per radius
+    small = {f"model {i}": _planar_drop(surface_tension_model=i, curvature_cap=0.25, t_step_stop=100, t_step_save=10, **{"patch_icpp(2)%radius": 0.15, "patch_icpp(2)%pres": 1.0}) for i in (1, 2)}
+    resolved = {f"model {i}": _planar_drop(surface_tension_model=i, curvature_cap=0.5, t_step_stop=50, t_step_save=50) for i in (1, 2)}
+    spec = ConvergenceSpec(runner=run_curvature_cap, case_path="", expected_order=0.0, tol=0.2, params={"small": small, "resolved": resolved})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> curvature cap", spec))
 
 
 def _drop_mode2_check(cases):

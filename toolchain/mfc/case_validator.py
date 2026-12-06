@@ -1648,6 +1648,12 @@ class CaseValidator:
 
         st_model = self.get("surface_tension_model")
         self.prohibit(st_model is not None and st_model not in [1, 2], "surface_tension_model must be 1 (capillary stress) or 2 (balanced-force CSF)")
+        cap = self.get("curvature_cap")
+        if cap is not None:
+            self.prohibit(not surface_tension, "curvature_cap requires surface_tension = T")
+            self.prohibit(cap <= 0, "curvature_cap must be positive")
+            self.prohibit(self.get("amr", "F") == "T", "curvature_cap does not support AMR: its curvature reads the neighbouring cells")
+            self.prohibit(self.get("cyl_coord", "F") == "T" and (self.get("p") or 0) > 0, "curvature_cap does not support 3D cylindrical coordinates")
         if st_model is None or st_model != 2:
             return
         bf = "surface_tension_model = 2 (balanced-force CSF)"
