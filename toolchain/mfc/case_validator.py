@@ -321,9 +321,10 @@ PHYSICS_DOCS = {
             "number of levels. Euler-Euler bubbles (QBMM included) need one fluid, amr_prolong = 1, no adap_dt and no ib. IGR needs "
             "num_procs = 1. Incompatible with cylindrical coordinates, stretched grids, 2D/3D MHD, airfoil patches, and "
             "Riemann-extrapolation boundaries (bc = -4) under null_weights; characteristic boundaries are supported. Operator-split "
-            "reaction and burn substeps also run on each block. No immersed body may have thermal_bc = 2 or 3, a thermal layer, "
-            "ib_flux_wall or a wall column, nor a reacting surface under ib_mass_relax; the isothermal wall (thermal_bc = 1) is "
-            "supported, with or without chemistry. amr_subcycle excludes force-driven particle clouds. Lagrangian bubbles and "
+            "reaction and burn substeps also run on each block. No immersed body may have thermal_bc = 3 or a wall column, nor a "
+            "reacting surface under ib_mass_relax; ib_flux_wall runs without ib_surface_wrt, ib_heat_wrt or inj_tau. The isothermal "
+            "wall (thermal_bc = 1), with or without chemistry, its thermal layer and the energy balance (thermal_bc = 2) are "
+            "supported. amr_subcycle excludes force-driven particle clouds. Lagrangian bubbles and "
             "particles live under level-1 blocks in lock-step runs with amr_max_level = 1 and a fixed dt (particles without added "
             "mass or four-way coupling); otherwise the blocks are kept clear of the cloud. The pressure tag "
             "(amr_tag_var = 4) excludes relativity. Dynamic regrid (amr_regrid_int > 0) requires amr_tag_eps > 0 "
@@ -455,6 +456,7 @@ AMR_VETTED_FLAGS = (
     "hypo_hll_interface_rhs",
     "riemann_hypo_ADC",
     "ib",
+    "ib_flux_wall",
     "ib_second_order_vel",
     "ib_slip_ccst",
     "ib_uncover_fill",
@@ -1200,8 +1202,14 @@ class CaseValidator:
         moving_any = any((self.get(f"patch_ib({i})%moving_ibm", 0) or 0) != 0 for i in bodies)
         self.prohibit(ib_flux_wall and moving_any, "ib_flux_wall requires every immersed boundary to be fixed (moving_ibm = 0)")
         self.prohibit(ib_flux_wall and self.get("hypoelasticity", "F") == "T", "ib_flux_wall is not supported with hypoelasticity")
-        # the wall fields live on the coarse grid only
-        self.prohibit(ib_flux_wall and self.get("amr", "F") == "T", "ib_flux_wall is not supported with amr (#2230)")
+        # Under amr each fine block lays out its own wall fields, but the surface records weight its faces by the coarse positivity
+        # factors and the port flow sums are not split by level
+        amr_fw = ib_flux_wall and self.get("amr", "F") == "T"
+        self.prohibit(
+            amr_fw and any(self.get(k, "F") == "T" for k in ("ib_surface_wrt", "ib_heat_wrt")),
+            "ib_flux_wall with amr does not support ib_surface_wrt or ib_heat_wrt",
+        )
+        self.prohibit(amr_fw and any((self.get(f"patch_ib({i})%thermal_bc", 0) or 0) == 3 for i in bodies), "ib_flux_wall with amr does not support thermal_bc = 3")
         for i in reacting:
             self.prohibit(ib_flux_wall and blows[i], f"ib_flux_wall: reacting patch_ib({i}) cannot also blow (v_blow, inj_species)")
         # The port's mass-flow control measures the flux-wall port faces and scales the injected fluid's blowing speed
@@ -1210,6 +1218,7 @@ class CaseValidator:
             self.prohibit(inj_tau < 0, f"patch_ib({i})%inj_tau must be >= 0")
             self.prohibit(inj_tau > 0 and not ib_flux_wall, f"patch_ib({i})%inj_tau requires ib_flux_wall")
             self.prohibit(inj_tau > 0 and not injects[i], f"patch_ib({i})%inj_tau requires inj_fluid > 0 (without chemistry)")
+            self.prohibit(inj_tau > 0 and amr_fw, f"patch_ib({i})%inj_tau is not supported with amr")
         self.prohibit(many_ib_patch_parallelism and not ib, "many_ib_patch_parallelism requires ib to be enabled")
         ib_second_order_vel = self.get("ib_second_order_vel", "F") == "T"
         friction_eps = self.get("ib_friction_slip_eps")
@@ -2498,15 +2507,11 @@ class CaseValidator:
                 any(((self.get(f"patch_ib({i})%moving_ibm") or 0) != 0 or (amr_regrid_int or 0) > 0) and self.get(f"patch_ib({i})%geometry") not in bbox_geoms for i in range(1, num_ibs + 1)),
                 "amr with a moving immersed body or dynamic regrid needs a geometry with a block containment bounding box",
             )
-            # The adiabatic and isothermal walls, reacting or not, set only the ghost state, which each fine block corrects itself (with
-            # chemistry the fine RHS takes each block's own markers and T_cond). The surface energy balance and the lumped wall's
-            # records are not checked on blocks, nor is the initial thermal layer.
+            # The adiabatic, isothermal and energy-balance walls, reacting or not, set only the ghost state, which each fine block
+            # corrects itself (with chemistry the fine RHS takes each block's own markers and T_cond). The lumped wall's records are
+            # not checked on blocks.
             tbc = [self.get(f"patch_ib({i})%thermal_bc") or 0 for i in range(1, num_ibs + 1)]
-            self.prohibit(any(t not in (0, 1) for t in tbc), "amr with ib supports patch_ib thermal_bc = 0 or 1 (no thermal_bc = 2 or 3)")
-            self.prohibit(
-                any((self.get(f"patch_ib({i})%thermal_layer") or 0) > 0 for i in range(1, num_ibs + 1)),
-                "amr with ib does not support patch_ib thermal_layer (not yet validated)",
-            )
+            self.prohibit(any(t not in (0, 1, 2) for t in tbc), "amr with ib supports patch_ib thermal_bc = 0, 1 or 2 (no thermal_bc = 3)")
             # gp_surf is sized for the coarse ghost points; fine blocks swap in their own
             for wrt in ("ib_surface_wrt", "ib_heat_wrt"):
                 self.prohibit(self.get(wrt, "F") == "T", f"amr with ib does not support {wrt} (not yet validated)")

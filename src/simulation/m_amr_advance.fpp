@@ -22,7 +22,7 @@ module m_amr_advance
         & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
         & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
         & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
-        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers
+        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers, s_ib_flux_wall_slab
     use m_amr_state
     use m_amr_rk_update, only: s_amr_fine_rk_update_batch
     use m_amr_distribution
@@ -306,9 +306,11 @@ contains
                 call s_ibm_load_fine_markers(amr_bat_n, amr_bat_blk(1:amr_bat_n), amr_bat_mext(:,1:amr_bat_n), amr_bat_sd, &
                                              & amr_bat_w)
                 call s_amr_bat_ib_tables()
+                call s_ib_flux_wall_slab(.true.)
             end if
             call s_compute_rhs(amr_cons_br, q_T_sf, amr_scr_prim, bc_type, amr_scr_rhs, amr_pb_br, amr_rhs_pb, amr_mv_br, &
                                & amr_rhs_mv, t_step, s)
+            if (ib) call s_ib_flux_wall_slab(.false.)
             call s_phase_toc(PH_RHS)
             call s_phase_tic(PH_SWAP)
             call s_amr_restore_coarse(sync_device=last_batch)
