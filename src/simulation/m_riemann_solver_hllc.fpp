@@ -1403,7 +1403,7 @@ contains
                                                     flux_rs_vf(${SF('')}$, eqn_idx%E) = flux_rs_vf(${SF('')}$, &
                                                                & eqn_idx%E) + xi_M*csf_dp_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
                                                                & + xi_P*csf_dp_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
-                                                    csf_pc_face(${SF('')}$) = xi_M*csf_dp_L + xi_P*csf_dp_R
+                                                    csf_pc_face%sf(${SF('')}$) = xi_M*csf_dp_L + xi_P*csf_dp_R
                                                 end if
                                             end if
                                         #:endif
