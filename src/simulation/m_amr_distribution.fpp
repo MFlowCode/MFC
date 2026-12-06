@@ -353,7 +353,8 @@ contains
         amr_nest_seam = .false.
         amr_child_ptr(0:amr_num_blocks) = 0
         do b = 1, amr_num_blocks
-            if (amr_owns_all(b)) then
+            ! the committed owner: amr_owns_all(b) is set per slot during the rebuild, so it can still be stale here
+            if (amr_block_owner(b) == proc_rank) then
                 amr_n_own = amr_n_own + 1
                 amr_own_blk(amr_n_own) = b
             end if

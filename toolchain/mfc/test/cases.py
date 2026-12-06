@@ -6810,6 +6810,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "two levels", {"amr_max_level": 2, "amr_max_blocks": 8}))
+        # three levels under regrid: level-3 tags come from level-2 blocks (4 fine cells per base cell)
+        cases.append(define_case_d(stack, "three levels -> regrid", {"amr_max_level": 3, "amr_max_blocks": 16, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "across face", {"acoustic(1)%loc(1)": 0.25}))
         cases.append(define_case_d(stack, "across face -> regrid", {"acoustic(1)%loc(1)": 0.25, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         stack.pop()
