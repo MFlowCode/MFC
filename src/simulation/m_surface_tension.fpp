@@ -378,7 +378,7 @@ contains
         ! (s_compute_additional_physics_rhs, idir == 2).
 
         k_beg = 0
-        if ((.not. amr_in_fine_advance) .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) k_beg = 1
+        if (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS) k_beg = 1
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[normW, hoop, t]')
         do l = 0, p

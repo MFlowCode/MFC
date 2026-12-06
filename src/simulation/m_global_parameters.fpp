@@ -1202,6 +1202,8 @@ contains
         end if
 
         if (amr) then
+            ! axisymmetric: each block advances alone, since its radial coordinates, WENO weights and axis rows are its own
+            if (cyl_coord) amr_bat_lim = 1
             ! the batched fine advance runs one s_compute_rhs over up to amr_bat_lim same-extent blocks stacked along the last
             ! active dimension, each with its ghost shell: the scratch must hold that slab. A block is bounded by amr_maxc_fit
             ! (m_amr), bounded in turn by this rank's half-extent, so the slab is sized from it without the reduction.
@@ -1215,6 +1217,8 @@ contains
                 end select
                 cap = (cap + 1)/amr_ref_ratio
                 if (amr_max_grid_size > 0) cap = min(cap, amr_max_grid_size)
+                ! 3D cylindrical: a block spans the whole azimuth (one rank holds it: num_procs_z = 1)
+                if (cyl_coord .and. p > 0) cap = p + 1
                 idwbuff_alloc(sd)%end = max(idwbuff_alloc(sd)%end, amr_bat_lim*(amr_ref_ratio*cap + 2*buff_size) - buff_size - 1)
             end block
         end if
@@ -1239,6 +1243,7 @@ contains
         else
             grid_geometry = 3
         end if
+        $:GPU_UPDATE(device='[grid_geometry]')
 
         ! nc_iface_vel: use_nc_iface_vel enables a second export channel. Use it when the Riemann solver must expose interface
         ! velocities beyond what flux_src already provides:

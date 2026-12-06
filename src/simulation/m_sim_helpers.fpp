@@ -15,7 +15,7 @@ module m_sim_helpers
     implicit none
 
     private; public :: s_compute_cell_state, s_compute_cell_diffusivity, s_compute_stability_from_dt, s_compute_dt_from_cfl, &
-        & s_amr_scale_stability, dt_limiter, dt_limiter_names
+        & s_amr_scale_stability, f_amr_cyl3_fine_tlim, dt_limiter, dt_limiter_names
 
     !> Criterion currently limiting the adaptive time step (ICFL, VCFL, CCFL, TCFL, the collision cap, or the ramp limiter)
     character(len=4)                          :: dt_limiter = 'none'
@@ -71,6 +71,38 @@ contains
         end if
 
     end function f_compute_filtered_dtheta
+
+    !> 3D cylindrical AMR: the inviscid time limit min(dx/(|u|+c), dy/(|v|+c), dtheta_f/(|w|+c)) of the finest cells over coarse
+    !! cell (j, k, l), refined rf times. Their axial and radial widths are the coarse ones over rf; their azimuthal width is each
+    !! fine ring's own, as f_compute_filtered_dtheta takes it on level 0: a fine block filters global fine ring jg <
+    !! rf*(fourier_rings + 1) (s_apply_fourier_filter_block) out of rf*(p + 1) cells, which is not the coarse width over rf.
+    function f_amr_cyl3_fine_tlim(vel, c, j, k, l, rf) result(tlim)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), dimension(num_vels), intent(in) :: vel
+        real(wp), intent(in)                      :: c, rf
+        integer, intent(in)                       :: j, k, l
+        real(wp)                                  :: tlim, r_in, hf, arc, fa
+        integer                                   :: ir, b, jg, nfq
+
+        ir = nint(rf); hf = dy(k)/real(ir, wp)
+        fa = huge(1._wp)
+        do b = 0, ir - 1
+            jg = ir*k + b
+            r_in = y_cb(k - 1) + real(b, wp)*hf
+            if (bc_y%beg < 0 .and. jg == 0) then
+                arc = 2._wp*pi*(r_in + hf)/3._wp
+            else if (bc_y%beg < 0 .and. jg < ir*(fourier_rings + 1)) then
+                nfq = min(floor(2._wp*real(jg, wp)*pi), (ir*(p + 1))/2 + 1)
+                arc = 2._wp*pi*r_in/real(nfq, wp)
+            else
+                arc = r_in*dz(l)/real(ir, wp)
+            end if
+            fa = min(fa, arc)
+        end do
+        tlim = min(dx(j)/(real(ir, wp)*(abs(vel(1)) + c)), hf/(abs(vel(2)) + c), fa/(abs(vel(3)) + c))
+
+    end function f_amr_cyl3_fine_tlim
 
     !> Sum over directions of 1/spacing^2 at cell (j, k, l). An explicit diffusion with diffusivity D is RK-stable for D*dt*sum <=
     !! 2.51/4 (RK3; 2/4 for RK1 and RK2), so the diffusive CFL numbers are D*dt*sum
