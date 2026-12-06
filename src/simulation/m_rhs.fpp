@@ -820,6 +820,8 @@ contains
                     ! Momentum (IB forces) and energy/mass (thermal_bc = 3, ib_heat_wrt) the fluid exchanges with each IB through
                     ! this direction's faces, on every AMR level with that level's markers.
                     call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, rhs_marks)
+                    ! inj_tau: the injection ports' mass flow through this direction's faces
+                    if (inj_ctl) call s_accumulate_inj_port_flow(id, stage)
 
                     ! Bubble dynamics source terms
                     if (bubbles_euler) then

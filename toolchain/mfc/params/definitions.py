@@ -1073,7 +1073,7 @@ def _load():
     # grow patch_ib beyond this at runtime, but those entries are never in the namelist.
     _ib_tags = {"ib"}
     _ib_attrs: Dict[str, tuple] = {}
-    for a in ["geometry", "moving_ibm", "airfoil_id", "model_id", "inj_species", "thermal_bc", "surface_reaction"]:
+    for a in ["geometry", "moving_ibm", "airfoil_id", "model_id", "inj_species", "inj_fluid", "inj_profile", "thermal_bc", "surface_reaction"]:
         _ib_attrs[a] = (INT, _ib_tags)
     for a, pt in [
         ("radius", REAL),
@@ -1091,10 +1091,15 @@ def _load():
         ("v_blow", REAL),
         ("burn_rate_exp", REAL),
         ("burn_rate_pref", REAL),
+        ("inj_rho", REAL),
+        ("inj_radius", REAL),
+        ("inj_swirl", REAL),
+        ("inj_tau", REAL),
     ]:
         _ib_attrs[a] = (pt, _ib_tags)
     for j in range(1, 4):
         _ib_attrs[f"angles({j})"] = (REAL, _ib_tags)
+        _ib_attrs[f"inj_center({j})"] = (REAL, _ib_tags)
     for d in ["x", "y", "z"]:
         _ib_attrs[f"{d}_centroid"] = (REAL, _ib_tags)
         _ib_attrs[f"length_{d}"] = (REAL, _ib_tags)

@@ -30,6 +30,19 @@ Moving-body kinematics and the restitution of a wall collision are checked in @r
 `ib_ip_interp = 2` and `ib_wall_order = 2` are the defaults (both resolve to 1 with `ib_second_order_vel`). Set them to 1 for the earlier behaviour. `weno_Re_flux_compact` is on by default, as is `ib_visc_compact` with `weno_Re_flux` (set it to F for the earlier gradient). `ib_mass_relax` resolves at start-up from whether a body moves. The other options default to off.
 Drag and Nusselt number of a cylinder: @ref validation_cyl_drag_nu. Interpolation compared with an exact conduction solution: @ref validation_tsc_annulus. Slip walls (mass budget, exact vortex, known failures): @ref validation_slip_walls. Lumped cooling and the wall conduction column: @ref validation_wall_thermal.
 
+## Surface injection
+
+| Option | Effect |
+| :--- | :--- |
+| `v_blow` | wall-normal blowing speed out of a slip or no-slip body; `burn_rate_exp`, `burn_rate_pref` couple it to the pressure |
+| `inj_fluid`, `inj_rho` | without chemistry, the fluid (gas or liquid) injected and its density (5- and 6-equation models) |
+| `inj_species` | with chemistry, the species injected |
+| `inj_radius`, `inj_center` | restricts blowing and injection to a port: the surface within `inj_radius` of the axis from the centroid through `inj_center` |
+| `inj_profile`, `inj_swirl` | the port's speed profile (uniform, parabolic, power law) and swirl (3D) |
+| `inj_tau` | with `ib_flux_wall`, the relaxation time of the control that holds a port's mass flow at \f$\rho_{inj} v_{blow} A\f$ |
+
+Examples: `examples/2D_ibm_burning_grain`, `examples/2D_ibm_flameholder`, `examples/2D_ibm_liquid_injector`, `examples/2D_ibm_cavity_flameholder` (two H2 ports in a cavity under a hot O2/Ar crossflow, with chemistry), `examples/2D_ibm_cavity_sidewall_ports` (the same, with the ports in the cavity side walls facing each other), `examples/2D_ibm_cavity_injectors` (the same cavity without chemistry, three fluids, and a water jet on the upstream wall; every port held at its mass flow by `inj_tau`).
+
 ## Heat transfer and chemistry
 
 `thermal_bc` selects the wall condition: zero-gradient (0), prescribed `Twall` (1), reacting-surface energy balance (2), lumped solid with an evolving temperature (3).

@@ -18,7 +18,8 @@ module m_amr_regrid
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max
     use m_amr_wave
-    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on, amr_mig_sq, amr_mig_rq, s_amr_size_int
+    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on, amr_mig_sq, amr_mig_rq, s_amr_size_int, &
+        & f_amr_level_pad
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
     use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
@@ -409,7 +410,7 @@ contains
 
         call s_amr_local_tags(tag_grid, sidx, tags, ntag)
         deallocate (tag_grid)
-        call s_amr_cluster(tags, ntag, boxes, nboxes, .true.)
+        call s_amr_cluster(tags, ntag, boxes, nboxes, .true., f_amr_level_pad(1))
         deallocate (tags)
 
     end subroutine s_amr_regrid_cluster_tags
@@ -717,7 +718,7 @@ contains
         type(t_box), allocatable                :: tiled(:)
         integer                                 :: lo(3), hi(3), k, kk, ntl, capt, pad, tc(3)
 
-        pad = amr_buf
+        pad = f_amr_level_pad(1)
         k = 0
         do kk = 1, nboxes
             lo = merge(max(boxes(kk)%lo - pad, buff_size), 0, amr_dim)
@@ -932,15 +933,32 @@ contains
         amr_mesh_epoch = amr_mesh_epoch + 1
         do k = 1, nboxes
             if (box_level(k) < 2) cycle
-            if (.not. f_amr_nested(boxes, nboxes, box_level, &
-                & k)) call s_mpi_abort('amr multi-level: a level>=2 block is not ' &
-                & // 'properly nested: it must lie in one parent-level block, inside its nesting window or on its edge against ' &
-                & // 'a matching same-level block (gather/reflux couple to a single parent)')
+            if (f_amr_nested(boxes, nboxes, box_level, k)) cycle
+            if (proc_rank == 0) call s_amr_print_nest_failure(boxes, nboxes, box_level, k)
+            call s_mpi_abort('amr multi-level: a level>=2 block is not ' &
+                             & // 'properly nested: it must lie in one parent-level block, inside its nesting window or on its edge against ' // 'a matching same-level block (gather/reflux couple to a single parent)')
         end do
         amr_num_levels = maxval(box_level(1:nboxes))
         call s_amr_assign_block_owners()
 
     end subroutine s_amr_commit_boxes
+
+    !> Name the improperly nested box and the parent-level boxes it overlaps.
+    impure subroutine s_amr_print_nest_failure(boxes, nboxes, box_level, k)
+
+        type(t_box), intent(in) :: boxes(:)
+        integer, intent(in)     :: nboxes, box_level(:), k
+        integer                 :: kk
+
+        print '(A,I0,A,I0,A,3I6,A,3I6)', ' [amr] not nested: box ', k, ' level ', box_level(k), ' lo', boxes(k)%lo, ' hi', &
+            & boxes(k)%hi
+        do kk = 1, nboxes
+            if (box_level(kk) /= box_level(k) - 1) cycle
+            if (.not. f_amr_boxes_overlap(boxes(k)%lo, boxes(k)%hi, boxes(kk)%lo, boxes(kk)%hi)) cycle
+            print '(A,I0,A,3I6,A,3I6)', '       overlaps parent-level box ', kk, ' lo', boxes(kk)%lo, ' hi', boxes(kk)%hi
+        end do
+
+    end subroutine s_amr_print_nest_failure
 
     !> Cross-rank migration as one wave: each old owner ships the bounding box of its overlaps to every other rank owning an
     !! overlapping new block of the same level. Both sides enumerate old blocks ascending, so the transfers line up; received

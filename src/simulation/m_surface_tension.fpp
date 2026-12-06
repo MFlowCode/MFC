@@ -475,8 +475,9 @@ contains
             do k = -gy, n + gy
                 do j = -g, m + g
                     if (grid_geometry == 2) then
-                        c_divs(2)%sf(j, k, l) = f_dw_diff(q_prim_vf(eqn_idx%c)%sf(j, k - 1, l), q_prim_vf(eqn_idx%c)%sf(j, k, l), &
-                               & q_prim_vf(eqn_idx%c)%sf(j, k + 1, l), y_cc(k) - y_cc(k - 1), y_cc(k + 1) - y_cc(k))
+                        c_divs(2)%sf(j, k, l) = f_dw_diff(real(q_prim_vf(eqn_idx%c)%sf(j, k - 1, l), kind=wp), &
+                               & real(q_prim_vf(eqn_idx%c)%sf(j, k, l), kind=wp), real(q_prim_vf(eqn_idx%c)%sf(j, k + 1, l), &
+                               & kind=wp), y_cc(k) - y_cc(k - 1), y_cc(k + 1) - y_cc(k))
                     else
                         c_divs(2)%sf(j, k, l) = 1._wp/(y_cc(k + 1) - y_cc(k - 1))*(q_prim_vf(eqn_idx%c)%sf(j, k + 1, &
                                & l) - q_prim_vf(eqn_idx%c)%sf(j, k - 1, l))

@@ -2026,6 +2026,35 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 shape, geom = ("Sphere", {"patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%geometry": 8}) if len(dim_info[0]) == 3 else ("Circle", {"patch_ib(1)%geometry": 2, "n": 49})
                 cases.append(define_case_d(stack, f"{shape} -> ib_wall_order=1", {**geom, "ib_wall_order": 1}))
 
+            if not six_eqn_model and len(dim_info[0]) == 2:
+                # A fluid (inj_fluid, inj_rho) blown out of a port (inj_radius, inj_center) that turns with the body (angles)
+                inj = {"patch_ib(1)%geometry": 2, "n": 49, "patch_ib(1)%v_blow": 0.05, "patch_ib(1)%inj_fluid": 1, "patch_ib(1)%inj_rho": 1.5 if num_fluids == 1 else 1.0}
+                inj.update({"patch_ib(1)%inj_radius": 0.06, "patch_ib(1)%inj_center(1)": 0.1, "patch_ib(1)%angles(3)": 0.3})
+                cases.append(define_case_d(stack, f"Circle -> inj_fluid port{suffix}", inj))
+                if num_fluids == 2:
+                    cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> model_eqns=3{suffix}", {**inj, "model_eqns": 3}))
+                    cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> inj_profile=1{suffix}", {**inj, "patch_ib(1)%inj_profile": 1}))
+                    # The port's faces carry the injected fluid at their HLLC velocity; the rest of a no-slip body is impermeable
+                    cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_flux_wall{suffix}", {**inj, "ib_flux_wall": "T", "riemann_solver": 2}))
+                    # inj_tau scales the port's blowing speed to hold its mass flow (tau of 5 steps, so it acts within the test).
+                    # No restart check: the flux wall's first stage after a restart is impermeable (its rates are not saved)
+                    cases.append(
+                        define_case_d(
+                            stack,
+                            f"Circle -> inj_fluid port -> ib_flux_wall -> inj_tau{suffix}",
+                            {**inj, "ib_flux_wall": "T", "riemann_solver": 2, "patch_ib(1)%inj_tau": 5 * BASE_CFG["dt"]},
+                        )
+                    )
+                    if slip:
+                        cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_slip_ccst{suffix}", {**inj, "ib_slip_ccst": "T"}))
+
+            if not six_eqn_model and num_fluids == 1 and len(dim_info[0]) == 3:
+                # A swirling one-seventh-power-law port on a sphere turned about all three axes
+                inj = {"patch_ib(1)%geometry": 8, "patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%v_blow": 0.05, "patch_ib(1)%inj_fluid": 1, "patch_ib(1)%inj_rho": 1.5}
+                inj.update({"patch_ib(1)%inj_radius": 0.06, "patch_ib(1)%inj_center(1)": 0.1, "patch_ib(1)%inj_profile": 2, "patch_ib(1)%inj_swirl": 0.03})
+                inj.update({"patch_ib(1)%angles(1)": 0.2, "patch_ib(1)%angles(2)": -0.4, "patch_ib(1)%angles(3)": 0.3})
+                cases.append(define_case_d(stack, f"Sphere -> inj_fluid swirl port{suffix}", inj))
+
             if viscous and not slip and len(dim_info[0]) >= 2:
                 shape, geom = ("Sphere", {"patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%geometry": 8}) if len(dim_info[0]) == 3 else ("Circle", {"patch_ib(1)%geometry": 2, "n": 49})
                 cases.append(define_case_d(stack, f"{shape} -> weno_Re_flux -> ib_visc_compact", {**geom, "weno_Re_flux": "T", "weno_avg": "T", "ib_visc_compact": "T"}))
@@ -4703,6 +4732,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # # List of all example cases that will be skipped during testing
             cases_to_skip = [
                 "2D_ibm_cfl_dt",
+                # Full-length demonstration runs (800 x 240, 1 to 2 ms); IB injection is tested on 2D_ibm_liquid_injector
+                "2D_ibm_cavity_flameholder",
+                "2D_ibm_cavity_injectors",
+                "2D_ibm_cavity_sidewall_ports",
                 # Mass-budget check run by hand (mass_budget.py); ib_flux_wall is tested on 2D_ibm_reacting_surface
                 "2D_ibm_wall_mass_budget",
                 # Gas-only carbon mechanism: its simulation binary is used by no other test, and thermal_bc = 3 is tested on 2D_ibm_reacting_surface
@@ -7019,6 +7052,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "two levels", {"amr_max_level": 2, "amr_max_blocks": 8}))
+        # three levels under regrid: level-3 tags come from level-2 blocks (4 fine cells per base cell)
+        cases.append(define_case_d(stack, "three levels -> regrid", {"amr_max_level": 3, "amr_max_blocks": 16, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "across face", {"acoustic(1)%loc(1)": 0.25}))
         cases.append(define_case_d(stack, "across face -> regrid", {"acoustic(1)%loc(1)": 0.25, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         stack.pop()
@@ -7366,6 +7401,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # dynamic regrid with a static body: boxes expand to contain the body + margin and the fine IB state rebuilds each regrid
         stack.push("dynamic regrid", {"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "t_step_stop": 20, "t_step_save": 20})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}))
+        # 4 ranks (split in y): the body is two rank hops from rank 0, its block's SFC owner, and ranks hold only bodies one hop
+        # away (ib_neighborhood_radius), so the block goes to the body's rank (matches np=1 bitwise)
+        far = {"m": 255, "n": 47, "x_domain%end": 4.0, "y_domain%end": 0.75, "patch_icpp(1)%x_centroid": 2.0, "patch_icpp(1)%y_centroid": 0.375}
+        far.update({"patch_icpp(1)%length_x": 4.0, "patch_icpp(1)%length_y": 0.75, "patch_ib(1)%x_centroid": 3.5, "patch_ib(1)%y_centroid": 0.375})
+        far.update({"amr_max_grid_size": 32, **{f"amr_block_{e}({d})": v for d, b in ((1, 216), (2, 16)) for e, v in (("beg", b), ("end", b + 15))}})
+        cases.append(define_case_d(stack, "body far from its SFC owner np=4", far, ppn=4))
         # a non-box body: the containment box is the bounding radius the marker drawing uses (#2241)
         cases.append(define_case_d(stack, "ellipse", {"amr_max_grid_size": 32, "patch_ib(1)%geometry": 6, "patch_ib(1)%length_x": 0.26, "patch_ib(1)%length_y": 0.14}))
         # an STL body: the containment box is the model's rotated box
@@ -8026,6 +8067,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # unexercised. The 2x2 split adds y seams and multi-peer coarse gathers.
         stack.push("AMR -> 2D -> churn growth np=4", churn_blast)
         cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))  # same tag-flip exposure as the np=2 twin
+        stack.pop()
+
+        # Three levels at np=4: the blast straddles both rank seams (x = y = 0.5), so union nesting clusters tags gathered from all
+        # four ranks and cuts level-2/3 boxes at parent faces owned by different ranks. dt keeps level 3 (8x finer) under ICFL 1.
+        three = {**churn_blast, "patch_icpp(2)%x_centroid": 0.42, "patch_icpp(2)%y_centroid": 0.42, "dt": 1.0e-4}
+        three.update({"amr_max_level": 3, "amr_max_grid_size": 16, "amr_max_blocks": 512})
+        stack.push("AMR -> 2D -> three levels churn np=4", three)
+        cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))
+        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}, ppn=4, override_tol=1e-11))
         stack.pop()
 
         # multi-level + dynamic regrid at np=2 with a wide level-2 feature that max_grid_size tiles into same-parent L2 sub-blocks.

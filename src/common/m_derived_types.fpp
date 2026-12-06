@@ -30,7 +30,8 @@ module m_derived_types
 
     !> Derived type annexing an integer scalar field (SF)
     type integer_field
-        integer(pid_kind), pointer, dimension(:,:,:) :: sf => null()
+        ! Patch encodings, GPU atomics and MPI_INTEGER I/O require default-width integer metadata.
+        integer, pointer, dimension(:,:,:) :: sf => null()
     end type integer_field
 
     !> Derived type for levelset
@@ -408,13 +409,20 @@ module m_derived_types
         real(wp) :: wall_column_len      !< Column length [m]; 0 = 0.15 radius
 
         ! Heterogeneous surface reaction    0 = none    1 = enabled
-        integer  :: surface_reaction
-        integer  :: moving_ibm      !< 0 for no moving, 1 for moving, 2 for moving on forced path
-        real(wp) :: v_blow          !< Wall-normal surface blowing speed (burning/transpiring IB surface); 0 = impermeable
-        integer  :: inj_species     !< Injected species index at a blowing surface (chemistry); 0 = mirror ambient
-        real(wp) :: burn_rate_exp   !< Pressure exponent n in v_blow*(p/p_ref)^n (Vieille's law); 0 = constant blowing
+        integer :: surface_reaction
+        integer :: moving_ibm  !< 0 for no moving, 1 for moving, 2 for moving on forced path
+        real(wp) :: v_blow  !< Wall-normal surface blowing speed (burning/transpiring IB surface); 0 = impermeable
+        integer :: inj_species  !< Injected species index at a blowing surface (chemistry); 0 = mirror ambient
+        real(wp) :: burn_rate_exp  !< Pressure exponent n in v_blow*(p/p_ref)^n (Vieille's law); 0 = constant blowing
         real(wp) :: burn_rate_pref  !< Reference pressure p_ref for the pressure-coupled burn rate; 0 = coupling off
-        real(wp) :: mass, moment    !< mass and moment of inertia of object used to compute forces in 2-way coupling
+        integer :: inj_fluid  !< Fluid injected at a blowing surface (no chemistry); 0 = mirror ambient
+        real(wp) :: inj_rho  !< Density of the injected fluid (inj_fluid > 0)
+        real(wp) :: inj_radius  !< Radius of the injection port about inj_center; 0 = the whole surface blows
+        real(wp), dimension(1:3) :: inj_center  !< Port centre, body frame, relative to the centroid
+        integer :: inj_profile  !< Port blowing profile: 0 uniform, 1 parabolic, 2 one-seventh power law (v_blow at the centre)
+        real(wp) :: inj_swirl  !< Swirl speed at the port edge, solid-body rotation about the outward normal (3D)
+        real(wp) :: inj_tau  !< Relaxation time of the port's mass-flow control (ib_flux_wall); 0 = off
+        real(wp) :: mass, moment  !< mass and moment of inertia of object used to compute forces in 2-way coupling
         !> Body-frame second moment about the centroid per unit mass (xx, yy, zz, xy, xz, yz), summed over the body's cells at
         !! set-up, for a moving body without an analytic moment of inertia
         real(wp), dimension(6)   :: inertia_b

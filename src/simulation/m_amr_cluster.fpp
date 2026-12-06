@@ -488,9 +488,10 @@ contains
     !! order; a group keeps its lowest index, so the output order does not either. Each box in list order sweeps the 3^d bins around
     !! its lo (bin width ext_max + thr holds every too-close partner), absorbs every later box found too close and is absorbed by
     !! the lowest earlier one, until a sweep finds nothing. Bins are rebuilt when a grown box outgrows the cell width.
-    impure subroutine s_cl_merge(alo, ahi, nacc)
+    impure subroutine s_cl_merge(alo, ahi, nacc, pad)
 
         integer, intent(inout) :: alo(:,:), ahi(:,:), nacc
+        integer, intent(in)    :: pad
         integer, allocatable   :: nxt(:)          !< survivor list in canonical order
         integer, allocatable   :: prv(:)          !< predecessor links
         integer, allocatable   :: bp(:), bidx(:)  !< bin back-links and current bin of each live box
@@ -498,7 +499,7 @@ contains
         integer                :: head, nlive, thr, i, k, d, aa, nfused, extd
         integer                :: blo3(3), bhi3(3), nbmax, rng, ext_max, cellw, nbx, nby, nbz, nb_tot
 
-        thr = buff_size + 2*amr_buf
+        thr = buff_size + 2*pad
         allocate (nxt(max(nacc, 1)), prv(max(nacc, 1)), bp(max(nacc, 1)), bidx(max(nacc, 1)))
         do i = 1, nacc - 1
             nxt(i) = i + 1
@@ -677,12 +678,12 @@ contains
 
     !> Cluster a sparse tag list tags(1:3, 1:ntag_in) of level-0 cell coords into separated block boxes, identically on every rank.
     !! Berger-Rigoutsos bisection until a box's tag efficiency reaches amr_cluster_eff (or it is atomic or the amr_max_blocks cap is
-    !! hit), then merge boxes whose amr_buf-padded extents come within buff_size. Boxes are raw tagged extents; the caller pads,
-    !! clamps and size-caps each. reduce: tags is this rank's local list and node signatures are reduced across ranks; otherwise
-    !! tags is already replicated.
-    impure subroutine s_amr_cluster(tags, ntag_in, boxes, nboxes, reduce)
+    !! hit), then merge boxes whose extents padded by pad come within buff_size. Boxes are raw tagged extents; the caller pads (by
+    !! the same pad), clamps and size-caps each. reduce: tags is this rank's local list and node signatures are reduced across
+    !! ranks; otherwise tags is already replicated.
+    impure subroutine s_amr_cluster(tags, ntag_in, boxes, nboxes, reduce, pad)
 
-        integer, intent(in)                   :: tags(:,:), ntag_in
+        integer, intent(in)                   :: tags(:,:), ntag_in, pad
         logical, intent(in)                   :: reduce
         type(t_box), allocatable, intent(out) :: boxes(:)
         integer, intent(out)                  :: nboxes
@@ -705,7 +706,7 @@ contains
 #endif
         if (reduce) call s_phase_tic(PH_RG_MRG)
         call s_cl_morton_sort(alo, ahi, nacc)
-        call s_cl_merge(alo, ahi, nacc)
+        call s_cl_merge(alo, ahi, nacc, pad)
         if (reduce) call s_phase_toc(PH_RG_MRG)
         if (capped .and. proc_rank == 0) print '(A,I0)', ' [amr] WARNING: tag clustering capped at amr_max_blocks = ', &
             & amr_max_blocks

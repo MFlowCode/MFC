@@ -7,8 +7,8 @@ extrapolation boundaries (the shock stays inside). The whole sphere is simulated
 meets them. The self-similar solution has the shock at \f$R = \xi_0 (E t^2/\rho_0)^{1/5}\f$ with \f$\xi_0 = 1.0328\f$ as
 well as a post-shock density of \f$(\gamma + 1)/(\gamma - 1) = 6\,\rho_0\f$.
 
-- `--mode amr`: one 2:1 level regridded onto the shock every 4 steps (absolute density-jump tags), lock-step or `--subcycle`.
-- `--mode uniform`: `--N` cells per direction, or 2N with `--fine`.
+- `--mode amr`: `--levels` 2:1 levels (default 1) regridded onto the shock every 4 steps (absolute density-jump tags), lock-step or `--subcycle`.
+- `--mode uniform`: `--N` cells per direction, or 2^levels N with `--fine` (the finest AMR resolution).
 
 The runs use MUSCL-2 with the minmod limiter, HLLC, SSP-RK3 and a CFL-adaptive \f$\Delta t\f$ (0.3). Saves are written
 every `--t-save` = 0.02 to `--t-end` = 0.16 (\f$R = 0.50\f$). WENO5 with `mp_weno = T` went NaN next to the blast center

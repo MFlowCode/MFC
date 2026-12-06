@@ -1,8 +1,8 @@
 """
-Composite (finest available) cell data of a one-level AMR run written with parallel_io = T.
+Composite (finest available) cell data of an AMR run written with parallel_io = T.
 
 restart_data/lustre_<step>.dat holds the level-0 conservative fields (restricted fine data under the blocks) and
-restart_data/lustre_amr_<step>.dat the fine blocks (layout: src/common/m_amr_restart_io.fpp). A uniform-grid run has no AMR file.
+restart_data/lustre_amr_<step>.dat the blocks of every level (layout: src/common/m_amr_restart_io.fpp). A uniform-grid run has no AMR file.
 """
 
 import os
@@ -50,17 +50,26 @@ def leaves(run_dir, step, var=0):
     nvar = raw.size // ncell
     q0 = raw.reshape(nvar, ncell)[var].reshape(cells, order="F")
     centers0 = np.meshgrid(*[lo[d] + (np.arange(cells[d]) + 0.5) * dx[d] for d in range(len(cells))], indexing="ij")
-    covered = np.zeros(cells, dtype=bool)
+    blocks = list(_blocks(os.path.join(run_dir, "restart_data", f"lustre_amr_{step}.dat"), len(cells)))
+    # deepest level over each level-0 cell (block regions are in level-0 cells at every level)
+    depth = np.zeros(cells, dtype=int)
+    for blo, bhi, lvl, _, _ in blocks:
+        sl = tuple(slice(blo[d], bhi[d] + 1) for d in range(len(cells)))
+        depth[sl] = np.maximum(depth[sl], lvl)
     patches = []
-    for blo, bhi, lvl, ext, data in _blocks(os.path.join(run_dir, "restart_data", f"lustre_amr_{step}.dat"), len(cells)):
-        if lvl != 1:
-            raise SystemExit("amr_composite reads one refined level only")
+    for blo, bhi, lvl, ext, data in blocks:
         rr = (ext[0] + 1) // (bhi[0] - blo[0] + 1)
+        if rr != int(inp.get("amr_ref_ratio", "2")) ** lvl:
+            raise SystemExit(f"{run_dir}: level-{lvl} block refines its level-0 region {rr} times")
         fdx = dx / rr
         c = np.meshgrid(*[lo[d] + blo[d] * dx[d] + (np.arange(ext[d] + 1) + 0.5) * fdx[d] for d in range(len(cells))], indexing="ij")
-        patches.append((tuple(a.ravel(order="F") for a in c), fdx, data[var].ravel(order="F"), (blo, bhi)))
-        covered[tuple(slice(blo[d], bhi[d] + 1) for d in range(len(cells)))] = True
-    keep = ~covered
+        # keep the cells whose level-0 cell no deeper block covers
+        keep = np.repeat(depth[tuple(slice(blo[d], bhi[d] + 1) for d in range(len(cells)))], rr, axis=0)
+        for d in range(1, len(cells)):
+            keep = np.repeat(keep, rr, axis=d)
+        keep = keep == lvl
+        patches.append((tuple(a[keep] for a in c), fdx, data[var][keep], (blo, bhi)))
+    keep = depth == 0
     base = (tuple(a[keep] for a in centers0), dx, q0[keep], None)
     return [base] + patches, q0
 
