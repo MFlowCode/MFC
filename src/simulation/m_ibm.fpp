@@ -89,7 +89,8 @@ module m_ibm
         & f_ibm_fine_gps, s_conserve_ib_mass, s_add_swept_cells, s_fill_uncovered_cells, s_ibm_conduction_temperature, &
         & s_write_ib_conduction_temperature, s_read_ib_conduction_temperature, s_ibm_wall_columns, s_wc_records, s_wc_from_box, &
         & s_ibm_pack_fine_tcond, s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, &
-        & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight, s_ib_check_poses_kept
+        & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight, s_ib_check_poses_kept, &
+        & s_ib_flux_wall_slab
 
     !> Ghost points at which the reacting-surface Newton solve did not reach its tolerance, so the point fell back to a chemically
     !! inert wall (keeping a prescribed Twall). Counted because that fallback is otherwise indistinguishable from a surface
@@ -177,6 +178,11 @@ module m_ibm
     type(scalar_field), dimension(ibw_a), public :: ib_wall_src
     type(scalar_field), public                   :: ib_wall_theta
     $:GPU_DECLARE(create='[ib_wall_src, ib_wall_theta]')
+    !> AMR: each ghost point's ib_wall_src while its list is off the grid, indexed as gp_park (s_ibw_park); ibw_fine: the grid holds
+    !! a fine batch's slab, whose markers are ib_markers_fine
+    real(wp), allocatable, dimension(:,:) :: ibw_park
+    logical, public                       :: ibw_fine = .false.
+    $:GPU_DECLARE(create='[ibw_park, ibw_fine]')
 
     !> inj_tau (ib_flux_wall without chemistry), per body by its global id: inj_scale, the factor on the port's blowing speed that
     !! holds the port's mass flow at its target (1 without inj_tau); inj_flow, over the current step with the RK stage weights, the
@@ -5486,6 +5492,7 @@ contains
             gp_park(a) = ghost_points(a)
         end do
         $:END_GPU_PARALLEL_LOOP()
+        if (allocated(ibw_park)) call s_ibw_park(0_8, n_c, .true., .false., [0, 0, 0])
         num_gps_save = num_gps
         num_gps = ib_fine(islot)%num_gps
         if (gps_on_device) then
@@ -5498,6 +5505,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
             call s_ibm_rebuild_corrected_gps(n_f)
+            if (allocated(ibw_park)) call s_ibw_park(off, n_f, .false., .false., [0, 0, 0])
         end if
         $:GPU_UPDATE(device='[num_gps]')
         call s_wc_select(islot)
@@ -5526,6 +5534,7 @@ contains
             gp_park(off + a) = ghost_points(a)
         end do
         $:END_GPU_PARALLEL_LOOP()
+        if (allocated(ibw_park)) call s_ibw_park(off, n_f, .true., .false., [0, 0, 0])
         ib_fine(islot)%num_gps = num_gps
         num_gps = num_gps_save
         n_c = num_gps
@@ -5535,6 +5544,7 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
         call s_ibm_rebuild_corrected_gps(n_c)
+        if (allocated(ibw_park)) call s_ibw_park(0_8, n_c, .false., .false., [0, 0, 0])
         $:GPU_UPDATE(device='[num_gps]')
         call s_wc_select(0)
 
@@ -5622,6 +5632,7 @@ contains
         n_g = num_gps
         call s_ibm_rebuild_corrected_gps(n_g)
         if (ib_wall_col) call s_wall_column_list_setup()
+        if (ib_flux_wall) call s_ib_flux_wall_areas()
 
     end subroutine s_ibm_setup_fine
 
@@ -5668,6 +5679,9 @@ contains
         ! gp_park is device-mapped (GPU_ENTER_DATA); @:DEALLOCATE unmaps and frees it
         if (allocated(gp_park)) then
             @:DEALLOCATE(gp_park)
+        end if
+        if (allocated(ibw_park)) then
+            @:DEALLOCATE(ibw_park)
         end if
         if (allocated(mk_park)) then
             @:DEALLOCATE(mk_park)
@@ -5860,55 +5874,25 @@ contains
     !! carries 1/sum|n_i| of its own area.
     impure subroutine s_ib_flux_wall_setup()
 
-        integer                :: i, j, k, l, q, d, sgn, pid
-        logical                :: wet, blow
-        real(wp)               :: area, area_glb, vol
-        real(wp), dimension(3) :: rv
+        integer  :: q, j, k, l
+        real(wp) :: area, area_glb, vol
+
+        ! the allocation extents hold an AMR fine batch's slab
 
         do q = 1, ibw_a
-            @:ALLOCATE(ib_wall_src(q)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, &
-                       & idwbuff(3)%beg:idwbuff(3)%end))
+            @:ALLOCATE(ib_wall_src(q)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                       & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(ib_wall_src(q))
         end do
-        @:ALLOCATE(ib_wall_theta%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
+        @:ALLOCATE(ib_wall_theta%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                   & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
         @:ACC_SETUP_SFs(ib_wall_theta)
+        if (allocated(gp_park)) then
+            @:ALLOCATE(ibw_park(ibw_a, size(gp_park, kind=8)))
+        end if
 
-        $:GPU_PARALLEL_LOOP(private='[j, k, l, q]', collapse=3)
-        do l = idwbuff(3)%beg, idwbuff(3)%end
-            do k = idwbuff(2)%beg, idwbuff(2)%end
-                do j = idwbuff(1)%beg, idwbuff(1)%end
-                    ib_wall_theta%sf(j, k, l) = 1._wp
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do q = 1, ibw_a
-                        ib_wall_src(q)%sf(j, k, l) = 0._wp
-                    end do
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-
-        $:GPU_PARALLEL_LOOP(private='[i, j, k, l, d, sgn, wet, pid, blow, rv]', present='[ghost_points]')
-        do i = 1, num_gps
-            j = ghost_points(i)%loc(1); k = ghost_points(i)%loc(2); l = ghost_points(i)%loc(3)
-            wet = .false.
-            do d = 1, num_dims
-                do sgn = -1, 1, 2
-                    if (ib_markers%sf(j + sgn*merge(1, 0, d == 1), k + sgn*merge(1, 0, d == 2), l + sgn*merge(1, 0, &
-                        & d == 3)) == 0) wet = .true.
-                end do
-            end do
-            ! A reacting body; a no-slip, non-blowing inert one (its zero source carries no mass), or a blowing body's no-slip
-            ! surface off its port; or, without chemistry, an injected fluid's port (all bodies are fixed: case validator)
-            pid = ghost_points(i)%ib_patch_id
-            rv = f_gp_radial_vector(ghost_points(i))
-            blow = patch_ib(pid)%v_blow > 0._wp .and. f_in_inj_port(ghost_points(i), pid, rv)
-            if (wet .and. patch_ib(pid)%inj_species == 0 .and. sum(abs(ghost_points(i)%levelset_norm)) > 0._wp &
-                & .and. (patch_ib(pid)%surface_reaction == 1 .or. (.not. ghost_points(i)%slip .and. .not. blow) .or. (blow &
-                & .and. patch_ib(pid)%inj_fluid > 0 .and. .not. chemistry))) then
-                ib_wall_src(ibw_a)%sf(j, k, l) = sqrt(sum(ghost_points(i)%levelset_norm**2))/sum(abs(ghost_points(i)%levelset_norm))
-            end if
-        end do
-        $:END_GPU_PARALLEL_LOOP()
+        call s_ib_wall_src_zero()
+        call s_ib_flux_wall_areas()
         call s_ib_wall_src_buffers()
 
         area = 0._wp
@@ -5930,6 +5914,125 @@ contains
 
     end subroutine s_ib_flux_wall_setup
 
+    !> ib_flux_wall: zero the wall fields (theta 1) over their whole extent
+    impure subroutine s_ib_wall_src_zero()
+
+        integer :: j, k, l, q
+
+        $:GPU_PARALLEL_LOOP(private='[j, k, l, q]', collapse=3)
+        do l = idwbuff_alloc(3)%beg, idwbuff_alloc(3)%end
+            do k = idwbuff_alloc(2)%beg, idwbuff_alloc(2)%end
+                do j = idwbuff_alloc(1)%beg, idwbuff_alloc(1)%end
+                    ib_wall_theta%sf(j, k, l) = 1._wp
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do q = 1, ibw_a
+                        ib_wall_src(q)%sf(j, k, l) = 0._wp
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ib_wall_src_zero
+
+    !> ib_flux_wall: clear the wall fields at the ghost points of the list in ghost_points and give those with a fluid face neighbor
+    !! their wall area per face area (ibw_a), from the markers of the current frame
+    impure subroutine s_ib_flux_wall_areas()
+
+        integer                :: i, j, k, l, q, d, sgn, pid
+        logical                :: wet, blow
+        real(wp), dimension(3) :: rv
+
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, l, q, d, sgn, wet, pid, blow, rv]', present='[ghost_points]')
+        do i = 1, num_gps
+            j = ghost_points(i)%loc(1); k = ghost_points(i)%loc(2); l = ghost_points(i)%loc(3)
+            $:GPU_LOOP(parallelism='[seq]')
+            do q = 1, ibw_a
+                ib_wall_src(q)%sf(j, k, l) = 0._wp
+            end do
+            wet = .false.
+            do d = 1, num_dims
+                do sgn = -1, 1, 2
+                    if (ib_markers%sf(j + sgn*merge(1, 0, d == 1), k + sgn*merge(1, 0, d == 2), l + sgn*merge(1, 0, &
+                        & d == 3)) == 0) wet = .true.
+                end do
+            end do
+            ! A reacting body; a no-slip, non-blowing inert one (its zero source carries no mass), or a blowing body's no-slip
+            ! surface off its port; or, without chemistry, an injected fluid's port (all bodies are fixed: case validator)
+            pid = ghost_points(i)%ib_patch_id
+            rv = f_gp_radial_vector(ghost_points(i))
+            blow = patch_ib(pid)%v_blow > 0._wp .and. f_in_inj_port(ghost_points(i), pid, rv)
+            if (wet .and. patch_ib(pid)%inj_species == 0 .and. sum(abs(ghost_points(i)%levelset_norm)) > 0._wp &
+                & .and. (patch_ib(pid)%surface_reaction == 1 .or. (.not. ghost_points(i)%slip .and. .not. blow) .or. (blow &
+                & .and. patch_ib(pid)%inj_fluid > 0 .and. .not. chemistry))) then
+                ib_wall_src(ibw_a)%sf(j, k, l) = sqrt(sum(ghost_points(i)%levelset_norm**2))/sum(abs(ghost_points(i)%levelset_norm))
+            end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ib_flux_wall_areas
+
+    !> AMR ib_flux_wall: move the wall fields of n ghost points between the grid, at their cells shifted by o, and ibw_park(:, off +
+    !! 1:off + n): to the park, clearing the cells (save), or back. The cells are those of gp_park(off + 1:off + n) (parked) or
+    !! ghost_points(1:n).
+    impure subroutine s_ibw_park(off, n, save, parked, o)
+
+        integer(kind=8), intent(in) :: off
+        integer, intent(in)         :: n
+        logical, intent(in)         :: save, parked
+        integer, intent(in)         :: o(3)
+        integer(kind=8)             :: f
+        integer                     :: a, q, j, k, l, nn, o1, o2, o3
+        logical                     :: sv, pk
+
+        if (n == 0) return
+        f = off; nn = n; sv = save; pk = parked; o1 = o(1); o2 = o(2); o3 = o(3)
+        $:GPU_PARALLEL_LOOP(private='[a, q, j, k, l]', firstprivate='[f, nn, sv, pk, o1, o2, o3]', &
+                            & present='[ghost_points, gp_park]')
+        do a = 1, nn
+            if (pk) then
+                j = gp_park(f + a)%loc(1); k = gp_park(f + a)%loc(2); l = gp_park(f + a)%loc(3)
+            else
+                j = ghost_points(a)%loc(1); k = ghost_points(a)%loc(2); l = ghost_points(a)%loc(3)
+            end if
+            j = j + o1; k = k + o2; l = l + o3
+            $:GPU_LOOP(parallelism='[seq]')
+            do q = 1, ibw_a
+                if (sv) then
+                    ibw_park(q, f + a) = ib_wall_src(q)%sf(j, k, l)
+                    ib_wall_src(q)%sf(j, k, l) = 0._wp
+                else
+                    ib_wall_src(q)%sf(j, k, l) = ibw_park(q, f + a)
+                end if
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ibw_park
+
+    !> AMR ib_flux_wall, around a fine batch's RHS: park the coarse ghosts' wall fields and lay out each member's at its slab offset
+    !! (enter, after s_ibm_load_fine_markers), or clear the slab and put the coarse ones back
+    impure subroutine s_ib_flux_wall_slab(enter)
+
+        logical, intent(in) :: enter
+        integer             :: ibm, o(3)
+
+        if (.not. allocated(ibw_park)) return
+        if (enter) call s_ibw_park(0_8, num_gps, .true., .false., [0, 0, 0])
+        call s_ib_wall_src_zero()
+        if (enter) then
+            do ibm = 1, fine_lay_nb
+                o = 0; o(fine_lay_sd) = (ibm - 1)*fine_lay_w
+                call s_ibw_park(ib_fine(fine_lay_slots(ibm))%off, ib_fine(fine_lay_slots(ibm))%num_gps, .false., .true., o)
+            end do
+        else
+            call s_ibw_park(0_8, num_gps, .false., .false., [0, 0, 0])
+        end if
+        ibw_fine = enter
+        $:GPU_UPDATE(device='[ibw_fine]')
+
+    end subroutine s_ib_flux_wall_slab
+
     !> ib_flux_wall, before each Riemann solve (primitive buffers filled): fill ib_wall_src's buffer cells and set the positivity
     !! factor of every fluid cell in the domain and its first buffer layer (a wall face on a rank seam is solved on both sides), the
     !! largest theta <= 1 for which its wall faces take at most ib_wall_safety of any species in one forward-Euler step of size dt
@@ -5942,19 +6045,27 @@ contains
         real(wp)                                            :: dt_loc, use, th, rhoY, tot
         integer, dimension(3)                               :: lo, hi
         integer                                             :: j, k, l, q
+        logical                                             :: fluid
 
-        call s_ib_wall_src_buffers()
+        ! an AMR fine slab holds every face it solves (s_ib_flux_wall_slab)
+
+        if (.not. ibw_fine) call s_ib_wall_src_buffers()
         dt_loc = dt
         lo = 0; hi = [m, n, p]
         do q = 1, num_dims
             lo(q) = -1; hi(q) = hi(q) + 1
         end do
-        $:GPU_PARALLEL_LOOP(private='[j, k, l, q, use, th, rhoY, tot]', collapse=3, copyin='[dt_loc, lo, hi]')
+        $:GPU_PARALLEL_LOOP(private='[j, k, l, q, use, th, rhoY, tot, fluid]', collapse=3, copyin='[dt_loc, lo, hi]')
         do l = lo(3), hi(3)
             do k = lo(2), hi(2)
                 do j = lo(1), hi(1)
                     th = 1._wp
-                    if (ib_markers%sf(j, k, l) == 0) then
+                    if (ibw_fine) then
+                        fluid = ib_markers_fine%sf(j, k, l) == 0
+                    else
+                        fluid = ib_markers%sf(j, k, l) == 0
+                    end if
+                    if (fluid) then
                         if (f_wall_face_sum(ib_wall_src, j, k, l, 0) > 0._wp) then
                             tot = 0._wp
                             $:GPU_LOOP(parallelism='[seq]')

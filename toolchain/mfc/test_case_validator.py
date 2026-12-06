@@ -746,23 +746,28 @@ class TestAmrDefaults(unittest.TestCase):
                 self.assertIn("amr", str(ctx.exception))
 
     def test_ib_gates_under_amr(self):
-        """The surface energy balance, the lumped wall, the flux wall, the thermal layer, ib_surface_wrt and ib_heat_wrt are rejected;
-        STL bodies (static, moving or regridded), an analytic non-box body that regrids and the isothermal wall, reacting or not, are
-        allowed."""
+        """The lumped wall, ib_surface_wrt, ib_heat_wrt and the flux wall's port flow control are rejected; STL bodies (static,
+        moving or regridded), an analytic non-box body that regrids, the isothermal wall, reacting or not, its thermal layer, the
+        surface energy balance and the flux wall are allowed."""
         ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 1, "fd_order": 2}
         ib.update({"patch_ib(1)%geometry": 2, "patch_ib(1)%x_centroid": 0.5, "patch_ib(1)%y_centroid": 0.5, "patch_ib(1)%radius": 0.1})
         validate_case_constraints(dict(ib), "simulation")
         react = {"chemistry": "T", "cantera_file": "h2o2.yaml", "surface_cantera_file": "s.yaml", "surface_phase": "surf", "patch_ib(1)%surface_reaction": 1}
         react.update({"patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0})
         validate_case_constraints({**ib, **react}, "simulation")
+        validate_case_constraints({**ib, "chemistry": "T", "cantera_file": "h2o2.yaml", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0, "patch_ib(1)%thermal_layer": 1.0e-3}, "simulation")
+        validate_case_constraints({**ib, **react, "patch_ib(1)%thermal_bc": 2}, "simulation")
+        validate_case_constraints({**ib, **react, "ib_flux_wall": "T"}, "simulation")
+        port = {"ib_flux_wall": "T", "patch_ib(1)%v_blow": 0.05, "patch_ib(1)%inj_fluid": 1, "patch_ib(1)%inj_rho": 1.5, "patch_ib(1)%inj_radius": 0.06}
+        port.update({"patch_ib(1)%inj_center(1)": 0.1})
+        validate_case_constraints({**ib, **port}, "simulation")
         rejected = [
-            ({"chemistry": "T", "cantera_file": "h2o2.yaml", "patch_ib(1)%thermal_bc": 1, "patch_ib(1)%Twall": 1200.0, "patch_ib(1)%thermal_layer": 1.0e-3}, "thermal_layer"),
-            ({**react, "patch_ib(1)%thermal_bc": 2}, "no thermal_bc = 2 or 3"),
-            ({**react, "ib_flux_wall": "T"}, "ib_flux_wall is not supported with amr (#2230)"),
+            ({**port, "patch_ib(1)%inj_tau": 1.0e-3}, "patch_ib(1)%inj_tau is not supported with amr"),
+            ({**react, "ib_flux_wall": "T", "ib_surface_wrt": "T"}, "ib_flux_wall with amr does not support ib_surface_wrt or ib_heat_wrt"),
             ({**react, "ib_mass_relax": 5}, "ib_mass_relax with amr does not support a reacting body"),
             ({"chemistry": "T", "cantera_file": "h2o2.yaml", "ib_surface_wrt": "T"}, "ib_surface_wrt"),
             ({"chemistry": "T", "cantera_file": "h2o2.yaml", "ib_heat_wrt": "T"}, "ib_heat_wrt (not yet validated)"),
-            ({"patch_ib(1)%thermal_bc": 3, "patch_ib(1)%Twall": 600.0, "patch_ib(1)%rho_solid": 2000.0, "patch_ib(1)%cp_solid": 700.0}, "no thermal_bc = 2 or 3"),
+            ({"patch_ib(1)%thermal_bc": 3, "patch_ib(1)%Twall": 600.0, "patch_ib(1)%rho_solid": 2000.0, "patch_ib(1)%cp_solid": 700.0}, "no thermal_bc = 3"),
         ]
         stl = {**ib, "patch_ib(1)%geometry": 5, "patch_ib(1)%model_id": 1, "num_stl_models": 1}
         validate_case_constraints(stl, "simulation")
@@ -1225,7 +1230,6 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertAccepts({**self.case(v_blow=1.0, inj_radius=0.05), **mech})
         self.assertRejects({**flux, "patch_ib(1)%moving_ibm": 1}, "ib_flux_wall requires every immersed boundary to be fixed")
         self.assertRejects({**flux, "hypoelasticity": "T"}, "ib_flux_wall is not supported with hypoelasticity")
-        self.assertRejects({**self.case(), **mech, "amr": "T"}, "ib_flux_wall is not supported with amr")
         second = {**flux, "num_ibs": 2, **{k.replace("patch_ib(1)", "patch_ib(2)"): v for k, v in flux.items() if k.startswith("patch_ib(1)%") and "surface_reaction" not in k}}
         self.assertAccepts(second)
         self.assertRejects({**second, "patch_ib(2)%moving_ibm": 1}, "ib_flux_wall requires every immersed boundary to be fixed")

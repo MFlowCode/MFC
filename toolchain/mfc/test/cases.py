@@ -5804,6 +5804,23 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             override_tol=1e-6,
         )
     )
+    # In the block: the energy-balance wall (each block solves it at its own ghosts), the initial thermal layer (evaluated on the
+    # block's cells) and ib_flux_wall (each block lays out its own wall fields). 64 cells: on 2 ranks the 16-cell block, across the
+    # rank seam, still fits a rank's local grid
+    react_amr_mods = {"m": 63, "n": 63, "parallel_io": "F", "t_stop": 1.0e-5, "t_save": 1.0e-5, "bc_x%beg": -3, "bc_x%grcbc_in": "F", **react_amr}
+    react_amr_mods.update({"amr_block_beg(1)": 24, "amr_block_end(1)": 39, "amr_block_beg(2)": 20, "amr_block_end(2)": 35})
+    energy = {"patch_ib(1)%thermal_bc": 2, "patch_icpp(1)%alpha_rho(1)": 0.2336783034007213, "bc_x%alpha_rho_in(1)": 0.2336783034007213}
+    for label, extra in (("Energy Balance", energy), ("Thermal Layer", {"patch_ib(1)%thermal_layer": 1.0e-3}), ("Flux Wall", {"ib_flux_wall": "T"})):
+        for ppn in (1, 2):
+            cases.append(
+                define_case_f(
+                    f"2D -> Chemistry -> IBM Reacting Surface -> AMR -> {label}" + (" -> 2 MPI Ranks" if ppn == 2 else ""),
+                    "examples/2D_ibm_reacting_surface/case.py",
+                    mods={**react_amr_mods, **extra},
+                    ppn=ppn,
+                    override_tol=1e-6,
+                )
+            )
 
     # No registered case for the reacting surface: the ibm_reacting_surface Example is
     # auto-registered from examples/ and covers it, including the species side of the
@@ -7262,6 +7279,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "isothermal", {"amr_max_grid_size": 32, **isothermal}))
         spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chk_ib, **isothermal})
         cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> isothermal", spec))
+        # An injection port under ib_flux_wall (no chemistry): the block lays out its own port faces' wall fields
+        port = {"patch_ib(1)%v_blow": 0.05, "patch_ib(1)%inj_fluid": 1, "patch_ib(1)%inj_rho": 1.5, "patch_ib(1)%inj_radius": 0.06}
+        port.update({"patch_ib(1)%inj_center(1)": 0.1, "ib_flux_wall": "T", "riemann_solver": 2})
+        cases.append(define_case_d(stack, "inj_fluid port -> ib_flux_wall", {"amr_max_grid_size": 32, **port}))
+        spec = ConvergenceSpec(runner=run_amr_check, case_path="", expected_order=0.0, tol=1.0e-8, params={**chk_ib, **port})
+        cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> inj_fluid port -> ib_flux_wall", spec))
         # Inert H2/air species and heat diffusion across x = L/2 (300 K air | 500 K H2/N2, same pressure) past the body: the fine
         # frames read the fine markers and the blocks' own ghost conduction temperatures (the coarse ones gave 6e-6 in the core)
         chem_ib = {k: v for k, v in chk_ib.items() if not k.startswith("patch_icpp")}
@@ -7326,6 +7349,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         spec = ConvergenceSpec(runner=run_amr_check, case_path="examples/2D_ibm_reacting_surface/case.py", expected_order=0.0, tol=1.0e-8, params=react)
         spec.extra_args = ["--", "-j", "4"]
         cases.append(define_convergence_case("Convergence -> amr_check -> 2D -> immersed body -> reacting surface", spec))
+        # The same with the energy-balance wall, the initial thermal layer (the block evaluates it on its own cells, so its initial
+        # data is the fine grid's) and ib_flux_wall (the block's own wall fields)
+        for label, extra in (("thermal_bc = 2", {"patch_ib(1)%thermal_bc": 2}), ("thermal_layer", {"patch_ib(1)%thermal_layer": 3.0e-4}), ("ib_flux_wall", {"ib_flux_wall": "T"})):
+            # 1e-7 for the energy balance: its bracketed solve stops at its own tolerance (5.6e-9 measured on MI250X)
+            tol = 1.0e-7 if "thermal_bc" in label else 1.0e-8
+            spec = ConvergenceSpec(runner=run_amr_check, case_path="examples/2D_ibm_reacting_surface/case.py", expected_order=0.0, tol=tol, params={**react, **extra})
+            # level 0 starts from pre_process's layer at the coarse centres, the block from its own
+            spec.extra_args = (["--ic-on-blocks"] if "thermal_layer" in label else []) + ["--", "-j", "4"]
+            cases.append(define_convergence_case(f"Convergence -> amr_check -> 2D -> immersed body -> reacting surface -> {label}", spec))
         # Body force and torque from the face fluxes: taken on the fine block, which covers the body, so D/ib_forces.dat is the
         # fine-grid force (the coarse faces under the block are skipped)
         cases.append(define_case_d(stack, "ib forces", {"amr_max_grid_size": 32, "ib_state_wrt": "T", "ib_force_wrt": "T"}))
