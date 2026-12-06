@@ -23,7 +23,8 @@ module m_amr_advance
         & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
         & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
         & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers, ib_wall_col, &
-        & s_ibm_wall_columns, s_wc_records, s_wc_from_box, f_wall_column_dt, s_ib_flux_wall_slab
+        & s_ibm_wall_columns, s_wc_records, s_wc_from_box, f_wall_column_dt, s_ib_flux_wall_slab, s_wc_book_cut, &
+        & f_ib_stage_weight, f_ib_cov_mode
     use m_ib_wall_column, only: wc_nrec, f_wc_count
     use m_variables_conversion, only: s_convert_conservative_to_primitive_variables
     use m_amr_state
@@ -205,6 +206,10 @@ contains
         loc_cur = amr_loc_of(amr_cur)
         call s_amr_br_load(loc_cur)
         call s_ibm_correct_state(amr_cons_br, q_prim_b, pb_in, mv_in, amr_block_level(amr_cur))
+        ! the guard cut this stage's (batched) RHS used, booked before the columns refresh it (s_accumulate_ib_face_fluxes)
+        if (ib_wall_col .and. ib_exchange .and. (ib_heat_wrt .or. ib_mass_relax > 0)) then
+            call s_wc_book_cut(f_ib_stage_weight(s)*ib_dt_frac, f_ib_cov_mode(.true.), amr_cov_n)
+        end if
         ! the block's temperatures from this stage's RHS (s_amr_batch_post_rk_hooks)
         call s_ibm_wall_columns(amr_cons_br, q_prim_b, amr_T_blk, s)
         loc_cur = amr_loc_of(amr_cur)

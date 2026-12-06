@@ -4463,24 +4463,37 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         ! Wall columns: the body books the column's flux, i.e. the gas faces' flux plus the guard's cut of the gas drain (once per
-        ! stage), on the finest level holding the column's ghost, weighted as the faces are
-        if (ib_wall_col .and. heat .and. all_ibs .and. idir == 1 .and. n_wc > 0) then
-            $:GPU_PARALLEL_LOOP(private='[i, c, g, sh]', copyin='[wm, cv, nc]', present='[ghost_points]')
-            do c = 1, n_wc
-                ! unconditional: a private scalar set only under an if is undefined on NVHPC GPUs
-                i = max(wc_gp(c), 1)
-                g = max(ghost_points(i)%ib_patch_id, 0)  ! local body slot, as ib_part is indexed since #2330
-                sh = f_ib_shard(ghost_points(i)%loc(1), ghost_points(i)%loc(2), ghost_points(i)%loc(3))
-                if (wc_on(c) == 1 .and. .not. f_ib_covered(ghost_points(i)%loc(1), ghost_points(i)%loc(2), &
-                    & ghost_points(i)%loc(3), cv, nc)) then
-                    $:GPU_ATOMIC(atomic='update')
-                    ib_part(1, sh, g) = ib_part(1, sh, g) + wm*wc_cut(c)
-                end if
-            end do
-            $:END_GPU_PARALLEL_LOOP()
-        end if
+        ! stage). A fine pass runs on the batch's slab without its members' columns: each block books its own
+        ! (s_amr_ib_correct_fine).
+        if (ib_wall_col .and. heat .and. all_ibs .and. idir == 1 .and. .not. fine) call s_wc_book_cut(wm, cv, nc)
 
     end subroutine s_accumulate_ib_face_fluxes
+
+    !> Book the frame's active wall columns' guard cut (wc_cut, as its last RHS used it) to their bodies with weight wgt, skipping
+    !! columns under a finer AMR level (f_ib_covered mode cv, nc child boxes)
+    impure subroutine s_wc_book_cut(wgt, cv, nc)
+
+        real(wp), intent(in) :: wgt
+        integer, intent(in)  :: cv, nc
+        integer              :: i, c, g, sh, c0, c1
+
+        if (n_wc == 0) return
+        c0 = wc_c0; c1 = c0 + n_wc
+        $:GPU_PARALLEL_LOOP(private='[i, c, g, sh]', copyin='[wgt, cv, nc, c0, c1]', present='[ghost_points]')
+        do c = c0 + 1, c1
+            ! unconditional: a private scalar set only under an if is undefined on NVHPC GPUs
+            i = max(wc_gp(c), 1)
+            g = max(ghost_points(i)%ib_patch_id, 0)  ! local body slot, as ib_part is indexed since #2330
+            sh = f_ib_shard(ghost_points(i)%loc(1), ghost_points(i)%loc(2), ghost_points(i)%loc(3))
+            if (wc_on(c) == 1 .and. .not. f_ib_covered(ghost_points(i)%loc(1), ghost_points(i)%loc(2), ghost_points(i)%loc(3), &
+                & cv, nc)) then
+                $:GPU_ATOMIC(atomic='update')
+                ib_part(1, sh, g) = ib_part(1, sh, g) + wgt*wc_cut(c)
+            end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_wc_book_cut
 
     !> Set each IB's force and torque: the fluid's share from the face fluxes of the last RHS evaluation
     !! (s_accumulate_ib_face_fluxes), plus collisions and body forces
