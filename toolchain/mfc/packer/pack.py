@@ -145,8 +145,8 @@ def compile(casepath: str) -> typing.Tuple[Pack, str]:
                 # only the last column and silently drop the rest, so every column is
                 # retained. None of them carry a header line: ib_forces.dat keeps its column
                 # names in a sibling .hdr, because a header inside the file would shift every
-                # byte offset the writer computes.
-                doubles = _extract_doubles(content)
+                # byte offset the writer computes. A rank that holds no surface writes an empty ib_surface file.
+                doubles = _extract_doubles(content) if content.strip() else []
             else:
                 # Every line is <x> <y> <z> <value> (<y> and <z> are optional). So the
                 # number of dimensions is the number of doubles in the first line minus 1.
