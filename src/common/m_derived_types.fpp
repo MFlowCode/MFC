@@ -598,8 +598,6 @@ module m_derived_types
         logical                      :: slip
         integer, dimension(3)        :: DB
         integer                      :: x_periodicity, y_periodicity, z_periodicity
-        !> Surface record (m_ibm s_record_gp_surface): area weight, wall temperature, gasified mass flux, cell centre (4:6)
-        real(wp), dimension(6) :: surf
     end type ghost_point
 
     !> Species parameters

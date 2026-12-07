@@ -187,9 +187,13 @@ module m_ibm
     logical, public                       :: inj_ctl = .false.  !< Some body has inj_tau > 0
     $:GPU_DECLARE(create='[inj_scale, inj_flow, inj_ctl]')
 
-    !> ghost_point%surf, the surface record of the latest s_ibm_correct_state, is filled when it is written (ib_surface_wrt) or
-    !! integrated (ib_exchange). Only ghost points within two cells of the surface carry a weight, so summing weight*flux over them
-    !! integrates over the surface; see s_record_gp_surface. It travels with the list, so each AMR block keeps its own in gp_park.
+    !> gp_surf(:, i), ghost point i's surface record of the latest s_ibm_correct_state (area weight, wall temperature, gasified mass
+    !! flux, cell centre 4:6), is filled when it is written (ib_surface_wrt) or integrated (ib_exchange). Only ghost points within
+    !! two cells of the surface carry a weight, so summing weight*flux over them integrates over the surface; see
+    !! s_record_gp_surface. AMR: each block's records are parked in gp_surf_park beside its list in gp_park. Kept out of
+    !! ghost_point, whose private copies in the correction kernel overflow the CCE-OMP stack when it grows.
+    real(wp), allocatable, dimension(:,:) :: gp_surf, gp_surf_park
+    $:GPU_DECLARE(create='[gp_surf, gp_surf_park]')
     logical         :: record_surface
     logical, public :: ib_exchange = .false.   !< ib_heat is accumulated: some IB has thermal_bc = 3, ib_heat_wrt or ib_mass_relax
     logical         :: ib_mass_only = .false.  !< only the mass is accumulated, from fixed bodies without AMR (s_accumulate_ib_mass)
@@ -412,6 +416,7 @@ contains
         ! CCE-OMP's descriptor (lib-4425)
         @:ALLOCATE(ghost_points(1:max_num_gps))
         @:ALLOCATE(gp_prim_new(1:sys_size, 1:max_num_gps))
+        @:ALLOCATE(gp_surf(6, 1:max_num_gps))
         $:GPU_ENTER_DATA(copyin='[gp_prim_new]')
         if (chemistry .and. chem_params%diffusion) then
             @:ALLOCATE(gp_tc_rec(4, 1:max_num_gps))
@@ -456,6 +461,7 @@ contains
             allocate (tmp_park(1:n_pool))
             call move_alloc(tmp_park, gp_park)
             $:GPU_ENTER_DATA(create='[gp_park]')
+            @:ALLOCATE(gp_surf_park(6, 1:n_pool))
         end if
         ! Ghost-cell IBM, Tseng & Ferziger JCP (2003), Mittal & Iaccarino ARFM (2005)
         call s_find_ghost_points()
@@ -851,7 +857,7 @@ contains
                                 & h_IP, dh_ccst, p_ratio, use_ccst, inj_gp]', reduction='[[nf1, nf2, nf3]]', reductionOp='[+]', &
                                 & copy='[n_not_converged, n_ill_posed]', firstprivate='[cv, nc]', present='[ghost_points]')
             do i = 1, num_gps
-                if (record_surface) ghost_points(i)%surf(1) = 0._wp
+                if (record_surface) gp_surf(1, i) = 0._wp
                 ghost_points(i)%T_cond = T_cond_unset
                 gp = ghost_points(i)
                 if (.not. gp%interp_valid) cycle
@@ -2265,7 +2271,7 @@ contains
 
     end subroutine s_report_ibm_surface
 
-    !> Store ghost point i's surface record (ghost_point%surf). The weight is the surface area the point stands for. Ghost points
+    !> Store ghost point i's surface record (gp_surf(:, i)). The weight is the surface area the point stands for. Ghost points
     !! within two cell sizes h = dV^(1/d) of the surface fill a band of volume ~2hA, so dV/(2h) each sums to the area A (a length in
     !! 2D) whatever the surface's orientation to the grid. The band lies inside the solid, where a layer at depth s has area A (1 -
     !! s/R)^(d-1) on a curved surface; for circles, spheres and cylinders the weight is scaled back by (R/(R - s))^(d-1), which
@@ -2291,34 +2297,34 @@ contains
         if (.not. (d > 0._wp .and. d <= 2._wp*h)) return
         if (f_ib_covered(gp%loc(1), gp%loc(2), gp%loc(3), cv, nc)) return
 
-        ghost_points(i)%surf(1) = dV/(2._wp*h)
+        gp_surf(1, i) = dV/(2._wp*h)
         R = patch_ib(gp%ib_patch_id)%radius
         curv = 1._wp
         if (R > 0._wp) curv = R/max(R - d, 0.5_wp*R)
         select case (patch_ib(gp%ib_patch_id)%geometry)
         case (ib_circle, ib_sphere)
-            ghost_points(i)%surf(1) = ghost_points(i)%surf(1)*curv**(num_dims - 1)
+            gp_surf(1, i) = gp_surf(1, i)*curv**(num_dims - 1)
         case (ib_cylinder)
             ! A cylinder's axis is its body-frame x, which rotation_matrix maps to its first column in the lab frame. A normal
             ! along the axis is a flat cap, which needs no correction.
             axis(:) = patch_ib(gp%ib_patch_id)%rotation_matrix(:,1)
             axial = abs(dot_product(axis, gp%levelset_norm))
-            if (axial < 0.5_wp) ghost_points(i)%surf(1) = ghost_points(i)%surf(1)*curv
+            if (axial < 0.5_wp) gp_surf(1, i) = gp_surf(1, i)*curv
         end select
 
         ! ib_flux_wall: a reacting body's records come only from the ghosts that set its face fluxes, with their faces' wall area
         if (ib_flux_wall) then
-            if (patch_ib(gp%ib_patch_id)%surface_reaction == 1) ghost_points(i)%surf(1) = f_flux_wall_record_area(ib_wall_src, &
+            if (patch_ib(gp%ib_patch_id)%surface_reaction == 1) gp_surf(1, i) = f_flux_wall_record_area(ib_wall_src, &
                 & ib_wall_theta, ib_markers, gp%loc)
         end if
 
-        ghost_points(i)%surf(2) = T_s
-        ghost_points(i)%surf(3) = 0._wp
-        if (reacting) ghost_points(i)%surf(3) = mdot_s
-        ghost_points(i)%surf(4) = x_cc(gp%loc(1))
-        ghost_points(i)%surf(5) = y_cc(gp%loc(2))
-        ghost_points(i)%surf(6) = 0._wp
-        if (num_dims == 3) ghost_points(i)%surf(6) = z_cc(gp%loc(3))
+        gp_surf(2, i) = T_s
+        gp_surf(3, i) = 0._wp
+        if (reacting) gp_surf(3, i) = mdot_s
+        gp_surf(4, i) = x_cc(gp%loc(1))
+        gp_surf(5, i) = y_cc(gp%loc(2))
+        gp_surf(6, i) = 0._wp
+        if (num_dims == 3) gp_surf(6, i) = z_cc(gp%loc(3))
 
     end subroutine s_record_gp_surface
 
@@ -2336,6 +2342,7 @@ contains
 
         if (num_gps > 0) then
             $:GPU_UPDATE(host='[ghost_points(1:num_gps)]')
+            $:GPU_UPDATE(host='[gp_surf(:, 1:num_gps)]')
         end if
 
         call s_sort_gps_by_location(order)
@@ -2343,7 +2350,7 @@ contains
         write (file_loc, '(A,I0,A,I0,A)') trim(case_dir) // '/D/ib_surface_', proc_rank, '_', save_count, '.dat'
         open (newunit=unit, file=trim(file_loc), status='replace', action='write')
         do i = 1, num_gps
-            call s_write_gp_surface(unit, ghost_points(order(i)))
+            call s_write_gp_surface(unit, ghost_points(order(i)), gp_surf(:,order(i)))
         end do
         if (allocated(ib_fine)) then
             do islot = 1, ib_coarse_slot - 1
@@ -2351,8 +2358,9 @@ contains
                 if (n_f == 0) cycle
                 off = ib_fine(islot)%off
                 $:GPU_UPDATE(host='[gp_park(off + 1:off + n_f)]')
+                $:GPU_UPDATE(host='[gp_surf_park(:, off + 1:off + n_f)]')
                 do i = 1, n_f
-                    call s_write_gp_surface(unit, gp_park(off + i))
+                    call s_write_gp_surface(unit, gp_park(off + i), gp_surf_park(:,off + i))
                 end do
             end do
         end if
@@ -2361,14 +2369,14 @@ contains
     end subroutine s_write_ib_surface
 
     !> One line of D/ib_surface: a weighted ghost point's centre, body, normal and record
-    impure subroutine s_write_gp_surface(unit, gp)
+    impure subroutine s_write_gp_surface(unit, gp, sr)
 
         integer, intent(in)           :: unit
         type(ghost_point), intent(in) :: gp
+        real(wp), intent(in)          :: sr(6)  !< its gp_surf record
 
-        if (.not. gp%surf(1) > 0._wp) return
-        write (unit, '(3ES16.8,1X,I0,3ES15.6,3ES16.8)') gp%surf(4:6), patch_ib(gp%ib_patch_id)%gbl_patch_id, gp%levelset_norm, &
-               & gp%surf(1:3)
+        if (.not. sr(1) > 0._wp) return
+        write (unit, '(3ES16.8,1X,I0,3ES15.6,3ES16.8)') sr(4:6), patch_ib(gp%ib_patch_id)%gbl_patch_id, gp%levelset_norm, sr(1:3)
 
     end subroutine s_write_gp_surface
 
@@ -2439,12 +2447,12 @@ contains
         if (num_gps > 0) then
             $:GPU_PARALLEL_LOOP(private='[i, g]')
             do i = 1, num_gps
-                if (ghost_points(i)%surf(1) > 0._wp) then
+                if (gp_surf(1, i) > 0._wp) then
                     g = ghost_points(i)%ib_patch_id
                     $:GPU_ATOMIC(atomic='update')
-                    ib_heat(1, g) = ib_heat(1, g) + ghost_points(i)%surf(1)
+                    ib_heat(1, g) = ib_heat(1, g) + gp_surf(1, i)
                     $:GPU_ATOMIC(atomic='update')
-                    ib_heat(4, g) = ib_heat(4, g) + ghost_points(i)%surf(1)*ghost_points(i)%surf(3)
+                    ib_heat(4, g) = ib_heat(4, g) + gp_surf(1, i)*gp_surf(3, i)
                 end if
             end do
             $:END_GPU_PARALLEL_LOOP()
@@ -2535,12 +2543,12 @@ contains
             if (n_f > 0) then
                 $:GPU_PARALLEL_LOOP(private='[a, g]', firstprivate='[n_f, off]')
                 do a = 1, n_f
-                    if (gp_park(off + a)%surf(1) > 0._wp) then
+                    if (gp_surf_park(1, off + a) > 0._wp) then
                         g = gp_park(off + a)%ib_patch_id
                         $:GPU_ATOMIC(atomic='update')
-                        ib_heat(1, g) = ib_heat(1, g) + gp_park(off + a)%surf(1)
+                        ib_heat(1, g) = ib_heat(1, g) + gp_surf_park(1, off + a)
                         $:GPU_ATOMIC(atomic='update')
-                        ib_heat(4, g) = ib_heat(4, g) + gp_park(off + a)%surf(1)*gp_park(off + a)%surf(3)
+                        ib_heat(4, g) = ib_heat(4, g) + gp_surf_park(1, off + a)*gp_surf_park(3, off + a)
                     end if
                 end do
                 $:END_GPU_PARALLEL_LOOP()
@@ -3260,7 +3268,7 @@ contains
                             c = c + 1
                             ghost_points(c)%loc(1) = i; ghost_points(c)%loc(2) = j; ghost_points(c)%loc(3) = k
                             ghost_points(c)%T_cond = T_cond_unset
-                            ghost_points(c)%surf(1) = 0._wp
+                            if (record_surface) gp_surf(1, c) = 0._wp
                             encoded_patch_id = ib_markers%sf(i, j, k)
                             call s_decode_patch_periodicity(encoded_patch_id, patch_id, xp, yp, zp)
                             call s_get_neighborhood_idx(patch_id, neighborhood_patch_id)
@@ -5546,6 +5554,7 @@ contains
         $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_c]')
         do a = 1, n_c
             gp_park(a) = ghost_points(a)
+            gp_surf_park(:,a) = gp_surf(:,a)
         end do
         $:END_GPU_PARALLEL_LOOP()
         if (allocated(ibw_park)) call s_ibw_park(0_8, n_c, .true., .false., [0, 0, 0])
@@ -5558,6 +5567,7 @@ contains
             $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_f, off]')
             do a = 1, n_f
                 ghost_points(a) = gp_park(off + a)
+                gp_surf(:,a) = gp_surf_park(:,off + a)
             end do
             $:END_GPU_PARALLEL_LOOP()
             call s_ibm_rebuild_corrected_gps(n_f)
@@ -5588,6 +5598,7 @@ contains
         $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_f, off]')
         do a = 1, n_f
             gp_park(off + a) = ghost_points(a)
+            gp_surf_park(:,off + a) = gp_surf(:,a)
         end do
         $:END_GPU_PARALLEL_LOOP()
         if (allocated(ibw_park)) call s_ibw_park(off, n_f, .true., .false., [0, 0, 0])
@@ -5597,6 +5608,7 @@ contains
         $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_c]')
         do a = 1, n_c
             ghost_points(a) = gp_park(a)
+            gp_surf(:,a) = gp_surf_park(:,a)
         end do
         $:END_GPU_PARALLEL_LOOP()
         call s_ibm_rebuild_corrected_gps(n_c)
@@ -5724,7 +5736,7 @@ contains
         end if
         if (allocated(ghost_points)) then
             @:DEALLOCATE(ghost_points)
-            @:DEALLOCATE(gp_prim_new)
+            @:DEALLOCATE(gp_prim_new, gp_surf)
         end if
         if (allocated(gp_tc_rec)) then
             @:DEALLOCATE(gp_tc_rec)
@@ -5735,6 +5747,9 @@ contains
         end if
         if (allocated(ibw_park)) then
             @:DEALLOCATE(ibw_park)
+        end if
+        if (allocated(gp_surf_park)) then
+            @:DEALLOCATE(gp_surf_park)
         end if
         if (allocated(mk_park)) then
             @:DEALLOCATE(mk_park)
