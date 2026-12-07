@@ -646,10 +646,11 @@ contains
 
     end subroutine s_split_axis_flux
 
-    !> True on a rank whose bottom y edge is the axis of a cylindrical grid (as m_rhs's axis treatment)
+    !> True on a rank (or an AMR block, whose frame sets bc_y%beg) whose bottom y edge is the axis of a cylindrical grid (as m_rhs's
+    !! axis treatment)
     logical function f_cyl_axis()
 
-        f_cyl_axis = cyl_coord .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS) .and. .not. amr_in_fine_advance
+        f_cyl_axis = cyl_coord .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)
 
     end function f_cyl_axis
 

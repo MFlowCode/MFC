@@ -16,6 +16,7 @@ module m_fftw
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl, only: amr_cyl_j0, amr_cyl_rl
     use m_mpi_proxy
 #if defined(MFC_GPU) && defined(__PGI)
     use cufft
@@ -29,7 +30,7 @@ module m_fftw
 
     implicit none
 
-    private; public :: s_initialize_fftw_module, s_apply_fourier_filter, s_finalize_fftw_module
+    private; public :: s_initialize_fftw_module, s_apply_fourier_filter, s_apply_fourier_filter_block, s_finalize_fftw_module
 
 #if !defined(MFC_GPU)
     include 'fftw3.f03'
@@ -65,7 +66,107 @@ module m_fftw
     integer              :: istride, ostride, rank
 #endif
 
+    !> AMR fine blocks (s_apply_fourier_filter_block): the real-space kernel of each filtered global fine ring (fb_ker(d, jg)), its
+    !! kept mode count (fb_nfq), the azimuthal cell count and level ratio they were built for, and the line copies
+    real(wp), allocatable :: fb_ker(:,:), fb_tmp(:,:,:,:)
+    integer, allocatable  :: fb_nfq(:)
+    integer               :: fb_np = -1, fb_rl = -1
+    $:GPU_DECLARE(create='[fb_ker, fb_tmp, fb_nfq]')
+
 contains
+
+    !> Modes ring jg keeps out of an azimuth of np cells: 3 on ring 0, min(floor(2 pi jg), np/2 + 1) on the others (np/2 + 1 keeps
+    !! them all). The level-0 filter's rule (s_apply_fourier_filter), applied to a ring index of any level.
+    pure integer function f_fourier_ring_modes(jg, np) result(nfq)
+
+        integer, intent(in) :: jg, np
+
+        if (jg == 0) then
+            nfq = 3
+        else
+            nfq = min(floor(2._wp*real(jg, wp)*pi), np/2 + 1)
+        end if
+
+    end function f_fourier_ring_modes
+
+    !> The azimuthal filter on an AMR fine block in 3D cylindrical coordinates, whose frame spans the whole azimuth (p + 1 cells).
+    !! Its row k is global fine ring jg = amr_cyl_j0 + k of level ratio amr_cyl_rl; rings jg < amr_cyl_rl*(fourier_rings + 1), the
+    !! radius level 0 filters, keep f_fourier_ring_modes(jg, p + 1) modes, the level-0 rule at the fine ring index. The FFT plans
+    !! are sized for level 0, so the filter is the equivalent real-space convolution with the kernel K(d) = (1 + 2 sum_{f=1}^{nfq-1}
+    !! cos(2 pi f d/(p + 1)))/(p + 1), built on the host once per (p, level ratio). Mode 0, the ring's azimuthal mean, is kept, so
+    !! the filter conserves.
+    impure subroutine s_apply_fourier_filter_block(q_cons_vf)
+
+        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
+        integer                                                :: i, j, k, l, ll, jg, np, nr, nf, j0, f, d
+        real(wp)                                               :: acc
+
+        nf = amr_cyl_rl*(fourier_rings + 1)  ! global fine rings 0:nf-1 are filtered
+        j0 = amr_cyl_j0
+        nr = min(n, nf - 1 - j0)  ! the block's last filtered row
+        if (nr < 0) return
+        np = p + 1
+        if (np /= fb_np .or. amr_cyl_rl /= fb_rl) then
+            if (allocated(fb_ker)) then
+                @:DEALLOCATE(fb_ker, fb_nfq)
+            end if
+            @:ALLOCATE(fb_ker(0:np - 1, 0:nf - 1), fb_nfq(0:nf - 1))
+            do jg = 0, nf - 1
+                fb_nfq(jg) = f_fourier_ring_modes(jg, np)
+                do d = 0, np - 1
+                    acc = 1._wp
+                    do f = 1, fb_nfq(jg) - 1
+                        acc = acc + 2._wp*cos(2._wp*pi*real(f*d, wp)/real(np, wp))
+                    end do
+                    fb_ker(d, jg) = acc/real(np, wp)
+                end do
+            end do
+            $:GPU_UPDATE(device='[fb_ker, fb_nfq]')
+            fb_np = np; fb_rl = amr_cyl_rl
+        end if
+        if (allocated(fb_tmp)) then
+            if (size(fb_tmp, 1) < np .or. size(fb_tmp, 2) < m + 1 .or. size(fb_tmp, 3) < nr + 1) then
+                @:DEALLOCATE(fb_tmp)
+            end if
+        end if
+        if (.not. allocated(fb_tmp)) then
+            @:ALLOCATE(fb_tmp(0:np - 1, 0:m, 0:nr, 1:sys_size))
+        end if
+
+        $:GPU_PARALLEL_LOOP(collapse=4, copyin='[np, nr]')
+        do i = 1, sys_size
+            do k = 0, nr
+                do j = 0, m
+                    do l = 0, np - 1
+                        fb_tmp(l, j, k, i) = real(q_cons_vf(i)%sf(j, k, l), wp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        ! a ring keeping every mode (np/2 + 1) is unchanged
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[jg, ll, acc]', copyin='[np, nr, j0]')
+        do i = 1, sys_size
+            do k = 0, nr
+                do j = 0, m
+                    do l = 0, np - 1
+                        jg = j0 + k
+                        if (fb_nfq(jg) < np/2 + 1) then
+                            ! about the line's first value: the kernel sums to 1, so a uniform ring stays exact
+                            acc = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do ll = 0, np - 1
+                                acc = acc + fb_ker(modulo(l - ll, np), jg)*(fb_tmp(ll, j, k, i) - fb_tmp(0, j, k, i))
+                            end do
+                            q_cons_vf(i)%sf(j, k, l) = real(fb_tmp(0, j, k, i) + acc, stp)
+                        end if
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_apply_fourier_filter_block
 
     !> Initialize the FFTW module
     impure subroutine s_initialize_fftw_module
@@ -297,6 +398,12 @@ contains
         call fftw_destroy_plan(fwd_plan)
         call fftw_destroy_plan(bwd_plan)
 #endif
+        if (allocated(fb_ker)) then
+            @:DEALLOCATE(fb_ker, fb_nfq)
+        end if
+        if (allocated(fb_tmp)) then
+            @:DEALLOCATE(fb_tmp)
+        end if
 
     end subroutine s_finalize_fftw_module
 

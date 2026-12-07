@@ -1031,7 +1031,10 @@ contains
 
         call nvtxStartRange("RHS-RECONSTRUCTION")
 
-        if (.not. surface_tension) then
+        ! The capillary stress model reconstructs the pressure at first order. The balanced-force model needs it at the order of
+        ! the colour function: its flux takes p - sigma*kappa_f*c, uniform at a drop's equilibrium only if p and c are
+        ! reconstructed alike.
+        if (.not. surface_tension .or. surface_tension_model == surface_tension_model_csf) then
             if ((.not. weno_Re_flux) .or. int_comp > 0) then
                 ! Reconstruct densitiess
                 iv%beg = 1; iv%end = sys_size
@@ -2023,8 +2026,9 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
             end if
 
-            ! the axis-singularity stress treatment belongs to the physical axis only; bc_y is not swapped by the AMR fine advance
-            if (cyl_coord .and. (.not. amr_in_fine_advance) .and. ((bc_y%beg == -2) .or. (bc_y%beg == -14))) then
+            ! the axis-singularity stress treatment belongs to the physical axis only (an AMR frame sets bc_y%beg to the axis code
+            ! only on a block resting on the axis)
+            if (cyl_coord .and. ((bc_y%beg == -2) .or. (bc_y%beg == -14))) then
                 if (viscous) then
                     call s_compute_viscous_stress_cylindrical_boundary(q_prim_vf, dq_prim_dx_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
                         & dq_prim_dy_vf(eqn_idx%mom%beg:eqn_idx%mom%end), dq_prim_dz_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
@@ -2035,7 +2039,8 @@ contains
                     call s_compute_conduction_axis_source(q_prim_vf, q_T_sf, tau_Re_vf, idwbuff(1), idwbuff(2), idwbuff(3))
                 end if
 
-                if (surface_tension .and. grid_geometry == 2) call s_compute_capillary_axis_source(q_prim_vf, rhs_vf)
+                if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
+                    & call s_compute_capillary_axis_source(q_prim_vf, rhs_vf)
 
                 if (viscous .or. heat_conduction) then
                     $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=2)
@@ -2205,7 +2210,8 @@ contains
                 end if
             end if
 
-            if (surface_tension .and. grid_geometry == 2) call s_compute_capillary_hoop_source(q_prim_vf, rhs_vf)
+            if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
+                & call s_compute_capillary_hoop_source(q_prim_vf, rhs_vf)
         else if (idir == 3) then  ! z-direction
             ! In 3D cylindrical z is theta (dz in radians): the divergence is (1/r) dF/dtheta, as in the advection path
             if (surface_tension) then
@@ -2275,7 +2281,13 @@ contains
             end if
         end if
 
-        if (surface_tension) call s_compute_capillary_work(idir, q_prim_vf, rhs_vf)
+        if (surface_tension) then
+            if (surface_tension_model == surface_tension_model_csf) then
+                call s_compute_csf_source(idir, q_prim_vf, rhs_vf)
+            else
+                call s_compute_capillary_work(idir, q_prim_vf, rhs_vf)
+            end if
+        end if
 
     end subroutine s_compute_additional_physics_rhs
 

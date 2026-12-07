@@ -674,6 +674,8 @@ See @ref equations "Equations" for the mathematical models these parameters cont
 | `t_save`                   | Real    | Time duration between data output |
 | `t_stop`                   | Real    | Simulation stop time |
 | `surface_tension`          | Logical | Activate surface tension |
+| `surface_tension_model`    | Integer | Surface tension model: [1] Capillary stress (default); [2] Balanced-force CSF |
+| `curvature_cap`            | Real    | Largest interface curvature times the local cell width; the capillary force is capped above it (default: no cap) |
 | `viscous`                  | Logical | Activate viscosity |
 | `hypoelasticity`           | Logical | Activate hypoelasticity* |
 | `riemann_hypo_ADC`         | Logical | Enable hypo anti-diffusion correction for HLLC/HLLD (default F) |
@@ -796,6 +798,10 @@ This option requires `weno_Re_flux` to be true because cell boundary values are 
 The validator rejects `weno_Re_flux = T` with `weno_avg = F`. Without the average, a cell's gradient is the difference of its own two reconstructed face values, `(vR(j) - vL(j))/dx`. With linear weights, this gradient is the fourth-order central difference, and the operator damps every mode but the checkerboard, as with the average. The nonlinear WENO weights of grid-scale noise break that behavior. In a viscous periodic box at rest, noise of 1e-6 grows to 1e-2 by t = 10 in 2D and 3D at any time step (#2435), while with `weno_avg = T` it decays. Because the same gradient also misses a jump between two cells, an impulsive start next to a wall gives zero wall shear at the first step (#2391).
 
 - `surface_tension` activates surface tension when set to ``'T'``. Requires `sigma` to be set and `num_fluids`. The color function in each patch should be assigned such that `patch_icpp(i)%%cf_val = 1` in patches where `patch_icpp(i)%%alpha = 1 - eps` and `patch_icpp(i)%%cf_val = 0` in patches where `patch_icpp(i)%%alpha = eps`.
+
+- `surface_tension_model` selects how the capillary force enters. `1` (default) adds the capillary stress tensor of Schmidmayer et al. as a momentum flux and its work as an energy source. `2` is a balanced-force continuum surface force: the HLLC flux takes the pressure less the face capillary pressure \f$\sigma\kappa_f c\f$, with the interface curvature \f$\kappa = -\nabla\cdot(\nabla c/|\nabla c|)\f$, so a drop at its Laplace pressure stays at rest when its curvature is uniform. In 2D axisymmetric coordinates the curvature includes the azimuthal term \f$-n_r/r\f$ and the capillary stress axis and hoop terms are not used. It requires `model_eqns = 2`, HLLC and `wave_speeds = 1`, and does not yet support 3D cylindrical coordinates or AMR. 
+
+- `curvature_cap` \f$C\f$ bounds the capillary pressure jump at \f$\sigma C/h\f$, \f$h\f$ the smallest width of the cell, for either model: a radius of curvature below \f$h/C\f$ (a fragment of a few cells) is not resolved by the curvature estimate, which then sets an unbounded capillary pressure. Model 2 caps \f$|\kappa|\f$ at \f$C/h\f$. Model 1 has no curvature of its own: it scales \f$\nabla c\f$ by \f$\min(1, C/(h|\kappa|))\f$ with the curvature \f$\kappa\f$ of model 2, which scales its stress (homogeneous of degree one in \f$\nabla c\f$) and so keeps it conservative. On an interface resolved by more than \f$1/C\f$ cells per radius the cap does not act. It does not support AMR or 3D cylindrical coordinates.
 
 - `viscous` activates viscosity when set to ``'T'``, which requires `Re(1)` and `Re(2)` to be set.
 
@@ -1553,6 +1559,15 @@ Also rejected with ``cyl_coord = 'T'``:
 - `mixlayer_vel_profile` and `mixlayer_perturb`: the temporal mixing layer is planar about `y = 0`.
 - In 2D (axisymmetric), `recon_type = 2` (MUSCL): its slopes ignore the grid spacing, so the half-width axis cell gets a wrong slope. Use WENO.
 - In 3D, `simplex_perturb`: the noise is evaluated in \f$(x, r, \theta)\f$, so it is multivalued at the axis.
+
+Block-structured AMR (``amr = 'T'``) works in 2D axisymmetric coordinates, on any number of levels, with
+`model_eqns = 2` and either `amr_prolong`. Blocks may rest on the axis. The transfers between levels and the reflux are weighted by
+the cell volume \f$r\,\Delta r\f$, so the \f$r\,\Delta r\f$-weighted mass, axial momentum and energy are conserved to
+round-off. Surface tension works on the blocks, with the axis-row capillary terms on a block's own axis rows.
+`alt_soundspeed`, `chemistry`, `ib`, `bubbles_lagrange`, `hypoelasticity` and `acoustic_source` are rejected with it.
+In 3D cylindrical coordinates AMR takes one refined level (`amr_max_level = 1`) on a periodic azimuth (`bc_z%%beg = bc_z%%end = -1`),
+and every block spans the whole azimuth (`amr_block_beg(3) = 0`, `amr_block_end(3) = p`); `surface_tension`, `viscous` and
+heat conduction (`fluid_pp(i)%%k_therm > 0`) are rejected with it. See @ref amr.
 
 ### 17. Chemistry
 

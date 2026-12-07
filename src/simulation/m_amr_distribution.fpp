@@ -17,6 +17,7 @@ module m_amr_distribution
     use m_derived_types  ! scalar_field, t_box, int_bounds_info
     use m_box, only: f_morton
     use m_global_parameters
+    use m_amr_cyl, only: amr_cyl3
     use m_constants, only: K_ib
     use m_mpi_proxy, only: s_mpi_abort
     use m_ibm, only: ib_markers
@@ -877,10 +878,12 @@ contains
         integer                 :: tc(3), cur(3), k, d, dd, ntl, s, minw, wmin
         integer(8)              :: n, tgt, nbest
         integer                 :: tc0(3)
-        logical                 :: have0
+        logical                 :: have0, tdim(3)
 
         tc = amr_maxc_fit
         if (amr_max_grid_size > 0 .or. num_procs == 1) return
+        ! the dims a tile may shrink in: not a 3D cylindrical block's azimuth, which it always spans
+        tdim = amr_dim; if (amr_cyl3) tdim(3) = .false.
         tgt = int(min(num_procs, amr_max_blocks), 8)
         wmin = (buff_size + amr_ref_ratio - 1)/amr_ref_ratio  ! narrowest tile, in coarse cells, the seam exchange supports
         cur = amr_maxc_fit; d = 0; nbest = 0_8; tc0 = amr_maxc_fit; have0 = .false.
@@ -909,13 +912,13 @@ contains
             ! master's choice, guards aside: the fallback when no size passes them
             if (.not. have0 .and. n <= int(amr_max_blocks, 8)) tc0 = cur
             if (n >= tgt) have0 = .true.
-            if (n > int(amr_max_blocks, 8) .or. all(.not. amr_dim .or. cur <= amr_rank_tile_min)) then
+            if (n > int(amr_max_blocks, 8) .or. all(.not. tdim .or. cur <= amr_rank_tile_min)) then
                 if (nbest == 0_8) tc = tc0
                 return
             end if
             do
                 d = mod(d, 3) + 1
-                if (amr_dim(d) .and. cur(d) > amr_rank_tile_min) exit
+                if (tdim(d) .and. cur(d) > amr_rank_tile_min) exit
             end do
             cur(d) = cur(d) - 1
         end do

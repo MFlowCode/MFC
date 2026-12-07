@@ -16,7 +16,7 @@ module m_amr_state
     use m_constants, only: mapCells, eos_mie_gruneisen
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_array_max
-    use m_amr_registers, only: s_amr_parent_foot
+    use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_g, f_amr_cyl_child_xi
     use m_bubbles_EL, only: s_lag_cloud_bbox_local
     use m_particles_EL, only: s_lag_particle_bbox_local
     use m_euler_lagrange, only: lag_amr_on
@@ -175,14 +175,15 @@ module m_amr_state
     integer :: amr_maxc_fit(3) = 1
 
     !> Swap contract (s_amr_swap_to_fine / s_amr_restore_coarse): the fine advance swaps these coarse globals to the block's values
-    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz); WENO/hypoelastic/IGR spacing
-    !! coefficients are recomputed instead. Any new module-level state derived from m/n/p/idwint/idwbuff/coords that a kernel reads
-    !! on the fine grid must be swapped here or refreshed per fine call, including its device copy (a stale device copy reads out of
-    !! range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in s_compute_rhs). amr_swap_depth makes the swap
-    !! re-entrant and guards an unpaired restore.
+    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz) and, with amr_cyl, bc_y%beg;
+    !! WENO/hypoelastic/IGR spacing coefficients are recomputed instead. Any new module-level state derived from
+    !! m/n/p/idwint/idwbuff/coords that a kernel reads on the fine grid must be swapped here or refreshed per fine call, including
+    !! its device copy (a stale device copy reads out of range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in
+    !! s_compute_rhs). amr_swap_depth makes the swap re-entrant and guards an unpaired restore.
     !> Saved coarse-level global state for swap/restore
     integer               :: sw_m, sw_n, sw_p
     type(int_bounds_info) :: sw_idwint(3), sw_idwbuff(3)
+    integer               :: sw_bc_y_beg  !< axisymmetric frames re-read bc_y%beg per block (s_amr_cyl_frame)
 
     !> IGR sigma-state bounce: the fine solve reuses jac/jac_old at fine indices, so the coarse contents (jac_old is the Jacobi warm
     !! start) are saved here across the fine advance.
@@ -573,11 +574,12 @@ contains
     !! smooth extremum in the next cell needs c/8 for halves and 5c/32 for quarters (without it the fill is second order there) and
     !! has a ratio near one; at the foot of a steep front c is as large as q(0) and the ratio is small; at an under- or overshoot
     !! beside a front the differences change sign and the quartic's slope is the front's, not the cell's. All children are tested so
-    !! siblings share one reconstruction (their mean stays q(0)).
+    !! siblings share one reconstruction (their mean stays q(0)). The sign tests see differences within round-off of the stencil's
+    !! magnitude as zero: otherwise a plateau's round-off noise picks the branch, and the fill jumps by up to c.
     pure real(wp) function f_amr_quartic_child(q, xi) result(v)
         $:GPU_ROUTINE(parallelism='[seq]')
         real(wp), intent(in) :: q(-2:2), xi
-        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi, o1, o3, e, vlo, vhi, dv
+        real(wp)             :: c, a, b, d, dl, dc, dr, lo, hi, o1, o3, e, vlo, vhi, dv, t, sl, sc, sr
 
         a = q(1) - q(0); b = q(0) - q(-1)
         dl = q(-2) - 2._wp*q(-1) + q(0); dc = a - b; dr = q(0) - 2._wp*q(1) + q(2)
@@ -592,8 +594,12 @@ contains
             dv = merge(sign(1._wp, xi)*o1 + e, sign(1._wp, xi)*o3 - e, nint(8._wp*abs(xi)) == 1)
         end if
         lo = min(q(-1), q(0), q(1)); hi = max(q(-1), q(0), q(1))
+        t = 1.e-12_wp*max(abs(q(-2)), abs(q(-1)), abs(q(0)), abs(q(1)), abs(q(2)))
+        sl = merge(0._wp, dl, abs(dl) <= t); sc = merge(0._wp, dc, abs(dc) <= t); sr = merge(0._wp, dr, abs(dr) <= t)
+        if (abs(a) <= t) a = 0._wp
+        if (abs(b) <= t) b = 0._wp
         c = 0._wp
-        if (dl*dc > 0._wp .and. dc*dr > 0._wp) then
+        if (sl*sc > 0._wp .and. sc*sr > 0._wp) then
             c = min(abs(dl), abs(dc), abs(dr))
             if (a*b > 0._wp) c = min(0.25_wp*c*c/max(abs(dl), abs(dc), abs(dr)), max(lo, 0._wp, -hi))
         end if
@@ -606,6 +612,29 @@ contains
         end if
 
     end function f_amr_quartic_child
+
+    !> Axisymmetric radial pass of the quartic fill: child b of global row j (level ratio rl) from the volume averages q(-2:2) of
+    !! rows j-2..j+2. Where those rows are equal-width (above the axis cell's descendants), r*q is quartic-filled as plain averages
+    !! and divided by the child's centroid radius, so the children's r dr-weighted mean is q(0) and a uniform state stays exact;
+    !! nearer the axis, minmod-limited linear about the parent's volume centroid (f_amr_cyl_child_xi).
+    pure real(wp) function f_amr_cyl_quartic_child(q, j, b, rr, rl) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: q(-2:2)
+        integer, intent(in)  :: j, b, rr, rl
+        real(wp)             :: w(-2:2), off
+        integer              :: k
+
+        off = real(b, wp) - 0.5_wp*real(rr - 1, wp)
+        if (j - 2 >= rl) then
+            do k = -2, 2
+                w(k) = q(k)*f_amr_cyl_g(j + k, rl)
+            end do
+            v = real(rr, wp)*f_amr_quartic_child(w, off/real(rr, wp))/(real(rr, wp)*f_amr_cyl_g(j, rl) + off)
+        else
+            v = q(0) + minmod(q(1) - q(0), q(0) - q(-1))*f_amr_cyl_child_xi(j, b, rr, rl)
+        end if
+
+    end function f_amr_cyl_quartic_child
 
     !> Point fs(i) at column c = i - sys_size of the pb/mv pair (pb(:,:,:,q,b) for c <= nnode*nb, then mv's), lower bounds lo.
     impure subroutine s_amr_view_pbmv(fs, i, pb, mv, lo)

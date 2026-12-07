@@ -835,8 +835,8 @@ def check_cluster_menu_slugs(repo_root: Path) -> list[str]:
         return []
 
     # Cluster definitions in toolchain/modules are "<slug> <System Name>". The
-    # "<slug>-{all,cpu,gpu}[-unload] <modules...>" lines carry the module lists.
-    module_list_line = re.compile(r"-(all|cpu|gpu)(-unload)?$")
+    # "<slug>-{all,cpu,gpu}[-unload|-use] <modules...>" lines carry the module lists.
+    module_list_line = re.compile(r"-(all|cpu|gpu)(-unload|-use)?$")
     defined = set()
     for raw_line in modules.read_text().splitlines():
         line = raw_line.strip()

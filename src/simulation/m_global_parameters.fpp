@@ -533,6 +533,8 @@ contains
         adv_src_mode = adv_src_mode_unset
         use_nc_iface_vel = .false.
         low_Mach = 0
+        surface_tension_model = surface_tension_model_stress
+        curvature_cap = dflt_real
         wave_speeds = dflt_int
         null_weights = .false.
         precision = 2
@@ -1209,6 +1211,8 @@ contains
         end if
 
         if (amr) then
+            ! axisymmetric: each block advances alone, since its radial coordinates, WENO weights and axis rows are its own
+            if (cyl_coord) amr_bat_lim = 1
             ! the batched fine advance runs one s_compute_rhs over up to amr_bat_lim same-extent blocks stacked along the last
             ! active dimension, each with its ghost shell: the scratch must hold that slab. A block is bounded by amr_maxc_fit
             ! (m_amr): this rank's half-extent bounds it only without amr_max_grid_size, which caps the global half-extent.
@@ -1223,6 +1227,8 @@ contains
                 cap = (cap + 1)/amr_ref_ratio
                 if (amr_max_grid_size > 0) cap = min(cap, amr_max_grid_size)
                 if (ib .and. amr_regrid_int == 0) cap = max(cap, amr_block_end(sd) - amr_block_beg(sd) + 1)
+                ! 3D cylindrical: a block spans the whole azimuth (one rank holds it: num_procs_z = 1)
+                if (cyl_coord .and. p > 0) cap = max(cap, p + 1)
                 idwbuff_alloc(sd)%end = max(idwbuff_alloc(sd)%end, amr_bat_lim*(amr_ref_ratio*cap + 2*buff_size) - buff_size - 1)
             end block
         end if
@@ -1247,6 +1253,7 @@ contains
         else
             grid_geometry = 3
         end if
+        $:GPU_UPDATE(device='[grid_geometry]')
 
         ! nc_iface_vel: use_nc_iface_vel enables a second export channel. Use it when the Riemann solver must expose interface
         ! velocities beyond what flux_src already provides:

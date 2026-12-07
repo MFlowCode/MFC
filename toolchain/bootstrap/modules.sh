@@ -207,6 +207,14 @@ else
     module purge > /dev/null 2>&1
 fi
 
+# Module directories outside the system tree (e.g. a group-shared install); after the reset, which drops them
+USE_DIRS="$(__extract "$u_c-all-use") $(__extract "$u_c-$cg-use")"
+for _dir in $USE_DIRS; do
+    log " $ module use $_dir"
+    module use "$_dir"
+done
+unset _dir USE_DIRS
+
 # Collect the module names a line at a time. __extract() concatenates every
 # matching line, which would let one line's assignments swallow the next line's
 # module names, so the assignment-aware split has to happen per line.
