@@ -6138,6 +6138,17 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     override_tol=1e-6,
                 )
             )
+    # A moving body elsewhere: the fixed lumped body still takes its face heat on the block (Twall drifts ~10 K)
+    mover = {"num_ibs": 2, "patch_ib(2)%geometry": 2, "patch_ib(2)%x_centroid": 2.0e-3, "patch_ib(2)%y_centroid": 2.0e-3, "patch_ib(2)%radius": 5.0e-4}
+    mover.update({"patch_ib(2)%slip": "F", "patch_ib(2)%moving_ibm": 1, "patch_ib(2)%vel(1)": 0.0, "patch_ib(2)%vel(2)": 1.0})
+    cases.append(
+        define_case_f(
+            "2D -> Chemistry -> IBM Reacting Surface -> Lumped Wall -> AMR -> Moving Body",
+            "examples/2D_ibm_reacting_surface/case.py",
+            mods={**react_amr_mods, **lumped_amr, "ib_heat_wrt": "F", **mover},
+            override_tol=1e-6,
+        )
+    )
 
     # The thermostat on the reacting-surface cylinder in a periodic box: the source and the controller's sums skip the body.
     ibm_thermostat_mods = {

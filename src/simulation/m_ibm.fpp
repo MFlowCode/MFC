@@ -4290,13 +4290,14 @@ contains
         ! AMR: each face counts on the finest level covering its fluid cell. The coarse pass of a stage starts the sums and skips
         ! covered cells (cov = 1, the cell map); a fine frame adds its faces, skipping those under its own children (cov = 2, their
         ! boxes). A fine frame takes interior faces only (its markers have no ghosts; bodies sit inside their blocks), and the heat
-        ! of fixed bodies only (it has no wall velocity without the forces). Subcycled with a force-driven body (sub): the coarse
-        ! stages move it on all their faces; ib_ft_sub collects the step's impulse correction, the fine faces times dt_l and the
-        ! stage weight less the covered coarse faces times dt and the stage weight (s_correct_ib_subcycle_impulse). The mass and
-        ! heat (ib_exchange) are taken on the finest level in every mode, a subcycled fine face weighted by ib_dt_frac.
+        ! of fixed bodies only: a moving body's heat stays on level 0, all its faces (no wall velocity there without the forces).
+        ! Subcycled with a force-driven body (sub): the coarse stages move it on all their faces; ib_ft_sub collects the step's
+        ! impulse correction, the fine faces times dt_l and the stage weight less the covered coarse faces times dt and the stage
+        ! weight (s_correct_ib_subcycle_impulse). The mass and heat (ib_exchange) are taken on the finest level in every mode, a
+        ! subcycled fine face weighted by ib_dt_frac.
         fine = amr_in_fine_advance
         mass = ib_exchange
-        heat = mass .and. .not. (fine .and. moving_immersed_boundary_flag)
+        heat = mass
         sub = amr .and. amr_subcycle .and. any(patch_ib(1:num_ibs)%moving_ibm >= 2)
         cov = 0
         if (amr .and. (sub .or. .not. amr_subcycle)) cov = merge(2, 1, fine)
@@ -4432,7 +4433,9 @@ contains
                                     end if
                                 end do
                             end if
-                            if (heat .and. .not. covd .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3)) then
+                            if (heat .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3) &
+                                & .and. merge(patch_ib(ib_id)%moving_ibm == 0, .not. covd .or. patch_ib(ib_id)%moving_ibm > 0, &
+                                & fine)) then
                                 f_E = f_ib_face_flux(hatR, j, k, l, eqn_idx%E)
                                 if (has_src_E) f_E = f_E + flux_src_rs_vf(j, k, l, eqn_idx%E)
                                 if (patch_ib(ib_id)%moving_ibm > 0) then
@@ -5940,6 +5943,8 @@ contains
         if (allocated(gp_park)) then
             @:ALLOCATE(ibw_park(ibw_a, size(gp_park, kind=8)))
         end if
+        ibw_fine = .false.
+        $:GPU_UPDATE(device='[ibw_fine]')
 
         call s_ib_wall_src_zero()
         call s_ib_flux_wall_areas()
