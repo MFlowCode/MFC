@@ -35,7 +35,7 @@ contains
         #:if not MFC_CASE_OPTIMIZATION or riemann_solver in (-1, 4)
             ! Local variables:
 
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
                 real(wp), dimension(amd_num_fluids_max) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
             #:else
                 real(wp), dimension(num_fluids) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R

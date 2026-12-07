@@ -118,6 +118,7 @@ macro(HANDLE_SOURCES target useCommon)
                                  -D MFC_${CMAKE_Fortran_COMPILER_ID}
                                  -D MFC_${${target}_UPPER}
                                  -D MFC_COMPILER="${CMAKE_Fortran_COMPILER_ID}"
+                                 -D MFC_OMP_OFFLOAD=$<BOOL:${MFC_OpenMP}>
 				                 -D MFC_CASE_OPTIMIZATION=False
                                  -D chemistry=False
                                  -D eos_state_dependent=False

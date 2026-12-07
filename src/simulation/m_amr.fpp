@@ -236,7 +236,7 @@ contains
 
     end subroutine s_amr_init_first_blocks
 
-    !> Check the fixed AMR tag ranges (clusterer at 16384, keyed bands from 65536) against IB tags and MPI_TAG_UB.
+    !> Check the AMR tag ranges (clusterer at 16384, bands from 65536) against IB tags; fit band generations to MPI_TAG_UB.
     impure subroutine s_amr_init_tags()
 
 #ifdef MFC_MPI
@@ -251,7 +251,8 @@ contains
 #ifdef MFC_MPI
         call MPI_Comm_get_attr(MPI_COMM_WORLD, MPI_TAG_UB, tag_ub, tag_ub_set, ierr)
         @:ASSERT(tag_ub_set, "MPI_TAG_UB attribute unavailable")
-        @:ASSERT(amr_tag_base + amr_n_bands*65536 <= tag_ub, "AMR keyed-tag band space exceeds MPI_TAG_UB")
+        amr_tag_ngen = int(min(16_MPI_ADDRESS_KIND, (tag_ub + 1 - amr_tag_base)/(amr_n_bands*4096)))
+        @:ASSERT(amr_tag_ngen >= 2, "MPI_TAG_UB too small for the AMR keyed-tag bands")
 #endif
 
     end subroutine s_amr_init_tags

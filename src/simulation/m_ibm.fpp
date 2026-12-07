@@ -763,7 +763,7 @@ contains
         type(wall_fill) :: wf  !< Quadratic wall-normal fill of the current ghost point
         integer :: nf1, nf2, nf3  !< Per-call fill-tier tallies
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_rho_IP, alpha_IP, alpha_rho_GP
             real(wp), dimension(amd_nb_max)         :: r_IP, v_IP, pb_IP, mv_IP
             real(wp), dimension(18)                 :: nmom_IP
@@ -2705,7 +2705,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf, q_start_vf, q_prim_vf
         logical, intent(in)                                    :: halo
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_rho_f, alpha_f
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho_f, alpha_f
@@ -3691,7 +3691,7 @@ contains
         real(wp), intent(inout) :: pres_IP
         real(wp), dimension(3), intent(inout) :: vel_IP
         real(wp), intent(inout) :: c_IP
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(inout) :: alpha_IP, alpha_rho_IP
         #:else
             real(wp), dimension(num_fluids), intent(inout) :: alpha_IP, alpha_rho_IP

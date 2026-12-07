@@ -36,7 +36,7 @@ contains
         ! Compiled only when case optimization selects this solver
 
         #:if not MFC_CASE_OPTIMIZATION or riemann_solver in (-1, 5)
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
                 real(wp), dimension(amd_num_fluids_max) :: alpha_rho_L, alpha_rho_R
                 real(wp), dimension(num_dims_max)       :: vel_L, vel_R
                 real(wp), dimension(amd_num_fluids_max) :: alpha_L, alpha_R

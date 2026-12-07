@@ -777,7 +777,7 @@ contains
             logical                                                :: dta, dtb, ext, usrc, altss, amode
             real(wp)                                               :: fb, du, cu, sc, ke, en, rh
 
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
                 real(wp), dimension(amd_num_fluids_max) :: arho, alf
             #:else
                 real(wp), dimension(num_fluids) :: arho, alf
@@ -929,7 +929,7 @@ contains
         logical  :: dta, dtb, ext, usrc, altss, amode
         real(wp) :: fb, wl, wh, ml, mh, du, cu, sc, mm, ke_lo, ke_hi, en_lo, en_hi, un_lo, un_hi
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: ar_lo, ar_hi, al_lo, al_hi
         #:else
             real(wp), dimension(num_fluids) :: ar_lo, ar_hi, al_lo, al_hi
@@ -1045,7 +1045,7 @@ contains
 
         $:GPU_ROUTINE(function_name='f_amr_usrc_coef', parallelism='[seq]', cray_inline=True)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in) :: arho, alf
         #:else
             real(wp), dimension(num_fluids), intent(in) :: arho, alf

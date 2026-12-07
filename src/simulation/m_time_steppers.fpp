@@ -770,7 +770,7 @@ contains
         real(wp)                                      :: dt_prev
         real(wp)                                      :: rho  !< Cell-avg. density
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(num_dims_max)       :: vel               !< Cell-avg. velocity
             real(wp), dimension(amd_num_fluids_max) :: alpha, alpha_rho  !< Cell-avg. volume fraction, partial density
         #:else

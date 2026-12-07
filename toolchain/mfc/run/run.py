@@ -107,7 +107,7 @@ def __generate_job_script(targets, case: input.MFCInputFile, template: Template)
     env = {}
     if ARG("gpus") is not None:
         gpu_ids = ",".join([str(_) for _ in ARG("gpus")])
-        env.update({"CUDA_VISIBLE_DEVICES": gpu_ids, "HIP_VISIBLE_DEVICES": gpu_ids})
+        env.update({"CUDA_VISIBLE_DEVICES": gpu_ids, "HIP_VISIBLE_DEVICES": gpu_ids, "ZE_AFFINITY_MASK": gpu_ids})
 
     # Compute GPU mode booleans for templates
     gpu_mode = ARG("gpu")

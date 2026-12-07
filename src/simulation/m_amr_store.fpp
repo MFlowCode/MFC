@@ -526,7 +526,7 @@ contains
         b1l = amr_slots(amr_cur)%idwbuff(1)%beg; b1h = amr_slots(amr_cur)%idwbuff(1)%end
         b2l = amr_slots(amr_cur)%idwbuff(2)%beg; b2h = amr_slots(amr_cur)%idwbuff(2)%end
         b3l = amr_slots(amr_cur)%idwbuff(3)%beg; b3h = amr_slots(amr_cur)%idwbuff(3)%end
-        $:GPU_PARALLEL_LOOP(collapse=5, private='[loc, jj, kk, ll, mb]', copyin='[nb, nb, b1l, b1h, b2l, b2h, b3l, b3h, bs]')
+        $:GPU_PARALLEL_LOOP(collapse=5, private='[loc, jj, kk, ll, mb]', copyin='[nb, b1l, b1h, b2l, b2h, b3l, b3h, bs]')
         do ibm = 1, nb
             do i = 1, amr_nst
                 do l = b3l, b3h

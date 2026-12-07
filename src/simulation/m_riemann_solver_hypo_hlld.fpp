@@ -83,7 +83,7 @@ contains
 
         #:if MFC_CASE_OPTIMIZATION
             real(wp), dimension(${max(num_fluids, 2)}$) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
-        #:elif USING_AMD
+        #:elif FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
         #:else
             real(wp), dimension(num_fluids) :: alpha_L, alpha_R, alpha_rho_L, alpha_rho_R
@@ -141,7 +141,7 @@ contains
         #:if MFC_CASE_OPTIMIZATION
             real(wp), dimension(${max(num_fluids, 2)}$) :: alpha_hat, alpha_rho_hat
             real(wp), dimension(6)                      :: tau_e_hat
-        #:elif USING_AMD
+        #:elif FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_hat, alpha_rho_hat
             real(wp), dimension(6)                  :: tau_e_hat
         #:else

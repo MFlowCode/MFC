@@ -925,7 +925,7 @@ contains
         ! Non-case-optimized amdflang sizes these 0:4 (weno_num_stencils is not constant): whole-array ops span all five entries, so
         ! unused ones are zeroed (alpha) or the op is sliced (WENO5)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(-3:2) :: dvd
             real(wp), dimension(0:4)  :: poly
             real(wp), dimension(0:4)  :: alpha

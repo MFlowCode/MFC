@@ -94,14 +94,17 @@ module m_amr_state
     ! amr_mesh_epoch lives in m_global_parameters (m_amr_registers keys on it and cannot use m_amr)
     !> Tag base of the clusterer's narrow-node reductions (+ epoch mod 50). Fixed, above MFC's halo and IB tags (checked at init).
     integer, parameter :: amr_tag_narrow = 16384
-    !> Keyed wave tags: amr_tag_base + band*65536 + gen*4096 + seq, checked against MPI_TAG_UB. gen (mod 16) bumps per wave entry on
-    !! every rank; seq is the message's index in the pair's canonically ordered transfer list (block id, dim, lo before hi), so
-    !! matching is independent of posting order.
+    !> Keyed wave tags: amr_tag_base + band*amr_tag_ngen*4096 + gen*4096 + seq. gen (mod amr_tag_ngen) bumps per wave entry on every
+    !! rank; seq is the message's index in the pair's canonically ordered transfer list (block id, dim, lo before hi), so matching
+    !! is independent of posting order.
     integer, parameter :: amr_band_reflux = 0, amr_band_freg = 1, amr_band_parent_fill = 2, amr_band_stage_fill = 3, &
         & amr_band_migrate = 4, amr_band_seam = 5, amr_band_restrict_l1 = 6, amr_band_restrict_parent = 7
-    integer, parameter   :: amr_n_bands = 8
-    integer, parameter   :: amr_tag_base = 65536
-    integer              :: amr_tag_gen(0:amr_n_bands - 1) = 0
+    integer, parameter :: amr_n_bands = 8
+    integer, parameter :: amr_tag_base = 65536
+    integer            :: amr_tag_gen(0:amr_n_bands - 1) = 0
+    !> Generations per band: 16, or fewer when MPI_TAG_UB is smaller (2**18 - 1 on Aurora's MPICH); MPI's non-overtaking order
+    !! already separates successive waves, so the generation is only a guard
+    integer              :: amr_tag_ngen = 16
     integer, allocatable :: amr_tsq(:,:)      !< (0:np-1, dir) in-wave per-peer seq counters; touched-reset
     integer, allocatable :: amr_tsq_tch(:,:)  !< touched peers per dir, so the reset is O(active peers), not O(P)
     integer              :: amr_n_tsq(2) = 0
