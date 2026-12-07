@@ -1042,11 +1042,32 @@ class CaseValidator:
             "ib_heat_wrt and ib_surface_wrt with a moving immersed boundary are not supported with amr",
         )
 
-        # Body geometry, image points and the force/volume/inertia sums are Cartesian (#2592)
+        # 3D cylindrical: bodies are placed, and image points found, in Cartesian space and the face sums rotated to it; bodies
+        # of the analytic shapes, fixed or moving without collisions, with TSC image points (#2592). 2D axisymmetric: the force
+        # and mass sums are r-weighted, and a body must stay a body of revolution, so it moves along the axis only and does not spin
         cyl_coord = self.get("cyl_coord", "F") == "T"
-        self.prohibit(ib and cyl_coord and (self.get("p", 0) or 0) > 0, "ib does not support 3D cylindrical coordinates")
-        self.prohibit(ib_force_wrt and cyl_coord, "ib_force_wrt requires Cartesian coordinates")
-        self.prohibit(ib and moving and cyl_coord, "moving immersed boundaries require Cartesian coordinates")
+        cyl_3d = cyl_coord and (self.get("p", 0) or 0) > 0
+        if ib and cyl_3d:
+            for i in range(1, (num_ibs or 0) + 1):
+                geometry = self.get(f"patch_ib({i})%geometry")
+                self.prohibit(geometry not in (None, 8, 9, 10, 13), f"patch_ib({i})%geometry must be 8, 9, 10 or 13 (sphere, cuboid, cylinder, ellipsoid) in 3D cylindrical coordinates")
+                self.prohibit((self.get(f"patch_ib({i})%kin_model", 0) or 0) != 0, f"patch_ib({i})%kin_model is not supported in 3D cylindrical coordinates")
+            self.prohibit(num_particle_clouds > 0, "particle clouds are not supported in 3D cylindrical coordinates")
+            self.prohibit((self.get("collision_model", 0) or 0) != 0, "IB collisions (collision_model) are not supported in 3D cylindrical coordinates: the domain walls are not planes")
+            self.prohibit(
+                self.get("ib_ip_interp") == 1 or self.get("ib_second_order_vel", "F") == "T", "3D cylindrical immersed boundaries require TSC image points (ib_ip_interp = 2, no ib_second_order_vel)"
+            )
+        if ib and cyl_coord and not cyl_3d:
+            for i in range(1, (num_ibs or 0) + 1):
+                if (self.get(f"patch_ib({i})%moving_ibm", 0) or 0) == 0:
+                    continue
+                self.prohibit((self.get(f"patch_ib({i})%vel(2)", 0) or 0) != 0, f"patch_ib({i})%vel(2) must be 0 in 2D axisymmetric coordinates: a body moves along the axis only")
+                self.prohibit(
+                    any((self.get(f"patch_ib({i})%angular_vel({j})", 0) or 0) != 0 for j in (1, 2, 3)),
+                    f"patch_ib({i})%angular_vel must be 0 in 2D axisymmetric coordinates: a body does not rotate",
+                )
+            clouds = any((self.get(f"particle_cloud({i})%moving_ibm", 0) or 0) != 0 for i in range(1, num_particle_clouds + 1))
+            self.prohibit(clouds, "moving particle clouds require Cartesian coordinates")
 
         p = self.get("p", 0)
         for i in range(1, (num_ibs or 0) + 1):
@@ -1269,7 +1290,8 @@ class CaseValidator:
             self.prohibit(not ib, "ib_uncover_fill requires ib to be enabled")
             self.prohibit(self.get("model_eqns", 2) != 2, "ib_uncover_fill requires model_eqns = 2")
             self.prohibit(self.get("riemann_solver", 2) != 2, "ib_uncover_fill requires riemann_solver = 2 (HLLC)")
-            self.prohibit(self.get("cyl_coord", "F") == "T", "ib_uncover_fill requires Cartesian coordinates")
+            # the fill averages intensive states, so it needs no r-weighting in 2D axisymmetric coordinates
+            self.prohibit(self.get("cyl_coord", "F") == "T" and (self.get("p", 0) or 0) > 0, "ib_uncover_fill does not support 3D cylindrical coordinates")
             self.prohibit(
                 any(self.get(k, "F") == "T" for k in ("igr", "bubbles_euler", "hypoelasticity", "mhd", "surface_tension")),
                 "ib_uncover_fill is not supported with igr, bubbles, hypoelasticity, mhd or surface tension",
