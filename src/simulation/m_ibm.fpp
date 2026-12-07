@@ -5972,12 +5972,14 @@ contains
     !> ib_flux_wall: zero the wall fields (theta 1) over their whole extent
     impure subroutine s_ib_wall_src_zero()
 
-        integer :: j, k, l, q
+        integer               :: j, k, l, q
+        integer, dimension(3) :: lo, hi  !< idwbuff_alloc lives on the host only
 
-        $:GPU_PARALLEL_LOOP(private='[j, k, l, q]', collapse=3)
-        do l = idwbuff_alloc(3)%beg, idwbuff_alloc(3)%end
-            do k = idwbuff_alloc(2)%beg, idwbuff_alloc(2)%end
-                do j = idwbuff_alloc(1)%beg, idwbuff_alloc(1)%end
+        lo = idwbuff_alloc(:)%beg; hi = idwbuff_alloc(:)%end
+        $:GPU_PARALLEL_LOOP(private='[j, k, l, q]', collapse=3, copyin='[lo, hi]')
+        do l = lo(3), hi(3)
+            do k = lo(2), hi(2)
+                do j = lo(1), hi(1)
                     ib_wall_theta%sf(j, k, l) = 1._wp
                     $:GPU_LOOP(parallelism='[seq]')
                     do q = 1, ibw_a
