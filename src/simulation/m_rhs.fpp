@@ -2026,8 +2026,9 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
             end if
 
-            ! the axis-singularity stress treatment belongs to the physical axis only; bc_y is not swapped by the AMR fine advance
-            if (cyl_coord .and. (.not. amr_in_fine_advance) .and. ((bc_y%beg == -2) .or. (bc_y%beg == -14))) then
+            ! the axis-singularity stress treatment belongs to the physical axis only (an AMR frame sets bc_y%beg to the axis code
+            ! only on a block resting on the axis)
+            if (cyl_coord .and. ((bc_y%beg == -2) .or. (bc_y%beg == -14))) then
                 if (viscous) then
                     call s_compute_viscous_stress_cylindrical_boundary(q_prim_vf, dq_prim_dx_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
                         & dq_prim_dy_vf(eqn_idx%mom%beg:eqn_idx%mom%end), dq_prim_dz_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &

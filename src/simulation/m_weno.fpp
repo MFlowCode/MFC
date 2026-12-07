@@ -17,7 +17,8 @@ module m_weno
     use m_helper_basic, only: f_optional_true
     use m_nvtx
 
-    private; public :: s_initialize_weno_module, s_finalize_weno_module, s_weno, s_pack_weno_input_arr, s_weno_fine_weights
+    private; public :: s_initialize_weno_module, s_finalize_weno_module, s_weno, s_pack_weno_input_arr, s_weno_fine_weights, &
+        & s_weno_update_coefficients_y
 
     !> @name The cell-average variables that will be WENO-reconstructed unpacked into an array for performance
     !> @{
@@ -184,6 +185,17 @@ contains
         call s_compute_weno_coefficients(3, is3_weno)
 
     end subroutine s_initialize_weno_module
+
+    !> Recompute the y-direction coefficients for the installed grid: an AMR frame on a non-uniform radial grid (amr_cyl).
+    impure subroutine s_weno_update_coefficients_y()
+
+        type(int_bounds_info) :: is
+
+        if (.not. allocated(poly_coef_cbL_y)) return  ! not WENO, or 1D
+        is%beg = -buff_size; is%end = n + buff_size
+        call s_compute_weno_coefficients(2, is)
+
+    end subroutine s_weno_update_coefficients_y
 
     !> Compute WENO polynomial coefficients, ideal weights, and smoothness indicators for a given direction
     subroutine s_compute_weno_coefficients(weno_dir, is)

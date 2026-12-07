@@ -12,8 +12,9 @@ module m_amr_exchange
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
-    use m_amr_registers, only: s_amr_parent_foot
+    use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_child_w
     use m_phase_timing
     use m_amr_state
     use m_amr_wave
@@ -382,6 +383,93 @@ contains
 
     end subroutine s_amr_fx_unpack
 
+    !> Axisymmetric: the coarse conserved rows below the axis as the mirror of the rows above (radial momentum negated), so a
+    !! level-1 patch resting on the axis prolongs from them (the solver mirrors only the primitive ghosts).
+    impure subroutine s_amr_axis_mirror_cons(q)
+
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer                                               :: i, j, k, l, ivr
+        real(wp)                                              :: sg
+
+        ivr = eqn_idx%mom%beg + 1
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr]')
+        do i = 1, amr_nst
+            do l = idwbuff(3)%beg, idwbuff(3)%end
+                do j = 1, buff_size
+                    do k = idwbuff(1)%beg, idwbuff(1)%end
+                        sg = 1._wp; if (i == ivr) sg = -1._wp
+                        q(i)%sf(k, -j, l) = real(sg*real(q(i)%sf(k, j - 1, l), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_axis_mirror_cons
+
+    !> 3D cylindrical: the coarse conserved ghost layers a whole-azimuth patch reads, which the solver fills for the primitives
+    !! only: the theta ghosts as the periodic images (every rank holds the whole azimuth) and, on the axis ranks, the rows below the
+    !! axis as the rows above at theta+pi (radial and azimuthal momentum negated), as s_axis does for the primitives.
+    impure subroutine s_amr_cyl3_ghost_cons(q)
+
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer                                               :: i, j, k, l, ivr, ivt, np, nh
+        real(wp)                                              :: sg
+
+        np = p + 1; nh = np/2
+        $:GPU_PARALLEL_LOOP(collapse=4, firstprivate='[np]')
+        do i = 1, amr_nst
+            do l = 1, buff_size
+                do k = idwbuff(2)%beg, idwbuff(2)%end
+                    do j = idwbuff(1)%beg, idwbuff(1)%end
+                        q(i)%sf(j, k, -l) = q(i)%sf(j, k, np - l)
+                        q(i)%sf(j, k, p + l) = q(i)%sf(j, k, l - 1)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (.not. amr_axis_rank) return
+        ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr, ivt, np, nh]')
+        do i = 1, amr_nst
+            do l = idwbuff(3)%beg, idwbuff(3)%end
+                do k = 1, buff_size
+                    do j = idwbuff(1)%beg, idwbuff(1)%end
+                        sg = 1._wp; if (i == ivr .or. i == ivt) sg = -1._wp
+                        q(i)%sf(j, -k, l) = real(sg*real(q(i)%sf(j, k - 1, modulo(l + nh, np)), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_cyl3_ghost_cons
+
+    !> Axisymmetric: the parent patch rows below the axis (parent-fine row amr_cpat_off(2) + g2 < 0) as the mirror of the rows above
+    !! (radial momentum negated), so a child near the axis prolongs as from s_amr_axis_mirror_cons on level 0.
+    impure subroutine s_amr_axis_mirror_patch(w1, w3)
+
+        integer, intent(in) :: w1, w3
+        integer             :: i, g1, g2, g3, ivr, o2
+        real(wp)            :: sg
+
+        ivr = eqn_idx%mom%beg + 1; o2 = amr_cpat_off(2)
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr, o2]')
+        do i = 1, amr_nst
+            do g3 = 0, w3
+                do g2 = 0, -1 - o2
+                    do g1 = 0, w1
+                        sg = 1._wp; if (i == ivr) sg = -1._wp
+                        amr_cg(i)%sf(g1, g2, g3) = real(sg*real(amr_cg(i)%sf(g1, -1 - g2 - 2*o2, g3), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_axis_mirror_patch
+
     !> Level-1 fill wave, exchange phase: each level-1 box's padded coarse patch (region +/- amr_cpat_mar) is assembled on its owner
     !! from the coarse owners, one message per peer; both sides derive the transfers from replicated metadata. Slices are
     !! ring-clipped to the hollow shell unless full (init, regrid). Consume with s_amr_l1_fill_consume per owned box ascending.
@@ -395,6 +483,11 @@ contains
 
         amr_wcur = 1
         if (amr_num_blocks <= 0) return
+        if (amr_cyl3) then
+            call s_amr_cyl3_ghost_cons(q_cons_coarse)
+        else if (amr_axis_rank) then
+            call s_amr_axis_mirror_cons(q_cons_coarse)
+        end if
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
         call s_amr_wave_open(amr_wave, amr_band_stage_fill)
 
@@ -597,17 +690,20 @@ contains
                 real(wp), intent(inout), contiguous :: buf(:)
             #:endif
             integer :: i, s, g, r, n1, n2, ci, cj, ck, stot, nsl, lo, hi, md, rr, fi0, fj0, fk0, ddi, ddj, ddk, dj_hi, dk_hi, nchild
-            real(wp) :: acc
+            real(wp) :: acc, wy
+            logical :: cyl
 
             stot = f_amr_slab_push(nsl)
             if (stot == 0) return
             rr = amr_ref_ratio
             dj_hi = merge(rr - 1, 0, amr_dim(2)); dk_hi = merge(rr - 1, 0, amr_dim(3)); nchild = rr**num_dims
+            cyl = amr_cyl
             #:if SFX == 'wire'
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
-                                    & acc]', copyout='[buf]')
+                                    & acc, wy]', copyout='[buf]', firstprivate='[cyl]')
             #:else
-                $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, acc]')
+                $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
+                                    & acc, wy]', firstprivate='[cyl]')
             #:endif
             do i = 1, amr_nst
                 do g = 0, stot - 1
@@ -626,8 +722,11 @@ contains
                     acc = 0._wp
                     do ddk = 0, dk_hi
                         do ddj = 0, dj_hi
+                            ! axisymmetric: volume-weighted, the child's r*dr over the mean child's
+                            wy = 1._wp
+                            if (cyl) wy = f_amr_cyl_child_w(cj, ddj, rr, 1)
                             do ddi = 0, rr - 1
-                                acc = acc + real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
+                                acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
                             end do
                         end do
                     end do
@@ -883,6 +982,8 @@ contains
             @:ASSERT(amr_wcur <= amr_wrecv%nx .and. amr_wrecv%blk(amr_wcur) == k, "parent-fill wave: missing recv transfer")
             call s_amr_fill_drain(k, [0, 0, 0])
         end if
+        ! axisymmetric: a parent on the axis holds no conserved rows below it (its advance mirrors only the primitives)
+        if (amr_axis_bc /= 0 .and. amr_region_lo_all(2, pblk) == 0 .and. amr_cpat_off(2) < 0) call s_amr_axis_mirror_patch(w1, w3)
         call s_phase_toc(PH_GATHER)
 
     end subroutine s_amr_parent_fill_consume

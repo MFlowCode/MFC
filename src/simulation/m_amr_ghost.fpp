@@ -12,8 +12,10 @@ module m_amr_ghost
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl, only: amr_cyl
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_amr_state
+    use m_amr_registers, only: f_amr_cyl_child_xi, s_amr_cyl_parent_frame
 
     implicit none
 
@@ -42,7 +44,7 @@ contains
     end subroutine s_amr_build_ghost_slabs
 
     !> Append slab [lo, hi] to amr_slab_tab (rows: 1:3 lo, 4:6 hi, 7 flat offset, 8 cells, 9 store column, 10:12 coarse origin,
-    !! 13:15 patch frame).
+    !! 13:15 patch frame, 16:17 the axisymmetric parent frame of s_amr_cyl_parent_frame, level 0 unless set by the caller).
     impure subroutine s_amr_slab_add(lo, hi, loc, ilo, coff)
 
         integer, intent(in)  :: lo(3), hi(3), loc, ilo(3), coff(3)
@@ -51,12 +53,12 @@ contains
         if (amr_slab_n == size(amr_slab_tab, 2)) then
             tmp = amr_slab_tab(:,1:amr_slab_n)
             @:DEALLOCATE(amr_slab_tab)
-            @:ALLOCATE(amr_slab_tab(1:15, 1:2*amr_slab_n))
+            @:ALLOCATE(amr_slab_tab(1:17, 1:2*amr_slab_n))
             amr_slab_tab(:,1:amr_slab_n) = tmp
         end if
         amr_slab_n = amr_slab_n + 1
         associate (row => amr_slab_tab(:,amr_slab_n))
-            row(1:3) = lo; row(4:6) = hi; row(9) = loc; row(10:12) = ilo; row(13:15) = coff
+            row(1:3) = lo; row(4:6) = hi; row(9) = loc; row(10:12) = ilo; row(13:15) = coff; row(16) = 0; row(17) = 1
             row(7) = 0
             if (amr_slab_n > 1) row(7) = amr_slab_tab(7, amr_slab_n - 1) + amr_slab_tab(8, amr_slab_n - 1)
             row(8) = product(hi - lo + 1)
@@ -88,6 +90,8 @@ contains
         call s_amr_build_ghost_slabs(ns, sb, se)
         do j = 1, ns
             call s_amr_slab_add(sb(:,j), se(:,j), loc, amr_isect_lo, amr_cpat_off - [0, 0, pz])
+            if (amr_cyl) call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), amr_slab_tab(16, amr_slab_n), &
+                & amr_slab_tab(17, amr_slab_n))
         end do
 
     end subroutine s_amr_queue_ghost_slabs
@@ -113,7 +117,7 @@ contains
         integer                                            :: rr, lo1, lo2, lo3, advb, adve
         integer                                            :: s, nsl, lo, hi, md, g, r, n1, n2, stot
         integer                                            :: ky, kz, wy, wz, iq
-        logical                                            :: d2, d3, multi, quart, lin, shx, shy, shz
+        logical                                            :: d2, d3, multi, quart, lin, shx, shy, shz, cyl
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         real(wp)                                           :: av, asum
         real(wp)                                           :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
@@ -122,7 +126,7 @@ contains
 
         d2 = n_glb > 0; d3 = p_glb > 0
         rr = amr_ref_ratio
-        quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3)
+        quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3); cyl = amr_cyl
         multi = num_fluids > 1 .and. (.not. bubbles_lagrange)  ! EL alphas sum to beta, not 1: no sum-to-one closure
         advb = eqn_idx%adv%beg; adve = eqn_idx%adv%end
         stot = f_amr_slab_push(nsl)
@@ -153,6 +157,9 @@ contains
             if (d2) then
                 cj = lo2 + floor(real(fj, wp)/real(rr, wp)) - oy
                 xiy = (real(modulo(fj, rr), wp) - real(rr - 1, wp)*0.5_wp)/real(rr, wp)
+                ! axisymmetric children: offsets from the parent's volume centroid
+                if (amr_cyl) xiy = f_amr_cyl_child_xi(amr_slab_tab(16, s) + lo2 + floor(real(fj, wp)/real(rr, wp)), modulo(fj, &
+                    & rr), rr, amr_slab_tab(17, s))
             end if
             ci = lo1 + floor(real(fi, wp)/real(rr, wp)) - ox
             xix = (real(modulo(fi, rr), wp) - real(rr - 1, wp)*0.5_wp)/real(rr, wp)
@@ -169,7 +176,9 @@ contains
                             pl(ky) = f_amr_quartic_child(q5, xix)
                         end do
                         ln(kz) = pl(0)
-                        if (d2) ln(kz) = f_amr_quartic_child(pl, xiy)
+                        if (d2 .and. .not. cyl) ln(kz) = f_amr_quartic_child(pl, xiy)
+                        if (d2 .and. cyl) ln(kz) = f_amr_cyl_quartic_child(pl, amr_slab_tab(16, s) + lo2 + floor(real(fj, &
+                            & wp)/real(rr, wp)), modulo(fj, rr), rr, amr_slab_tab(17, s))
                     end do
                     u0 = ln(0)
                     if (d3) u0 = f_amr_quartic_child(ln, xiz)
