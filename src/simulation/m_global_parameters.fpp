@@ -533,6 +533,8 @@ contains
         adv_src_mode = adv_src_mode_unset
         use_nc_iface_vel = .false.
         low_Mach = 0
+        surface_tension_model = surface_tension_model_stress
+        curvature_cap = dflt_real
         wave_speeds = dflt_int
         null_weights = .false.
         precision = 2
