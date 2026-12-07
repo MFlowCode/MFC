@@ -1218,6 +1218,8 @@ class CaseValidator:
             "ib_flux_wall with amr does not support ib_surface_wrt or ib_heat_wrt",
         )
         self.prohibit(amr_fw and any((self.get(f"patch_ib({i})%thermal_bc", 0) or 0) == 3 for i in bodies), "ib_flux_wall with amr does not support thermal_bc = 3")
+        # the wall rates live with the ghosts of a block set and a regrid clears them, so the next stage's fine faces would be inert
+        self.prohibit(amr_fw and (self.get("amr_regrid_int", 0) or 0) != 0, "ib_flux_wall with amr requires static blocks (amr_regrid_int = 0)")
         for i in reacting:
             self.prohibit(ib_flux_wall and blows[i], f"ib_flux_wall: reacting patch_ib({i}) cannot also blow (v_blow, inj_species)")
         # The port's mass-flow control measures the flux-wall port faces and scales the injected fluid's blowing speed

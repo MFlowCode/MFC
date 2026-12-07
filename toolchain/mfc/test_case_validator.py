@@ -798,7 +798,7 @@ class TestAmrDefaults(unittest.TestCase):
                 self.assertIn("amr", str(ctx.exception))
 
     def test_ib_gates_under_amr(self):
-        """The flux wall with surface or heat output or the lumped wall, and its port flow control, are rejected; STL bodies (static,
+        """The flux wall with surface or heat output, the lumped wall or a regrid, and its port flow control, are rejected; STL bodies (static,
         moving or regridded), an analytic non-box body that regrids, the isothermal wall, reacting or not, its thermal layer, the
         surface energy balance, the lumped wall, the flux wall, ib_surface_wrt and ib_heat_wrt are allowed."""
         ib = {**self.AMR, **BASE_2D, "amr": "T", "amr_block_beg(2)": 10, "amr_block_end(2)": 30, "ib": "T", "num_ibs": 1, "fd_order": 2}
@@ -816,6 +816,7 @@ class TestAmrDefaults(unittest.TestCase):
         rejected = [
             ({**port, "patch_ib(1)%inj_tau": 1.0e-3}, "patch_ib(1)%inj_tau is not supported with amr"),
             ({**react, "ib_flux_wall": "T", "ib_surface_wrt": "T"}, "ib_flux_wall with amr does not support ib_surface_wrt or ib_heat_wrt"),
+            ({**port, "amr_regrid_int": 2, "amr_tag_eps": 0.01, "amr_buf": 2}, "ib_flux_wall with amr requires static blocks (amr_regrid_int = 0)"),
             ({**react, "ib_mass_relax": 5}, "ib_mass_relax with amr does not support a reacting body"),
         ]
         lumped = {**react, "patch_ib(1)%thermal_bc": 3, "patch_ib(1)%rho_solid": 2000.0, "patch_ib(1)%cp_solid": 700.0}
