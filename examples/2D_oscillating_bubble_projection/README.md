@@ -24,3 +24,10 @@ periods (symbols) against the linear theory (line).
 
 The measured frequency, from the zero crossings of the axis difference, is 2.454 against Lamb's 2.448 (+0.23%), and the decay
 rate fitted to the peaks is 0.125 against 0.120. The bubble's area changes by less than 1e-4 over the run.
+
+`check_oscillation.py` reads the finished run and prints these values. It exits 1 if the frequency is farther than `--tol`
+(default 1 %) from Lamb's.
+
+    python3 examples/2D_oscillating_bubble_projection/check_oscillation.py examples/2D_oscillating_bubble_projection
+
+The script imports `mfc.viz` (`PYTHONPATH=toolchain` and the interpreter of `build/venv`).

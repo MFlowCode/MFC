@@ -35,3 +35,11 @@ Test case 2 converges toward the reference more slowly: from h = 1/40 to 1/80 th
 peak goes 0.244 -> 0.249 (TP2D 0.252) and the final centroid 1.090 -> 1.104 (TP2D 1.138), and the
 final circularity (0.479) lies between FreeLIFE's and MooNMD's. The second rise-velocity peak near t = 2 is
 not yet reproduced at these resolutions, and the late rise velocity stays ~15% low.
+
+`check_bubble.py` reads a finished run and prints the minimum circularity, the maximum rise velocity and the centroid height at
+t = 3 against TP2D. It exits 1 if the rise velocity or the centroid height is farther than `--tol` (default 2 %) from the
+reference, which test case 2 is at h = 1/80.
+
+    python3 examples/2D_rising_bubble_projection/check_bubble.py examples/2D_rising_bubble_projection [--case-args "--case 2"]
+
+The script imports `mfc.viz` (`PYTHONPATH=toolchain` and the interpreter of `build/venv`).

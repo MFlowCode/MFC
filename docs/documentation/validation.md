@@ -12,5 +12,6 @@ Errors are (MFC - reference)/reference.
 - @subpage validation-chemistry-transport
 - @subpage validation-multiphase
 - @subpage validation-other-physics
+- @subpage validation-low-mach
 
 To add a family, see [How to Add a Validation Family](@ref how-to-add-a-validation-family).
