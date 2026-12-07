@@ -760,7 +760,7 @@ Each is the textbook limiter: the slope is nonzero whenever a cell's two one-sid
 - `muscl_char = T` limits the acoustic waves \f$p \pm \rho c\, u_n\f$ and the entropy parts of the partial densities, \f$\alpha_k\rho_k\f$ less \f$\alpha_k\rho_k\, \delta p / \rho c^2\f$, in place of \f$p\f$, \f$u_n\f$ and \f$\alpha_k\rho_k\f$; other variables are limited as they are.
 Limiting \f$p\f$ and \f$u_n\f$ separately turns part of an outgoing acoustic wave into an incoming one wherever the limiter acts, as at a characteristic boundary.
 With MC, Van Albada and Van Leer, characteristic boundaries reflect much less with `muscl_char = T`.
-It requires `model_eqns = 2` and stiffened-gas fluids.
+It requires `muscl_order = 2`, `model_eqns = 2` and stiffened-gas fluids, and does not support chemistry, Euler-Euler bubbles, MHD, hypo- or hyperelasticity, relativity, continuum damage or surface tension.
 
 - `int_comp` activates interface compression in the variable reconstruction using [1] THINC or [2] MTHINC (default off), with control parameters (`ic_eps`, and `ic_beta`).
 
@@ -1719,7 +1719,7 @@ Usage notes:
 
 Table [Boundary Conditions](#boundary-conditions) lists the boundary conditions supported by MFC. Their number (`#`) corresponds to the input value in `input.py` labeled `bc_[x,y,z]%[beg,end]` (see table [Simulation Algorithm Parameters](#sec-simulation-algorithm)).
 The entries labeled "Characteristic." are characteristic boundary conditions based on \cite Thompson87 and \cite Thompson90.
-They work with WENO and MUSCL reconstruction. The boundary closure matches the reconstruction's stencil: the faces whose stencil reaches the ghost cells take interpolated physical fluxes. That is the boundary face for WENO1 and MUSCL1. WENO3 and MUSCL2 add face 1/2, and WENO5 adds faces 1/2 and 3/2.
+They work with WENO and MUSCL reconstruction. The boundary cell's right-hand side comes from the characteristic (LODI) relations. Faces next to it whose reconstruction stencil would reach the ghost cells instead take fluxes interpolated from the interior physical fluxes: face 1/2 for WENO3 and MUSCL2, and faces 1/2 and 3/2 for WENO5. WENO1 and MUSCL1 need no such faces; WENO7 closes only the boundary cell.
 
 ### Generalized Characteristic Boundary conditions
 

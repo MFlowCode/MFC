@@ -1884,7 +1884,7 @@ class CaseValidator:
         if self.get("muscl_char", "F") == "T":
             self.prohibit(self._get_recon_type() != 2 or self.get("muscl_order") != 2, "muscl_char requires recon_type = 2 and muscl_order = 2")
             self.prohibit(self.get("model_eqns", 2) != 2, "muscl_char requires model_eqns = 2")
-            for flag in ["chemistry", "bubbles_euler", "mhd", "hypoelasticity", "hyperelasticity", "relativity", "cont_damage"]:
+            for flag in ["chemistry", "bubbles_euler", "mhd", "hypoelasticity", "hyperelasticity", "relativity", "cont_damage", "surface_tension"]:
                 self.prohibit(self.get(flag, "F") == "T", f"muscl_char does not support {flag}")
             state_dependent = {f.value for f in EOS_FAMILIES if f.state_dependent}
             for i in range(1, (self.get("num_fluids", 1) or 1) + 1):

@@ -1610,6 +1610,10 @@ class TestMusclChar(ConstraintTestCase):
     def test_rejects_muscl_char_other_models(self):
         self.assertRejects({**self.MUSCL, "muscl_char": "T", "model_eqns": 3}, "muscl_char requires model_eqns = 2")
 
+    def test_rejects_muscl_char_surface_tension(self):
+        # surface tension splits the MUSCL call around the energy, and the pass needs the whole primitive vector
+        self.assertRejects({**self.MUSCL, "muscl_char": "T", "surface_tension": "T"}, "muscl_char does not support surface_tension")
+
 
 class TestCylinderAxis(ConstraintTestCase):
     MSG = "length_x must be > 0 for a cylinder"

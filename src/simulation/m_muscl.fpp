@@ -267,7 +267,8 @@ contains
                     end do
                     $:END_GPU_PARALLEL_LOOP()
 
-                    if (muscl_char) then
+                    ! The pass indexes cont, mom, E and adv absolutely, so it needs the whole primitive vector (not a split call)
+                    if (muscl_char .and. v_size == sys_size) then
                         ! Limit p, the normal velocity and the partial densities in characteristic variables
                         $:GPU_PARALLEL_LOOP(collapse=3,private='[i, j, k, l, q, rho, gam, pinf, rc2, rc, wL, wR, dp, du, slope]')
                         do l = ${Z_BND}$%beg, ${Z_BND}$%end
