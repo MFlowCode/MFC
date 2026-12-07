@@ -196,7 +196,10 @@ contains
                                         if (slopeL < 0._wp) slope = -slope
                                     else if (muscl_lim == muscl_lim_van_albada) then  ! Van Albada
                                         if (slopeL*slopeR > 0._wp) then
-                                            slope = ((slopeL + slopeR)*slopeL*slopeR)/(slopeL**2._wp + slopeR**2._wp)
+                                            ! (a + b)ab/(a^2 + b^2) = M r(1 + r)/(1 + r^2), r = m/M <= 1: no underflow to 0/0
+                                            slope = min(abs(slopeL), abs(slopeR))/max(abs(slopeL), abs(slopeR))
+                                            slope = sign(max(abs(slopeL), &
+                                                         & abs(slopeR))*slope*(1._wp + slope)/(1._wp + slope*slope), slopeL)
                                         end if
                                     else if (muscl_lim == muscl_lim_van_leer) then  ! Van Leer
                                         if (slopeL*slopeR > 0._wp) then
