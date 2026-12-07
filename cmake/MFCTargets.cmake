@@ -268,6 +268,15 @@ exit 0
                     PRIVATE -gpu=keep,ptxinfo,lineinfo
                 )
 
+                # NVHPC 26 computes collapsed-loop trip counts on the device by default and then launches a grid that only
+                # fills the GPU once (560 blocks on a V100), each thread striding through the loop: WENO kernels ran 2-3x
+                # slower. Host trip counts (the 25.5 default) size the grid to the loop
+                if (CMAKE_Fortran_COMPILER_VERSION VERSION_GREATER_EQUAL 25.5)
+                    target_compile_options(${a_target}
+                        PRIVATE -gpu=tripcount:host
+                    )
+                endif()
+
                 if (MFC_Fastmath)
                     target_compile_options(${a_target}
                         PRIVATE -gpu=fastmath

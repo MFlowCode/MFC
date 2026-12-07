@@ -19,8 +19,7 @@ module m_global_parameters
     implicit none
 
     ! Logistics
-    integer :: num_procs     !< Number of processors
-    logical :: non_axis_sym  !< Use existing IC data
+    integer :: num_procs  !< Number of processors
     logical :: cfl_dt
 
     ! Computational Domain Parameters
@@ -278,6 +277,13 @@ contains
             patch_ib(i)%inj_species = 0
             patch_ib(i)%burn_rate_exp = 0._wp
             patch_ib(i)%burn_rate_pref = 0._wp
+            patch_ib(i)%inj_fluid = 0
+            patch_ib(i)%inj_rho = 0._wp
+            patch_ib(i)%inj_radius = 0._wp
+            patch_ib(i)%inj_center = 0._wp
+            patch_ib(i)%inj_profile = 0
+            patch_ib(i)%inj_swirl = 0._wp
+            patch_ib(i)%inj_tau = 0._wp
 
             ! Variables to handle moving immersed boundaries, defaulting to no movement
             patch_ib(i)%moving_ibm = 0

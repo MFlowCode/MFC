@@ -32,7 +32,7 @@ module m_riemann_solver_hllc
     use m_thermochem, only: gas_constant, get_mixture_molecular_weight, get_species_enthalpies_rt, molecular_weights
     use m_thermochem_state, only: get_mixture_caloric_state
     use m_riemann_state
-    use m_ibm, only: ib_markers, ib_wall_src, ib_wall_theta, ibw_e, ibw_u, ibw_a
+    use m_ibm, only: ib_markers, ib_wall_src, ib_wall_theta, ibw_e, ibw_u, ibw_a, ibw_m, ibw_v, ibw_f, inj_alpha_trace
 
     implicit none
 
@@ -121,11 +121,15 @@ contains
             real(wp)               :: rho_Star, E_Star, p_Star, p_K_Star, vel_K_star
             real(wp)               :: alpha_K_star, alpha_rho_K_star, p_isen_L, p_isen_R, e_K_star
             real(wp)               :: pres_SL, pres_SR, Ms_L, Ms_R
-            real(wp)               :: pcorr          !< low Mach number correction
-            logical                :: ib_fw          !< ib_flux_wall: a face between a fluid cell and a body's cell
-            integer                :: fw_o           !< its body cell's offset from the face's left cell (0 or 1)
-            real(wp)               :: fw_a, fw_m     !< signed share of the wall rates, their mass flux
-            integer                :: i, j, k, l, q  !< Generic loop iterators
+            real(wp)               :: pcorr       !< low Mach number correction
+            logical                :: ib_fw       !< ib_flux_wall: a face between a fluid cell and a body's cell
+            integer                :: fw_o        !< its body cell's offset from the face's left cell (0 or 1)
+            real(wp)               :: fw_a, fw_m  !< signed share of the wall rates, their mass flux
+            !> without chemistry: signed normal velocity of an injection face; a fluid's volume fraction in it
+            real(wp) :: fw_v, fw_al
+            integer  :: fw_f                !< without chemistry: the injected fluid (0 = impermeable)
+            real(wp) :: csf_dp_L, csf_dp_R  !< face capillary pressure sigma*kappa_f*c (surface_tension_model = 2)
+            integer  :: i, j, k, l, q       !< Generic loop iterators
 
             ! HLLC star-state helpers
             ! Constant upper bound: sys_size is a runtime value even under case optimization (a per-thread heap array)
@@ -814,7 +818,7 @@ contains
                                                             & eqn_idx%cont%end + dir_idx(1)) &
                                                             & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
                                                             & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, xi_R, &
-                                                            & xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                            & xi_M, xi_P)
                                             ! Geometrical source of the void fraction(s) is zero
                                             $:GPU_LOOP(parallelism='[seq]')
                                             do i = eqn_idx%adv%beg, eqn_idx%adv%end
@@ -832,7 +836,7 @@ contains
                                             flux_gsrc_rs_vf(${SF('')}$, &
                                                             & eqn_idx%mom%beg + 1) = -f_compute_hllc_star_momentum_flux(rho_L, &
                                                             & rho_R, vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                            & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                            & xi_R, xi_M, xi_P)
                                             flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, &
                                                             & eqn_idx%mom%beg + 1)
                                         end if
@@ -862,7 +866,7 @@ contains
                                 & 'H_avg', 'c_L', 'c_R', 'c_avg', 's_P', 's_M', 'xi_P', 'xi_M', 'xi_L']
                             #:set _hllc_s4 = ['xi_R', 'xi_L_m1', 'xi_R_m1', 'Ms_L', 'Ms_R', 'pres_SL', 'pres_SR', 's_L', 's_R', &
                                 & 's_S', 'vel_avg_rms', 'pcorr']
-                            #:set _hllc_s5 = ['ib_fw', 'fw_o', 'fw_a', 'fw_m']
+                            #:set _hllc_s5 = ['ib_fw', 'fw_o', 'fw_a', 'fw_m', 'fw_v', 'fw_al', 'fw_f', 'csf_dp_L', 'csf_dp_R']
                             #:set _hllc_a1 = ['vel_L', 'vel_R', 'Re_L', 'Re_R', 'alpha_L', 'alpha_R', 'alpha_rho_L', 'alpha_rho_R', &
                                 & 'alpha_lim_L', 'alpha_lim_R']
                             #:set _hllc_a2 = ['Ys_L', 'Ys_R', 'Xs_L', 'Xs_R', 'Gamma_iL', 'Gamma_iR', 'Cp_iL', 'Cp_iR', 'R_species', &
@@ -925,6 +929,20 @@ contains
 
                                         pres_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
                                         pres_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
+
+                                        #:if not HYPO
+                                            ! Balanced-force CSF: the face capillary pressure sigma*kappa_f*c of each side. The wave
+                                            ! speeds and the momentum flux take the pressure less it, the energy and the sound
+                                            ! speed the pressure itself.
+                                            csf_dp_L = 0._wp; csf_dp_R = 0._wp
+                                            if (surface_tension) then
+                                                if (surface_tension_model == surface_tension_model_csf) then
+                                                    csf_dp_L = sigma*f_csf_face_kappa(${NORM_DIR}$, ${SF('')}$)
+                                                    csf_dp_R = csf_dp_L*qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%c)
+                                                    csf_dp_L = csf_dp_L*qL_prim_rs_vf(${SF('')}$, eqn_idx%c)
+                                                end if
+                                            end if
+                                        #:endif
 
                                         #:if HYPO
                                             $:GPU_LOOP(parallelism='[seq]')
@@ -1118,6 +1136,11 @@ contains
                                             call s_apply_low_Mach_velocity(vel_L_rms, vel_R_rms, c_L, c_R, vel_L(dir_idx(1)), &
                                                                            & vel_R(dir_idx(1)))
                                         end if
+
+                                        #:if not HYPO
+                                            pres_L = pres_L - csf_dp_L
+                                            pres_R = pres_R - csf_dp_R
+                                        #:endif
 
                                         if (wave_speeds == wave_speeds_direct) then
                                             #:if HYPO
@@ -1372,6 +1395,17 @@ contains
                                                        & + s_P*(E_R*xi_R_m1 + xi_R*(s_S - vel_R(dir_idx(1)))*(rho_R*s_S &
                                                        & + pres_R/(s_R - vel_R(dir_idx(1)))))) + merge(1._wp, 0._wp, &
                                                        & s_L < 0._wp)*merge(1._wp, 0._wp, s_R > 0._wp)*pcorr*s_S
+
+                                            ! Balanced-force CSF: the energy flux carries the physical pressure, so the capillary
+                                            ! pressure goes back in, with the face velocity of the colour flux
+                                            if (surface_tension) then
+                                                if (surface_tension_model == surface_tension_model_csf) then
+                                                    flux_rs_vf(${SF('')}$, eqn_idx%E) = flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%E) + xi_M*csf_dp_L*(vel_L(dir_idx(1)) + s_M*xi_L_m1) &
+                                                               & + xi_P*csf_dp_R*(vel_R(dir_idx(1)) + s_P*xi_R_m1)
+                                                    csf_pc_face%sf(${SF('')}$) = xi_M*csf_dp_L + xi_P*csf_dp_R
+                                                end if
+                                            end if
                                         #:endif
 
                                         ! VOLUME FRACTION FLUX.
@@ -1412,9 +1446,11 @@ contains
                                         end if
 
                                         ! ib_flux_wall: at a face between fluid and a flux-wall body the species, mass and energy
-                                        ! fluxes are the body cell's wall rates (s_ibm_correct_state) times its area share and the
-                                        ! fluid cell's positivity factor, signed into the gas; the momentum flux keeps the pressure
-                                        ! terms and replaces what the Riemann mass flux carried with the wall's blowing gas
+                                        ! fluxes are, with chemistry, the body cell's wall rates (s_ibm_correct_state) times its
+                                        ! area share and the fluid cell's positivity factor, signed into the gas; without, an
+                                        ! injection port's fluid at the face's Riemann velocity (other faces impermeable). The
+                                        ! momentum flux keeps the pressure terms and replaces what the Riemann mass flux carried
+                                        ! with the wall's blowing gas
                                         #:if not HYPO
                                             ib_fw = .false.
                                             if (ib_flux_wall) then
@@ -1429,14 +1465,38 @@ contains
                                                             & wp)*ib_wall_src(ibw_a)%sf(${SF(' + fw_o')}$) &
                                                             & *ib_wall_theta%sf(${SF(' + 1 - fw_o')}$)
                                                 fw_m = 0._wp
-                                                $:GPU_LOOP(parallelism='[seq]')
-                                                do i = 1, num_species
-                                                    flux_rs_vf(${SF('')}$, &
-                                                               & eqn_idx%species%beg + i - 1) &
-                                                               & = fw_a*ib_wall_src(i)%sf(${SF(' + fw_o')}$)
-                                                    fw_m = fw_m + flux_rs_vf(${SF('')}$, eqn_idx%species%beg + i - 1)
-                                                end do
-                                                flux_rs_vf(${SF('')}$, eqn_idx%cont%beg) = fw_m
+                                                if (chemistry) then
+                                                    $:GPU_LOOP(parallelism='[seq]')
+                                                    do i = 1, num_species
+                                                        flux_rs_vf(${SF('')}$, &
+                                                                   & eqn_idx%species%beg + i - 1) &
+                                                                   & = fw_a*ib_wall_src(i)%sf(${SF(' + fw_o')}$)
+                                                        fw_m = fw_m + flux_rs_vf(${SF('')}$, eqn_idx%species%beg + i - 1)
+                                                    end do
+                                                    flux_rs_vf(${SF('')}$, eqn_idx%cont%beg) = fw_m
+                                                else
+                                                    ! The injected fluid (ibw_f; 0 = impermeable) at its port volume fractions and
+                                                    ! density (ibw_m), moving at this face's own Riemann velocity when that points
+                                                    ! into the fluid (zero otherwise), which is also the face velocity of the
+                                                    ! alpha*div(u) source: the fluxes then agree with the pressure field the solver
+                                                    ! sees, and the port's flow rate is set through the ghost state (inj_tau)
+                                                    fw_f = nint(ib_wall_src(ibw_f)%sf(${SF(' + fw_o')}$))
+                                                    fw_v = 0._wp
+                                                    if (fw_f > 0) fw_v = real(1 - 2*fw_o, wp)*max(real(1 - 2*fw_o, &
+                                                        & wp)*flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg), 0._wp)
+                                                    $:GPU_LOOP(parallelism='[seq]')
+                                                    do i = 1, num_fluids
+                                                        fw_al = 0._wp
+                                                        if (fw_f > 0) fw_al = merge(1._wp - real(num_fluids - 1, &
+                                                            & wp)*inj_alpha_trace, inj_alpha_trace, i == fw_f)
+                                                        flux_rs_vf(${SF('')}$, &
+                                                                   & eqn_idx%cont%beg + i - 1) &
+                                                                   & = fw_al*fw_v*ib_wall_src(ibw_m)%sf(${SF(' + fw_o')}$)
+                                                        flux_rs_vf(${SF('')}$, eqn_idx%adv%beg + i - 1) = fw_al*fw_v
+                                                        fw_m = fw_m + flux_rs_vf(${SF('')}$, eqn_idx%cont%beg + i - 1)
+                                                    end do
+                                                    flux_src_rs_vf(${SF('')}$, eqn_idx%adv%beg) = fw_v
+                                                end if
                                                 $:GPU_LOOP(parallelism='[seq]')
                                                 do i = 1, num_dims
                                                     flux_rs_vf(${SF('')}$, &
@@ -1445,7 +1505,13 @@ contains
                                                                & s_R > 0._wp)*pcorr) + fw_m*ib_wall_src(ibw_u + i &
                                                                & - 1)%sf(${SF(' + fw_o')}$)
                                                 end do
-                                                flux_rs_vf(${SF('')}$, eqn_idx%E) = fw_a*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
+                                                if (chemistry) then
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%E) = fw_a*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
+                                                else
+                                                    flux_rs_vf(${SF('')}$, &
+                                                               & eqn_idx%E) = fw_m*ib_wall_src(ibw_e)%sf(${SF(' + fw_o')}$)
+                                                end if
                                             end if
                                         #:endif
 
@@ -1588,6 +1654,8 @@ contains
                                                     do i = 1, sys_size
                                                         flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                                     end do
+                                                    ! The color function's c div(u) correction in m_rhs already carries no v/r
+                                                    if (surface_tension) flux_gsrc_rs_vf(${SF('')}$, eqn_idx%c) = 0._wp
                                                     if (s_L >= 0._wp) then
                                                         p_face = pres_L; tau_qq_face = tau_qq_L
                                                     else if (s_R <= 0._wp) then
@@ -1612,12 +1680,20 @@ contains
                                                     do i = 1, eqn_idx%E
                                                         flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                                     end do
+                                                    ! Species are advected like the mixture density, so they take the same -rho Y
+                                                    ! v/r source
+                                                    if (chemistry) then
+                                                        $:GPU_LOOP(parallelism='[seq]')
+                                                        do i = eqn_idx%species%beg, eqn_idx%species%end
+                                                            flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
+                                                        end do
+                                                    end if
                                                     ! Recalculating the radial momentum geometric source flux
                                                     flux_gsrc_rs_vf(${SF('')}$, &
                                                                     & eqn_idx%cont%end + dir_idx(1)) &
                                                                     & = f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
                                                                     & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                                    & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                                    & xi_R, xi_M, xi_P)
                                                     ! Geometrical source of the void fraction(s) is zero
                                                     $:GPU_LOOP(parallelism='[seq]')
                                                     do i = eqn_idx%adv%beg, eqn_idx%adv%end
@@ -1637,7 +1713,7 @@ contains
                                                                 & eqn_idx%mom%beg + 1) = &
                                                                 & -f_compute_hllc_star_momentum_flux(rho_L, rho_R, &
                                                                 & vel_L(dir_idx(1)), vel_R(dir_idx(1)), s_M, s_P, s_S, xi_L, &
-                                                                & xi_R, xi_M, xi_P, dir_flg(dir_idx(1)))
+                                                                & xi_R, xi_M, xi_P)
                                                 flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, &
                                                                 & eqn_idx%mom%beg + 1)
                                             end if
@@ -1674,8 +1750,8 @@ contains
                 end if
             end if
 
-            if (surface_tension) then
-                call s_compute_capillary_source_flux(vel_src_rs_vf, norm_dir, isx, isy, isz)
+            if (surface_tension .and. surface_tension_model == surface_tension_model_stress) then
+                call s_compute_capillary_source_flux(norm_dir, isx, isy, isz)
             end if
         #:endif
 

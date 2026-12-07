@@ -125,7 +125,7 @@ contains
         #:endfor
         $:GPU_UPDATE(device='[face_bounds, plane_bounds, ghost_bounds]')
 
-        well_balanced_st = surface_tension .and. surface_tension_model == surface_tension_model_well_balanced
+        well_balanced_st = surface_tension .and. surface_tension_model == surface_tension_model_csf
         $:GPU_UPDATE(device='[well_balanced_st]')
         if (well_balanced_st) then
             @:ALLOCATE(curv(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end, 1:2))

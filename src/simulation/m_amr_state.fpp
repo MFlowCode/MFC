@@ -122,7 +122,7 @@ module m_amr_state
     integer              :: amr_n_l1r = 0
     integer, allocatable :: amr_fch_blk(:)  !< foreign children of my owned parents (level >= 2, powner == me, cowner /= me)
     integer              :: amr_n_fch = 0
-    integer, allocatable :: amr_own_blk(:)  !< blocks this rank intersects (amr_owns_all, the multi-owner notion, all levels)
+    integer, allocatable :: amr_own_blk(:)  !< blocks this rank owns (all levels)
     integer              :: amr_n_own = 0
     !> cached f_amr_parent_block (0 for level <= 1), avoiding an O(global blocks) scan per block per stage
     integer, allocatable :: amr_parent_blk(:)
@@ -282,6 +282,16 @@ contains
         f_amr_cpat_mar = (buff_size + amr_ref_ratio - 1)/amr_ref_ratio + f_amr_prolong_reach()
 
     end function f_amr_cpat_mar
+
+    !> Tag padding of a level-lev block: amr_buf plus one nesting margin per finer level, so each descendant's clamp into its
+    !! parent's window still leaves it a full amr_buf around its tags.
+    pure integer function f_amr_level_pad(lev)
+
+        integer, intent(in) :: lev
+
+        f_amr_level_pad = amr_buf + max(0, amr_max_level - lev)*amr_cpat_mar
+
+    end function f_amr_level_pad
 
     !> Core [clo, chi] of the patch box that the ghost fill never reads, so the fill waves ship only the shell around it.
     pure subroutine s_amr_patch_core(k, clo, chi)

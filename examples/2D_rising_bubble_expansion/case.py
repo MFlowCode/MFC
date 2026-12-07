@@ -96,7 +96,7 @@ print(
             "fluid_pp(2)%Re(1)": 1.0 / mu_g,
             "surface_tension": "T",
             "sigma": sigma,
-            "surface_tension_model": "well_balanced",
+            "surface_tension_model": "csf",
             "bf_y": "T",
             "g_y": -g,
             "k_y": 0.0,

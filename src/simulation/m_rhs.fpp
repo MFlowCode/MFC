@@ -379,9 +379,9 @@ contains
                 end do
             end if
 
-            ! The cylindrical axis source reads tau_Re_vf(mom%beg:E), so conduction and axisymmetric
-            ! surface tension need it too, but without the viscous gradient fields below.
-            if (viscous .or. heat_conduction .or. (surface_tension .and. grid_geometry == 2)) then
+            ! The cylindrical axis source reads tau_Re_vf(mom%beg:E), so conduction needs it too,
+            ! but without the viscous gradient fields below.
+            if (viscous .or. heat_conduction) then
                 @:ALLOCATE(tau_Re_vf(1:sys_size))
                 do i = 1, num_dims
                     @:ALLOCATE(tau_Re_vf(eqn_idx%cont%end + i)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, &
@@ -829,6 +829,8 @@ contains
                     ! Momentum (IB forces) and energy/mass (thermal_bc = 3, ib_heat_wrt) the fluid exchanges with each IB through
                     ! this direction's faces, on every AMR level with that level's markers.
                     call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, rhs_marks)
+                    ! inj_tau: the injection ports' mass flow through this direction's faces
+                    if (inj_ctl) call s_accumulate_inj_port_flow(id, stage)
 
                     ! Bubble dynamics source terms
                     if (bubbles_euler) then
@@ -1038,7 +1040,10 @@ contains
 
         call nvtxStartRange("RHS-RECONSTRUCTION")
 
-        if (.not. surface_tension) then
+        ! The capillary stress model reconstructs the pressure at first order. The balanced-force model needs it at the order of
+        ! the colour function: its flux takes p - sigma*kappa_f*c, uniform at a drop's equilibrium only if p and c are
+        ! reconstructed alike.
+        if (.not. surface_tension .or. csf_flux) then
             if ((.not. weno_Re_flux) .or. int_comp > 0) then
                 ! Reconstruct densitiess
                 iv%beg = 1; iv%end = sys_size
@@ -1267,9 +1272,9 @@ contains
                                                & dqL_prim_dy_n(id)%vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
                                                & dqL_prim_dz_n(id)%vf(eqn_idx%mom%beg:eqn_idx%mom%end), q_prim_qp%vf, id)
         end if
-        ! The well-balanced model applies surface tension on faces in the projection instead
-        if (surface_tension .and. surface_tension_model == surface_tension_model_conservative) then
-            call s_compute_capillary_source_flux(vel_src_rs_vf, id, isx, isy, isz)
+        ! The balanced-force model applies surface tension on faces in the projection instead
+        if (surface_tension .and. surface_tension_model == surface_tension_model_stress) then
+            call s_compute_capillary_source_flux(id, isx, isy, isz)
         end if
 
         call s_compute_additional_physics_rhs(id, q_prim_qp%vf, q_T_sf, rhs_vf, dq_prim_dx_qp(1)%vf, dq_prim_dy_qp(1)%vf, &
@@ -2089,11 +2094,10 @@ contains
                     call s_compute_conduction_axis_source(q_prim_vf, q_T_sf, tau_Re_vf, idwbuff(1), idwbuff(2), idwbuff(3))
                 end if
 
-                if (surface_tension .and. grid_geometry == 2) then
-                    call s_compute_capillary_axis_source(q_prim_vf, tau_Re_vf)
-                end if
+                if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
+                    & call s_compute_capillary_axis_source(q_prim_vf, rhs_vf)
 
-                if (viscous .or. heat_conduction .or. (surface_tension .and. grid_geometry == 2)) then
+                if (viscous .or. heat_conduction) then
                     $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=2)
                     do l = 0, p
                         do j = 0, m
@@ -2216,7 +2220,7 @@ contains
                     end do
                     $:END_GPU_PARALLEL_LOOP()
 
-                    if (viscous .or. heat_conduction .or. (surface_tension .and. grid_geometry == 2)) then
+                    if (viscous .or. heat_conduction) then
                         $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=2)
                         do l = 0, p
                             do j = 0, m
@@ -2261,7 +2265,8 @@ contains
                 end if
             end if
 
-            if (surface_tension .and. grid_geometry == 2) call s_compute_capillary_hoop_source(rhs_vf)
+            if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
+                & call s_compute_capillary_hoop_source(q_prim_vf, rhs_vf)
         else if (idir == 3) then  ! z-direction
             ! In 3D cylindrical z is theta (dz in radians): the divergence is (1/r) dF/dtheta, as in the advection path
             if (surface_tension) then
@@ -2328,6 +2333,15 @@ contains
                     end do
                 end do
                 $:END_GPU_PARALLEL_LOOP()
+            end if
+        end if
+
+        ! The projection rebuilds the energy from its pressure and applies the balanced-force model on faces
+        if (surface_tension .and. .not. proj_method) then
+            if (csf_flux) then
+                call s_compute_csf_source(idir, q_prim_vf, rhs_vf)
+            else
+                call s_compute_capillary_work(idir, q_prim_vf, rhs_vf)
             end if
         end if
 
@@ -2546,7 +2560,7 @@ contains
                 end if
             end if
 
-            if (viscous .or. heat_conduction .or. (surface_tension .and. grid_geometry == 2)) then
+            if (viscous .or. heat_conduction) then
                 do i = 1, num_dims
                     @:DEALLOCATE(tau_Re_vf(eqn_idx%cont%end + i)%sf)
                 end do

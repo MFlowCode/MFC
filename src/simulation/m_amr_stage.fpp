@@ -560,7 +560,8 @@ contains
                 end do
                 call s_amr_ic_on_frame(q_ic, 0)
                 do i = 1, sys_size
-                    if (maxval(abs(q_ic(i)%sf - real(q_cons(i)%sf(0:m,0:n,0:p), wp))) > tol*maxval(abs(q_ic(i)%sf))) bad = 1._wp
+                    if (maxval(abs(real(q_ic(i)%sf, wp) - real(q_cons(i)%sf(0:m,0:n,0:p), wp))) > tol*maxval(abs(real(q_ic(i)%sf, &
+                        & wp)))) bad = 1._wp
                     deallocate (q_ic(i)%sf)
                 end do
             end if

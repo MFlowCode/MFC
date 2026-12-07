@@ -998,9 +998,8 @@ def _handle_case(case: TestCase, devices: typing.Set[int]):
             # A run-only case (kind = "smoke") has nothing to compare; any other case must, or the round trip passes vacuously.
             if getattr(case, "kind", "golden") != "smoke" and not restart_pack.entries:
                 raise MFCException(f"Test {case}: the restart run produced no output to compare (D/ is empty).")
-            # A CFL restart without IBs starts from n_start*t_save, not the checkpoint's true time (which only the IB state
-            # records), so it cannot match the straight run; run_restart checks instead that the checkpoint is not rewritten.
-            if restart_pack.entries and (not case.is_cfl_dt() or case.params.get("ib", "F") == "T"):
+            # A CFL restart resumes from the checkpoint's saved time, so it must match the straight run as well
+            if restart_pack.entries:
                 _, restart_msg = packtol.compare(restart_pack, straight_pack, packtol.Tolerance(tol, tol))
                 if restart_msg is not None:
                     raise MFCException(f"Test {case}: Restart roundtrip mismatch: {restart_msg}")

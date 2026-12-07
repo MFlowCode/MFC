@@ -238,6 +238,13 @@ contains
                 end do
                 @:ACC_SETUP_VFs(q_prim_ts2(i))
             end do
+
+            ! The device copies from @:ALLOCATE are uninitialised (ACC_SETUP_VFs's copyin finds them present): push the zeros
+            do i = 1, num_probe_ts
+                do j = 1, sys_size
+                    $:GPU_UPDATE(device='[q_prim_ts1(i)%vf(j)%sf, q_prim_ts2(i)%vf(j)%sf]')
+                end do
+            end do
         end if
 
         ! Allocating the cell-average primitive variables
@@ -675,6 +682,7 @@ contains
             ! join the sum, and their release is restricted into the covered cells.
             if (amr .and. ib_mass_relax > 0) call s_amr_ib_mass(.false., amr_q0)
             if (ib_exchange) call s_update_ib_temperatures(dt, q_cons_ts(1)%vf)
+            if (inj_ctl) call s_inj_port_control(dt)
             if (ib_mass_relax > 0) then
                 call s_conserve_ib_mass(q_cons_ts(1)%vf, .false.)
                 if (amr) call s_amr_ib_mass(.true., amr_q0)

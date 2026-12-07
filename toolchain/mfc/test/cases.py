@@ -27,15 +27,30 @@ from .convergence import (
     run_amp_sweep,
     run_amr_check,
     run_amr_conservation,
+    run_capillary_axis,
+    run_capillary_work,
+    run_cbc_hoop,
+    run_csf_drop_period,
+    run_csf_static_drop,
+    run_curvature_cap,
+    run_cyl_wall_swirl,
+    run_drop_mode2,
     run_dt_sweep,
     run_h_sweep,
     run_isentropic_release,
+    run_lag_axisym,
+    run_lag_axisym_beta_dbetadt,
+    run_lag_axisym_pinf,
     run_lag_beta_integral,
     run_lag_momentum,
     run_mg_hugoniot,
     run_mg_wave_speed,
+    run_patch_bc_cells,
+    run_rank_invariance,
+    run_rest_step,
     run_sod_l1,
     run_transpose_check,
+    run_visc_rate,
 )
 
 # Fractions of a cell that move a body off the grid's faces, centre lines and mirror lines: a body placed on one makes
@@ -276,6 +291,447 @@ def add_convergence_cases(cases):
                 ppn=1,
             )
         )
+    _visc_rate_cases(cases)
+
+
+def _visc_rate_cases(cases):
+    """One-step viscous rates of manufactured flows (convergence.run_visc_rate) on 16^2 (16^3) cells: axisymmetric and 3D
+    cylindrical near the axis, for both weno_Re_flux, and the power-law shear rate in cylindrical and Cartesian coordinates."""
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": 0.0,
+        "x_domain%end": 1.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 1.0,
+        "m": 15,
+        "n": 15,
+        "p": 0,
+        "dt": 1.0e-5,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "weno_order": 3,
+        "weno_eps": 1.0e-16,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -1,
+        "bc_x%end": -1,
+        "bc_y%beg": -3,
+        "bc_y%end": -3,
+        "cyl_coord": "F",
+        "patch_icpp(1)%geometry": 3,
+        "patch_icpp(1)%x_centroid": 0.5,
+        "patch_icpp(1)%y_centroid": 0.5,
+        "patch_icpp(1)%length_x": 1.0,
+        "patch_icpp(1)%length_y": 1.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 2.5,
+        "fluid_pp(1)%pi_inf": 0.0,
+        "precision": 2,
+        "viscous": "T",
+        "fluid_pp(1)%Re(1)": 100.0,
+    }
+    axisym = {**base, "cyl_coord": "T", "bc_y%beg": -2}
+    cyl3d = {**axisym, "p": 15, "z_domain%beg": 0.0, "z_domain%end": 2.0 * math.pi, "bc_y%beg": -14, "bc_z%beg": -1, "bc_z%end": -1}
+    cyl3d.update({"patch_icpp(1)%geometry": 9, "patch_icpp(1)%y_centroid": 0.0, "patch_icpp(1)%length_y": 2.0, "patch_icpp(1)%z_centroid": 0.0})
+    cyl3d.update({"patch_icpp(1)%length_z": 2.0, "patch_icpp(1)%vel(3)": 0.0})
+    power_law = {"fluid_pp(1)%non_newtonian": "T", "fluid_pp(1)%K": 0.01, "fluid_pp(1)%nn": 0.5, "fluid_pp(1)%mu_min": 1.0e-8, "fluid_pp(1)%mu_max": 10.0}
+    # hb_m set: the cylindrical checks isolate the shear rate from the tau0 = 0 yield term the Cartesian one covers
+    cyl_power_law = {**power_law, "fluid_pp(1)%hb_m": 1.0}
+    checks = []
+    for wrf in ("F", "T"):
+        rf = {"weno_Re_flux": wrf, "weno_avg": wrf}
+        checks.append((f"2D axisymmetric -> weno_Re_flux={wrf}", {**axisym, **rf}, ["poiseuille", "radial"], 2.0e-3))
+        # quartic: the axis row's radial gradient (central across the axis) is second order but not exact
+        flows3d = ["poiseuille", "rotation"] + (["quartic"] if wrf == "F" else [])
+        checks.append((f"3D cylindrical -> weno_Re_flux={wrf}", {**cyl3d, **rf}, flows3d, 3.0e-3 if wrf == "F" else 5.0e-3))
+        checks.append((f"2D axisymmetric -> power law -> weno_Re_flux={wrf}", {**axisym, **rf, **cyl_power_law}, ["radial"], 1.0e-3))
+        # the Cartesian shears' theta-derivatives carry the 16-cell azimuthal truncation error (about 4 %)
+        checks.append((f"3D cylindrical -> power law -> weno_Re_flux={wrf}", {**cyl3d, **rf, **cyl_power_law}, ["radial", "cross_shear", "axial_shear"], 5.0e-2))
+    # tau0 = 0 and hb_m unset: the yield term must drop out rather than turn the viscosity into mu_min
+    checks.append(("2D Cartesian -> power law", {**base, **power_law}, ["shear"], 1.0e-3))
+    for label, params, flows, tol in checks:
+        spec = ConvergenceSpec(runner=run_visc_rate, case_path="", expected_order=0.0, tol=tol, params=params, flows=flows)
+        cases.append(define_convergence_case(f"Convergence -> Viscous rate -> {label}", spec))
+
+    # Axisymmetric capillary force on the half-width axis row, one step (see run_capillary_axis). The plain central gradient
+    # over that row's uneven stencil left a constant 35% error there.
+    st_axis = {
+        "x_domain%beg": -1.0,
+        "x_domain%end": 1.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 1.0,
+        "p": 0,
+        "cyl_coord": "T",
+        "dt": 1.0e-8,
+        "model_eqns": 2,
+        "num_fluids": 2,
+        "num_patches": 1,
+        "weno_order": 1,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%beg": -2,
+        "bc_y%end": -3,
+        "surface_tension": "T",
+        "sigma": 1.0,
+        "format": 1,
+        "precision": 2,
+        "prim_vars_wrt": "F",
+        "fluid_pp(1)%gamma": 1.0 / 0.4,
+        "fluid_pp(1)%pi_inf": 0.0,
+        "fluid_pp(2)%gamma": 1.0 / 1.5,
+        "fluid_pp(2)%pi_inf": 0.0,
+        "patch_icpp(1)%geometry": 3,
+        "patch_icpp(1)%x_centroid": 0.0,
+        "patch_icpp(1)%y_centroid": 0.5,
+        "patch_icpp(1)%length_x": 4.0,
+        "patch_icpp(1)%length_y": 2.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 0.5,
+        "patch_icpp(1)%alpha(1)": 0.5,
+        "patch_icpp(1)%alpha_rho(2)": 0.05,
+        "patch_icpp(1)%alpha(2)": 0.5,
+        "patch_icpp(1)%cf_val": 0.0,
+    }
+    cases.append(
+        define_convergence_case(
+            "Convergence -> Surface Tension -> Axisymmetric -> axis row force",
+            spec=ConvergenceSpec(runner=run_capillary_axis, case_path="", expected_order=2.0, tol=0.5, params=st_axis, resolutions=[32, 64, 128]),
+        )
+    )
+
+    _cbc_hoop_check(cases)
+    _rest_step_check(cases)
+    _drop_mode2_check(cases)
+    _capillary_work_check(cases)
+    _csf_drop_checks(cases)
+
+
+def _axisym_drop(**mods) -> dict:
+    """Capillary drop of radius 1 on the axis, 2D axisymmetric, 5-equation model, HLLC/WENO5, started at the Laplace pressure:
+    the setup of #2589 at 13 cells per radius, 50 steps. Its pressure jump makes the HLLC star pressure differ from the side
+    pressures at the interface faces, so it guards the radial geometric source as well as the capillary axis and hoop terms."""
+    eps = 1.0e-9
+    drop = {
+        "m": 51,
+        "n": 25,
+        "p": 0,
+        "dt": 3.8e-3,
+        "t_step_start": 0,
+        "t_step_stop": 50,
+        "t_step_save": 50,
+        "cyl_coord": "T",
+        "x_domain%beg": -2.0,
+        "x_domain%end": 2.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 2.0,
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%beg": -2,
+        "bc_y%end": -3,
+        "num_patches": 2,
+        "num_fluids": 2,
+        "model_eqns": 2,
+        "mpp_lim": "F",
+        "mixture_err": "T",
+        "time_stepper": 3,
+        "weno_order": 5,
+        "weno_eps": 1.0e-16,
+        "mapped_weno": "T",
+        "mp_weno": "T",
+        "weno_avg": "T",
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "format": 1,
+        "precision": 2,
+        "surface_tension": "T",
+        "sigma": 0.05,
+        "fluid_pp(1)%eos": "stiffened_gas",
+        "fluid_pp(1)%gamma": 1.0 / 3.4,
+        "fluid_pp(1)%pi_inf": 4.4 / 3.4,
+        "fluid_pp(2)%eos": "ideal_gas",
+        "fluid_pp(2)%gamma": 2.5,
+        "patch_icpp(1)%geometry": 3,
+        "patch_icpp(1)%x_centroid": 0.0,
+        "patch_icpp(1)%y_centroid": 1.0,
+        "patch_icpp(1)%length_x": 8.0,
+        "patch_icpp(1)%length_y": 4.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": eps,
+        "patch_icpp(1)%alpha_rho(2)": 0.1 * (1.0 - eps),
+        "patch_icpp(1)%alpha(1)": eps,
+        "patch_icpp(1)%alpha(2)": 1.0 - eps,
+        "patch_icpp(1)%cf_val": 0,
+        "patch_icpp(2)%geometry": 2,
+        "patch_icpp(2)%x_centroid": 0.0,
+        "patch_icpp(2)%y_centroid": 0.0,
+        "patch_icpp(2)%radius": 1.0,
+        "patch_icpp(2)%alter_patch(1)": "T",
+        "patch_icpp(2)%smoothen": "T",
+        "patch_icpp(2)%smooth_patch_id": 1,
+        "patch_icpp(2)%smooth_coeff": 0.95,
+        "patch_icpp(2)%pres": 1.1,
+        "patch_icpp(2)%alpha_rho(1)": 1.0 - eps,
+        "patch_icpp(2)%alpha_rho(2)": 0.1 * eps,
+        "patch_icpp(2)%alpha(1)": 1.0 - eps,
+        "patch_icpp(2)%alpha(2)": eps,
+        "patch_icpp(2)%cf_val": 1,
+        **{f"patch_icpp({i})%vel({d})": 0.0 for i in (1, 2) for d in (1, 2)},
+    }
+    return {**drop, **mods}
+
+
+def _planar_drop(**mods) -> dict:
+    """The drop of _axisym_drop in planar 2D: radius 1 at the centre of [-2, 2]^2 (reflective walls), at its Laplace pressure."""
+    planar = {"cyl_coord": "F", "n": 51, "y_domain%beg": -2.0, "bc_y%beg": -3, "patch_icpp(1)%y_centroid": 0.0, "patch_icpp(1)%length_y": 8.0, "patch_icpp(2)%pres": 1.05}
+    return _axisym_drop(**{**planar, **mods})
+
+
+def _csf_drop_checks(cases):
+    """The balanced-force surface tension model (surface_tension_model = 2): a drop at rest stays near rest at its Laplace pressure
+    (see run_csf_static_drop), and a mode-2 drop oscillates with Rayleigh's period (run_csf_drop_period), planar and
+    axisymmetric."""
+    csf = {"surface_tension_model": 2}
+    static = _planar_drop(**csf, t_step_stop=400, t_step_save=40)
+    spec = ConvergenceSpec(runner=run_csf_static_drop, case_path="", expected_order=0.0, tol=0.04, params={"planar": static})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> static drop", spec))
+    mode2 = _planar_drop(**csf, **{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 3000, "t_step_save": 30})
+    spec = ConvergenceSpec(runner=run_csf_drop_period, case_path="", expected_order=0.0, tol=0.08, params=mode2)
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> planar mode-2 period", spec))
+    static = _axisym_drop(**csf, t_step_stop=400, t_step_save=40)
+    spec = ConvergenceSpec(runner=run_csf_static_drop, case_path="", expected_order=0.0, tol=0.08, params={"axisym": static})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> axisymmetric static drop", spec))
+    mode2 = _axisym_drop(**csf, **{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 3000, "t_step_save": 30})
+    spec = ConvergenceSpec(runner=run_csf_drop_period, case_path="", expected_order=0.0, tol=0.06, params=mode2)
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Balanced force -> axisymmetric mode-2 period", spec))
+    # curvature cap: a drop of radius 0.15 (1.95 cells) at uniform pressure, and the static drop of 13 cells per radius
+    small = {f"model {i}": _planar_drop(surface_tension_model=i, curvature_cap=0.25, t_step_stop=100, t_step_save=10, **{"patch_icpp(2)%radius": 0.15, "patch_icpp(2)%pres": 1.0}) for i in (1, 2)}
+    resolved = {f"model {i}": _planar_drop(surface_tension_model=i, curvature_cap=0.5, t_step_stop=50, t_step_save=50) for i in (1, 2)}
+    spec = ConvergenceSpec(runner=run_curvature_cap, case_path="", expected_order=0.0, tol=0.2, params={"small": small, "resolved": resolved})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> curvature cap", spec))
+
+
+def _drop_mode2_check(cases):
+    """The drop of _axisym_drop started in a mode-2 shape r = 1 + 0.05 cos(2 theta), two periods (5 t_c): its deformation must
+    not grow (see run_drop_mode2)."""
+    params = _axisym_drop(**{"patch_icpp(2)%geometry": 13, "patch_icpp(2)%fourier_cos(2)": 0.05, "t_step_stop": 5916, "t_step_save": 116})
+    spec = ConvergenceSpec(runner=run_drop_mode2, case_path="", expected_order=0.0, tol=1.0, params=params)
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> Axisymmetric -> mode-2 drop does not grow", spec))
+
+
+def _capillary_work_check(cases):
+    """The drop of _axisym_drop on a coarse first-order grid with a sheared flow written in, one forward-Euler step with and
+    without sigma (see run_capillary_work), in 2D planar and axisymmetric and in 3D Cartesian and cylindrical: the capillary
+    energy change must be the work u.F of the capillary momentum change."""
+    coarse = {"m": 31, "n": 15, "dt": 1.0e-4, "weno_order": 1, "mapped_weno": "F", "mp_weno": "F", "weno_avg": "F"}
+    sphere = {"patch_icpp(2)%geometry": 8, "patch_icpp(2)%z_centroid": 0.0, **{f"patch_icpp({i})%vel(3)": 0.0 for i in (1, 2)}}
+    geo = {
+        "2D": {"cyl_coord": "F"},
+        "2D axi": {},
+        "3D": {
+            "cyl_coord": "F",
+            "p": 15,
+            "z_domain%beg": -2.0,
+            "z_domain%end": 2.0,
+            "bc_z%beg": -3,
+            "bc_z%end": -3,
+            "patch_icpp(1)%geometry": 9,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%length_z": 8.0,
+            "y_domain%beg": -2.0,
+            "n": 31,
+            "bc_y%beg": -3,
+            "patch_icpp(1)%y_centroid": 0.0,
+            **sphere,
+        },
+        "3D cyl": {
+            "p": 15,
+            "z_domain%beg": 0.0,
+            "z_domain%end": 2.0 * math.pi,
+            "bc_y%beg": -14,
+            "bc_z%beg": -1,
+            "bc_z%end": -1,
+            "patch_icpp(1)%geometry": 10,
+            "patch_icpp(1)%y_centroid": 0.0,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%radius": 8.0,
+            "patch_icpp(1)%length_y": -1.0e6,
+            "patch_icpp(1)%length_z": -1.0e6,
+            **sphere,
+        },
+    }
+    spec = ConvergenceSpec(runner=run_capillary_work, case_path="", expected_order=0.0, tol=1.0e-8, params={d: _axisym_drop(**{**coarse, **g}) for d, g in geo.items()})
+    cases.append(define_convergence_case("Convergence -> Surface Tension -> capillary work", spec))
+
+
+def _rest_step_check(cases):
+    """A 1% pressure step at rest, one forward-Euler step (see run_rest_step), 2D axisymmetric and 3D cylindrical: the radial
+    momentum change across an r step must match the axial one across an x step, and a theta step must leave the radial
+    momentum at rest."""
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": 0.0,
+        "x_domain%end": 1.0,
+        "y_domain%beg": 0.0,
+        "y_domain%end": 1.0,
+        "m": 15,
+        "n": 15,
+        "cyl_coord": "T",
+        "dt": 1.0e-6,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "weno_order": 1,
+        "weno_eps": 1.0e-16,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -3,
+        "bc_x%end": -3,
+        "bc_y%end": -3,
+        "format": 1,
+        "precision": 2,
+        "patch_icpp(1)%x_centroid": 0.5,
+        "patch_icpp(1)%length_x": 2.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 1.0 / (1.4 - 1.0),
+        "fluid_pp(1)%pi_inf": 0.0,
+    }
+    geo = {
+        "2D": {"bc_y%beg": -2, "patch_icpp(1)%geometry": 3, "patch_icpp(1)%y_centroid": 0.5, "patch_icpp(1)%length_y": 2.0},
+        "3D": {
+            "p": 15,
+            "z_domain%beg": 0.0,
+            "z_domain%end": 2.0 * math.pi,
+            "bc_y%beg": -14,
+            "bc_z%beg": -1,
+            "bc_z%end": -1,
+            "patch_icpp(1)%geometry": 10,
+            "patch_icpp(1)%y_centroid": 0.0,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%radius": 5.0,
+            "patch_icpp(1)%vel(3)": 0.0,
+        },
+    }
+    # the geometric source's rho u_n^2 / r leaves ~2e-4; the side pressure in it left 1/(2k), ~7% on row 7
+    spec = ConvergenceSpec(runner=run_rest_step, case_path="", expected_order=0.0, tol=2.0e-3, params={d: {**base, **g} for d, g in geo.items()})
+    cases.append(define_convergence_case("Convergence -> Cylindrical -> HLLC geometric source -> pressure step at rest", spec))
+
+
+def _cbc_hoop_check(cases):
+    """One forward-Euler step with a characteristic BC at r = R and u_r = 0.01 r (written into the initial state by
+    run_cbc_hoop), 2D axisymmetric (r in [1, 2]) and 3D cylindrical (r in [0, 2], 8 theta cells): the boundary cell's dp/dt
+    and drho/dt must be the 1D LODI rate plus one hoop term."""
+    base = {
+        "run_time_info": "F",
+        "x_domain%beg": 0.0,
+        "x_domain%end": 0.2,
+        "y_domain%end": 2.0,
+        "m": 5,
+        "cyl_coord": "T",
+        "dt": 1.0e-6,
+        "num_patches": 1,
+        "model_eqns": 2,
+        "num_fluids": 1,
+        "mpp_lim": "F",
+        "mixture_err": "F",
+        "weno_order": 1,
+        "weno_eps": 1.0e-16,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "avg_state": 2,
+        "bc_x%beg": -1,
+        "bc_x%end": -1,
+        "format": 1,
+        "precision": 2,
+        "patch_icpp(1)%x_centroid": 0.1,
+        "patch_icpp(1)%length_x": 1.0,
+        "patch_icpp(1)%vel(1)": 0.0,
+        "patch_icpp(1)%vel(2)": 0.0,
+        "patch_icpp(1)%pres": 1.0,
+        "patch_icpp(1)%alpha_rho(1)": 1.0,
+        "patch_icpp(1)%alpha(1)": 1.0,
+        "fluid_pp(1)%gamma": 1.0 / (1.4 - 1.0),
+        "fluid_pp(1)%pi_inf": 0.0,
+    }
+    geo = {
+        "2D": {"y_domain%beg": 1.0, "n": 19, "bc_y%beg": -2, "patch_icpp(1)%geometry": 3, "patch_icpp(1)%y_centroid": 1.5, "patch_icpp(1)%length_y": 2.0},
+        "3D": {
+            "y_domain%beg": 0.0,
+            "n": 39,
+            "p": 7,
+            "z_domain%beg": 0.0,
+            "z_domain%end": 2.0 * math.pi,
+            "bc_y%beg": -14,
+            "bc_z%beg": -1,
+            "bc_z%end": -1,
+            "patch_icpp(1)%geometry": 10,
+            "patch_icpp(1)%y_centroid": 0.0,
+            "patch_icpp(1)%z_centroid": 0.0,
+            "patch_icpp(1)%radius": 5.0,
+            "patch_icpp(1)%vel(3)": 0.0,
+        },
+    }
+    params = {f"{d} bc_y%end={bc}": {**base, **g, "bc_y%end": bc} for d, g in geo.items() for bc in (-6, -12)}
+    # the CBC cell sees the one-sided first-order stencil of the reshaped flux: 0.3-0.5% from LODI + hoop; doubling the hoop
+    # term moves it 50-70%
+    spec = ConvergenceSpec(runner=run_cbc_hoop, case_path="", expected_order=0.0, tol=1.0e-2, params=params)
+    cases.append(define_convergence_case("Convergence -> Cylindrical -> CBC at r = R -> one hoop term", spec))
+
+    _cyl_wall_checks(cases)
+
+
+def _cyl_wall_checks(cases):
+    """3D cylindrical walls at r = R and patch_bc circles on cylindrical faces, and the 2D axisymmetric serial-I/O grid on
+    several ranks (exact checks, see the runners in convergence.py)."""
+    one_fluid = {"model_eqns": 2, "num_fluids": 1, "fluid_pp(1)%gamma": 2.5, "fluid_pp(1)%pi_inf": 0.0, "num_patches": 1}
+    one_fluid.update({"time_stepper": 3, "weno_order": 5, "weno_eps": 1.0e-16, "mapped_weno": "T", "riemann_solver": 2, "wave_speeds": 1, "avg_state": 2})
+    one_fluid.update({"patch_icpp(1)%pres": 1.0, "patch_icpp(1)%alpha_rho(1)": 1.0, "patch_icpp(1)%alpha(1)": 1.0, "dt": 1.0e-8})
+    one_fluid.update({"t_step_start": 0, "t_step_stop": 1, "t_step_save": 1, "format": 1, "precision": 2, "x_domain%beg": 0.0, "x_domain%end": 1.0})
+    cyl = {**one_fluid, "cyl_coord": "T", "m": 25, "n": 25, "p": 25, "y_domain%beg": 0.0, "y_domain%end": 1.0, "z_domain%beg": 0.0}
+    cyl.update({"z_domain%end": 2.0 * math.pi, "bc_x%beg": -1, "bc_x%end": -1, "bc_y%beg": -14, "bc_z%beg": -1, "bc_z%end": -1})
+    cyl.update({"patch_icpp(1)%geometry": 10, "patch_icpp(1)%x_centroid": 0.5, "patch_icpp(1)%y_centroid": 0.0, "patch_icpp(1)%z_centroid": 0.0})
+    cyl.update({"patch_icpp(1)%length_x": 1.0, "patch_icpp(1)%radius": 5.0, **{f"patch_icpp(1)%vel({d})": 0.0 for d in (1, 2, 3)}})
+    cyl.update({"fluid_pp(1)%Re(1)": 1.0, "weno_Re_flux": "F"})
+    # Solid-body rotation is steady with or without viscosity: no shear stress on a free-slip wall, radial equilibrium at every wall
+    for label, wall in (("slip", {"bc_y%end": -15}), ("reflective", {"bc_y%end": -2}), ("no-slip", {"bc_y%end": -16, "bc_y%ve3": 0.1})):
+        spec = ConvergenceSpec(runner=run_cyl_wall_swirl, case_path="", expected_order=0.0, tol=1.0e-10, params={**cyl, **wall})
+        cases.append(define_convergence_case(f"Convergence -> 3D Cylindrical -> {label} wall at r = R -> solid-body rotation", spec))
+    # Off-axis disk on an x face (Cartesian y, z) and a circle on r = R across theta = 0 (arc length R dtheta, wrapped)
+    patches = {"num_bc_patches": 2, "bc_x%beg": -3, "bc_x%end": -3, "bc_y%end": -3}
+    for i, (d, loc, typ, c, rad) in enumerate([(1, -1, -16, {2: 0.35, 3: -0.2}, 0.3), (2, 1, -15, {1: 0.5, 3: 0.1}, 0.4)], 1):
+        patches.update({f"patch_bc({i})%geometry": 2, f"patch_bc({i})%dir": d, f"patch_bc({i})%loc": loc, f"patch_bc({i})%type": typ, f"patch_bc({i})%radius": rad})
+        patches.update({f"patch_bc({i})%centroid({k})": v for k, v in c.items()})
+    spec = ConvergenceSpec(runner=run_patch_bc_cells, case_path="", expected_order=0.0, tol=0.0, params={**cyl, **patches})
+    cases.append(define_convergence_case("Convergence -> 3D Cylindrical -> patch_bc circles", spec))
+    # Serial I/O builds each rank's grid itself: the half-cell axis layout must be the global one
+    axi = {**one_fluid, "cyl_coord": "T", "m": 25, "n": 103, "p": 0, "y_domain%beg": 0.0, "y_domain%end": 1.0, "t_step_stop": 4, "t_step_save": 4}
+    axi.update({"bc_x%beg": -3, "bc_x%end": -3, "bc_y%beg": -2, "bc_y%end": -3, "dt": 1.0e-3, "patch_icpp(1)%geometry": 3})
+    axi.update({"patch_icpp(1)%x_centroid": 0.5, "patch_icpp(1)%y_centroid": 0.5, "patch_icpp(1)%length_x": 1.0, "patch_icpp(1)%length_y": 1.0})
+    axi.update({"patch_icpp(1)%vel(1)": 0.0, "patch_icpp(1)%vel(2)": 0.0, "num_patches": 2, "patch_icpp(2)%geometry": 2, "patch_icpp(2)%radius": 0.25})
+    axi.update({"patch_icpp(2)%x_centroid": 0.5, "patch_icpp(2)%y_centroid": 0.0, "patch_icpp(2)%alter_patch(1)": "T", "patch_icpp(2)%pres": 2.0})
+    axi.update({"patch_icpp(2)%alpha_rho(1)": 1.5, "patch_icpp(2)%alpha(1)": 1.0, "patch_icpp(2)%vel(1)": 0.0, "patch_icpp(2)%vel(2)": 0.0})
+    spec = ConvergenceSpec(runner=run_rank_invariance, case_path="", expected_order=0.0, tol=1.0e-12, params=axi, num_ranks=4)
+    cases.append(define_convergence_case("Convergence -> 2D Axisymmetric -> serial I/O grid -> 4 MPI Ranks", spec, ppn=4))
 
 
 def _lag_amr_checks(cases, mods: dict, kind: str):
@@ -321,6 +777,38 @@ def _lag_amr_checks(cases, mods: dict, kind: str):
         cases.append(define_convergence_case(f"Convergence -> AMR -> Lagrange {kind} under block -> {name}" + (" -> 2 MPI Ranks" if ppn == 2 else ""), spec, ppn=ppn))
 
 
+def _lag_axisym_check(cases, mods: dict):
+    """The 2D Lagrange bubbles test stack (mods) made axisymmetric: one bubble off the axis and three next to it (issue #2598)."""
+    base = {k: v for k, v in {**BASE_CFG, **mods}.items() if not k.startswith(("amr", "patch_icpp(2)", "patch_icpp(3)", "acoustic"))}
+    base.update({"num_patches": 1, "acoustic_source": "F", "cyl_coord": "T", "m": 39, "n": 39, "x_domain%beg": -1.0, "x_domain%end": 1.0})
+    base.update({"y_domain%beg": 0.0, "y_domain%end": 2.0, "bc_x%beg": -3, "bc_x%end": -3, "bc_y%beg": -2, "bc_y%end": -3, "dt": 1.0e-4})
+    base.update({"lag_params%smooth_type": 1, "lag_params%cluster_type": 1, "lag_params%pressure_corrector": "F", "fd_order": 2})
+    base.update({f"patch_icpp(1)%{k}": v for k, v in (("geometry", 3), ("x_centroid", 0.0), ("y_centroid", 0.0), ("length_x", 10.0), ("length_y", 10.0))})
+    base.update({f"patch_icpp(1)%{k}": v for k, v in (("vel(1)", 0.0), ("vel(2)", 1.0e-3), ("alpha_rho(1)", 1.0), ("alpha(1)", 1.0))})
+    rows = "".join(lag_cloud_bubbles([x], r, r0=2.0e-2) for x, r in ((-0.74, 0.5), (-0.24, 0.1), (0.26, 0.05), (0.76, 0.02)))
+    base["lag_params%nBubs_glb"] = 4
+    # the ring kernel's quadrature leaves ~1e-3; folding its negative ghost rows back in left 6e-2 at r = 0.02
+    spec = ConvergenceSpec(runner=run_lag_axisym, case_path="", expected_order=0.0, tol=3.0e-3, params=base, files={"input/lag_bubbles.dat": rows})
+    cases.append(define_convergence_case("Convergence -> 2D -> Axisymmetric -> Lagrange bubbles -> smeared volume and energy source", spec))
+    # cluster_type 2: a bubble at rest in the axis cell (centred on r = 0) under rows 1-2 at p + 0.1 and row 3 at p - 0.1, which
+    # the stencil's r-weights 1, 2, 3 average to the bubble cell's p
+    one = {**base, "lag_params%cluster_type": 2, "lag_params%coupling": "one_way", "lag_params%nBubs_glb": 1, "num_patches": 3}
+    dy = base["y_domain%end"] / (base["n"] + 0.5)
+    for j, (rows, pres) in ((2, ((1, 2), 1.1)), (3, ((3, 3), 0.9))):
+        one.update({k.replace("(1)", f"({j})", 1): v for k, v in base.items() if k.startswith("patch_icpp(1)%")})
+        one.update({f"patch_icpp({j})%y_centroid": dy * sum(rows) / 2, f"patch_icpp({j})%length_y": dy * (rows[1] - rows[0] + 0.6)})
+        one.update({f"patch_icpp({j})%vel(2)": 0.0, f"patch_icpp({j})%pres": pres, f"patch_icpp({j})%alter_patch(1)": "T"})
+    one["patch_icpp(1)%vel(2)"] = 0.0
+    spec = ConvergenceSpec(runner=run_lag_axisym_pinf, case_path="", expected_order=0.0, tol=1.0e-4, params=one, files={"input/lag_bubbles.dat": lag_cloud_bubbles([0.01], 0.02, r0=2.0e-3)})
+    cases.append(define_convergence_case("Convergence -> 2D -> Axisymmetric -> Lagrange bubbles -> cluster_type 2 p_inf at the axis", spec))
+    # cluster_type 4: a growing bubble off the axis in a liquid at rest
+    four = {**base, "lag_params%cluster_type": 4, "lag_params%nBubs_glb": 1, "patch_icpp(1)%vel(2)": 0.0}
+    spec = ConvergenceSpec(
+        runner=run_lag_axisym_beta_dbetadt, case_path="", expected_order=0.0, tol=1.0e-2, params=four, files={"input/lag_bubbles.dat": lag_cloud_bubbles([0.01], 0.5, rdot=0.1, r0=4.0e-2)}
+    )
+    cases.append(define_convergence_case("Convergence -> 2D -> Axisymmetric -> Lagrange bubbles -> cluster_type 4 smeared V dV/dt", spec))
+
+
 def make_3d_box_patches(
     z_centroids=(0.05, 0.45, 0.9),
     z_lengths=(0.1, 0.7, 0.2),
@@ -342,6 +830,24 @@ def make_3d_box_patches(
 
 
 # Water-like liquid with 4 % air bubbles at equilibrium (R0 = 1, p0 = 1) in each of BASE_CFG's three patches
+# Fluid 2, an ideal gas, mixed into every patch; shared by the two-fluid tests
+TWO_FLUID_MODS = {
+    "fluid_pp(2)%gamma": 2.5,
+    "fluid_pp(2)%eos": "ideal_gas",
+    "patch_icpp(1)%alpha_rho(1)": 0.81,
+    "patch_icpp(1)%alpha(1)": 0.9,
+    "patch_icpp(1)%alpha_rho(2)": 0.19,
+    "patch_icpp(1)%alpha(2)": 0.1,
+    "patch_icpp(2)%alpha_rho(1)": 0.25,
+    "patch_icpp(2)%alpha(1)": 0.5,
+    "patch_icpp(2)%alpha_rho(2)": 0.25,
+    "patch_icpp(2)%alpha(2)": 0.5,
+    "patch_icpp(3)%alpha_rho(1)": 0.08,
+    "patch_icpp(3)%alpha(1)": 0.2,
+    "patch_icpp(3)%alpha_rho(2)": 0.0225,
+    "patch_icpp(3)%alpha(2)": 0.8,
+}
+
 BUBBLE_EE_MODS = {
     "fluid_pp(1)%gamma": 0.16,
     "fluid_pp(1)%eos": "stiffened_gas",
@@ -619,11 +1125,26 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             cases.append(define_case_d(stack, ["grcbc z"], {}))
             stack.pop()
 
-    def alter_capillary():
+    def alter_capillary(dim_info):
         stack.push("", {"patch_icpp(1)%cf_val": 1, "patch_icpp(2)%cf_val": 0, "patch_icpp(3)%cf_val": 1, "sigma": 1, "model_eqns": 3, "surface_tension": "T"})
         cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3"], {}))
         for bc in [-5, -16]:
-            cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3", f"bc={bc}"], {"bc_x%beg": bc, "bc_x%end": bc}))
+            mods = {"bc_x%beg": bc, "bc_x%end": bc}
+            # sigma = 1 puts dt at 0.5-0.8 of the capillary limit sqrt(rho dx^3/(2 pi sigma)) here: grid-scale capillary modes grew
+            # roundoff by 1e6 over the 50 steps, past the golden tolerance across compilers
+            if bc == -5 and len(dim_info[0]) == 2:
+                mods["sigma"] = 0.1
+            cases.append(define_case_d(stack, ["capillary=T", "model_eqns=3", f"bc={bc}"], mods))
+        # the flat layers above carry no net capillary force; patch 3 as a circle (sphere) inside patch 2, which then fills the
+        # top layer too, does (sigma/R ~ 0.1 p)
+        axes = dim_info[0]
+        # radius and centre keep every cell centre >= 2.7% of a cell off the circle (sphere): an exact hit flips inside/outside with roundoff
+        curved = {"patch_icpp(3)%geometry": 2 if len(axes) == 2 else 8, "patch_icpp(3)%radius": 0.265, "patch_icpp(3)%alter_patch(2)": "T", "sigma": 0.01}
+        curved.update({f"patch_icpp(2)%{axes[-1]}_centroid": 0.55, f"patch_icpp(2)%length_{axes[-1]}": 0.9})
+        curved.update({f"patch_icpp(3)%length_{a}": None for a in axes})
+        curved.update({f"patch_icpp(3)%{a}_centroid": 0.44 if a == axes[-1] else 0.5 for a in axes})
+        for model_eqns in [2, 3]:
+            cases.append(define_case_d(stack, ["capillary=T", f"model_eqns={model_eqns}", "curved"], {**curved, "model_eqns": model_eqns}))
         stack.pop()
 
     def alter_weno(dim_info):
@@ -843,25 +1364,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             stack.push(f"{num_fluids} Fluid(s)", {"num_fluids": num_fluids})
 
             if num_fluids == 2:
-                stack.push(
-                    "",
-                    {
-                        "fluid_pp(2)%gamma": 2.5,
-                        "fluid_pp(2)%eos": "ideal_gas",
-                        "patch_icpp(1)%alpha_rho(1)": 0.81,
-                        "patch_icpp(1)%alpha(1)": 0.9,
-                        "patch_icpp(1)%alpha_rho(2)": 0.19,
-                        "patch_icpp(1)%alpha(2)": 0.1,
-                        "patch_icpp(2)%alpha_rho(1)": 0.25,
-                        "patch_icpp(2)%alpha(1)": 0.5,
-                        "patch_icpp(2)%alpha_rho(2)": 0.25,
-                        "patch_icpp(2)%alpha(2)": 0.5,
-                        "patch_icpp(3)%alpha_rho(1)": 0.08,
-                        "patch_icpp(3)%alpha(1)": 0.2,
-                        "patch_icpp(3)%alpha_rho(2)": 0.0225,
-                        "patch_icpp(3)%alpha(2)": 0.8,
-                    },
-                )
+                stack.push("", TWO_FLUID_MODS)
                 cases.append(define_case_d(stack, ["model_eqns=3", "bc=-8"], {"model_eqns": 3, **get_bc_mods(-8, dim_info)}))
                 if dim_info[0] == ["x"]:
                     # Fluid 1 on its own reference curve beside an ideal gas, so one kernel carries both EOS paths.
@@ -1004,7 +1507,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     )
 
                 if len(dim_info[0]) > 1:
-                    alter_capillary()
+                    alter_capillary(dim_info)
 
             alter_riemann_solvers(num_fluids)
             if num_fluids == 2 and len(dim_info[0]) > 1:
@@ -1185,6 +1688,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "HLL", {"riemann_solver": 1}))
         add_hll_u_interface_cases("HLL")
         cases.append(define_case_d(stack, "LF", {"riemann_solver": 5}))
+        # Characteristic BC at r = R with u_r != 0 there: the hoop term comes only from the geometric source
+        cases.append(define_case_d(stack, "bc_y%end=-6", {"bc_y%end": -6, "patch_icpp(3)%vel(2)": 0.5}))
 
         # Fourier conduction on the cylindrical axis: covers s_compute_conduction_axis_source,
         # which is the only cell the generic geometric source loop skips.
@@ -1343,6 +1848,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("Azimuthal", {**theta_wedge, **uniform_mixture, "patch_icpp(4)%pres": 1.0, **{f"patch_icpp({i})%vel(3)": 0.1 for i in range(1, 5)}})
         cases.append(define_case_d(stack, "HLL", {"riemann_solver": 1}))
         cases.append(define_case_d(stack, "HLLC", {"riemann_solver": 2}))
+        # Probe acceleration with swirl: the centrifugal term -u_theta^2/r enters once, not once per stencil point
+        swirl_probes = {"probe_wrt": "T", "fd_order": 2, "num_probes": 2, **{f"probe({i})%{d}": v for i, pt in enumerate([(2.5, 0.45, 1.0), (1.2, 0.75, 3.5)], 1) for d, v in zip("xyz", pt)}}
+        cases.append(define_case_d(stack, "HLLC -> probe", {"riemann_solver": 2, **swirl_probes}))
         cases.append(define_case_d(stack, "LF", {"riemann_solver": 5}))
         stack.pop()
 
@@ -1365,6 +1873,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
         stack.push("cfl_adap_dt=T", {"cfl_adap_dt": "T", "cfl_target": 0.08, "t_save": 0.1, "n_start": 0, "t_stop": 0.1})
         cases.append(define_case_d(stack, "", {}))
+        # Swirl band 0.5 < r < 0.75 starting at the 2-rank seam: the off-axis rank must not widen its first rings' dtheta (#2593)
+        band = {"num_patches": 5, "n": 63, "t_save": 0.005, "t_stop": 0.005}
+        for i, radius, swirl in ((4, 0.75, 10.0), (5, 0.5, 0.0)):
+            shape = {"geometry": 10, "x_centroid": 2.5, "y_centroid": 0.0, "z_centroid": 0.0, "length_x": 5.0, "length_y": -1e6, "length_z": -1e6}
+            state = {"radius": radius, "pres": 1.0, "vel(1)": 0.0, "vel(2)": 0.0, "vel(3)": swirl, "alpha(1)": 0.5, "alpha(2)": 0.5, "alpha_rho(1)": 0.25, "alpha_rho(2)": 0.25}
+            band.update({f"patch_icpp({i})%{k}": v for k, v in {**shape, **state}.items()})
+            band.update({f"patch_icpp({i})%alter_patch({j})": "T" for j in range(1, i)})
+        cases.append(define_case_d(stack, "swirl band at rank seam", band, ppn=2))
 
         stack.pop()
 
@@ -1375,6 +1891,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         swirl = {f"patch_icpp({i})%vel(3)": 0.1 for i in range(1, 4)}
         wedge = {**theta_wedge, **swirl, "patch_icpp(4)%z_centroid": 0.13, "patch_icpp(4)%vel(2)": 0.05}
         cases.append(define_case_d(stack, "Azimuthal", {**wedge, "weno_Re_flux": "F"}))
+        # The swirling flow against a wall at r = R: the u_theta/r ghost (slip, reflective) and the radial-equilibrium pressure ghost
+        for code, extra in ((-15, {}), (-2, {}), (-16, {"bc_y%ve3": 0.1})):
+            cases.append(define_case_d(stack, f"Azimuthal -> bc_y%end={code}", {**wedge, "weno_Re_flux": "F", "bc_y%end": code, **extra}))
         for weno_Re_flux in ["T"]:
             stack.push("weno_Re_flux" if weno_Re_flux == "T" else "", {"weno_Re_flux": "T"})
             cases.append(define_case_d(stack, "weno_avg", {"weno_avg": "T"}))
@@ -1580,6 +2099,35 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 # inviscid and viscous
                 shape, geom = ("Sphere", {"patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%geometry": 8}) if len(dim_info[0]) == 3 else ("Circle", {"patch_ib(1)%geometry": 2, "n": 49})
                 cases.append(define_case_d(stack, f"{shape} -> ib_wall_order=1", {**geom, "ib_wall_order": 1}))
+
+            if not six_eqn_model and len(dim_info[0]) == 2:
+                # A fluid (inj_fluid, inj_rho) blown out of a port (inj_radius, inj_center) that turns with the body (angles)
+                inj = {"patch_ib(1)%geometry": 2, "n": 49, "patch_ib(1)%v_blow": 0.05, "patch_ib(1)%inj_fluid": 1, "patch_ib(1)%inj_rho": 1.5 if num_fluids == 1 else 1.0}
+                inj.update({"patch_ib(1)%inj_radius": 0.06, "patch_ib(1)%inj_center(1)": 0.1, "patch_ib(1)%angles(3)": 0.3})
+                cases.append(define_case_d(stack, f"Circle -> inj_fluid port{suffix}", inj))
+                if num_fluids == 2:
+                    cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> model_eqns=3{suffix}", {**inj, "model_eqns": 3}))
+                    cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> inj_profile=1{suffix}", {**inj, "patch_ib(1)%inj_profile": 1}))
+                    # The port's faces carry the injected fluid at their HLLC velocity; the rest of a no-slip body is impermeable
+                    cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_flux_wall{suffix}", {**inj, "ib_flux_wall": "T", "riemann_solver": 2}))
+                    # inj_tau scales the port's blowing speed to hold its mass flow (tau of 5 steps, so it acts within the test).
+                    # No restart check: the flux wall's first stage after a restart is impermeable (its rates are not saved)
+                    cases.append(
+                        define_case_d(
+                            stack,
+                            f"Circle -> inj_fluid port -> ib_flux_wall -> inj_tau{suffix}",
+                            {**inj, "ib_flux_wall": "T", "riemann_solver": 2, "patch_ib(1)%inj_tau": 5 * BASE_CFG["dt"]},
+                        )
+                    )
+                    if slip:
+                        cases.append(define_case_d(stack, f"Circle -> inj_fluid port -> ib_slip_ccst{suffix}", {**inj, "ib_slip_ccst": "T"}))
+
+            if not six_eqn_model and num_fluids == 1 and len(dim_info[0]) == 3:
+                # A swirling one-seventh-power-law port on a sphere turned about all three axes
+                inj = {"patch_ib(1)%geometry": 8, "patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%v_blow": 0.05, "patch_ib(1)%inj_fluid": 1, "patch_ib(1)%inj_rho": 1.5}
+                inj.update({"patch_ib(1)%inj_radius": 0.06, "patch_ib(1)%inj_center(1)": 0.1, "patch_ib(1)%inj_profile": 2, "patch_ib(1)%inj_swirl": 0.03})
+                inj.update({"patch_ib(1)%angles(1)": 0.2, "patch_ib(1)%angles(2)": -0.4, "patch_ib(1)%angles(3)": 0.3})
+                cases.append(define_case_d(stack, f"Sphere -> inj_fluid swirl port{suffix}", inj))
 
             if viscous and not slip and len(dim_info[0]) >= 2:
                 shape, geom = ("Sphere", {"patch_ib(1)%z_centroid": 0.5, "patch_ib(1)%geometry": 8}) if len(dim_info[0]) == 3 else ("Circle", {"patch_ib(1)%geometry": 2, "n": 49})
@@ -2352,6 +2900,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             cases.append(define_case_d(stack, "Sigma Time", {"acoustic(1)%gauss_sigma_time": 0.01}))
             cases.append(define_case_d(stack, "Sigma Dist", {"acoustic(1)%gauss_sigma_dist": 0.01}))
             cases.append(define_case_d(stack, "Dipole", {"acoustic(1)%gauss_sigma_dist": 0.01, "acoustic(1)%dipole": "T"}))
+            # Fluid 2 is absent everywhere, so the source must add no mass to it: its partial density stays
+            # exactly zero (MFlowCode/MFC#1921, where every continuity equation received the whole source).
+            absent = {"num_fluids": 2, "fluid_pp(2)%gamma": 2.5, "fluid_pp(2)%eos": "ideal_gas"}
+            absent.update({f"patch_icpp({i})%{v}(2)": 0.0 for i in range(1, 4) for v in ["alpha_rho", "alpha"]})
+            cases.append(define_case_d(stack, ["2 Fluid(s)", "Absent Fluid"], {"acoustic(1)%gauss_sigma_time": 0.01, **absent}))
+            # The added mass must carry its formation energy qv into E, and under the six-equation model each
+            # phasic internal energy must take its share, or a qv that differs between the phases unbalances
+            # the phasic pressures and the relaxation moves the volume fractions
+            six_eq = {"num_fluids": 2, "model_eqns": 3, "fluid_pp(1)%qv": 1.0, "acoustic(1)%gauss_sigma_time": 0.01, **TWO_FLUID_MODS}
+            cases.append(define_case_d(stack, ["2 Fluid(s)", "model_eqns=3"], six_eq))
             stack.pop()
 
         elif len(dim_info[0]) == 2:
@@ -2428,19 +2986,19 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # Two-fluid bubbly: the void fraction is the last advection slot, so the mixture rule must
             # sum the material slots only. Nothing else in the suite runs bubbles_euler with
             # num_fluids > 1, which is why summing the void went unnoticed (MFlowCode/MFC#1762 review).
+            two_fluid = {
+                "num_fluids": 2,
+                "fluid_pp(2)%gamma": 2.5,
+                "fluid_pp(2)%eos": "stiffened_gas",
+                "fluid_pp(2)%pi_inf": 0.0,
+                "patch_icpp(1)%alpha_rho(2)": 1e-08,
+                "patch_icpp(2)%alpha_rho(2)": 1e-08,
+                "patch_icpp(3)%alpha_rho(2)": 1e-08,
+                "patch_icpp(1)%alpha(2)": 4e-02,
+                "patch_icpp(2)%alpha(2)": 4e-02,
+                "patch_icpp(3)%alpha(2)": 4e-02,
+            }
             if len(dim_info[0]) == 1:
-                two_fluid = {
-                    "num_fluids": 2,
-                    "fluid_pp(2)%gamma": 2.5,
-                    "fluid_pp(2)%eos": "stiffened_gas",
-                    "fluid_pp(2)%pi_inf": 0.0,
-                    "patch_icpp(1)%alpha_rho(2)": 1e-08,
-                    "patch_icpp(2)%alpha_rho(2)": 1e-08,
-                    "patch_icpp(3)%alpha_rho(2)": 1e-08,
-                    "patch_icpp(1)%alpha(2)": 4e-02,
-                    "patch_icpp(2)%alpha(2)": 4e-02,
-                    "patch_icpp(3)%alpha(2)": 4e-02,
-                }
                 cases.append(define_case_d(stack, "2 Fluid(s)", two_fluid))
                 # mpp_lim rescales the liquid fractions to the void fraction per cell in pre_process
                 cases.append(define_case_d(stack, ["2 Fluid(s)", "mpp_lim"], {**two_fluid, "mpp_lim": "T"}))
@@ -2467,6 +3025,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 stack.pop()
 
             stack.push("", {"polytropic": "T", "bubble_model": 2})
+            # The mixture is the liquid alone (fluid 1), so the source must leave fluid 2 at its initial value.
+            if len(dim_info[0]) == 1:
+                cases.append(define_case_d(stack, ["2 Fluid(s)", "Acoustic Source"], two_fluid))
             cases.append(define_case_d(stack, "nb=1", {"nb": 1}))
 
             stack.push("adv_n=T", {"adv_n": "T"})
@@ -3348,6 +3909,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                                 cases.append(define_case_d(stack, "cloud under block -> 2 MPI Ranks -> RDMA MPI", {**cloud, "rdma_mpi": "T"}, ppn=2))
                             cases.append(define_case_d(stack, "cloud under block -> dynamic regrid", {**cloud, **regrid}))
                             _lag_amr_checks(cases, {k: v for d in stack.mods for k, v in d.items()}, "bubbles")
+                            _lag_axisym_check(cases, {k: v for d in stack.mods for k, v in d.items() if not k.startswith("amr")})
                         # the cloud advances with level 0's stages; the subcycled fine substeps never touch it
                         cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}))
                         stack.pop()
@@ -3718,6 +4280,19 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                             functor=lambda case, bc=cfg, sm=solver_mods, alt_ss=alt_soundspeed: apply_solver(case, bc, sm, alt_ss),
                         )
                     )
+
+        # Surface tension on the HLLC branch: the color function takes no -c v/r geometric source. Patch 2 stops short of the outer
+        # wall so the flow has a radial component.
+        st_cfg = {
+            **base_configs["2D -> Axisymmetric -> Hypoelasticity"],
+            "patch_icpp(2)%y_centroid": 0.35685,
+            "patch_icpp(2)%length_y": 0.7137,
+            "surface_tension": "T",
+            "sigma": 1.0,
+            "patch_icpp(1)%cf_val": 1,
+            "patch_icpp(2)%cf_val": 0,
+        }
+        cases.append(define_case_f("2D -> Axisymmetric -> Hypoelasticity -> HLLC -> surface_tension", "", mods={}, functor=lambda case: apply_solver(case, st_cfg, {"riemann_solver": 2}, "F")))
 
         multifluid_cfg = {
             **base_configs["2D -> Hypoelasticity"],
@@ -4231,6 +4806,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # # List of all example cases that will be skipped during testing
             cases_to_skip = [
                 "2D_ibm_cfl_dt",
+                # Full-length demonstration runs (800 x 240, 1 to 2 ms); IB injection is tested on 2D_ibm_liquid_injector
+                "2D_ibm_cavity_flameholder",
+                "2D_ibm_cavity_injectors",
+                "2D_ibm_cavity_sidewall_ports",
                 # Mass-budget check run by hand (mass_budget.py); ib_flux_wall is tested on 2D_ibm_reacting_surface
                 "2D_ibm_wall_mass_budget",
                 # Gas-only carbon mechanism: its simulation binary is used by no other test, and thermal_bc = 3 is tested on 2D_ibm_reacting_surface
@@ -5032,6 +5611,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         visc = {"viscous": "T", "fluid_pp(1)%Re(1)": 5.0e4, "patch_icpp(2)%y_centroid": 0.0, "patch_icpp(2)%length_y": 0.06e-3}
         cases.append(define_case_d(stack, "2D Axisymmetric -> Viscous", {**cyl_2d, **visc, "m": 25, "n": 25}, override_tol=10 ** (-10)))
         cases.append(define_case_d(stack, "3D Cylindrical -> Viscous", {**cyl_3d, **visc, "patch_icpp(2)%z_centroid": 0.0, "patch_icpp(2)%length_z": 0.06e-3}, override_tol=10 ** (-10)))
+        # Radial flow: each solver's species rows take the same -rho Y v/r geometric source as the density row
+        radial = {f"patch_icpp({i})%vel(2)": 10.0 for i in (1, 2)}
+        for solver, rs in (("HLLC", 2), ("HLL", 1), ("LF", 5)):
+            cases.append(define_case_d(stack, f"2D Axisymmetric -> Radial Flow -> {solver}", {**cyl_2d, **radial, "riemann_solver": rs}, override_tol=10 ** (-10)))
         stack.pop()
 
     foreach_dimension()
@@ -6551,6 +7134,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "regrid", {"amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "two levels", {"amr_max_level": 2, "amr_max_blocks": 8}))
+        # three levels under regrid: level-3 tags come from level-2 blocks (4 fine cells per base cell)
+        cases.append(define_case_d(stack, "three levels -> regrid", {"amr_max_level": 3, "amr_max_blocks": 16, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         cases.append(define_case_d(stack, "across face", {"acoustic(1)%loc(1)": 0.25}))
         cases.append(define_case_d(stack, "across face -> regrid", {"acoustic(1)%loc(1)": 0.25, "amr_regrid_int": 5, "amr_tag_eps": 0.001, "amr_buf": 2}))
         stack.pop()
@@ -6729,12 +7314,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "amr_subcycle", {"amr_subcycle": "T"}))
         cases.append(define_case_d(stack, "2 MPI Ranks", {}, ppn=2))
         stack.pop()
-        # momentum and energy to round-off over 50 steps on two levels with 2x2 level-1 tiles, on one and two ranks
+        # partial densities and momentum to round-off over 50 steps on two levels with 2x2 level-1 tiles, on one and two ranks. Not
+        # energy: with surface tension the capillary work u.(div Omega) is a cell-velocity source, so rho*E is not a discrete invariant
         st_cons = {**BASE_CFG, **st_two, "amr_max_grid_size": 16, "t_step_stop": 50, "t_step_save": 5}
         for ppn in (1, 2):
             spec = ConvergenceSpec(runner=run_amr_conservation, case_path="", expected_order=0.0, tol=1.0e-13, params=st_cons, num_ranks=ppn)
-            spec.cons_vars = [("x-momentum", 3), ("y-momentum", 4), ("energy", 5)]
+            spec.cons_vars = [("alpha_rho 1", 1), ("alpha_rho 2", 2), ("x-momentum", 3), ("y-momentum", 4)]
             cases.append(define_convergence_case(f"Convergence -> conservation -> 2D -> surface tension two levels np={ppn}", spec, ppn=ppn))
+        # the capillary work at the cell velocity on the level-0 cells next to the block, refluxed momentum included
+        spec = ConvergenceSpec(runner=run_capillary_work, case_path="", expected_order=0.0, tol=1.0e-8, params={"2D AMR": {**BASE_CFG, **st_drop, **st_blk, "amr_regrid_int": 0}})
+        cases.append(define_convergence_case("Convergence -> Surface Tension -> capillary work -> AMR", spec))
         # the block core's first step must match the fine grid's: a square drop with its edges on base-grid faces (so both
         # start from the same state) inside the core of the default block (central half)
         chk_st = {k: v for k, v in {**BASE_CFG, **st_drop}.items() if "smooth" not in k and k != "patch_icpp(2)%radius"}
@@ -6894,6 +7483,12 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # dynamic regrid with a static body: boxes expand to contain the body + margin and the fine IB state rebuilds each regrid
         stack.push("dynamic regrid", {"amr_regrid_int": 2, "amr_tag_eps": 1.0e-4, "amr_buf": 2, "t_step_stop": 20, "t_step_save": 20})
         cases.append(define_case_d(stack, "", {"amr_max_grid_size": 32}))
+        # 4 ranks (split in y): the body is two rank hops from rank 0, its block's SFC owner, and ranks hold only bodies one hop
+        # away (ib_neighborhood_radius), so the block goes to the body's rank (matches np=1 bitwise)
+        far = {"m": 255, "n": 47, "x_domain%end": 4.0, "y_domain%end": 0.75, "patch_icpp(1)%x_centroid": 2.0, "patch_icpp(1)%y_centroid": 0.375}
+        far.update({"patch_icpp(1)%length_x": 4.0, "patch_icpp(1)%length_y": 0.75, "patch_ib(1)%x_centroid": 3.5, "patch_ib(1)%y_centroid": 0.375})
+        far.update({"amr_max_grid_size": 32, **{f"amr_block_{e}({d})": v for d, b in ((1, 216), (2, 16)) for e, v in (("beg", b), ("end", b + 15))}})
+        cases.append(define_case_d(stack, "body far from its SFC owner np=4", far, ppn=4))
         # a non-box body: the containment box is the bounding radius the marker drawing uses (#2241)
         cases.append(define_case_d(stack, "ellipse", {"amr_max_grid_size": 32, "patch_ib(1)%geometry": 6, "patch_ib(1)%length_x": 0.26, "patch_ib(1)%length_y": 0.14}))
         # an STL body: the containment box is the model's rotated box
@@ -7556,6 +8151,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))  # same tag-flip exposure as the np=2 twin
         stack.pop()
 
+        # Three levels at np=4: the blast straddles both rank seams (x = y = 0.5), so union nesting clusters tags gathered from all
+        # four ranks and cuts level-2/3 boxes at parent faces owned by different ranks. dt keeps level 3 (8x finer) under ICFL 1.
+        three = {**churn_blast, "patch_icpp(2)%x_centroid": 0.42, "patch_icpp(2)%y_centroid": 0.42, "dt": 1.0e-4}
+        three.update({"amr_max_level": 3, "amr_max_grid_size": 16, "amr_max_blocks": 512})
+        stack.push("AMR -> 2D -> three levels churn np=4", three)
+        cases.append(define_case_d(stack, "", {}, ppn=4, override_tol=1e-11))
+        cases.append(define_case_d(stack, "subcycle", {"amr_subcycle": "T"}, ppn=4, override_tol=1e-11))
+        stack.pop()
+
         # multi-level + dynamic regrid at np=2 with a wide level-2 feature that max_grid_size tiles into same-parent L2 sub-blocks.
         # The only golden of the L2 fine-fine seam: halo uses the level-aware fine extent, and L2->L1 reflux skips sibling seam faces.
         # Closed walls (bc=-2) give clean conservation; eps=1e-4 keeps tags far from the threshold.
@@ -7861,6 +8465,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_f("AMR -> 3D -> Example -> Sedov regrid subcycle", "examples/3D_amr_sedov/case.py", ["--N", "32", "--mode", "amr", "--subcycle"], mods=sedov_io))
 
     amr_golden_tests()
+
+    def axisym_drop_tests():
+        """Static capillary drop on the axis (_axisym_drop)."""
+        stack.push("2D -> Axisymmetric -> Surface Tension -> static drop", _axisym_drop())
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
+    axisym_drop_tests()
 
     def diagnostic_writer_tests():
         """rank_time_wrt (a rank-0 stdout reporter) runs without perturbing the solution; np=2 for its

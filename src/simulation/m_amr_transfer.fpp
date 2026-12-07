@@ -484,8 +484,8 @@ contains
 
     end subroutine s_prolong_one_var
 
-    !> Quartic safety net (amr_prolong = 2): a parent whose children leave the admissible state (non-positive density or internal
-    !! energy) is re-prolonged minmod-limited linear in every variable.
+    !> Positivity safety net: a parent whose children leave the admissible state (non-positive density or internal energy) is
+    !! re-prolonged minmod-limited linear (amr_prolong = 2) and, if still inadmissible, every child takes the parent state.
     impure subroutine s_prolong_guard(qc, loc)
 
         type(scalar_field), dimension(amr_nst), intent(in) :: qc
@@ -521,6 +521,8 @@ contains
                         ci = il1 + pi - ox; cj = 0; ck = 0
                         if (d2) cj = il2 + pj - oy
                         if (d3) ck = il3 + pk - oz
+                    end if
+                    if (bad .and. amr_prolong == 2) then
                         do c = 0, rz - 1
                             do b = 0, ry - 1
                                 do a = 0, rrat - 1
@@ -543,6 +545,26 @@ contains
                                             zm = real(qc(i)%sf(ci, cj, ck - 1), wp); zp = real(qc(i)%sf(ci, cj, ck + 1), wp)
                                         end if
                                         amr_cons_st(fi, fj, fk, i, loc) = f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz)
+                                    end do
+                                end do
+                            end do
+                        end do
+                        bad = .false.
+                        do c = 0, rz - 1
+                            do b = 0, ry - 1
+                                do a = 0, rrat - 1
+                                    if (.not. f_amr_cons_ok(pi*rrat + a, pj*ry + b, pk*rz + c, loc)) bad = .true.
+                                end do
+                            end do
+                        end do
+                    end if
+                    if (bad) then
+                        do c = 0, rz - 1
+                            do b = 0, ry - 1
+                                do a = 0, rrat - 1
+                                    $:GPU_LOOP(parallelism='[seq]')
+                                    do i = 1, amr_nst
+                                        amr_cons_st(pi*rrat + a, pj*ry + b, pk*rz + c, i, loc) = real(qc(i)%sf(ci, cj, ck), wp)
                                     end do
                                 end do
                             end do
@@ -577,7 +599,7 @@ contains
         if (num_fluids > 1 .and. (.not. bubbles_lagrange)) call s_prolong_alphas_closure(amr_cg, loc_cur)
         loc_cur = amr_loc_of(amr_cur)
         if (chemistry) call s_prolong_species_closure(amr_cg, loc_cur)
-        if (amr_prolong == 2) call s_prolong_guard(amr_cg, loc_cur)
+        call s_prolong_guard(amr_cg, loc_cur)
 
     end subroutine s_interpolate_coarse_to_fine
 

@@ -45,8 +45,8 @@ therefore behave differently from the bulk:
 - **Cell 1**, whose inner face lies on that half-width cell. The two-point face gradient
   `(T(k+1) - T(k)) / (y_cc(k+1) - y_cc(k))` evaluates the gradient at the midpoint of the two
   cell centers, which is the face only on a uniform grid. This face flux is shared by every
-  MFC diffusive term (`m_chemistry.fpp` uses the same expression), so the resulting 1.2% error at this one
-  cell is a property of that shared discretization and not of the axis source. The error,
+  MFC diffusive term (`m_chemistry.fpp` uses the same expression), so the resulting error at this one
+  cell (3.1% for `B = 0`, 1.2% for `B = 0.4`, in the tables below) is a property of that shared discretization and not of the axis source. The error,
   which does not shrink with `NR`, is reported separately below.
 
 ## Running

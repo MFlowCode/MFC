@@ -6,7 +6,7 @@
 
 ## Purpose
 
-With `proj_method` and `surface_tension_model = 2` (the well-balanced model), the capillary force acts on cell faces, where the pressure gradient of the solve balances it. These checks measure that balance for a bubble at rest and the capillary dynamics of a perturbed bubble, with the five- and six-equation models (`model_eqns = 2` and `3`).
+With `proj_method` and `surface_tension_model = 2` (the balanced-force model), the capillary force acts on cell faces, where the pressure gradient of the solve balances it. These checks measure that balance for a bubble at rest and the capillary dynamics of a perturbed bubble, with the five- and six-equation models (`model_eqns = 2` and `3`).
 
 ## Setup
 

@@ -511,6 +511,58 @@ class TestSurfaceTensionRiemannSolver(ConstraintTestCase):
         self.assertNotIn(self.MSG, self.errors_for({**self.CASE, "riemann_solver": 2}))
 
 
+class TestSurfaceTensionBalancedForce(ConstraintTestCase):
+    """surface_tension_model = 2 runs only where its capillary pressure is carried through."""
+
+    MSG = "surface_tension_model = 2 (balanced-force CSF)"
+    CASE = {
+        **BASE_2D,
+        **{k: v for k, v in TWO_FLUID.items() if k not in BASE},
+        "num_fluids": 2,
+        "model_eqns": 2,
+        "riemann_solver": 2,
+        "wave_speeds": 1,
+        "surface_tension": "T",
+        "sigma": 1.0,
+        "surface_tension_model": 2,
+    }
+
+    def test_accepts_planar_five_equation(self):
+        self.assertAccepts(self.CASE)
+
+    def test_accepts_stress_model(self):
+        self.assertAccepts({**self.CASE, "model_eqns": 3, "surface_tension_model": 1})
+
+    def test_rejects(self):
+        for mods in ({"model_eqns": 3}, {"wave_speeds": 2}, {"bc_x%beg": -6}, {"alt_soundspeed": "T"}):
+            with self.subTest(mods=mods):
+                self.assertRejects({**self.CASE, **mods}, self.MSG)
+
+    def test_axisymmetric(self):
+        st = {k: self.CASE[k] for k in ("model_eqns", "riemann_solver", "wave_speeds", "surface_tension", "sigma", "surface_tension_model")}
+        self.assertAccepts({**CYL_2D, **st})
+        self.assertRejects({**CYL_3D, **st}, self.MSG)
+
+    def test_rejects_unknown_model(self):
+        self.assertNotEqual(self.errors_for({**self.CASE, "surface_tension_model": 3}), "")
+
+
+class TestCurvatureCap(ConstraintTestCase):
+    """curvature_cap caps the capillary force of either model, outside AMR and 3D cylindrical coordinates."""
+
+    CASE = {**TestSurfaceTensionBalancedForce.CASE, "curvature_cap": 0.5}
+
+    def test_accepts_both_models(self):
+        self.assertAccepts(self.CASE)
+        self.assertAccepts({**self.CASE, "surface_tension_model": 1})
+
+    def test_rejects(self):
+        st = {k: self.CASE[k] for k in ("model_eqns", "riemann_solver", "wave_speeds", "surface_tension", "sigma", "curvature_cap")}
+        for case, msg in (({**self.CASE, "curvature_cap": 0.0}, "curvature_cap must be positive"), ({**CYL_3D, **st}, "curvature_cap does not support 3D cylindrical")):
+            with self.subTest(msg=msg):
+                self.assertRejects(case, msg)
+
+
 class TestHllMethodTwoGeometry(ConstraintTestCase):
     MSG = "HLL Method 2 is not supported for 3D cylindrical geometry"
 
@@ -1033,6 +1085,8 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
     def case(self, **patch):
         p = {**BASE_2D, **self.IB}
         p.update({f"patch_ib(1)%{k}": v for k, v in patch.items()})
+        if patch.get("inj_radius", 0) > 0:
+            p.setdefault("patch_ib(1)%inj_center(1)", 0.1)  # a port needs an axis
         return p
 
     def test_ranges_are_enforced(self):
@@ -1048,6 +1102,34 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**self.case(thermal_bc=1, Twall=0.0), **conducting}, "Twall must be positive")
         self.assertRejects({**self.case(thermal_bc=1, Twall=1.0), **conducting, "num_fluids": 2}, "requires num_fluids = 1")
         self.assertRejects({**self.case(thermal_bc=2), **conducting}, "thermal_bc = 2 requires chemistry = T")
+
+    def test_an_injected_fluid_needs_a_blowing_5eq_or_6eq_surface(self):
+        """inj_fluid fills the port's ghost cells with that fluid at inj_rho, so it needs blowing, a density and the 5-eq model."""
+        two = {"num_fluids": 2, "model_eqns": 2}
+        ok = self.case(v_blow=1.0, inj_fluid=2, inj_rho=1000.0)
+        self.assertAccepts({**ok, **two})
+        self.assertAccepts({**ok, **two, "patch_ib(1)%slip": "T", "patch_ib(1)%inj_radius": 0.05, "patch_ib(1)%inj_center(1)": 0.1})
+        self.assertRejects({**ok, **two, "patch_ib(1)%inj_fluid": 3}, "inj_fluid must be in [1, num_fluids]")
+        self.assertRejects({**ok, **two, "patch_ib(1)%v_blow": 0.0}, "inj_fluid requires v_blow > 0")
+        self.assertRejects({**ok, **two, "patch_ib(1)%inj_rho": 0.0}, "inj_fluid requires inj_rho > 0")
+        self.assertAccepts({**ok, **two, "model_eqns": 3})
+        self.assertRejects({**ok, **two, "model_eqns": 1}, "inj_fluid requires model_eqns = 2 or 3")
+        self.assertRejects({**ok, **two, "chemistry": "T"}, "inj_fluid is not supported with chemistry")
+        self.assertRejects({**ok, **two, "surface_tension": "T"}, "not supported with bubbles_euler, surface_tension")
+
+    def test_an_injection_port_needs_blowing(self):
+        self.assertRejects(self.case(inj_radius=-1.0), "inj_radius must be >= 0")
+        self.assertRejects(self.case(inj_radius=0.05), "inj_radius > 0 requires v_blow > 0")
+        self.assertAccepts(self.case(inj_radius=0.05, v_blow=1.0))
+        self.assertRejects({**self.case(inj_radius=0.05, v_blow=1.0), "patch_ib(1)%inj_center(1)": 0.0}, "requires a nonzero inj_center")
+
+    def test_a_port_profile_or_swirl_needs_a_port(self):
+        port = self.case(inj_radius=0.05, v_blow=1.0)
+        self.assertAccepts({**port, "patch_ib(1)%inj_profile": 1})
+        self.assertRejects({**port, "patch_ib(1)%inj_profile": 3}, "inj_profile must be 0, 1 or 2")
+        self.assertRejects({**self.case(v_blow=1.0), "patch_ib(1)%inj_profile": 2}, "inj_profile requires inj_radius > 0")
+        self.assertRejects({**self.case(v_blow=1.0), "patch_ib(1)%inj_swirl": 1.0}, "inj_swirl requires inj_radius > 0")
+        self.assertRejects({**port, "patch_ib(1)%inj_swirl": 1.0}, "inj_swirl requires a 3D case")
 
     def test_a_thermal_condition_on_an_injecting_surface_is_refused(self):
         """An injecting surface bypasses the reconstruction entirely, so the two cannot combine."""
@@ -1166,7 +1248,7 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertAccepts({**reacting, "surface_cantera_file": "s.yaml", "surface_phase": "surf"})
 
     def test_slip_ccst_needs_a_plain_five_equation_flow(self):
-        """ib_slip_ccst holds the total enthalpy of a gamma-law or stiffened-gas gas across a non-blowing slip wall."""
+        """ib_slip_ccst holds the total enthalpy of a gamma-law or stiffened-gas gas across a slip wall (not at its blowing ghosts)."""
         ccst = {**self.case(slip="T"), "ib_slip_ccst": "T"}
         self.assertAccepts(ccst)
         self.assertRejects({**self.case(slip="T"), "ib": "F", "ib_slip_ccst": "T"}, "ib_slip_ccst requires ib to be enabled")
@@ -1174,7 +1256,7 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**ccst, "chemistry": "T"}, "ib_slip_ccst is not supported with chemistry")
         self.assertRejects({**ccst, "bubbles_euler": "T"}, "ib_slip_ccst is not supported with bubbles_euler")
         self.assertRejects({**ccst, "ib_second_order_vel": "T"}, "does not combine with ib_second_order_vel")
-        self.assertRejects({**ccst, "patch_ib(1)%v_blow": 1.0}, "does not combine with a blowing patch_ib")
+        self.assertAccepts({**ccst, "patch_ib(1)%v_blow": 1.0, "patch_ib(1)%inj_radius": 0.05, "patch_ib(1)%inj_center(1)": 0.1})
 
     def test_a_flux_wall_needs_a_fixed_non_blowing_reacting_or_no_slip_surface(self):
         """ib_flux_wall replaces the face fluxes of fixed, non-blowing reacting bodies by the surface solve's rates, and those of
@@ -1182,16 +1264,17 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         mech = {"chemistry": "T", "surface_cantera_file": "s.yaml", "surface_phase": "surf", "ib_flux_wall": "T"}
         flux = {**self.case(surface_reaction=1), **mech}
         self.assertAccepts(flux)
-        self.assertRejects({**flux, "chemistry": "F"}, "ib_flux_wall requires ib and chemistry")
+        self.assertRejects({**flux, "ib": "F"}, "ib_flux_wall requires ib")
         self.assertRejects({**flux, "igr": "T"}, "ib_flux_wall is not supported with igr")
         self.assertRejects({**flux, "model_eqns": 3}, "ib_flux_wall requires model_eqns = 2")
-        self.assertRejects({**flux, "num_fluids": 2}, "ib_flux_wall requires num_fluids = 1")
+        self.assertRejects({**flux, "num_fluids": 2}, "ib_flux_wall with chemistry requires num_fluids = 1")
         self.assertRejects({**flux, "riemann_solver": 1}, "ib_flux_wall requires riemann_solver = 2 (HLLC)")
         self.assertRejects({**flux, "cyl_coord": "T"}, "ib_flux_wall requires Cartesian coordinates")
         self.assertRejects({**flux, "num_particle_clouds": 1}, "ib_flux_wall is not supported with particle clouds")
         self.assertAccepts({**self.case(), **mech})
-        self.assertRejects({**self.case(slip="T"), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, or a no-slip, non-blowing one")
-        self.assertRejects({**self.case(v_blow=1.0), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, or a no-slip, non-blowing one")
+        self.assertRejects({**self.case(slip="T"), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, a no-slip one not blowing over its whole surface, or one with inj_fluid")
+        self.assertRejects({**self.case(v_blow=1.0), **mech}, "ib_flux_wall requires a patch_ib with surface_reaction = 1, a no-slip one not blowing over its whole surface, or one with inj_fluid")
+        self.assertAccepts({**self.case(v_blow=1.0, inj_radius=0.05), **mech})
         self.assertRejects({**flux, "patch_ib(1)%moving_ibm": 1}, "ib_flux_wall requires every immersed boundary to be fixed")
         self.assertRejects({**flux, "hypoelasticity": "T"}, "ib_flux_wall is not supported with hypoelasticity")
         self.assertRejects({**self.case(), **mech, "amr": "T"}, "ib_flux_wall is not supported with amr")
@@ -1199,6 +1282,26 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertAccepts(second)
         self.assertRejects({**second, "patch_ib(2)%moving_ibm": 1}, "ib_flux_wall requires every immersed boundary to be fixed")
         self.assertRejects({**flux, "patch_ib(1)%v_blow": 1.0}, "reacting patch_ib(1) cannot also blow")
+
+    def test_a_flux_wall_carries_an_injected_fluid_without_chemistry(self):
+        """Without chemistry, ib_flux_wall sets an inj_fluid port's faces to the injected fluid's fluxes (any number of fluids)."""
+        inj = {**self.case(v_blow=1.0, inj_fluid=2, inj_rho=1000.0, inj_radius=0.05), "num_fluids": 2, "ib_flux_wall": "T"}
+        self.assertAccepts(inj)
+        self.assertAccepts({**inj, "patch_ib(1)%slip": "T"})
+        self.assertRejects(
+            {**inj, "patch_ib(1)%inj_fluid": 0, "patch_ib(1)%slip": "T"},
+            "ib_flux_wall requires a patch_ib with surface_reaction = 1, a no-slip one not blowing over its whole surface, or one with inj_fluid",
+        )
+        self.assertRejects({**inj, "surface_tension": "T"}, "ib_flux_wall is not supported with bubbles_euler, surface_tension or mhd")
+        self.assertRejects({**inj, "riemann_solver": 1}, "ib_flux_wall requires riemann_solver = 2 (HLLC)")
+
+    def test_a_port_flow_control_needs_a_flux_wall_port(self):
+        """inj_tau scales a flux-wall port's blowing speed to hold its mass flow, so it needs that port."""
+        inj = {**self.case(v_blow=1.0, inj_fluid=2, inj_rho=1000.0, inj_radius=0.05), "num_fluids": 2, "ib_flux_wall": "T"}
+        self.assertAccepts({**inj, "patch_ib(1)%inj_tau": 1.0e-6})
+        self.assertRejects({**inj, "patch_ib(1)%inj_tau": -1.0}, "inj_tau must be >= 0")
+        self.assertRejects({**inj, "ib_flux_wall": "F", "patch_ib(1)%inj_tau": 1.0e-6}, "inj_tau requires ib_flux_wall")
+        self.assertRejects({**inj, "patch_ib(1)%inj_fluid": 0, "patch_ib(1)%inj_tau": 1.0e-6}, "inj_tau requires inj_fluid > 0")
 
     def test_the_twall_window_is_read_from_m_constants(self):
         """The bound must track the Fortran parameter the solver actually clamps to, or the two
@@ -1521,6 +1624,32 @@ class TestCylinderAxis(ConstraintTestCase):
         self.assertRejects(self.case(length_z=0.2), self.MSG)
 
 
+class TestCylindricalPatchBc(unittest.TestCase):
+    """A patch_bc on the r = 0 face of a cylindrical grid would overwrite the axis treatment (pre_process stage)."""
+
+    @staticmethod
+    def errors(params) -> str:
+        try:
+            CaseValidator(dict(params)).validate("pre_process")
+        except CaseConstraintError as exc:
+            return str(exc)
+        return ""
+
+    def patch(self, base, loc, **extra):
+        return {**base, "bc_x%beg": -3, "bc_x%end": -3, "num_bc_patches": 1, "patch_bc(1)%dir": 2, "patch_bc(1)%loc": loc, "patch_bc(1)%type": -16, **extra}
+
+    def test_3d_circle_on_the_wall_is_accepted_but_on_the_axis_is_not(self):
+        circle = {"patch_bc(1)%geometry": 2, "patch_bc(1)%radius": 0.2, "patch_bc(1)%centroid(1)": 0.5, "patch_bc(1)%centroid(3)": 1.0}
+        self.assertNotIn("axis", self.errors(self.patch(CYL_3D, 1, **circle)))
+        self.assertIn("cannot be on the axis", self.errors(self.patch(CYL_3D, -1, **circle)))
+
+    def test_2d_axisymmetric_line_on_the_axis(self):
+        line = {"patch_bc(1)%geometry": 1, "patch_bc(1)%centroid(1)": 0.5, "patch_bc(1)%length(1)": 0.2}
+        self.assertIn("cannot be on the axis", self.errors(self.patch(CYL_2D, -1, **line)))
+        self.assertNotIn("axis", self.errors(self.patch(CYL_2D, 1, **line)))
+        self.assertNotIn("axis", self.errors(self.patch({**CYL_2D, "cyl_coord": "F"}, -1, **line)))
+
+
 class TestCylindricalRejections(ConstraintTestCase):
     """Combinations that run but give wrong answers in cylindrical coordinates are refused (#2590-#2600)."""
 
@@ -1555,9 +1684,9 @@ class TestCylindricalRejections(ConstraintTestCase):
         self.assertRejects({**self.CYL_3D, "bubbles_lagrange": "T"}, "bubbles_lagrange does not support 3D cylindrical coordinates")
         self.assertNotIn("3D cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T"}))
 
-    def test_bubbles_lagrange_two_way_coupling(self):
+    def test_bubbles_lagrange_two_way_coupling_is_allowed_in_2d(self):
         two_way = CONSTRAINTS["lag_params%coupling"]["names"]["two_way"]
-        self.assertRejects({**self.AXISYM, "bubbles_lagrange": "T", "lag_params%coupling": two_way}, "two-way coupling does not support cylindrical coordinates")
+        self.assertNotIn("cylindrical", self.errors_for({**self.AXISYM, "bubbles_lagrange": "T", "lag_params%coupling": two_way}))
 
     def test_post_process_outputs(self):
         def post_errors(params):
@@ -1574,6 +1703,41 @@ class TestCylindricalRejections(ConstraintTestCase):
 
     def test_synthetic_turbulence(self):
         self.assertRejects({**self.AXISYM, "synthetic_turbulence": "T", "num_turbulent_sources": 1}, "synthetic_turbulence requires Cartesian coordinates")
+
+    @staticmethod
+    def pre_errors(params) -> str:
+        try:
+            CaseValidator(dict(params)).validate("pre_process")
+        except CaseConstraintError as exc:
+            return str(exc)
+        return ""
+
+    def test_body_forces_only_axial(self):
+        def bf(d):
+            return {f"bf_{d}": "T", f"k_{d}": 0.0, f"w_{d}": 0.0, f"p_{d}": 0.0, f"g_{d}": 9.8}
+
+        self.assertAccepts({**self.AXISYM, **bf("x")})
+        self.assertAccepts({**self.CYL_3D, **bf("x")})
+        self.assertRejects({**self.AXISYM, **bf("y")}, "bf_y requires Cartesian coordinates")
+        self.assertRejects({**self.CYL_3D, **bf("z")}, "bf_z requires Cartesian coordinates")
+        self.assertAccepts({**BASE_2D, **bf("y")})
+
+    def test_muscl_in_2d_axisymmetric(self):
+        def muscl(case):
+            return {**{k: v for k, v in case.items() if not k.startswith("weno")}, "recon_type": 2, "muscl_order": 2, "muscl_lim": 1}
+
+        self.assertRejects(muscl(self.AXISYM), "recon_type = 2 (MUSCL) does not support 2D axisymmetric")
+        self.assertAccepts(muscl(BASE_2D))
+        self.assertAccepts(muscl(self.CYL_3D))
+
+    def test_simplex_perturb_in_3d(self):
+        self.assertIn("simplex_perturb does not support 3D cylindrical", self.pre_errors({**self.CYL_3D, "simplex_perturb": "T"}))
+        self.assertNotIn("simplex_perturb", self.pre_errors({**self.AXISYM, "simplex_perturb": "T"}))
+
+    def test_mixlayer(self):
+        for flag, case in (("mixlayer_vel_profile", self.AXISYM), ("mixlayer_perturb", self.CYL_3D)):
+            self.assertIn(f"{flag} requires Cartesian coordinates", self.pre_errors({**case, flag: "T"}))
+            self.assertNotIn(f"{flag} requires Cartesian", self.pre_errors({**case, "cyl_coord": "F", flag: "T"}))
 
 
 class TestAmrVettedFlags(unittest.TestCase):

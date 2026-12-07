@@ -510,6 +510,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
         type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
+        real(wp)                                               :: div_pu
         integer                                                :: i, j, k, l
 
         call nvtxStartRange("LAGRANGE-BUBBLE-EL-SOURCE")
@@ -578,14 +579,16 @@ contains
 
             call s_lag_gradient_dir(q_beta(bub_q_idx%src_tmp)%sf, q_beta(bub_q_idx%dsrc_tmp)%sf, l)
 
-            ! (beta / (1 - beta)) * d(Pu)/dl source
-            $:GPU_PARALLEL_LOOP(private='[i, j, k]', collapse=3)
+            ! (beta / (1 - beta)) * div(Pu) source, with the axisymmetric P u_r / r
+            $:GPU_PARALLEL_LOOP(private='[i, j, k, div_pu]', collapse=3)
             do k = idwint(3)%beg, idwint(3)%end
                 do j = idwint(2)%beg, idwint(2)%end
                     do i = idwint(1)%beg, idwint(1)%end
                         if (q_beta(bub_q_idx%alphaf)%sf(i, j, k) > (1._wp - lag_params%valmaxvoid)) then
-                            rhs_vf(eqn_idx%E)%sf(i, j, k) = rhs_vf(eqn_idx%E)%sf(i, j, k) - q_beta(bub_q_idx%dsrc_tmp)%sf(i, j, &
-                                   & k)*(1._wp - q_beta(bub_q_idx%alphaf)%sf(i, j, k))/q_beta(bub_q_idx%alphaf)%sf(i, j, k)
+                            div_pu = q_beta(bub_q_idx%dsrc_tmp)%sf(i, j, k)
+                            if (cyl_coord .and. l == 2) div_pu = div_pu + q_beta(bub_q_idx%src_tmp)%sf(i, j, k)/y_cc(j)
+                            rhs_vf(eqn_idx%E)%sf(i, j, k) = rhs_vf(eqn_idx%E)%sf(i, j, &
+                                   & k) - div_pu*(1._wp - q_beta(bub_q_idx%alphaf)%sf(i, j, k))/q_beta(bub_q_idx%alphaf)%sf(i, j, k)
                         end if
                     end do
                 end do
@@ -905,6 +908,8 @@ contains
                         cellaux(2) = cell(2) + j - (mapCells + 1)
                         cellaux(3) = cell(3) + k - (mapCells + 1)
                         if (num_dims < 3) cellaux(3) = 0
+                        ! Ghost rows below the axis mirror rings already in the stencil
+                        if (cyl_coord .and. y_cc(cellaux(2)) < 0._wp) cycle
 
                         !> Obtaining the cell volume
                         call s_get_char_vol(cellaux(1), cellaux(2), cellaux(3), lag_params%charwidth, vol)

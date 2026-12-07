@@ -320,11 +320,6 @@ CONSTRAINTS = {
         "value_labels": {0: "unlimited", 1: "minmod", 2: "MC", 3: "Van Albada", 4: "Van Leer", 5: "SUPERBEE"},
         "names": {"unlimited": 0, "minmod": 1, "mc": 2, "van_albada": 3, "van_leer": 4, "superbee": 5},
     },
-    "surface_tension_model": {
-        "choices": [1, 2],
-        "value_labels": {1: "conservative", 2: "well-balanced"},
-        "names": {"conservative": 1, "well_balanced": 2},
-    },
     "int_comp": {
         "choices": [0, 1, 2],
         "value_labels": {0: "off", 1: "THINC", 2: "MTHINC"},
@@ -341,6 +336,11 @@ CONSTRAINTS = {
         "choices": [1, 2, 4, 5],
         "value_labels": {1: "HLL", 2: "HLLC", 4: "HLLD", 5: "Lax-Friedrichs"},
         "names": {"hll": 1, "hllc": 2, "hlld": 4, "lax_friedrichs": 5},
+    },
+    "surface_tension_model": {
+        "choices": [1, 2],
+        "value_labels": {1: "capillary stress", 2: "balanced-force CSF"},
+        "names": {"stress": 1, "csf": 2},
     },
     "wave_speeds": {
         "choices": [1, 2],
@@ -412,6 +412,7 @@ CONSTRAINTS = {
     # Physics (must be non-negative)
     "R0ref": {"min": 0},
     "sigma": {"min": 0},
+    "curvature_cap": {"min": 0},
     # Counts (must be positive)
     "num_fluids": {"min": 1, "max": NF},
     "num_patches": {"min": 0, "max": NUM_PATCHES_MAX},
@@ -702,6 +703,7 @@ def _load():
     _r("sigma", REAL, {"surface_tension"}, math=r"\f$\sigma\f$")
     _r("surface_tension", LOG, {"surface_tension"})
     _r("surface_tension_model", INT, {"surface_tension"})
+    _r("curvature_cap", REAL, {"surface_tension"})
 
     # Chemistry
     _r("cantera_file", STR, {"chemistry"})
@@ -981,7 +983,7 @@ def _load():
             _r(f"{px}{a}", LOG)
         for a, sym in [("rho", r"\f$\rho\f$"), ("gamma", r"\f$\gamma\f$"), ("pi_inf", r"\f$\pi_\infty\f$"), ("cv", r"\f$c_v\f$"), ("qv", r"\f$q_v\f$"), ("qvp", r"\f$q'_v\f$")]:
             _r(f"{px}{a}", REAL, math=sym)
-        for a in ["radius", "radii", "epsilon", "beta", "normal", "alpha_rho", "non_axis_sym", "smooth_coeff", "vel", "alpha"]:
+        for a in ["radius", "radii", "epsilon", "beta", "normal", "alpha_rho", "smooth_coeff", "vel", "alpha"]:
             _r(f"{px}{a}", REAL)
         # Bubble fields
         for a in ["r0", "v0", "p0", "m0"]:
@@ -1101,7 +1103,7 @@ def _load():
     # grow patch_ib beyond this at runtime, but those entries are never in the namelist.
     _ib_tags = {"ib"}
     _ib_attrs: Dict[str, tuple] = {}
-    for a in ["geometry", "moving_ibm", "airfoil_id", "model_id", "inj_species", "thermal_bc", "surface_reaction"]:
+    for a in ["geometry", "moving_ibm", "airfoil_id", "model_id", "inj_species", "inj_fluid", "inj_profile", "thermal_bc", "surface_reaction"]:
         _ib_attrs[a] = (INT, _ib_tags)
     for a, pt in [
         ("radius", REAL),
@@ -1119,10 +1121,15 @@ def _load():
         ("v_blow", REAL),
         ("burn_rate_exp", REAL),
         ("burn_rate_pref", REAL),
+        ("inj_rho", REAL),
+        ("inj_radius", REAL),
+        ("inj_swirl", REAL),
+        ("inj_tau", REAL),
     ]:
         _ib_attrs[a] = (pt, _ib_tags)
     for j in range(1, 4):
         _ib_attrs[f"angles({j})"] = (REAL, _ib_tags)
+        _ib_attrs[f"inj_center({j})"] = (REAL, _ib_tags)
     for d in ["x", "y", "z"]:
         _ib_attrs[f"{d}_centroid"] = (REAL, _ib_tags)
         _ib_attrs[f"length_{d}"] = (REAL, _ib_tags)
@@ -1481,6 +1488,8 @@ _nv(
     "adv_n",
     "hypoelasticity",
     "surface_tension",
+    "surface_tension_model",
+    "curvature_cap",
     "relativity",
     "ib",
     "num_ibs",
@@ -1676,7 +1685,6 @@ _nv(
     "proj_mg_trunc",
     "proj_lag_corr",
     "proj_woods_modulus",
-    "surface_tension_model",
 )
 # post_process reads the `amr` flag (only) to overlay the refined fine blocks on the coarse
 # mesh; the fine-block geometry is recovered from the AMR restart file, not from these params.

@@ -536,6 +536,8 @@ contains
         adv_src_mode = adv_src_mode_unset
         use_nc_iface_vel = .false.
         low_Mach = 0
+        surface_tension_model = surface_tension_model_stress
+        curvature_cap = dflt_real
         wave_speeds = dflt_int
         null_weights = .false.
         precision = 2
@@ -565,7 +567,6 @@ contains
         proj_mg_trunc = 1._wp
         proj_lag_corr = 1
         proj_woods_modulus = .false.
-        surface_tension_model = surface_tension_model_conservative
 
         #:if not MFC_CASE_OPTIMIZATION
             mapped_weno = .false.
@@ -943,6 +944,13 @@ contains
             patch_ib(i)%burn_rate_exp = 0._wp
             patch_ib(i)%mass_bank = 0._wp
             patch_ib(i)%burn_rate_pref = 0._wp
+            patch_ib(i)%inj_fluid = 0
+            patch_ib(i)%inj_rho = 0._wp
+            patch_ib(i)%inj_radius = 0._wp
+            patch_ib(i)%inj_center = 0._wp
+            patch_ib(i)%inj_profile = 0
+            patch_ib(i)%inj_swirl = 0._wp
+            patch_ib(i)%inj_tau = 0._wp
 
             ! Variables to handle moving immersed boundaries, defaulting to no movement
             patch_ib(i)%moving_ibm = 0
@@ -1222,17 +1230,18 @@ contains
         if (amr) then
             ! the batched fine advance runs one s_compute_rhs over up to amr_bat_lim same-extent blocks stacked along the last
             ! active dimension, each with its ghost shell: the scratch must hold that slab. A block is bounded by amr_maxc_fit
-            ! (m_amr), bounded in turn by this rank's half-extent, so the slab is sized from it without the reduction.
+            ! (m_amr): this rank's half-extent bounds it only without amr_max_grid_size, which caps the global half-extent.
             block
                 integer :: sd, cap
                 sd = num_dims
                 select case (sd)
-                case (1); cap = m
-                case (2); cap = n
-                case default; cap = p
+                case (1); cap = merge(m_glb, m, amr_max_grid_size > 0)
+                case (2); cap = merge(n_glb, n, amr_max_grid_size > 0)
+                case default; cap = merge(p_glb, p, amr_max_grid_size > 0)
                 end select
                 cap = (cap + 1)/amr_ref_ratio
                 if (amr_max_grid_size > 0) cap = min(cap, amr_max_grid_size)
+                if (ib .and. amr_regrid_int == 0) cap = max(cap, amr_block_end(sd) - amr_block_beg(sd) + 1)
                 idwbuff_alloc(sd)%end = max(idwbuff_alloc(sd)%end, amr_bat_lim*(amr_ref_ratio*cap + 2*buff_size) - buff_size - 1)
             end block
         end if

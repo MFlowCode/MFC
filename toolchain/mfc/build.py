@@ -21,6 +21,26 @@ from .run import input
 from .state import ARG, CFG, gpuConfigOptions
 from .thermochem.fingerprint import generator_fingerprint, mechanism_fingerprint, surface_fingerprint
 
+# nvfortran 25.5 through at least 26.9 can segfault (fort2 TERMINATED by signal 11) when its stack
+# limit is 128 MB or more, e.g. `ulimit -s unlimited`, the default on some clusters' compute nodes.
+# The limit does not change the generated code, so builds run with it capped at 64 MB. Only the
+# build subprocess is capped: MFC and the runs it launches keep the user's limit.
+_BUILD_STACK_LIMIT = 64 * 1024 * 1024
+
+
+def _cap_build_stack():
+    try:
+        import resource  # noqa: PLC0415 (POSIX only)
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        if soft == resource.RLIM_INFINITY or soft > _BUILD_STACK_LIMIT:
+            resource.setrlimit(resource.RLIMIT_STACK, (_BUILD_STACK_LIMIT, hard))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+_BUILD_PREEXEC = {"preexec_fn": _cap_build_stack} if os.name == "posix" else {}
+
 
 def build_jobs() -> int:
     """Parallel build jobs: -j if given, else min(core count, 16) so an unset -j does not compile serially."""
@@ -87,6 +107,7 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,  # Line buffered
+            **_BUILD_PREEXEC,
         )
 
         cons.print(f"  [bold blue]Building[/bold blue] [magenta]{target_name}[/magenta] [dim](-v)[/dim]...")
@@ -120,6 +141,7 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,  # Line buffered
+        **_BUILD_PREEXEC,
     )
 
     if not is_tty:
@@ -528,7 +550,7 @@ class MFCTarget:
             cons.print(f"  [bold blue]Building[/bold blue] [magenta]{self.name}[/magenta] [dim](-{level_str})[/dim]...")
             cons.print(f"  [dim]$ {' '.join(str(c) for c in command)}[/dim]")
             cons.print()
-            result = system(command, print_cmd=False)
+            result = system(command, print_cmd=False, **_BUILD_PREEXEC)
         elif verbosity == 1:
             # -v: show ninja [X/Y] lines as they compile (streaming, no progress bar)
             result = _run_build_with_progress(command, self.name, streaming=True)
