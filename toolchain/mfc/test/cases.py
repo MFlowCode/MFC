@@ -1464,11 +1464,23 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             if muscl_order == 2:
                 for muscl_lim in [2, 3, 4, 5]:
                     cases.append(define_case_d(stack, f"muscl_lim={muscl_lim}", {"muscl_lim": muscl_lim}))
+                # characteristic BCs: s_cbc's boundary stencils follow the MUSCL order
+                for bc in [-6, -7, -8]:
+                    cases.append(define_case_d(stack, ["muscl_lim=1", f"bc={bc}"], {"muscl_lim": 1, **get_bc_mods(bc, dim_info)}))
+                # characteristic-variable limiting, alone and at a characteristic boundary
+                for muscl_lim in [2, 4]:
+                    cases.append(define_case_d(stack, [f"muscl_lim={muscl_lim}", "muscl_char"], {"muscl_lim": muscl_lim, "muscl_char": "T"}))
+                cases.append(define_case_d(stack, ["muscl_lim=3", "muscl_char", "bc=-6"], {"muscl_lim": 3, "muscl_char": "T", **get_bc_mods(-6, dim_info)}))
+                # two fluids, the second a stiffened gas: the mixture sums and per-fluid entropy waves
+                two_sg = {"num_fluids": 2, **TWO_FLUID_MODS, "fluid_pp(2)%eos": "stiffened_gas", "fluid_pp(2)%gamma": 0.3, "fluid_pp(2)%pi_inf": 0.6}
+                cases.append(define_case_d(stack, ["muscl_lim=4", "muscl_char", "2 Fluids"], {"muscl_lim": 4, "muscl_char": "T", **two_sg}))
                 cases.append(define_case_d(stack, "muscl_lim=1 -> AMR", {"muscl_lim": 1, **amr_blk, "amr_regrid_int": 0}))
                 if len(dim_info[0]) == 1:
                     cases.append(define_case_d(stack, "muscl_lim=4 -> AMR -> dynamic regrid", {"muscl_lim": 4, **amr_blk, "amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}))
-            elif len(dim_info[0]) == 1:
-                cases.append(define_case_d(stack, "AMR", {**amr_blk, "amr_regrid_int": 0}))
+            else:
+                cases.append(define_case_d(stack, "bc=-6", get_bc_mods(-6, dim_info)))
+                if len(dim_info[0]) == 1:
+                    cases.append(define_case_d(stack, "AMR", {**amr_blk, "amr_regrid_int": 0}))
             stack.pop()
 
     def alter_eos():

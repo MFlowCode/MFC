@@ -646,6 +646,7 @@ See @ref equations "Equations" for the mathematical models these parameters cont
 | `mp_weno`                  | Logical | Monotonicity preserving WENO |
 | `muscl_order`              | Integer | MUSCL order [1,2] |
 | `muscl_lim`                | Integer | MUSCL Slope Limiter: [1] minmod; [2] monotonized central; [3] Van Albada; [4] Van Leer; [5] SUPERBEE |
+| `muscl_char`               | Logical | Limit the slopes of pressure, normal velocity and partial densities in characteristic variables (default F) |
 | `int_comp`                 | Integer | Interface Compression [0] Off [1] THINC [2] MTHINC (default 0) |
 | `face_bound`               | Integer | Positivity bound on reconstructed face states: [0] Off [1] Primitive bound, `model_eqns = 2` [2] Zhang-Shu bound, `model_eqns = 2` or `3` (default 0) |
 | `flux_lim`                 | Integer | Flux limiter for post-process: [1] minmod; [2] MUSCL; [3] OSPRE; [4] SUPERBEE |
@@ -755,6 +756,11 @@ Note that `time_stepper = 3` specifies the total variation diminishing (TVD), th
 - `muscl_lim` specifies the slope limiter that is used in 2nd order MUSCL Reconstruction by an integer from 1 through 5,
 where `muscl_lim = 1`, `2`, `3`, `4`, and `5` correspond to minmod, monotonized central, Van Albada, Van Leer, and SUPERBEE, respectively.
 Each is the textbook limiter: the slope is nonzero whenever a cell's two one-sided differences have the same sign.
+
+- `muscl_char = T` limits the acoustic waves \f$p \pm \rho c\, u_n\f$ and the entropy parts of the partial densities, \f$\alpha_k\rho_k\f$ less \f$\alpha_k\rho_k\, \delta p / \rho c^2\f$, in place of \f$p\f$, \f$u_n\f$ and \f$\alpha_k\rho_k\f$; other variables are limited as they are.
+Limiting \f$p\f$ and \f$u_n\f$ separately turns part of an outgoing acoustic wave into an incoming one wherever the limiter acts, as at a characteristic boundary.
+With MC, Van Albada and Van Leer, characteristic boundaries reflect much less with `muscl_char = T`.
+It requires `muscl_order = 2`, `model_eqns = 2` and stiffened-gas fluids, and does not support chemistry, Euler-Euler bubbles, MHD, hypo- or hyperelasticity, relativity, continuum damage or surface tension.
 
 - `int_comp` activates interface compression in the variable reconstruction using [1] THINC or [2] MTHINC (default off), with control parameters (`ic_eps`, and `ic_beta`).
 
@@ -1713,6 +1719,7 @@ Usage notes:
 
 Table [Boundary Conditions](#boundary-conditions) lists the boundary conditions supported by MFC. Their number (`#`) corresponds to the input value in `input.py` labeled `bc_[x,y,z]%[beg,end]` (see table [Simulation Algorithm Parameters](#sec-simulation-algorithm)).
 The entries labeled "Characteristic." are characteristic boundary conditions based on \cite Thompson87 and \cite Thompson90.
+They work with WENO and MUSCL reconstruction. The boundary cell's right-hand side comes from the characteristic (LODI) relations. Faces next to it whose reconstruction stencil would reach the ghost cells instead take fluxes interpolated from the interior physical fluxes: face 1/2 for WENO3 and MUSCL2, and faces 1/2 and 3/2 for WENO5. WENO1 and MUSCL1 need no such faces; WENO7 closes only the boundary cell.
 
 ### Generalized Characteristic Boundary conditions
 

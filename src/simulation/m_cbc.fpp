@@ -16,7 +16,7 @@ module m_cbc
     use m_compute_cbc
     use m_riemann_state, only: flux_rs_vf, flux_src_rs_vf
     use m_boundary_primitives, only: f_vel_ramp
-    use m_constants, only: riemann_solver_hll, model_eqns_gamma_law, model_eqns_6eq, recon_type_weno, recon_type_muscl
+    use m_constants, only: riemann_solver_hll, model_eqns_gamma_law, model_eqns_6eq, recon_type_muscl
     use m_thermochem, only: gas_constant, get_mixture_molecular_weight, get_species_enthalpies_rt, molecular_weights, &
         & get_mole_fractions
     use m_thermochem_state, only: get_mixture_caloric_state
@@ -72,6 +72,9 @@ module m_cbc
     integer :: dj
     integer :: cbc_dir, cbc_loc
     integer :: flux_cbc_index
+    !> Width of the boundary stencils, as a WENO order: weno_order, or 2*muscl_order - 1 for MUSCL, whose faces reach the ghost
+    !! cells exactly as WENO's of that order do (MUSCL2: the boundary face and face 1/2, like WENO3)
+    integer :: cbc_order
     $:GPU_DECLARE(create='[dj]')
     $:GPU_DECLARE(create='[cbc_dir, cbc_loc, flux_cbc_index]')
 
@@ -93,6 +96,8 @@ contains
         integer               :: i
         logical               :: is_cbc
         type(int_bounds_info) :: idx1, idx2
+
+        cbc_order = merge(2*muscl_order - 1, weno_order, recon_type == recon_type_muscl)
 
         if (chemistry) then
             flux_cbc_index = sys_size
@@ -195,17 +200,10 @@ contains
         ! Allocating the cell-width distribution in the s-direction
         @:ALLOCATE(ds(0:buff_size))
 
-        if (recon_type == recon_type_weno) then
-            idx1%beg = 0
-            idx1%end = weno_polyn - 1
-            idx2%beg = 0
-            idx2%end = weno_order - 3
-        else if (recon_type == recon_type_muscl) then
-            idx1%beg = 0
-            idx1%end = muscl_polyn
-            idx2%beg = 0
-            idx2%end = muscl_order - 1
-        end if
+        idx1%beg = 0
+        idx1%end = (cbc_order - 1)/2 - 1
+        idx2%beg = 0
+        idx2%end = cbc_order - 3
         ! Allocating/Computing CBC Coefficients in x-direction
         if (all((/bc_x%beg, bc_x%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_x%beg, bc_x%end/) >= BC_NULL)) then
             @:ALLOCATE(fd_coef_x(0:buff_size, -1:1))
@@ -357,14 +355,14 @@ contains
 
         ! Computing CBC1 Coefficients
         #:for CBC_DIR, XYZ in [(1, 'x'), (2, 'y'), (3, 'z')]
-            if (cbc_dir_in == ${CBC_DIR}$ .and. recon_type == recon_type_weno) then
-                if (weno_order == 1) then
+            if (cbc_dir_in == ${CBC_DIR}$) then
+                if (cbc_order == 1) then
                     fd_coef_${XYZ}$ (:,cbc_loc_in) = 0._wp
                     fd_coef_${XYZ}$ (0, cbc_loc_in) = -2._wp/(ds(0) + ds(1))
                     fd_coef_${XYZ}$ (1, cbc_loc_in) = -fd_coef_${XYZ}$ (0, cbc_loc_in)
 
                     ! Computing CBC2 Coefficients
-                else if (weno_order == 3) then
+                else if (cbc_order == 3) then
                     fd_coef_${XYZ}$ (:,cbc_loc_in) = 0._wp
                     fd_coef_${XYZ}$ (0, cbc_loc_in) = -6._wp/(3._wp*ds(0) + 2._wp*ds(1) - ds(2))
                     fd_coef_${XYZ}$ (1, cbc_loc_in) = -4._wp*fd_coef_${XYZ}$ (0, cbc_loc_in)/3._wp
@@ -529,9 +527,9 @@ contains
         call s_associate_cbc_coefficients_pointers(cbc_dir, cbc_loc)
 
         #:for CBC_DIR, XYZ in [(1, 'x'), (2, 'y'), (3, 'z')]
-            if (cbc_dir == ${CBC_DIR}$ .and. recon_type == recon_type_weno) then
+            if (cbc_dir == ${CBC_DIR}$) then
                 ! PI2 of flux_rs_vf and flux_src_rs_vf at j = 1/2
-                if (weno_order == 3) then
+                if (cbc_order == 3) then
                     call s_convert_primitive_to_flux_variables(q_prim_rs${XYZ}$_vf, F_rs${XYZ}$_vf, F_src_rs${XYZ}$_vf, is1, is2, &
                         & is3, idwbuff(2)%beg, idwbuff(3)%beg, dir_idx, dir_flg, hll_u_interface)
 
@@ -559,7 +557,7 @@ contains
                 end if
 
                 ! PI4 of flux_rs_vf and flux_src_rs_vf at j = 1/2, 3/2
-                if (weno_order == 5) then
+                if (cbc_order == 5) then
                     call s_convert_primitive_to_flux_variables(q_prim_rs${XYZ}$_vf, F_rs${XYZ}$_vf, F_src_rs${XYZ}$_vf, is1, is2, &
                         & is3, idwbuff(2)%beg, idwbuff(3)%beg, dir_idx, dir_flg, hll_u_interface)
 
