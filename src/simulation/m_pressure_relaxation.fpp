@@ -177,7 +177,7 @@ contains
         real(wp), intent(out)                                  :: resid
         real(wp)                                               :: pres_relax, f_pres, df_pres
         ! Fixed extents unless case-optimized: a num_fluids-sized local is device-heap allocated per thread, which on an
-        ! H200 exhausts the heap (DEVICE FORTRAN AUTO ALLOCATION FAILED) and otherwise runs ~100x slower
+        ! H200 exhausts the heap (DEVICE FORTRAN AUTO ALLOCATION FAILED) or, with a larger heap, runs ~70x slower
         #:if MFC_CASE_OPTIMIZATION
             real(wp), dimension(num_fluids) :: pres_K_init, rho_K_init, rho_K_s
         #:elif USING_AMD

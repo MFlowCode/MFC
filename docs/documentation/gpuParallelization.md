@@ -905,7 +905,8 @@ can therefore be removed once CI no longer uses 24.3.
 
 A temporary whose size or layout amdflang cannot fix at compile time becomes a per-thread device heap
 allocation (`__llvm_libc::gpu::allocate`, `malloc`, or `__kmpc_alloc_shared`) at every launch. CCE does the
-same for some of them (`__cray_device_alloc_vla`). Such a kernel can run 30x slower and use gigabytes of
+same for some of them (`__cray_device_alloc_vla`), and NVHPC does it for a `GPU_ROUTINE` local sized at run time
+(`DEVICE FORTRAN AUTO ALLOCATION FAILED` once the heap is exhausted). Such a kernel can run 30x slower and use gigabytes of
 extra device memory. Not every use of these forms allocates, but each one has in MFC. Inside a GPU
 kernel or `GPU_ROUTINE`, write the alternative instead:
 
