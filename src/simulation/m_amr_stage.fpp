@@ -15,8 +15,8 @@ module m_amr_stage
     use m_amr_registers, only: s_amr_apply_reflux, amr_rk_c
     use m_phase_change, only: s_infinite_relaxation_k
     use m_reactive_burn, only: s_reactive_burn_substep
-    use m_chemistry, only: s_chemistry_reaction_substep
-    use m_icpp_patches, only: s_apply_icpp_patches
+    use m_chemistry, only: s_chemistry_reaction_substep, s_compute_T_from_primitives
+    use m_icpp_patches, only: s_apply_icpp_patches, s_apply_ib_thermal_layers
     use m_assign_variables, only: s_initialize_assign_variables_module
     use m_variables_conversion, only: s_convert_primitive_to_conservative_variables, s_initialize_mv, s_initialize_pb
     use m_mpi_common, only: s_mpi_allreduce_sum
@@ -582,7 +582,9 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
         integer, intent(in)                                    :: lev
         type(scalar_field), dimension(sys_size)                :: q_prim
+        type(scalar_field)                                     :: q_T
         type(ic_grid)                                          :: g
+        type(int_bounds_info), dimension(3)                    :: ib_box
         integer                                                :: i
         real(wp)                                               :: rl
         integer(pid_kind), allocatable, dimension(:,:,:)       :: patch_id_fp
@@ -606,6 +608,16 @@ contains
             allocate (q_prim(i)%sf(0:m,0:n,0:p)); q_prim(i)%sf = 0._wp
         end do
         call s_apply_icpp_patches(patch_id_fp, q_prim, g)
+        ! pre_process's initial layers around the bodies (patch_ib%thermal_layer), on this frame's cells
+        if (chemistry .and. ib) then
+            if (any(patch_ib(1:num_ibs)%thermal_layer > 0._wp)) then
+                allocate (q_T%sf(0:m,0:n,0:p))
+                ib_box(1)%beg = 0; ib_box(1)%end = m; ib_box(2)%beg = 0; ib_box(2)%end = n; ib_box(3)%beg = 0; ib_box(3)%end = p
+                call s_compute_T_from_primitives(q_T, q_prim, ib_box)
+                call s_apply_ib_thermal_layers(q_prim, q_T, g, glb_bounds(:)%end - glb_bounds(:)%beg)
+                deallocate (q_T%sf)
+            end if
+        end if
         call s_convert_primitive_to_conservative_variables(q_prim, q_cons)
         do i = 1, sys_size
             deallocate (q_prim(i)%sf)

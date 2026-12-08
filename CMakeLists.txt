@@ -198,7 +198,8 @@ if (MFC_SIMULATION)
                      MPI FFTW OpenACC OpenMP)
     # CCE 19.0.0 IPA inlining bugs:
     #   m_bubbles_EL:  castIsValid assertion (InstCombine/foldIntegerTypedPHI)
-    #   m_phase_change, m_mpi_common, m_start_up: bring_routine_resident SIGSEGV
+    #   m_phase_change, m_mpi_common, m_start_up, m_particles_EL: bring_routine_resident SIGSEGV
+    #     (IPA reads every *.acc.o in the build directory, including ones another job is writing)
     #   m_amr_regrid: kernel routines inlined into flattened host loops drop stores (garbage regrid indices)
     # GPU builds: apply -Oipa0 per-file to the files above. Whole-target
     # -Oipa0 is not safe for GPU builds — it breaks cross-file !$acc routine /
@@ -214,6 +215,7 @@ if (MFC_SIMULATION)
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_mpi_common.fpp.f90"
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_start_up.fpp.f90"
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_amr_regrid.fpp.f90"
+                "${CMAKE_BINARY_DIR}/fypp/simulation/m_particles_EL.fpp.f90"
                 PROPERTIES COMPILE_OPTIONS "-Oipa0"
             )
         else()

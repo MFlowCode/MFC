@@ -74,7 +74,7 @@ DESCRIPTIONS = {
     "recon_type": "Reconstruction type",
     "muscl_order": "Order of MUSCL reconstruction",
     "muscl_lim": "MUSCL limiter type",
-    "muscl_eps": "MUSCL limiter slope-product threshold",
+    "muscl_char": "Limit MUSCL slopes of pressure, normal velocity and partial densities in characteristic variables",
     # Riemann solver
     "riemann_solver": "Riemann solver",
     "wave_speeds": "Wave speed estimates",

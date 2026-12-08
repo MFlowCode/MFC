@@ -87,9 +87,10 @@ module m_ibm
         & s_write_inj_port_state, s_update_ib_temperatures, s_ibm_alloc_fine, s_ibm_setup_fine, s_ibm_swap_to_fine, &
         & s_ibm_restore_from_fine, s_ibm_load_fine_markers, s_ibm_reset_fine_park, s_ibm_note_fine_memory, num_gps, &
         & f_ibm_fine_gps, s_conserve_ib_mass, s_add_swept_cells, s_fill_uncovered_cells, s_ibm_conduction_temperature, &
-        & s_write_ib_conduction_temperature, s_read_ib_conduction_temperature, s_ibm_advance_wall_columns, s_wall_column_tcond, &
+        & s_write_ib_conduction_temperature, s_read_ib_conduction_temperature, s_ibm_wall_columns, s_wc_records, s_wc_from_box, &
         & s_ibm_pack_fine_tcond, s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, &
-        & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight, s_ib_check_poses_kept
+        & f_wall_column_dt, s_correct_ib_subcycle_impulse, s_ib_shell_mass, f_ib_swept_weight, s_ib_check_poses_kept, &
+        & s_ib_flux_wall_slab
 
     !> Ghost points at which the reacting-surface Newton solve did not reach its tolerance, so the point fell back to a chemically
     !! inert wall (keeping a prescribed Twall). Counted because that fallback is otherwise indistinguishable from a surface
@@ -155,13 +156,6 @@ module m_ibm
     integer, allocatable, dimension(:) :: gp_slab
     $:GPU_DECLARE(create='[gp_col, gp_slab]')
 
-    !> Surface record per ghost point from the latest s_ibm_correct_state, kept when ib_surface_wrt: (1) area weight, (2) wall
-    !! temperature, (3) gasified mass flux. Only ghost points within two cells of the surface carry a weight, so summing weight*flux
-    !! over them integrates over the surface; see s_record_gp_surface.
-    integer, parameter                    :: ib_surf_nvars = 3
-    real(wp), allocatable, dimension(:,:) :: gp_surf
-    $:GPU_DECLARE(create='[gp_surf]')
-
     !> ib_flux_wall: per ghost point with a fluid face neighbor of a body, from its surface solve (zero for an inert body), the
     !! species mass fluxes into the gas (1:num_species), the energy flux (ibw_e), the blowing velocity (ibw_u:ibw_u + 2) and the
     !! wall area per face area, 1/sum|n_i| (ibw_a, 0 off a wall); ib_wall_theta: each fluid cell's positivity factor on its wall
@@ -177,6 +171,11 @@ module m_ibm
     type(scalar_field), dimension(ibw_a), public :: ib_wall_src
     type(scalar_field), public                   :: ib_wall_theta
     $:GPU_DECLARE(create='[ib_wall_src, ib_wall_theta]')
+    !> AMR: each ghost point's ib_wall_src while its list is off the grid, indexed as gp_park (s_ibw_park); ibw_fine: the grid holds
+    !! a fine batch's slab, whose markers are ib_markers_fine
+    real(wp), allocatable, dimension(:,:) :: ibw_park
+    logical, public                       :: ibw_fine = .false.
+    $:GPU_DECLARE(create='[ibw_park, ibw_fine]')
 
     !> inj_tau (ib_flux_wall without chemistry), per body by its global id: inj_scale, the factor on the port's blowing speed that
     !! holds the port's mass flow at its target (1 without inj_tau); inj_flow, over the current step with the RK stage weights, the
@@ -188,20 +187,25 @@ module m_ibm
     logical, public                       :: inj_ctl = .false.  !< Some body has inj_tau > 0
     $:GPU_DECLARE(create='[inj_scale, inj_flow, inj_ctl]')
 
-    !> gp_surf is filled when it is written (ib_surface_wrt) or integrated (ib_exchange).
+    !> gp_surf(:, i), ghost point i's surface record of the latest s_ibm_correct_state (area weight, wall temperature, gasified mass
+    !! flux, cell centre 4:6), is filled when it is written (ib_surface_wrt) or integrated (ib_exchange). Only ghost points within
+    !! two cells of the surface carry a weight, so summing weight*flux over them integrates over the surface; see
+    !! s_record_gp_surface. AMR: each block's records are parked in gp_surf_park beside its list in gp_park. Kept out of
+    !! ghost_point, whose private copies in the correction kernel overflow the CCE-OMP stack when it grows.
+    real(wp), allocatable, dimension(:,:) :: gp_surf, gp_surf_park
+    $:GPU_DECLARE(create='[gp_surf, gp_surf_park]')
     logical         :: record_surface
     logical, public :: ib_exchange = .false.   !< ib_heat is accumulated: some IB has thermal_bc = 3, ib_heat_wrt or ib_mass_relax
     logical         :: ib_mass_only = .false.  !< only the mass is accumulated, from fixed bodies without AMR (s_accumulate_ib_mass)
     logical, public :: ib_wall_col = .false.   !< Some IB has wall_column (m_ib_wall_column)
-    logical         :: wc_ready = .false.      !< Columns initialized (from the gas, at the first step of a run or restart)
     $:GPU_DECLARE(create='[record_surface]')
 
     !> Per patch_ib slot (the bodies this rank holds, not global ids), for the thermal_bc = 3 update, ib_heat_wrt and ib_mass_relax:
-    !! (1) surface area and (4) gasification rate, from gp_surf; (2) energy into the solid and (3) mass out of it, both summed over
-    !! the faces between the body's cells and fluid cells with the RK stage weights, so over a step they are exactly the energy and
-    !! mass the fluid exchanged with the body; (5) the gas mass of the body's ib_mass_relax shell; (6) a copy of the body's bank
-    !! (patch_ib%mass_bank) and (7) the share of it released this step, for the multi-rank exchange. Rows 1:5 are this rank's
-    !! partial sums until s_ib_exchange_heat adds them over the ranks that hold the body, through its owner.
+    !! (1) surface area and (4) gasification rate, from the surface records; (2) energy into the solid and (3) mass out of it, both
+    !! summed over the faces between the body's cells and fluid cells with the RK stage weights, so over a step they are exactly the
+    !! energy and mass the fluid exchanged with the body; (5) the gas mass of the body's ib_mass_relax shell; (6) a copy of the
+    !! body's bank (patch_ib%mass_bank) and (7) the share of it released this step, for the multi-rank exchange. Rows 1:5 are this
+    !! rank's partial sums until s_ib_exchange_heat adds them over the ranks that hold the body, through its owner.
     integer, parameter                    :: ib_nheat = 7
     real(wp), allocatable, dimension(:,:) :: ib_heat
     $:GPU_DECLARE(create='[ib_heat]')
@@ -358,6 +362,7 @@ contains
         call s_apply_ib_patches(ib_markers)
         $:GPU_UPDATE(host='[ib_markers%sf]')
         call s_check_every_patch_marked()
+        call s_check_axis_rings()
         ! One reduction decides whether any patch needs an offset, so cases without one (particle clouds have thousands of
         ! patches) skip the per-patch collectives. Then loop over global ids: ranks hold different patches.
         call s_mpi_allreduce_integer_sum(int(count([(f_needs_centroid_offset(patch_ib(i)), i=1, num_ibs)]), 8), n_need)
@@ -412,6 +417,7 @@ contains
         ! CCE-OMP's descriptor (lib-4425)
         @:ALLOCATE(ghost_points(1:max_num_gps))
         @:ALLOCATE(gp_prim_new(1:sys_size, 1:max_num_gps))
+        @:ALLOCATE(gp_surf(6, 1:max_num_gps))
         $:GPU_ENTER_DATA(copyin='[gp_prim_new]')
         if (chemistry .and. chem_params%diffusion) then
             @:ALLOCATE(gp_tc_rec(4, 1:max_num_gps))
@@ -424,11 +430,6 @@ contains
             & .or. moving_immersed_boundary_flag .or. amr .or. hypo_nc_mode == hypo_nc_mode_dual_pass)
         record_surface = ib_surface_wrt .or. ib_exchange
         $:GPU_UPDATE(device='[record_surface]')
-        if (record_surface) then
-            @:ALLOCATE(gp_surf(ib_surf_nvars, 1:max_num_gps))
-            gp_surf = 0._wp
-            $:GPU_UPDATE(device='[gp_surf]')
-        end if
         if (ib_exchange) then
             ! One slot per body this rank holds (patch_ib slots), with room for the count to change as bodies move between ranks
             call s_mpi_allreduce_max(real(num_ibs, wp), max_num_gps_rank)
@@ -461,6 +462,7 @@ contains
             allocate (tmp_park(1:n_pool))
             call move_alloc(tmp_park, gp_park)
             $:GPU_ENTER_DATA(create='[gp_park]')
+            @:ALLOCATE(gp_surf_park(6, 1:n_pool))
         end if
         ! Ghost-cell IBM, Tseng & Ferziger JCP (2003), Mittal & Iaccarino ARFM (2005)
         call s_find_ghost_points()
@@ -613,10 +615,11 @@ contains
         integer                       :: pid
 
         pid = gp%ib_patch_id
-        rv(1) = x_cc(gp%loc(1)) - (patch_ib(pid)%x_centroid + real(gp%x_periodicity, wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
-        rv(2) = y_cc(gp%loc(2)) - (patch_ib(pid)%y_centroid + real(gp%y_periodicity, wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
-        rv(3) = 0._wp
-        if (num_dims == 3) rv(3) = z_cc(gp%loc(3)) - (patch_ib(pid)%z_centroid + real(gp%z_periodicity, &
+        ! Cartesian position (3D cylindrical through f_ib_cell_xyz), less the centroid of the periodic image
+        rv = f_ib_cell_xyz(gp%loc(1), gp%loc(2), gp%loc(3))
+        rv(1) = rv(1) - (patch_ib(pid)%x_centroid + real(gp%x_periodicity, wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
+        rv(2) = rv(2) - (patch_ib(pid)%y_centroid + real(gp%y_periodicity, wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
+        if (num_dims == 3) rv(3) = rv(3) - (patch_ib(pid)%z_centroid + real(gp%z_periodicity, &
             & wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
 
     end function f_gp_radial_vector
@@ -697,6 +700,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf  !< Probed by the quadratic fill
         type(wall_fill), intent(in) :: wf
         real(wp), dimension(3) :: norm, vel_norm_IP, vel_w, u_t
+        real(wp), dimension(3) :: vel_1, vel_2  !< Velocity at the wall fill's two probes
         real(wp) :: ut2, ut2_g
         real(wp) :: buf
         integer :: q  !< Iterator variable
@@ -731,9 +735,10 @@ contains
         if (wf%tier < 3) then
             ! Quadratic profile through the wall value and the two probes. The ghost value is what enforces no-slip in the solve,
             ! so its order sets the order of the wall shear and the drag.
+            vel_1 = f_tsc_apply_vel(q_prim_vf, wf%ic1, wf%wd1)
+            vel_2 = f_tsc_apply_vel(q_prim_vf, wf%ic2, wf%wd2)
             do q = 1, num_dims
-                vel_GP(q) = f_quad_fill(vel_GP(q), f_tsc_apply(q_prim_vf(eqn_idx%mom%beg + q - 1), wf%ic1, wf%wd1), &
-                       & f_tsc_apply(q_prim_vf(eqn_idx%mom%beg + q - 1), wf%ic2, wf%wd2), wf%lw, wf%llin)
+                vel_GP(q) = f_quad_fill(vel_GP(q), vel_1(q), vel_2(q), wf%lw, wf%llin)
             end do
         else if (ib_second_order_vel) then
             ! extrapolate linearly through the boundary intercept, Mittal et al. (2008)
@@ -762,6 +767,7 @@ contains
         real(wp) :: c_IP
         type(wall_fill) :: wf  !< Quadratic wall-normal fill of the current ghost point
         integer :: nf1, nf2, nf3  !< Per-call fill-tier tallies
+        integer :: cv, nc  !< f_ib_covered mode and child-box count of the frame (surface records)
 
         #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_rho_IP, alpha_IP, alpha_rho_GP
@@ -792,8 +798,8 @@ contains
         real(wp), dimension(3) :: norm  !< Levelset normal at the ghost point, normalized below with buf
         ! Primitive variables at the image point associated with a ghost point, interpolated from surrounding fluid cells.
 
-        real(wp), dimension(3) :: vel_b          !< ib_flux_wall: an injection port's blowing velocity
-        real(wp), dimension(3) :: vel_g          !< Velocity of GP
+        real(wp), dimension(3) :: vel_g  !< Velocity of GP
+        real(wp), dimension(3) :: vel_b  !< injection port's blowing velocity; 3D cylindrical: Cartesian velocity before rotation
         real(wp), dimension(3) :: radial_vector  !< vector from centroid to ghost point
         real(wp)               :: nbub
         real(wp)               :: buf, buf_prim
@@ -803,7 +809,7 @@ contains
         ! value of the last correction when the interpolation reads solid cells (ib_keep_ghost): resetting it to the body velocity,
         ! and without chemistry to a pressure of 1 Pa, would feed those values into the image-point state. Inverse-distance weights
         ! drop solid cells, so they never see it.
-        $:GPU_PARALLEL_LOOP(private='[i, j, k, patch_id, rho, patch_id_temp]', collapse=3)
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, patch_id, rho, patch_id_temp, vel_b]', collapse=3)
         do l = 0, p
             do k = 0, n
                 do j = 0, m
@@ -819,10 +825,12 @@ contains
                                 rho = rho + q_prim_vf(eqn_idx%cont%beg + i - 1)%sf(j, k, l)
                             end do
 
-                            ! Sets the momentum
+                            ! Sets the momentum; 3D cylindrical: the body's velocity in the cell's (x, r, theta) basis
+                            vel_b = patch_ib(patch_id)%vel
+                            if (grid_geometry == 3) vel_b = f_cart_vec_to_cyl(patch_ib(patch_id)%vel, z_cc(l))
                             do i = 1, num_dims
-                                q_cons_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l) = patch_ib(patch_id)%vel(i)*rho
-                                q_prim_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l) = patch_ib(patch_id)%vel(i)
+                                q_cons_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l) = vel_b(i)*rho
+                                q_prim_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l) = vel_b(i)
                             end do
                         end if  ! patch_id > 0
                     end if
@@ -834,6 +842,7 @@ contains
         n_not_converged = 0
         n_ill_posed = 0
         nf1 = 0; nf2 = 0; nf3 = 0
+        cv = f_ib_cov_mode(lvl > 0); nc = amr_cov_n
 
         if (num_gps > 0) then
             ! Seed the staging buffer, so a component no ghost point writes survives the flush unchanged.
@@ -852,14 +861,9 @@ contains
                                 & mw_IP, e_IP, Ys_g, Ys_s, T_s, T_g, T_adv, mw_s, mw_g, rho_s, rho_g, mdot_s, v_stefan, d, &
                                 & surface_converged, vel_sum_g, E_ghost, alpha_q, alpha_rho_q, e_q, mdot_k, h_w, e_s, nrm_l, wf, &
                                 & h_IP, dh_ccst, p_ratio, use_ccst, inj_gp]', reduction='[[nf1, nf2, nf3]]', reductionOp='[+]', &
-                                & copy='[n_not_converged, n_ill_posed]', present='[ghost_points]')
+                                & copy='[n_not_converged, n_ill_posed]', firstprivate='[cv, nc]', present='[ghost_points]')
             do i = 1, num_gps
-                if (record_surface) then
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do q = 1, ib_surf_nvars
-                        gp_surf(q, i) = 0._wp
-                    end do
-                end if
+                if (record_surface) gp_surf(1, i) = 0._wp
                 ghost_points(i)%T_cond = T_cond_unset
                 gp = ghost_points(i)
                 if (.not. gp%interp_valid) cycle
@@ -995,7 +999,7 @@ contains
                         if (f_holds_twall(patch_ib(patch_id)%thermal_bc)) T_s = patch_ib(patch_id)%Twall
                     end if
 
-                    if (record_surface) call s_record_gp_surface(i, gp, T_s, mdot_s, surface_converged)
+                    if (record_surface) call s_record_gp_surface(i, gp, T_s, mdot_s, surface_converged, cv, nc)
 
                     ! The mirror T_g goes to the wall conduction (T_cond) with only the face bound, no window. The advected ghost is
                     ! wall gas at T_s; a moving wall's lab-frame faces advect it into the fluid, where wall gas cut the heat flux
@@ -1101,7 +1105,11 @@ contains
                     end if
                 end if
 
-                ! Set momentum
+                ! Set momentum; 3D cylindrical: in the ghost's (x, r, theta) basis
+                if (grid_geometry == 3) then
+                    vel_b = vel_g
+                    vel_g = f_cart_vec_to_cyl(vel_b, z_cc(l))
+                end if
                 vel_sum_g = 0._wp
                 $:GPU_LOOP(parallelism='[seq]')
                 do q = eqn_idx%mom%beg, eqn_idx%mom%end
@@ -1304,23 +1312,33 @@ contains
     !> Wall columns (patch_ib%wall_column): give each first-layer ghost of such a body its gas faces' weights, area times (l(s_f) -
     !! l(s_g))/h with l the steady radial conduction coordinate (f_wc_ell) and s the signed wall distance of the face's gas cell and
     !! of the ghost. Over a circle these sum to its length to 1e-5 at 5-160 cells/R, where the face normals err by 0.3-5 %. The
-    !! ghost list of fixed bodies is built once, so the columns stay with their ghosts (and ranks).
+    !! ghost list of fixed bodies is built once, so the columns stay with their ghosts (and ranks). Level 0's list here; each AMR
+    !! block's in s_ibm_setup_fine.
     impure subroutine s_wall_column_setup()
 
-        integer(kind=8)        :: n_col
-        integer                :: i, c, f, dir, sgn
+        integer(kind=8) :: n_col
+
+        call s_mpi_allreduce_integer_sum(int(count(patch_ib(1:num_ibs)%wall_column), 8), n_col)
+        ib_wall_col = n_col > 0_8
+        if (.not. ib_wall_col) return
+        @:PROHIBIT(moving_immersed_boundary_flag, "patch_ib%wall_column requires fixed immersed boundaries")
+        call s_wc_lists_init(merge(ib_coarse_slot - 1, 0, allocated(ib_fine)))
+        call s_wall_column_list_setup()
+
+    end subroutine s_wall_column_setup
+
+    !> The columns of the ghost list in ghost_points, as column list wc_cur
+    impure subroutine s_wall_column_list_setup()
+
+        integer                :: i, c, f, dir, sgn, c0, c1
         integer, dimension(3)  :: nb
         real(wp)               :: kap, sg, sn, area, h, sm
         real(wp), dimension(3) :: cb, top, nrm, xc
         logical                :: off_halo
         type(ghost_point)      :: gp
 
-        call s_mpi_allreduce_integer_sum(int(count(patch_ib(1:num_ibs)%wall_column), 8), n_col)
-        ib_wall_col = n_col > 0_8
-        if (.not. ib_wall_col) return
-        @:PROHIBIT(moving_immersed_boundary_flag, "patch_ib%wall_column requires fixed immersed boundaries")
-
         ! The columns are held for the ghosts of column bodies only (wc_gp lists them), not for every ghost of the rank
+
         @:ALLOCATE(wc_slot(max(num_gps, 1)))
         $:GPU_PARALLEL_LOOP(private='[i]', present='[ghost_points]')
         do i = 1, max(num_gps, 1)
@@ -1331,24 +1349,22 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
         $:GPU_UPDATE(host='[wc_slot]')
-        n_wc = 0
+        c1 = 0
         do i = 1, num_gps
             if (wc_slot(i) == 0) cycle
-            n_wc = n_wc + 1
-            wc_slot(i) = n_wc
+            c1 = c1 + 1
+            wc_slot(i) = c1
         end do
-        @:ALLOCATE(wc_gp(max(n_wc, 1)))
-        wc_gp = 0
+        call s_wc_reserve(c1)
+        c0 = wc_c0; c1 = c0 + n_wc
         do i = 1, num_gps
-            if (wc_slot(i) > 0) wc_gp(wc_slot(i)) = i
+            if (wc_slot(i) > 0) wc_gp(c0 + wc_slot(i)) = i
         end do
-        $:GPU_UPDATE(device='[wc_slot, wc_gp]')
-        @:ALLOCATE(wc_T(wc_n, max(n_wc, 1)), wc_w(6, max(n_wc, 1)), wc_g(6, max(n_wc, 1)), wc_ext(6, max(n_wc, 1)))
-        @:ALLOCATE(wc_q(max(n_wc, 1)), wc_cut(max(n_wc, 1)), wc_on(max(n_wc, 1)))
+        $:GPU_UPDATE(device='[wc_gp]')
         off_halo = .false.
         $:GPU_PARALLEL_LOOP(private='[i, c, f, dir, sgn, nb, kap, sg, sn, area, h, sm, cb, top, nrm, xc, gp]', copy='[off_halo]', &
-                            & present='[ghost_points]')
-        do c = 1, max(n_wc, 1)
+                            & copyin='[c0, c1]', present='[ghost_points]')
+        do c = c0 + 1, c1
             wc_on(c) = -1
             wc_q(c) = 0._wp
             wc_cut(c) = 0._wp
@@ -1376,11 +1392,11 @@ contains
                     f = 2*dir - 1 + (sgn + 1)/2
                     wc_w(f, c) = area*(f_wc_ell(kap, sn) - f_wc_ell(kap, sg))/h
                     wc_g(f, c) = area/h
-                    wc_on(c) = 0
+                    wc_on(c) = 2
                 end do
             end do
             ! The column-top probe's TSC stencil has to lie inside the halo
-            if (wc_on(c) == 0) then
+            if (wc_on(c) == 2) then
                 call s_wc_axis(gp, sm, nrm, top)
                 top = top + sm*nrm
                 if (top(1) < x_cc(-buff_size + 2) .or. top(1) > x_cc(m + buff_size - 2) .or. top(2) < y_cc(-buff_size + 2) &
@@ -1394,13 +1410,13 @@ contains
         @:DEALLOCATE(wc_slot)
         @:PROHIBIT(off_halo, "patch_ib%wall_column: a column top lies beyond the halo; shorten wall_column_len or use fewer ranks")
 
-    end subroutine s_wall_column_setup
+    end subroutine s_wall_column_list_setup
 
     !> Advance every wall column over dt from the state of the step's first RHS, and set the columns' guard targets. T and p at the
     !! top s_m come through the Lagrange probe (s_lag3_weights); where its stencil has less than half its weight in the gas (a
     !! narrow gap) the ghost keeps the mirror this step. lambda and c_p are tabulated per column, at the ghost's (image-point)
-    !! composition, between the extremes of the column. On the first step of a run, restart included, the columns start from the gas
-    !! field sampled along their normals.
+    !! composition, between the extremes of the column. A column not advanced yet (wc_on = 2: a run's first step, or a restart
+    !! without its column file) starts from the gas field sampled along its normal.
     impure subroutine s_ibm_advance_wall_columns(q_cons_vf, q_prim_vf, q_T_sf, dt_step)
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
@@ -1413,17 +1429,18 @@ contains
         real(wp), dimension(3, 3)                           :: wd
         integer, dimension(3)                               :: ic, nb
         real(wp)                                            :: Tw, Tm, pm, mw, kap, sm, ff, Tlo, dTt, prop, qv, acc, rho_g
-        integer                                             :: i, c, j, k, f, dir, nsub, a1, a2, a3
+        integer                                             :: i, c, j, k, f, dir, nsub, a1, a2, a3, c0, c1
         logical                                             :: init
         type(ghost_point)                                   :: gp
 
         if (n_wc == 0) return
-        init = .not. wc_ready
-        wc_ready = .true.
+        c0 = wc_c0; c1 = c0 + n_wc
         $:GPU_PARALLEL_LOOP(private='[i, c, j, k, f, dir, nsub, a1, a2, a3, Tc, lam_t, cp_t, Ys, cb, nrm, foot, x, wdt, wd, ic, &
-                            & nb, Tw, Tm, pm, mw, kap, sm, ff, Tlo, dTt, prop, qv, acc, rho_g, gp]', copyin='[init, dt_step]', present='[ghost_points]')
-        do c = 1, n_wc
+                            & nb, Tw, Tm, pm, mw, kap, sm, ff, Tlo, dTt, prop, qv, acc, rho_g, gp, init]', copyin='[c0, c1, &
+                            & dt_step]', present='[ghost_points]')
+        do c = c0 + 1, c1
             if (wc_on(c) < 0) cycle
+            init = wc_on(c) == 2
             i = wc_gp(c)
             gp = ghost_points(i)
             call s_wc_axis(gp, sm, nrm, foot)
@@ -1521,13 +1538,14 @@ contains
         real(wp), dimension(${NUM_SPECIES}$)                :: Ys_g, Ys_f
         integer, dimension(3)                               :: nb
         real(wp)                                            :: rho, Tw, lam_g, lam_f, lam_e, Tf, Te, G, num, den, drain, cut
-        integer                                             :: i, c, f, q, dir
+        integer                                             :: i, c, f, q, dir, c0, c1
         type(ghost_point)                                   :: gp
 
         if (n_wc == 0) return
+        c0 = wc_c0; c1 = c0 + n_wc
         $:GPU_PARALLEL_LOOP(private='[i, c, f, q, dir, nb, Ys_g, Ys_f, rho, Tw, lam_g, lam_f, lam_e, Tf, Te, G, num, den, drain, &
-                            & cut, gp]', present='[ghost_points]')
-        do c = 1, n_wc
+                            & cut, gp]', copyin='[c0, c1]', present='[ghost_points]')
+        do c = c0 + 1, c1
             if (wc_on(c) /= 1) cycle
             i = wc_gp(c)
             gp = ghost_points(i)
@@ -1567,6 +1585,20 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_wall_column_tcond
+
+    !> Wall columns of the IB frame's ghosts after its ghost correction: advanced once per step, from the state of its first stage
+    !! (s = 1), and each stage's conduction temperature
+    impure subroutine s_ibm_wall_columns(q_cons_vf, q_prim_vf, q_T_sf, s)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
+        type(scalar_field), intent(in)                      :: q_T_sf
+        integer, intent(in)                                 :: s
+
+        if (.not. ib_wall_col) return
+        if (s == 1) call s_ibm_advance_wall_columns(q_cons_vf, q_prim_vf, q_T_sf, dt)
+        call s_wall_column_tcond(q_cons_vf, q_prim_vf, q_T_sf)
+
+    end subroutine s_ibm_wall_columns
 
     !> A wall column's length s_m = max(3h, L) (L = wall_column_len, default 0.15 R), unit normal and wall foot
     subroutine s_wc_axis(gp, sm, nrm, foot)
@@ -1661,19 +1693,19 @@ contains
         real(wp), dimension(${NUM_SPECIES}$)                :: Ys
         integer, dimension(3)                               :: nb
         real(wp)                                            :: Tw, Tf, pf, mw, cp_f, cp_w, lam_f, lam_w, rcv, sw, span, vol, lim
-        integer                                             :: i, c, f, q, dir
+        integer                                             :: i, c, f, q, dir, c0, c1
         real(wp)                                            :: frac
-        logical                                             :: ready
         type(ghost_point)                                   :: gp
 
         dt_lim = huge(1._wp)
         if (n_wc == 0) return
-        ready = wc_ready
+        c0 = wc_c0; c1 = c0 + n_wc
         frac = wall_column_dt_frac
         $:GPU_PARALLEL_LOOP(private='[i, c, f, q, dir, nb, Ys, Tw, Tf, pf, mw, cp_f, cp_w, lam_f, lam_w, rcv, sw, span, vol, lim, &
-                            & gp]', copyin='[ready, frac]', reduction='[[dt_lim]]', reductionOp='[min]', present='[ghost_points]')
-        do c = 1, n_wc
-            if (wc_on(c) < 0 .or. (ready .and. wc_on(c) /= 1)) cycle
+                            & gp]', copyin='[c0, c1, frac]', reduction='[[dt_lim]]', reductionOp='[min]', present='[ghost_points]')
+        do c = c0 + 1, c1
+            ! a column not advanced yet (2) from the semi-infinite start, an active one (1) from its last step
+            if (wc_on(c) < 1) cycle
             i = wc_gp(c)
             gp = ghost_points(i)
             ! the column's total face weight, and the gas cell of its last gas face
@@ -1697,7 +1729,7 @@ contains
             vol = dx(nb(1))*dy(nb(2))
             if (p > 0) vol = vol*dz(nb(3))
             rcv = pf*mw/(gas_constant*Tf)*(cp_f - gas_constant/mw)*vol
-            if (ready) then
+            if (wc_on(c) == 1) then
                 span = abs(wc_T(wc_n, c) - Tw)
                 lim = frac*rcv*span/max(abs(wc_q(c))*sw, tiny(1._wp))
             else
@@ -1875,20 +1907,22 @@ contains
     end subroutine s_ibm_unpack_fine_tcond
 
     !> Path of the T_cond file of a save: one shared file, or one file per rank with file_per_process (as ib_state). AMR level lev >
-    !! 0 (its fine ghosts) adds _L<lev>.
-    impure function f_tcond_file(t_step, lev) result(file_loc)
+    !! 0 (its fine ghosts) adds _L<lev>. Records of nr /= 4 reals are wall columns (ib_wcol).
+    impure function f_tcond_file(t_step, lev, nr) result(file_loc)
 
-        integer, intent(in)                  :: t_step, lev
+        integer, intent(in)                  :: t_step, lev, nr
         character(len=path_len + 2*name_len) :: file_loc
         character(len=16)                    :: tag
+        character(len=8)                     :: stem
 
         tag = ''
         if (lev > 0) write (tag, '(A,I0)') '_L', lev
+        stem = merge('ib_tcond', 'ib_wcol ', nr == 4)
         if (file_per_process) then
-            write (file_loc, '(A,I0,A,I0,A,I7.7,A)') trim(case_dir) // '/restart_data/lustre_', t_step, '/ib_tcond_', t_step, &
-                   & '_', proc_rank, trim(tag) // '.dat'
+            write (file_loc, '(A,I0,A,I0,A,I7.7,A)') trim(case_dir) // '/restart_data/lustre_', t_step, '/' // trim(stem) // '_', &
+                   & t_step, '_', proc_rank, trim(tag) // '.dat'
         else
-            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/ib_tcond_', t_step, trim(tag) // '.dat'
+            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data/' // trim(stem) // '_', t_step, trim(tag) // '.dat'
         end if
 
     end function f_tcond_file
@@ -1902,15 +1936,21 @@ contains
     !! the primitive state at the start of the last stage, so it cannot be rebuilt from the saved conservative state. Collective.
     impure subroutine s_write_ib_conduction_temperature(t_step)
 
-        integer, intent(in) :: t_step
+        integer, intent(in)                   :: t_step
+        real(wp), allocatable, dimension(:,:) :: rec
 
         call s_pack_ghost_tcond()
+        if (ib_wall_col) then
+            allocate (rec(wc_nrec, max(f_wc_count(0), 1)))
+            call s_wc_records(0, rec)
+            call s_write_tcond_records(t_step, 0, rec, f_wc_count(0))
+        end if
         call s_write_tcond_records(t_step, 0, gp_tc_rec, num_gps)
 
     end subroutine s_write_ib_conduction_temperature
 
-    !> The file of s_write_ib_conduction_temperature for level lev from the records rec(1:4, 1:n_rec), keeping those with a T_cond
-    !! (rec is compacted in place). Collective.
+    !> The file of s_write_ib_conduction_temperature for level lev from the records rec(1:nr, 1:n_rec), keeping those with a T_cond
+    !! (rec is compacted in place). nr = 4, or wc_nrec for the wall columns (ib_wcol, the same layout). Collective.
     impure subroutine s_write_tcond_records(t_step, lev, rec, n_rec)
 
         integer, intent(in)                     :: t_step, lev, n_rec
@@ -1919,7 +1959,7 @@ contains
         character(len=10)                       :: t_step_string
         integer(kind=8)                         :: info(7), off
         integer(kind=8), allocatable            :: tab(:,:), hdr(:)
-        integer                                 :: i, n_loc, n_w
+        integer                                 :: i, n_loc, n_w, nr
         logical                                 :: lead
 
 #ifdef MFC_MPI
@@ -1930,6 +1970,7 @@ contains
         integer :: file_unit
 #endif
 
+        nr = size(rec, 1)
         n_loc = 0
         info = 0
         do i = 1, n_rec
@@ -1967,7 +2008,7 @@ contains
         end if
         call s_mpi_barrier()
         if (file_per_process) call s_delay_file_access(proc_rank)
-        file_loc = f_tcond_file(t_step, lev)
+        file_loc = f_tcond_file(t_step, lev, nr)
 
         allocate (hdr(4 + 7*n_w))
         if (lead) then
@@ -1980,12 +2021,12 @@ contains
                            & MPI_MODE_CREATE), mpi_info_int, ifile, ierr)
         call s_check_mpi_file_open(ierr, file_loc)
         call MPI_FILE_SET_SIZE(ifile, 0_MPI_OFFSET_KIND, ierr)
-        rb = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)*4
+        rb = int(storage_size(0._wp)/8, MPI_OFFSET_KIND)*nr
         base = size(hdr, kind=MPI_OFFSET_KIND)*8 + int(off, MPI_OFFSET_KIND)*rb
         if (lead) call MPI_FILE_WRITE_AT(ifile, 0_MPI_OFFSET_KIND, hdr, size(hdr), MPI_INTEGER8, status, ierr)
         do k0 = 1, n_loc, tcond_chunk
             nc = min(tcond_chunk, n_loc - k0 + 1)
-            call MPI_FILE_WRITE_AT(ifile, base + int(k0 - 1, MPI_OFFSET_KIND)*rb, rec(:,k0:k0 + nc - 1), 4*nc, mpi_p, status, ierr)
+            call MPI_FILE_WRITE_AT(ifile, base + int(k0 - 1, MPI_OFFSET_KIND)*rb, rec(:,k0:k0 + nc - 1), nr*nc, mpi_p, status, ierr)
         end do
         call MPI_FILE_CLOSE(ifile, ierr)
 #else
@@ -2007,26 +2048,34 @@ contains
 
         integer, intent(in)                     :: t_step
         real(wp), allocatable, dimension(:,:,:) :: tc
+        real(wp), allocatable, dimension(:,:)   :: keep
         integer(kind=8)                         :: head(4)
         integer(kind=8), allocatable            :: tab(:,:)
         integer                                 :: file_unit, lo(3)
 
-        if (.not. f_tcond_open(t_step, 0, file_unit, head, tab)) return
         lo = 0
         lo(1:num_dims) = start_idx(1:num_dims)
+        call s_pack_ghost_tcond()
+        if (ib_wall_col) then
+            if (f_tcond_open(t_step, 0, file_unit, head, tab, wc_nrec)) then
+                call s_read_tcond_box(file_unit, head, tab, lo, lo + [m, n, p], tc, keep)
+                close (file_unit)
+                call s_wc_from_box(0, lo, tc, keep)
+            end if
+        end if
+        if (.not. f_tcond_open(t_step, 0, file_unit, head, tab, 4)) return
         call s_read_tcond_box(file_unit, head, tab, lo, lo + [m, n, p], tc)
         close (file_unit)
-        call s_pack_ghost_tcond()
         call s_tcond_from_box(tc, lo, num_gps)
         call s_unpack_ghost_tcond()
 
     end subroutine s_read_ib_conduction_temperature
 
-    !> Open the T_cond file of level lev and read its header (rank 0 broadcasts it unless file_per_process); false, with a warning,
-    !! if the save has none. Collective.
-    impure logical function f_tcond_open(t_step, lev, file_unit, head, tab) result(found)
+    !> Open the T_cond file (records of nr reals, see s_write_tcond_records) of level lev and read its header (rank 0 broadcasts it
+    !! unless file_per_process); false, with a warning, if the save has none. Collective.
+    impure logical function f_tcond_open(t_step, lev, file_unit, head, tab, nr) result(found)
 
-        integer, intent(in)                       :: t_step, lev
+        integer, intent(in)                       :: t_step, lev, nr
         integer, intent(out)                      :: file_unit
         integer(kind=8), intent(out)              :: head(4)
         integer(kind=8), allocatable, intent(out) :: tab(:,:)
@@ -2039,11 +2088,13 @@ contains
         integer :: ierr
 #endif
 
-        file_loc = f_tcond_file(t_step, lev)
+        file_loc = f_tcond_file(t_step, lev, nr)
         inquire (FILE=trim(file_loc), EXIST=found)
         if (.not. found) then
-            if (proc_rank == 0) print '(A)', &
+            if (proc_rank == 0 .and. nr == 4) print '(A)', &
                 & 'Warning: ' // trim(file_loc) // ' not found; the first stage conducts through the ghost temperature'
+            if (proc_rank == 0 .and. nr /= 4) print '(A)', &
+                & 'Warning: ' // trim(file_loc) // ' not found; the wall columns restart from the gas'
             return
         end if
 
@@ -2056,8 +2107,8 @@ contains
 #ifdef MFC_MPI
         if (.not. file_per_process) call MPI_BCAST(head, 4, MPI_INTEGER8, 0, MPI_COMM_WORLD, ierr)
 #endif
-        rb = int(storage_size(0._wp)/8, 8)*4
-        if (head(1) /= tcond_magic .or. head(2) /= tcond_version .or. head(3)*4 /= rb .or. head(4) < 1) then
+        rb = int(storage_size(0._wp)/8, 8)*nr
+        if (head(1) /= tcond_magic .or. head(2) /= tcond_version .or. head(3)*nr /= rb .or. head(4) < 1) then
             call s_mpi_abort(trim(file_loc) // ' is not an ib_tcond file of this format (an old file without a header, a ' &
                              & // 'different real precision, or a corrupt file): delete it to restart without the wall ' &
                              & // 'conduction temperature, or rerun the save that wrote it')
@@ -2076,31 +2127,48 @@ contains
     end function f_tcond_open
 
     !> T_cond of the cells lo:hi (global indices of the file's level) from the slabs of an open T_cond file whose bounding box meets
-    !! them, in blocks of tcond_chunk records; T_cond_unset where the file has none. Local.
-    impure subroutine s_read_tcond_box(file_unit, head, tab, lo, hi, tc)
+    !! them, in blocks of tcond_chunk records; T_cond_unset where the file has none. Local. With keep (a wall-column file): the
+    !! records in the box go to keep, and tc holds their index there.
+    impure subroutine s_read_tcond_box(file_unit, head, tab, lo, hi, tc, keep)
 
-        integer, intent(in)                                  :: file_unit, lo(3), hi(3)
-        integer(kind=8), intent(in)                          :: head(4), tab(:,:)
-        real(wp), allocatable, dimension(:,:,:), intent(out) :: tc
-        real(wp), allocatable, dimension(:,:)                :: buf
-        integer(kind=8)                                      :: pre, hbytes, rb, k0, cnt
-        integer                                              :: w, r, nc, ios, c(3)
+        integer, intent(in)                                          :: file_unit, lo(3), hi(3)
+        integer(kind=8), intent(in)                                  :: head(4), tab(:,:)
+        real(wp), allocatable, dimension(:,:,:), intent(out)         :: tc
+        real(wp), allocatable, dimension(:,:), intent(out), optional :: keep
+        real(wp), allocatable, dimension(:,:)                        :: buf
+        integer(kind=8)                                              :: pre, hbytes, rb, k0, cnt
+        integer                                                      :: w, r, nc, ios, c(3), nr, nk
+        logical, allocatable, dimension(:)                           :: meets
 
-        rb = int(storage_size(0._wp)/8, 8)*4
+        nr = merge(wc_nrec, 4, present(keep))
+        rb = int(storage_size(0._wp)/8, 8)*nr
         hbytes = 8*(4 + 7*head(4))
-        allocate (tc(0:hi(1) - lo(1),0:hi(2) - lo(2),0:hi(3) - lo(3)), buf(4, tcond_chunk))
+        allocate (tc(0:hi(1) - lo(1),0:hi(2) - lo(2),0:hi(3) - lo(3)), buf(nr, tcond_chunk))
+        allocate (meets(head(4)))
+        do w = 1, int(head(4))
+            meets(w) = tab(1, w) > 0 .and. all(tab(2:4,w) <= hi) .and. all(tab(5:7,w) >= lo)
+        end do
+        if (present(keep)) allocate (keep(nr, max(sum(tab(1,:), mask=meets), 1_8)))
+        nk = 0
         tc = T_cond_unset
         pre = 0
         do w = 1, int(head(4))
             cnt = tab(1, w)
-            if (cnt > 0 .and. all(tab(2:4,w) <= hi) .and. all(tab(5:7,w) >= lo)) then
+            if (meets(w)) then
                 do k0 = 0, cnt - 1, tcond_chunk
                     nc = int(min(int(tcond_chunk, 8), cnt - k0))
                     read (file_unit, iostat=ios, pos=hbytes + (pre + k0)*rb + 1) buf(:,1:nc)
                     if (ios /= 0) call s_mpi_abort('Error reading an ib_tcond file')
                     do r = 1, nc
                         c = nint(buf(1:3,r)) - lo
-                        if (all(c >= 0) .and. all(c <= hi - lo)) tc(c(1), c(2), c(3)) = buf(4, r)
+                        if (.not. (all(c >= 0) .and. all(c <= hi - lo))) cycle
+                        if (present(keep)) then
+                            nk = nk + 1
+                            keep(:,nk) = buf(:,r)
+                            tc(c(1), c(2), c(3)) = real(nk, wp)
+                        else
+                            tc(c(1), c(2), c(3)) = buf(4, r)
+                        end if
                     end do
                 end do
             end if
@@ -2122,6 +2190,50 @@ contains
         end do
 
     end subroutine s_tcond_from_box
+
+    !> Restart records (wc_nrec reals: ghost cell, wc_on, wc_q, wc_T) of column list l, after its ghosts' cells were packed in
+    !! gp_tc_rec (s_pack_ghost_tcond, s_ibm_pack_fine_tcond)
+    impure subroutine s_wc_records(l, rec)
+
+        integer, intent(in)                     :: l
+        real(wp), dimension(:,:), intent(inout) :: rec
+        integer                                 :: c, c0
+
+        if (f_wc_count(l) == 0) return
+        $:GPU_UPDATE(host='[wc_T, wc_q, wc_on]')
+        c0 = wc_lo(l)
+        do c = 1, f_wc_count(l)
+            rec(1:3,c) = gp_tc_rec(1:3,wc_gp(c0 + c))
+            rec(4, c) = real(wc_on(c0 + c), wp)
+            rec(5, c) = wc_q(c0 + c)
+            rec(6:,c) = wc_T(:,c0 + c)
+        end do
+
+    end subroutine s_wc_records
+
+    !> Restore column list l from the box tc / records keep of its level's ib_wcol file (box origin lo), after its ghosts' cells
+    !! were packed in gp_tc_rec. A column the file lacks starts from the gas.
+    impure subroutine s_wc_from_box(l, lo, tc, keep)
+
+        integer, intent(in)                       :: l, lo(3)
+        real(wp), dimension(0:,0:,0:), intent(in) :: tc
+        real(wp), dimension(:,:), intent(in)      :: keep
+        integer                                   :: c, c0, r, x(3)
+
+        if (f_wc_count(l) == 0) return
+        $:GPU_UPDATE(host='[wc_T, wc_q, wc_on]')
+        c0 = wc_lo(l)
+        do c = c0 + 1, c0 + f_wc_count(l)
+            x = nint(gp_tc_rec(1:3,wc_gp(c))) - lo
+            r = nint(max(tc(x(1), x(2), x(3)), 0._wp))
+            if (r == 0 .or. wc_on(c) < 0) cycle
+            wc_on(c) = nint(keep(4, r))
+            wc_q(c) = keep(5, r)
+            wc_T(:,c) = keep(6:,r)
+        end do
+        $:GPU_UPDATE(device='[wc_T, wc_q, wc_on]')
+
+    end subroutine s_wc_from_box
 
     !> One line at the end of a run if the reacting surface ever failed to solve. Silence means every ghost point on every step
     !! reached the surface-balance tolerance, i.e. the surface chemistry was actually applied everywhere it was asked for.
@@ -2169,13 +2281,14 @@ contains
 
     end subroutine s_report_ibm_surface
 
-    !> Store ghost point i's surface record in gp_surf. The weight is the surface area the point stands for. Ghost points within two
-    !! cell sizes h = dV^(1/d) of the surface fill a band of volume ~2hA, so dV/(2h) each sums to the area A (a length in 2D)
-    !! whatever the surface's orientation to the grid. The band lies inside the solid, where a layer at depth s has area A (1 -
+    !> Store ghost point i's surface record (gp_surf(:, i)). The weight is the surface area the point stands for. Ghost points
+    !! within two cell sizes h = dV^(1/d) of the surface fill a band of volume ~2hA, so dV/(2h) each sums to the area A (a length in
+    !! 2D) whatever the surface's orientation to the grid. The band lies inside the solid, where a layer at depth s has area A (1 -
     !! s/R)^(d-1) on a curved surface; for circles, spheres and cylinders the weight is scaled back by (R/(R - s))^(d-1), which
     !! removes that bias (sampled on random lattice offsets: < 0.1% mean, 0.3% spread for a sphere at R = 12h). The factor is
-    !! limited to R/(R - s) <= 2, so a body of only a few cells cannot give an infinite or negative weight.
-    subroutine s_record_gp_surface(i, gp, T_s, mdot_s, reacting)
+    !! limited to R/(R - s) <= 2, so a body of only a few cells cannot give an infinite or negative weight. A ghost point under a
+    !! finer AMR level (f_ib_covered mode cv, nc child boxes) records nothing: that level's ghost points stand for its surface.
+    subroutine s_record_gp_surface(i, gp, T_s, mdot_s, reacting, cv, nc)
 
         $:GPU_ROUTINE(parallelism='[seq]')
 
@@ -2183,6 +2296,7 @@ contains
         type(ghost_point), intent(in) :: gp
         real(wp), intent(in)          :: T_s, mdot_s
         logical, intent(in)           :: reacting
+        integer, intent(in)           :: cv, nc
         real(wp)                      :: d, dV, h, R, curv, axial
         real(wp), dimension(3)        :: axis
 
@@ -2191,6 +2305,7 @@ contains
         if (num_dims == 3) dV = dV*dz(gp%loc(3))
         h = dV**(1._wp/real(num_dims, wp))
         if (.not. (d > 0._wp .and. d <= 2._wp*h)) return
+        if (f_ib_covered(gp%loc(1), gp%loc(2), gp%loc(3), cv, nc)) return
 
         gp_surf(1, i) = dV/(2._wp*h)
         R = patch_ib(gp%ib_patch_id)%radius
@@ -2216,22 +2331,28 @@ contains
         gp_surf(2, i) = T_s
         gp_surf(3, i) = 0._wp
         if (reacting) gp_surf(3, i) = mdot_s
+        gp_surf(4, i) = x_cc(gp%loc(1))
+        gp_surf(5, i) = y_cc(gp%loc(2))
+        gp_surf(6, i) = 0._wp
+        if (num_dims == 3) gp_surf(6, i) = z_cc(gp%loc(3))
 
     end subroutine s_record_gp_surface
 
-    !> Write this rank's surface records to D/ib_surface_<rank>_<save>.dat, one line per weighted ghost point.
+    !> Write this rank's surface records to D/ib_surface_<rank>_<save>.dat, one line per weighted ghost point: the coarse list in
+    !! location order, then each AMR block's (parked in gp_park).
     impure subroutine s_write_ib_surface(save_count)
 
         integer, intent(in)                  :: save_count
         character(LEN=path_len + 2*name_len) :: file_loc
-        real(wp)                             :: x(3)
-        integer                              :: i, g, unit
+        integer                              :: i, unit, islot, n_f
+        integer(kind=8)                      :: off
         integer, allocatable                 :: order(:)
 
-        if (.not. allocated(gp_surf)) return
+        if (.not. record_surface) return
 
         if (num_gps > 0) then
-            $:GPU_UPDATE(host='[gp_surf(:, 1:num_gps), ghost_points(1:num_gps)]')
+            $:GPU_UPDATE(host='[ghost_points(1:num_gps)]')
+            $:GPU_UPDATE(host='[gp_surf(:, 1:num_gps)]')
         end if
 
         call s_sort_gps_by_location(order)
@@ -2239,18 +2360,35 @@ contains
         write (file_loc, '(A,I0,A,I0,A)') trim(case_dir) // '/D/ib_surface_', proc_rank, '_', save_count, '.dat'
         open (newunit=unit, file=trim(file_loc), status='replace', action='write')
         do i = 1, num_gps
-            g = order(i)
-            if (.not. gp_surf(1, g) > 0._wp) cycle
-            x = 0._wp
-            x(1) = x_cc(ghost_points(g)%loc(1))
-            x(2) = y_cc(ghost_points(g)%loc(2))
-            if (num_dims == 3) x(3) = z_cc(ghost_points(g)%loc(3))
-            write (unit, '(3ES16.8,1X,I0,3ES15.6,3ES16.8)') x, patch_ib(ghost_points(g)%ib_patch_id)%gbl_patch_id, &
-                   & ghost_points(g)%levelset_norm, gp_surf(:,g)
+            call s_write_gp_surface(unit, ghost_points(order(i)), gp_surf(:,order(i)))
         end do
+        if (allocated(ib_fine)) then
+            do islot = 1, ib_coarse_slot - 1
+                n_f = ib_fine(islot)%num_gps
+                if (n_f == 0) cycle
+                off = ib_fine(islot)%off
+                $:GPU_UPDATE(host='[gp_park(off + 1:off + n_f)]')
+                $:GPU_UPDATE(host='[gp_surf_park(:, off + 1:off + n_f)]')
+                do i = 1, n_f
+                    call s_write_gp_surface(unit, gp_park(off + i), gp_surf_park(:,off + i))
+                end do
+            end do
+        end if
         close (unit)
 
     end subroutine s_write_ib_surface
+
+    !> One line of D/ib_surface: a weighted ghost point's centre, body, normal and record
+    impure subroutine s_write_gp_surface(unit, gp, sr)
+
+        integer, intent(in)           :: unit
+        type(ghost_point), intent(in) :: gp
+        real(wp), intent(in)          :: sr(6)  !< its gp_surf record
+
+        if (.not. sr(1) > 0._wp) return
+        write (unit, '(3ES16.8,1X,I0,3ES15.6,3ES16.8)') sr(4:6), patch_ib(gp%ib_patch_id)%gbl_patch_id, gp%levelset_norm, sr(1:3)
+
+    end subroutine s_write_gp_surface
 
     !> The surface temperature is held at Twall: prescribed (thermal_bc = 1) or evolved by the heat balance (thermal_bc = 3).
     pure logical function f_holds_twall(thermal_bc)
@@ -2329,6 +2467,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
         end if
+        if (allocated(ib_fine)) call s_add_fine_surface_records()
         if (ib_mass_relax > 0) call s_ib_shell_mass(q_cons_vf, .false.)
         $:GPU_PARALLEL_LOOP(private='[g, i]')
         do g = 1, num_ibs
@@ -2400,6 +2539,33 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_update_ib_temperatures
+
+    !> AMR: add each block's surface records (gp_park) to ib_heat(1) and (4), as s_update_ib_temperatures does the coarse list's
+    impure subroutine s_add_fine_surface_records()
+
+        integer         :: islot, a, g, n_f
+        integer(kind=8) :: off
+
+        do islot = 1, ib_coarse_slot - 1
+            n_f = ib_fine(islot)%num_gps
+            off = ib_fine(islot)%off
+            ! an if, not a cycle: NVHPC OpenMP rejects a cycle around the kernel
+            if (n_f > 0) then
+                $:GPU_PARALLEL_LOOP(private='[a, g]', firstprivate='[n_f, off]')
+                do a = 1, n_f
+                    if (gp_surf_park(1, off + a) > 0._wp) then
+                        g = gp_park(off + a)%ib_patch_id
+                        $:GPU_ATOMIC(atomic='update')
+                        ib_heat(1, g) = ib_heat(1, g) + gp_surf_park(1, off + a)
+                        $:GPU_ATOMIC(atomic='update')
+                        ib_heat(4, g) = ib_heat(4, g) + gp_surf_park(1, off + a)*gp_surf_park(3, off + a)
+                    end if
+                end do
+                $:END_GPU_PARALLEL_LOOP()
+            end if
+        end do
+
+    end subroutine s_add_fine_surface_records
 
     !> One step of an ib_mass_relax bank: add the mass gained beyond gasification, dm, and release 1/ib_mass_relax of the sum.
     pure subroutine s_ib_bank_step(bank, rel, dm, n_relax)
@@ -2502,8 +2668,7 @@ contains
                         do i = eqn_idx%cont%beg, eqn_idx%cont%end
                             rho = rho + q_cons_vf(i)%sf(j, k, l)
                         end do
-                        vol = dx(j)*dy(k)
-                        if (num_dims == 3) vol = vol*dz(l)
+                        vol = f_ib_cell_volume(j, k, l)
                         sh = f_ib_shard(j, k, l)
                         $:GPU_ATOMIC(atomic='update')
                         ib_part(3, sh, g) = ib_part(3, sh, g) + rho*vol
@@ -2609,8 +2774,7 @@ contains
                                 e_b = e_b - (a_w*q_cons_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, &
                                              & l) + b_w*q_start_vf(eqn_idx%mom%beg + i - 1)%sf(j, k, l))*vb(i)
                             end do
-                            vol = dx(j)*dy(k)
-                            if (num_dims == 3) vol = vol*dz(l)
+                            vol = f_ib_cell_volume(j, k, l)
                             g = ib_id
                             $:GPU_ATOMIC(atomic='update')
                             ib_heat(2, g) = ib_heat(2, g) + real(sgn, wp)*e_b*vol/dt_step
@@ -2858,6 +3022,8 @@ contains
         real(wp)                        :: dist
         real(wp)                        :: min_cell_width
         real(wp)                        :: temp_loc
+        real(wp), dimension(3)          :: temp_xyz    !< 3D cylindrical: the image point in Cartesian space
+        real(wp), dimension(3)          :: temp_grid   !< 3D cylindrical: the image point in grid coordinates
         real(wp), pointer, dimension(:) :: s_cc => null()
         integer                         :: bound
         type(ghost_point)               :: gp
@@ -2870,8 +3036,8 @@ contains
 
         bounds_error = .false.
 
-        $:GPU_PARALLEL_LOOP(private='[q, gp, i, j, k, patch_id, dist, min_cell_width, dim, bound, dir, index, temp_loc, s_cc]', &
-                            & copy='[bounds_error]', present='[ghost_points]')
+        $:GPU_PARALLEL_LOOP(private='[q, gp, i, j, k, patch_id, dist, min_cell_width, dim, bound, dir, index, temp_loc, temp_xyz, &
+                            & temp_grid, s_cc]', copy='[bounds_error]', present='[ghost_points]')
         do q = 1, num_gps
             gp = ghost_points(q)
             i = gp%loc(1)
@@ -2888,12 +3054,22 @@ contains
                 if (p > 0) min_cell_width = min(min_cell_width, dz(k))
                 ghost_points(q)%ip_dist = max(dist, ib_ip_min_dist*min_cell_width)
             end if
-            ! Per-component scalar stores: the array-valued form of this assignment was intermittently overwritten by another
-            ! thread on AMD GPUs (a few ip_loc(2) of ~4000 per call), which sent the image-point search past the halo
-            ghost_points(q)%ip_loc(1) = x_cc(i) + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm(1)
-            ghost_points(q)%ip_loc(2) = y_cc(j) + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm(2)
-            ghost_points(q)%ip_loc(3) = 0._wp
-            if (p > 0) ghost_points(q)%ip_loc(3) = z_cc(k) + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm(3)
+            if (grid_geometry == 3) then
+                ! 3D cylindrical: the image point is found in Cartesian space and located in grid coordinates (x, r, theta)
+                temp_xyz = f_ib_cell_xyz(i, j, k)
+                temp_xyz = temp_xyz + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm
+                temp_grid = f_ib_grid_loc(temp_xyz)
+                ghost_points(q)%ip_loc(1) = temp_grid(1)
+                ghost_points(q)%ip_loc(2) = temp_grid(2)
+                ghost_points(q)%ip_loc(3) = temp_grid(3)
+            else
+                ! Per-component scalar stores: the array-valued form of this assignment was intermittently overwritten by another
+                ! thread on AMD GPUs (a few ip_loc(2) of ~4000 per call), which sent the image-point search past the halo
+                ghost_points(q)%ip_loc(1) = x_cc(i) + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm(1)
+                ghost_points(q)%ip_loc(2) = y_cc(j) + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm(2)
+                ghost_points(q)%ip_loc(3) = 0._wp
+                if (p > 0) ghost_points(q)%ip_loc(3) = z_cc(k) + (dist + ghost_points(q)%ip_dist)*gp%levelset_norm(3)
+            end if
 
             ! Find the closest grid point to the image point
             do dim = 1, num_dims
@@ -2909,18 +3085,20 @@ contains
                     bound = p + buff_size - 1
                 end if
 
-                if (f_approx_equal(gp%levelset_norm(dim), 0._wp)) then
+                if (f_approx_equal(gp%levelset_norm(dim), 0._wp) .and. grid_geometry /= 3) then
                     ! if the ghost point is almost equal to a cell location, we set it equal and continue
                     ghost_points(q)%ip_grid(dim) = ghost_points(q)%loc(dim)
                 else
-                    if (gp%levelset_norm(dim) > 0) then
+                    index = ghost_points(q)%loc(dim)
+                    temp_loc = ghost_points(q)%ip_loc(dim)
+                    ! 3D cylindrical: the normal's Cartesian components do not give the direction in (x, r, theta)
+                    if (grid_geometry == 3) then
+                        dir = merge(1, -1, temp_loc >= s_cc(index))
+                    else if (gp%levelset_norm(dim) > 0) then
                         dir = 1
                     else
                         dir = -1
                     end if
-
-                    index = ghost_points(q)%loc(dim)
-                    temp_loc = ghost_points(q)%ip_loc(dim)
                     do while ((temp_loc < s_cc(index) .or. temp_loc > s_cc(index + 1)) .and. (.not. bounds_error))
                         index = index + dir
                         if (index < -buff_size .or. index > bound) then
@@ -3112,6 +3290,7 @@ contains
                             c = c + 1
                             ghost_points(c)%loc(1) = i; ghost_points(c)%loc(2) = j; ghost_points(c)%loc(3) = k
                             ghost_points(c)%T_cond = T_cond_unset
+                            if (record_surface) gp_surf(1, c) = 0._wp
                             encoded_patch_id = ib_markers%sf(i, j, k)
                             call s_decode_patch_periodicity(encoded_patch_id, patch_id, xp, yp, zp)
                             call s_get_neighborhood_idx(patch_id, neighborhood_patch_id)
@@ -3128,8 +3307,9 @@ contains
                                 if (${ID}$ <= num_dims) then  ! Onlyrun the numeher of dimensions present
                                     if (ib_bc_${X}$%beg /= BC_PERIODIC) then
                                         if ((${X}$_cc(${IDX}$) - d${X}$(${IDX}$)) < glb_bounds(${ID}$)%beg) then
-                                            ! if the grid cell is in a wall on the "left"
-                                            ghost_points(c)%DB(${ID}$) = -1
+                                            ! if the grid cell is in a wall on the "left"; not at the axis, whose halo is the
+                                            ! flow across it
+                                            if (.not. (cyl_coord .and. ${ID}$ == 2)) ghost_points(c)%DB(${ID}$) = -1
                                         else if ((${X}$_cc(${IDX}$) + d${X}$(${IDX}$)) > glb_bounds(${ID}$)%end) then
                                             ! if the grid cell is in a wall on the "right"
                                             ghost_points(c)%DB(${ID}$) = 1
@@ -3465,6 +3645,46 @@ contains
 
     end function f_tsc_apply
 
+    !> Velocity of cell (i, j, k) in Cartesian components: 3D cylindrical (u_x, u_r, u_theta) rotated from the cell's azimuth (a row
+    !! below the axis holds the flow across it in this cell's basis, s_axis)
+    function f_ib_cell_vel(q_prim_vf, i, j, k) result(v)
+
+        $:GPU_ROUTINE(function_name='f_ib_cell_vel', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
+        integer, intent(in)                                 :: i, j, k
+        real(wp), dimension(3)                              :: v
+        integer                                             :: q
+
+        v = 0._wp
+        do q = 1, eqn_idx%mom%end - eqn_idx%mom%beg + 1
+            v(q) = q_prim_vf(eqn_idx%mom%beg + q - 1)%sf(i, j, k)
+        end do
+        if (grid_geometry == 3) v = f_cyl_vec_to_cart(v, z_cc(k))
+
+    end function f_ib_cell_vel
+
+    !> f_tsc_apply of the Cartesian velocity (f_ib_cell_vel)
+    function f_tsc_apply_vel(q_prim_vf, ic, wd) result(val)
+
+        $:GPU_ROUTINE(function_name='f_tsc_apply_vel', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
+        integer, dimension(3), intent(in)                   :: ic
+        real(wp), dimension(3, 3), intent(in)               :: wd
+        real(wp), dimension(3)                              :: val
+        integer                                             :: ii, jj, kk
+
+        val = 0._wp
+        do ii = 1, 3
+            do jj = 1, 3
+                do kk = 1, merge(3, 1, p /= 0)
+                    val = val + wd(ii, 1)*wd(jj, 2)*wd(kk, 3)*f_ib_cell_vel(q_prim_vf, ic(1) + ii - 2, ic(2) + jj - 2, &
+                                   & ic(3) + (kk - 2)*min(p, 1))
+                end do
+            end do
+        end do
+
+    end function f_tsc_apply_vel
+
     !> TSC weights from s_tsc_weights applied to the gas cells only, renormalized
     function f_tsc_fluid_mean(sf, markers, ic, wd) result(val)
 
@@ -3571,35 +3791,51 @@ contains
         real(wp), dimension(3)        :: probe_loc  !< Named, not an expression argument (see the Silent-Failure Traps)
         real(wp)                      :: reach  !< Largest probe offset from the ghost, in its cell widths, inside the halo
         real(wp), dimension(3)        :: width  !< Cell widths at the ghost
+        real(wp), dimension(3)        :: cell_grid  !< 3D cylindrical: the ghost's (x, r, theta)
         logical                       :: in1, in2  !< Each probe's stencil lies inside the halo
         integer                       :: d
 
         cell_vol = dx(gp%loc(1))*dy(gp%loc(2))
         if (p > 0) cell_vol = cell_vol*dz(gp%loc(3))
+        if (grid_geometry == 3) cell_vol = cell_vol*abs(y_cc(gp%loc(2)))
         ghost_depth = abs(real(gp%levelset, kind=wp))
         probe1_dist = max(cell_vol**(1._wp/real(num_dims, wp)), ghost_depth)
         probe2_dist = 2._wp*probe1_dist
 
         wall_normal = gp%levelset_norm/max(sqrt(sum(gp%levelset_norm**2)), sgm_eps)
-        wall_loc = 0._wp
-        wall_loc(1) = x_cc(gp%loc(1)); wall_loc(2) = y_cc(gp%loc(2))
-        if (p > 0) wall_loc(3) = z_cc(gp%loc(3))
-        wall_loc = wall_loc + ghost_depth*wall_normal
-        probe_loc = wall_loc + probe1_dist*wall_normal
-        call s_tsc_weights(ib_markers, probe_loc, wf%ic1, wf%wd1, probe1_fluid_frac)
-        probe_loc = wall_loc + probe2_dist*wall_normal
-        call s_tsc_weights(ib_markers, probe_loc, wf%ic2, wf%wd2, probe2_fluid_frac)
-
         ! A deep ghost's probe can lie beyond the halo, where its stencil is clamped and the fill would depend on the domain
         ! decomposition. Decided from the ghost's own geometry, so every decomposition drops the same ghosts a tier.
         reach = real(buff_size, wp) - 2.5_wp
         width(1) = dx(gp%loc(1)); width(2) = dy(gp%loc(2)); width(3) = 1._wp
         if (p > 0) width(3) = dz(gp%loc(3))
         in1 = .true.; in2 = .true.
-        do d = 1, num_dims
-            in1 = in1 .and. abs((ghost_depth + probe1_dist)*wall_normal(d)) <= reach*width(d)
-            in2 = in2 .and. abs((ghost_depth + probe2_dist)*wall_normal(d)) <= reach*width(d)
-        end do
+        if (grid_geometry == 3) then
+            ! 3D cylindrical: the probes are placed in Cartesian space and located in (x, r, theta); the reach is measured in x
+            ! and r (each rank holds the full turn in theta)
+            cell_grid(1) = x_cc(gp%loc(1)); cell_grid(2) = y_cc(gp%loc(2)); cell_grid(3) = z_cc(gp%loc(3))
+            wall_loc = f_ib_cell_xyz(gp%loc(1), gp%loc(2), gp%loc(3)) + ghost_depth*wall_normal
+            probe_loc = wall_loc + probe1_dist*wall_normal
+            probe_loc = f_ib_grid_loc(probe_loc)
+            call s_tsc_weights(ib_markers, probe_loc, wf%ic1, wf%wd1, probe1_fluid_frac)
+            in1 = all(abs(probe_loc(1:2) - cell_grid(1:2)) <= reach*width(1:2))
+            probe_loc = wall_loc + probe2_dist*wall_normal
+            probe_loc = f_ib_grid_loc(probe_loc)
+            call s_tsc_weights(ib_markers, probe_loc, wf%ic2, wf%wd2, probe2_fluid_frac)
+            in2 = all(abs(probe_loc(1:2) - cell_grid(1:2)) <= reach*width(1:2))
+        else
+            wall_loc = 0._wp
+            wall_loc(1) = x_cc(gp%loc(1)); wall_loc(2) = y_cc(gp%loc(2))
+            if (p > 0) wall_loc(3) = z_cc(gp%loc(3))
+            wall_loc = wall_loc + ghost_depth*wall_normal
+            probe_loc = wall_loc + probe1_dist*wall_normal
+            call s_tsc_weights(ib_markers, probe_loc, wf%ic1, wf%wd1, probe1_fluid_frac)
+            probe_loc = wall_loc + probe2_dist*wall_normal
+            call s_tsc_weights(ib_markers, probe_loc, wf%ic2, wf%wd2, probe2_fluid_frac)
+            do d = 1, num_dims
+                in1 = in1 .and. abs((ghost_depth + probe1_dist)*wall_normal(d)) <= reach*width(d)
+                in2 = in2 .and. abs((ghost_depth + probe2_dist)*wall_normal(d)) <= reach*width(d)
+            end do
+        end if
 
         wf%llin(1) = 1._wp + ghost_depth/probe1_dist; wf%llin(2) = -ghost_depth/probe1_dist
         wf%lw(1) = wf%llin(1); wf%lw(2) = wf%llin(2); wf%lw(3) = 0._wp
@@ -3749,10 +3985,7 @@ contains
 
                     pres_IP = pres_IP + coeff*q_prim_vf(eqn_idx%E)%sf(i, j, k)
 
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do q = eqn_idx%mom%beg, eqn_idx%mom%end
-                        vel_IP(q + 1 - eqn_idx%mom%beg) = vel_IP(q + 1 - eqn_idx%mom%beg) + coeff*q_prim_vf(q)%sf(i, j, k)
-                    end do
+                    vel_IP = vel_IP + coeff*f_ib_cell_vel(q_prim_vf, i, j, k)
 
                     $:GPU_LOOP(parallelism='[seq]')
                     do l = eqn_idx%cont%beg, eqn_idx%cont%end
@@ -3868,6 +4101,7 @@ contains
         call nvtxStartRange("APPLY-IB-PATCHES")
         call s_apply_ib_patches(ib_markers)
         call nvtxEndRange
+        call s_check_axis_rings()
 
         call nvtxStartRange("COMPUTE-GHOST-POINTS")
         ! recalculate the ghost point locations and coefficients
@@ -4027,7 +4261,27 @@ contains
 
     end function f_ib_cell_momentum
 
-    !> Area of the face (j, k, l) normal to direction idir
+    !> The momentum vector of cell (j, k, l) (f_ib_cell_momentum), in Cartesian components in 3D cylindrical coordinates
+    function f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, j, k, l) result(mom)
+
+        $:GPU_ROUTINE(function_name='f_ib_cell_mom_vec', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
+        integer, intent(in)                                 :: j, k, l
+        real(wp), dimension(3)                              :: mom
+        integer                                             :: i
+
+        mom = 0._wp
+        do i = 1, num_dims
+            mom(i) = f_ib_cell_momentum(q_cons_vf, q_prim_vf, i, j, k, l)
+        end do
+        if (grid_geometry == 3) mom = f_cyl_vec_to_cart(mom, z_cc(l))
+
+    end function f_ib_cell_mom_vec
+
+    !> Area of the face (j, k, l) normal to direction idir. 2D axisymmetric: the ring the face sweeps about the axis, 2 pi r dy (x
+    !! face, r = y_cc) or 2 pi r dx (r face, r = y_cb); the face fluxes then sum to the body's 3D force, mass and heat (the r
+    !! weights telescope with the RHS's geometric source). 3D cylindrical: r dr dtheta (x face), the chord 2 r sin(dtheta/2) dx (r
+    !! face, r = y_cb), dr dx (theta face), so the faces round a body close exactly with their Cartesian normals
     pure real(wp) function f_ib_face_area(idir, j, k, l)
         $:GPU_ROUTINE(parallelism='[seq]')
 
@@ -4037,8 +4291,24 @@ contains
         if (idir == 2) f_ib_face_area = dx(j)
         if (idir == 3) f_ib_face_area = dx(j)*dy(k)
         if (num_dims == 3 .and. idir /= 3) f_ib_face_area = f_ib_face_area*dz(l)
+        if (grid_geometry == 2) f_ib_face_area = f_ib_face_area*2._wp*pi*merge(y_cb(k), y_cc(k), idir == 2)
+        if (grid_geometry == 3 .and. idir == 1) f_ib_face_area = f_ib_face_area*y_cc(k)
+        if (grid_geometry == 3 .and. idir == 2) f_ib_face_area = dx(j)*2._wp*y_cb(k)*sin(0.5_wp*dz(l))
 
     end function f_ib_face_area
+
+    !> Volume of cell (j, k, l): 2D axisymmetric, the ring 2 pi r dx dy; 3D cylindrical, r dx dr dtheta
+    pure real(wp) function f_ib_cell_volume(j, k, l)
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        integer, intent(in) :: j, k, l
+
+        f_ib_cell_volume = dx(j)*dy(k)
+        if (num_dims == 3) f_ib_cell_volume = f_ib_cell_volume*dz(l)
+        if (grid_geometry == 2) f_ib_cell_volume = f_ib_cell_volume*2._wp*pi*y_cc(k)
+        if (grid_geometry == 3) f_ib_cell_volume = f_ib_cell_volume*y_cc(k)
+
+    end function f_ib_cell_volume
 
     !> Weight of RK stage `stage` in the step (SSP-RK: 1; 1/2, 1/2; 1/6, 1/6, 2/3)
     pure real(wp) function f_ib_stage_weight(stage)
@@ -4124,8 +4394,8 @@ contains
         integer, intent(in) :: idir, stage
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf, q_prim_vf
         type(integer_field), intent(in) :: markers  !< ib_markers, or ib_markers_fine on an AMR fine frame
-        real(wp), dimension(3) :: f, r, tq, vb
-        real(wp) :: area, w, f_E, f_m, f_mom, wt
+        real(wp), dimension(3) :: f, r, tq, vb, e_n, cyl, mom_f, mom_c
+        real(wp) :: area, f_E, f_m, f_mom, wt, vn, th
         integer :: i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g
         integer :: j0, k0, l0, fj, fk, fl, ibm, jl, kl, ll, sd, bw, cov, cv, nc, sh, c
         logical :: has_src, has_src_E, do_ft, all_ibs, dual_pass, hatR, fine, heat, covd, sub, ft, keep, mass
@@ -4140,14 +4410,15 @@ contains
         all_ibs = ib_heat_wrt .or. ib_mass_relax > 0
         ! AMR: each face counts on the finest level covering its fluid cell. The coarse pass of a stage starts the sums and skips
         ! covered cells (cov = 1, the cell map); a fine frame adds its faces, skipping those under its own children (cov = 2, their
-        ! boxes). A fine frame takes interior faces only (its markers have no ghosts; bodies sit inside their blocks) and no
-        ! heat exchange (thermal walls are rejected with amr). Subcycled with a force-driven body (sub): the coarse stages move it
-        ! on all their faces; ib_ft_sub collects the step's impulse correction, the fine faces times dt_l and the stage weight
-        ! less the covered coarse faces times dt and the stage weight (s_correct_ib_subcycle_impulse). The mass (ib_exchange) is
-        ! taken on the finest level in every mode, a subcycled fine face weighted by ib_dt_frac.
+        ! boxes). A fine frame takes interior faces only (its markers have no ghosts; bodies sit inside their blocks), and the heat
+        ! of fixed bodies only: a moving body's heat stays on level 0, all its faces (no wall velocity there without the forces).
+        ! Subcycled with a force-driven body (sub): the coarse stages move it on all their faces; ib_ft_sub collects the step's
+        ! impulse correction, the fine faces times dt_l and the stage weight less the covered coarse faces times dt and the stage
+        ! weight (s_correct_ib_subcycle_impulse). The mass and heat (ib_exchange) are taken on the finest level in every mode, a
+        ! subcycled fine face weighted by ib_dt_frac.
         fine = amr_in_fine_advance
         mass = ib_exchange
-        heat = mass .and. .not. fine
+        heat = mass
         sub = amr .and. amr_subcycle .and. any(patch_ib(1:num_ibs)%moving_ibm >= 2)
         cov = 0
         if (amr .and. (sub .or. .not. amr_subcycle)) cov = merge(2, 1, fine)
@@ -4180,7 +4451,6 @@ contains
         has_src = viscous .or. surface_tension .or. heat_conduction
         has_src_E = has_src .or. chem_params%diffusion
         dual_pass = hypo_nc_mode == hypo_nc_mode_dual_pass
-        w = f_ib_stage_weight(stage)
         j0 = 0; k0 = 0; l0 = 0
         if (.not. fine) then
             if (idir == 1) j0 = -1
@@ -4190,8 +4460,8 @@ contains
 
         ! Face (j, k, l) lies between that cell and the next one along idir
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g, area, &
-                            & f, r, tq, vb, f_E, f_m, f_mom, hatR, fj, fk, fl, ibm, jl, kl, ll, covd, sh, ft, keep]', &
-                            & firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, sub, wt, wm]')
+                            & f, r, tq, vb, e_n, cyl, mom_f, mom_c, vn, th, f_E, f_m, f_mom, hatR, fj, fk, fl, ibm, jl, kl, ll, &
+                            & covd, sh, ft, keep]', firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, sub, wt, wm]')
         do l = l0, p
             do k = k0, n
                 do j = j0, m
@@ -4222,7 +4492,7 @@ contains
                         covd = f_ib_covered(fj, fk, fl, cv, nc)
                         keep = .not. (cov /= 0 .and. covd .and. (fine .or. .not. sub))
                         ft = do_ft .and. keep .and. (cov /= 0 .or. .not. fine)
-                        if (.not. (ft .or. (heat .and. keep) .or. (mass .and. .not. covd))) side = 0
+                        if (.not. (ft .or. (mass .and. .not. covd))) side = 0
                     end if
                     if (side /= 0) then
                         call s_decode_patch_periodicity(markers%sf(ci, cj, ck), ib_tmp, xp, yp, zp)
@@ -4243,6 +4513,16 @@ contains
                                       & ibm) - (patch_ib(ib_id)%y_centroid + real(yp, wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
                                     if (num_dims == 3) r(3) = merge(z_cb(ll), z_cc(ll), idir == 3) + amr_bat_xsh(3, &
                                         & ibm) - (patch_ib(ib_id)%z_centroid + real(zp, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
+                                else if (grid_geometry == 3) then
+                                    ! 3D cylindrical: the face centre (x, r, theta) in Cartesian space
+                                    cyl(1) = merge(x_cb(j), x_cc(j), idir == 1)
+                                    cyl(2) = merge(y_cb(k), y_cc(k), idir == 2)
+                                    cyl(3) = merge(z_cb(l), z_cc(l), idir == 3)
+                                    r = f_cyl_to_cart(cyl)
+                                    r(1) = r(1) - (patch_ib(ib_id)%x_centroid + real(xp, &
+                                      & wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
+                                    r(2) = r(2) - patch_ib(ib_id)%y_centroid
+                                    r(3) = r(3) - patch_ib(ib_id)%z_centroid
                                 else
                                     r(1) = merge(x_cb(j), x_cc(j), idir == 1) - (patch_ib(ib_id)%x_centroid + real(xp, &
                                       & wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
@@ -4259,15 +4539,28 @@ contains
                                 do i = 1, num_dims
                                     f(i) = f_ib_face_flux(hatR, j, k, l, eqn_idx%mom%beg + i - 1)
                                     if (has_src) f(i) = f(i) + flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1)
-                                    ! A moving wall's force is the momentum flux through a face moving with it, (rho u_i)(u_n - V_n)
-                                    ! + p n_i: the lab flux carries rho u_i u_n, so remove the face momentum (mean of the fluid
-                                    ! and body cell) times the wall's normal velocity V_n
-                                    if (patch_ib(ib_id)%moving_ibm > 0) then
-                                        f(i) = f(i) - 0.5_wp*vb(idir)*(f_ib_cell_momentum(q_cons_vf, q_prim_vf, i, fj, fk, &
-                                          & fl) + f_ib_cell_momentum(q_cons_vf, q_prim_vf, i, ci, cj, ck))
-                                    end if
-                                    f(i) = real(side, wp)*area*f(i)
                                 end do
+                                ! 3D cylindrical: the flux's (x, r, theta) components are in the face's basis, and the face normal
+                                ! e_idir there in Cartesian components is the rotated unit vector
+                                vn = vb(idir)
+                                if (grid_geometry == 3) then
+                                    th = merge(z_cb(l), z_cc(l), idir == 3)
+                                    cyl = f
+                                    f = f_cyl_vec_to_cart(cyl, th)
+                                    cyl = 0._wp; cyl(idir) = 1._wp
+                                    e_n = f_cyl_vec_to_cart(cyl, th)
+                                    vn = dot_product(vb, e_n)
+                                end if
+                                ! A moving wall's force is the momentum flux through a face moving with it, (rho u_i)(u_n - V_n) + p
+                                ! n_i: the lab flux carries rho u_i u_n, so remove the face momentum (mean of the fluid and body
+                                ! cell) times the wall's normal velocity V_n
+                                if (patch_ib(ib_id)%moving_ibm > 0) then
+                                    ! array results into privates, not an expression (Silent-Failure Traps: NVHPC)
+                                    mom_f = f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, fj, fk, fl)
+                                    mom_c = f_ib_cell_mom_vec(q_cons_vf, q_prim_vf, ci, cj, ck)
+                                    f = f - 0.5_wp*vn*(mom_f + mom_c)
+                                end if
+                                f = real(side, wp)*area*f
                                 call s_cross_product(r, f, tq)
                                 do i = 1, 3
                                     if (.not. (fine .and. sub)) then
@@ -4284,7 +4577,9 @@ contains
                                     end if
                                 end do
                             end if
-                            if (heat .and. keep .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3)) then
+                            if (heat .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3) &
+                                & .and. merge(patch_ib(ib_id)%moving_ibm == 0, .not. covd .or. patch_ib(ib_id)%moving_ibm > 0, &
+                                & fine)) then
                                 f_E = f_ib_face_flux(hatR, j, k, l, eqn_idx%E)
                                 if (has_src_E) f_E = f_E + flux_src_rs_vf(j, k, l, eqn_idx%E)
                                 if (patch_ib(ib_id)%moving_ibm > 0) then
@@ -4300,7 +4595,7 @@ contains
                                 end if
                                 sh = f_ib_shard(j, k, l)
                                 $:GPU_ATOMIC(atomic='update')
-                                ib_part(1, sh, ib_id) = ib_part(1, sh, ib_id) + real(side, wp)*w*area*f_E
+                                ib_part(1, sh, ib_id) = ib_part(1, sh, ib_id) + real(side, wp)*wm*area*f_E
                             end if
                             if (mass .and. .not. covd .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3)) then
                                 sh = f_ib_shard(j, k, l)
@@ -4315,23 +4610,37 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         ! Wall columns: the body books the column's flux, i.e. the gas faces' flux plus the guard's cut of the gas drain (once per
-        ! stage)
-        if (ib_wall_col .and. all_ibs .and. idir == 1 .and. n_wc > 0) then
-            $:GPU_PARALLEL_LOOP(private='[i, c, g, sh]', copyin='[w]', present='[ghost_points]')
-            do c = 1, n_wc
-                ! unconditional: a private scalar set only under an if is undefined on NVHPC GPUs
-                i = max(wc_gp(c), 1)
-                g = max(ghost_points(i)%ib_patch_id, 0)  ! local body slot, as ib_part is indexed since #2330
-                sh = f_ib_shard(ghost_points(i)%loc(1), ghost_points(i)%loc(2), ghost_points(i)%loc(3))
-                if (wc_on(c) == 1) then
-                    $:GPU_ATOMIC(atomic='update')
-                    ib_part(1, sh, g) = ib_part(1, sh, g) + w*wc_cut(c)
-                end if
-            end do
-            $:END_GPU_PARALLEL_LOOP()
-        end if
+        ! stage). A fine pass runs on the batch's slab without its members' columns: each block books its own
+        ! (s_amr_ib_correct_fine).
+        if (ib_wall_col .and. heat .and. all_ibs .and. idir == 1 .and. .not. fine) call s_wc_book_cut(wm, cv, nc)
 
     end subroutine s_accumulate_ib_face_fluxes
+
+    !> Book the frame's active wall columns' guard cut (wc_cut, as its last RHS used it) to their bodies with weight wgt, skipping
+    !! columns under a finer AMR level (f_ib_covered mode cv, nc child boxes)
+    impure subroutine s_wc_book_cut(wgt, cv, nc)
+
+        real(wp), intent(in) :: wgt
+        integer, intent(in)  :: cv, nc
+        integer              :: i, c, g, sh, c0, c1
+
+        if (n_wc == 0) return
+        c0 = wc_c0; c1 = c0 + n_wc
+        $:GPU_PARALLEL_LOOP(private='[i, c, g, sh]', copyin='[wgt, cv, nc, c0, c1]', present='[ghost_points]')
+        do c = c0 + 1, c1
+            ! unconditional: a private scalar set only under an if is undefined on NVHPC GPUs
+            i = max(wc_gp(c), 1)
+            g = max(ghost_points(i)%ib_patch_id, 0)  ! local body slot, as ib_part is indexed since #2330
+            sh = f_ib_shard(ghost_points(i)%loc(1), ghost_points(i)%loc(2), ghost_points(i)%loc(3))
+            if (wc_on(c) == 1 .and. .not. f_ib_covered(ghost_points(i)%loc(1), ghost_points(i)%loc(2), ghost_points(i)%loc(3), &
+                & cv, nc)) then
+                $:GPU_ATOMIC(atomic='update')
+                ib_part(1, sh, g) = ib_part(1, sh, g) + wgt*wc_cut(c)
+            end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_wc_book_cut
 
     !> Set each IB's force and torque: the fluid's share from the face fluxes of the last RHS evaluation
     !! (s_accumulate_ib_face_fluxes), plus collisions and body forces
@@ -4365,6 +4674,12 @@ contains
         call nvtxStartRange("COMMUNICATE-IB-FORCES")
         call s_communicate_ib_forces(forces, torques)
         call nvtxEndRange
+
+        ! 2D axisymmetric: a body of revolution feels only the axial force; the radial force and the torque cancel around the ring
+        if (grid_geometry == 2) then
+            forces(:,2:3) = 0._wp
+            torques = 0._wp
+        end if
 
         ! Body forces after reducing, to avoid double counting. Only a two-way body feels them; a fixed or prescribed body keeps
         ! the fluid and collision force, and its mass may be unset (-1e6)
@@ -4585,6 +4900,7 @@ contains
 
         real(wp), dimension(num_ibs, 3) :: s_diag, s_off, cnt, dummy
         real(wp), dimension(3)          :: r, centroid
+        real(wp)                        :: wv
         real(wp), dimension(3, 3)       :: s_w, s_b
         integer                         :: i, j, k, l, gbl_id, xp, yp, zp
 
@@ -4607,9 +4923,15 @@ contains
                         centroid(3) = patch_ib(i)%z_centroid + real(zp, wp)*(glb_bounds(3)%end - glb_bounds(3)%beg)
                         r(3) = z_cc(l) - centroid(3)
                     end if
-                    s_diag(i,:) = s_diag(i,:) + r**2
-                    s_off(i,:) = s_off(i,:) + [r(1)*r(2), r(1)*r(3), r(2)*r(3)]
-                    cnt(i, 1) = cnt(i, 1) + 1._wp
+                    ! 3D cylindrical: Cartesian lever arm, cells weighted by their volume r dr dtheta dx
+                    wv = 1._wp
+                    if (grid_geometry == 3) then
+                        r = f_ib_cell_xyz(j, k, l) - centroid
+                        wv = f_ib_cell_volume(j, k, l)
+                    end if
+                    s_diag(i,:) = s_diag(i,:) + wv*r**2
+                    s_off(i,:) = s_off(i,:) + wv*[r(1)*r(2), r(1)*r(3), r(2)*r(3)]
+                    cnt(i, 1) = cnt(i, 1) + wv
                 end do
             end do
         end do
@@ -4619,7 +4941,7 @@ contains
 
         do i = 1, num_ibs
             patch_ib(i)%inertia_b = 0._wp
-            if (.not. f_needs_cell_moment(patch_ib(i)) .or. cnt(i, 1) < 1._wp) cycle
+            if (.not. f_needs_cell_moment(patch_ib(i)) .or. cnt(i, 1) <= 0._wp) cycle
             s_w = reshape([s_diag(i, 1), s_off(i, 1), s_off(i, 2), s_off(i, 1), s_diag(i, 2), s_off(i, 3), s_off(i, 2), s_off(i, &
                           & 3), s_diag(i, 3)], [3, 3])/cnt(i, 1)
             ! rotation_matrix maps body-frame vectors to the lab frame, so S_body = R^T S_lab R
@@ -4651,7 +4973,8 @@ contains
         do patch_id = 1, num_ibs
             ! check domain wraps in x, y,
             #:for X, DIR in [('x', 1), ('y', 2), ('z', 3)]
-                if (num_dims >= ${DIR}$) then
+                ! 3D cylindrical: y and z are Cartesian coordinates of the body, not the grid's r and theta
+                if (num_dims >= ${DIR}$ .and. (grid_geometry /= 3 .or. ${DIR}$ == 1)) then
                     ! check for periodicity
                     if (ib_bc_${X}$%beg == BC_PERIODIC) then
                         ! check if the boundary has left the domain, and then correct
@@ -5116,6 +5439,30 @@ contains
 
     end subroutine s_handoff_ib_ownership
 
+    !> 3D cylindrical: the azimuthal filter (s_apply_fourier_filter) smooths the rings within fourier_rings cells of the axis over
+    !! theta before the IB correction, which would mix a body's cells into the gas there unless the body covers each such ring whole
+    !! (a body of revolution about the axis) or not at all
+    impure subroutine s_check_axis_rings()
+
+        integer :: i, j, l, nbad, jmax
+
+        if (grid_geometry /= 3 .or. bc_y%beg >= 0) return
+        ! on the device: a moving body is placed again at every stage
+        nbad = 0; jmax = min(fourier_rings, n)
+        $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=3, reduction='[[nbad]]', reductionOp='[+]', copyin='[jmax]')
+        do l = 1, p
+            do j = 0, jmax
+                do i = 0, m
+                    if ((ib_markers%sf(i, j, l) /= 0) .neqv. (ib_markers%sf(i, j, 0) /= 0)) nbad = nbad + 1
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (nbad > 0) call s_mpi_abort('IBM: in 3D cylindrical coordinates a body must cover whole rings, or none, within ' &
+            & // 'fourier_rings cells of the axis, where the azimuthal filter acts')
+
+    end subroutine s_check_axis_rings
+
     !> Abort if any namelist immersed boundary marks no cell anywhere. The owning rank is chosen by the patch centroid, so an STL
     !! placed with model_translate while its centroid is left elsewhere is handed to ranks that do not hold it, and it vanishes
     !! silently. Cloud particles are skipped: a particle's centroid is its body, so it cannot vanish this way.
@@ -5300,6 +5647,7 @@ contains
         ib_fine(:)%off = 0_8
         ib_fine(:)%cap = 0_8
         park_top = park_coarse
+        call s_wc_reset_fine()
 
     end subroutine s_ibm_reset_fine_park
 
@@ -5380,8 +5728,10 @@ contains
         $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_c]')
         do a = 1, n_c
             gp_park(a) = ghost_points(a)
+            gp_surf_park(:,a) = gp_surf(:,a)
         end do
         $:END_GPU_PARALLEL_LOOP()
+        if (allocated(ibw_park)) call s_ibw_park(0_8, n_c, .true., .false., [0, 0, 0])
         num_gps_save = num_gps
         num_gps = ib_fine(islot)%num_gps
         if (gps_on_device) then
@@ -5391,11 +5741,14 @@ contains
             $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_f, off]')
             do a = 1, n_f
                 ghost_points(a) = gp_park(off + a)
+                gp_surf(:,a) = gp_surf_park(:,off + a)
             end do
             $:END_GPU_PARALLEL_LOOP()
             call s_ibm_rebuild_corrected_gps(n_f)
+            if (allocated(ibw_park)) call s_ibw_park(off, n_f, .false., .false., [0, 0, 0])
         end if
         $:GPU_UPDATE(device='[num_gps]')
+        call s_wc_select(islot)
 
     end subroutine s_ibm_swap_to_fine
 
@@ -5419,18 +5772,23 @@ contains
         $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_f, off]')
         do a = 1, n_f
             gp_park(off + a) = ghost_points(a)
+            gp_surf_park(:,off + a) = gp_surf(:,a)
         end do
         $:END_GPU_PARALLEL_LOOP()
+        if (allocated(ibw_park)) call s_ibw_park(off, n_f, .true., .false., [0, 0, 0])
         ib_fine(islot)%num_gps = num_gps
         num_gps = num_gps_save
         n_c = num_gps
         $:GPU_PARALLEL_LOOP(private='[a]', firstprivate='[n_c]')
         do a = 1, n_c
             ghost_points(a) = gp_park(a)
+            gp_surf(:,a) = gp_surf_park(:,a)
         end do
         $:END_GPU_PARALLEL_LOOP()
         call s_ibm_rebuild_corrected_gps(n_c)
+        if (allocated(ibw_park)) call s_ibw_park(0_8, n_c, .false., .false., [0, 0, 0])
         $:GPU_UPDATE(device='[num_gps]')
+        call s_wc_select(0)
 
     end subroutine s_ibm_restore_from_fine
 
@@ -5515,6 +5873,8 @@ contains
         ! on a declare-target symbol (NVFORTRAN-S-0155 "Load of NULL symbol").
         n_g = num_gps
         call s_ibm_rebuild_corrected_gps(n_g)
+        if (ib_wall_col) call s_wall_column_list_setup()
+        if (ib_flux_wall) call s_ib_flux_wall_areas()
 
     end subroutine s_ibm_setup_fine
 
@@ -5550,17 +5910,20 @@ contains
         end if
         if (allocated(ghost_points)) then
             @:DEALLOCATE(ghost_points)
-            @:DEALLOCATE(gp_prim_new)
+            @:DEALLOCATE(gp_prim_new, gp_surf)
         end if
         if (allocated(gp_tc_rec)) then
             @:DEALLOCATE(gp_tc_rec)
         end if
-        if (allocated(gp_surf)) then
-            @:DEALLOCATE(gp_surf)
-        end if
         ! gp_park is device-mapped (GPU_ENTER_DATA); @:DEALLOCATE unmaps and frees it
         if (allocated(gp_park)) then
             @:DEALLOCATE(gp_park)
+        end if
+        if (allocated(ibw_park)) then
+            @:DEALLOCATE(ibw_park)
+        end if
+        if (allocated(gp_surf_park)) then
+            @:DEALLOCATE(gp_surf_park)
         end if
         if (allocated(mk_park)) then
             @:DEALLOCATE(mk_park)
@@ -5576,11 +5939,7 @@ contains
         if (associated(ib_markers_prev%sf)) then
             @:DEALLOCATE(ib_markers_prev%sf)
         end if
-        if (allocated(wc_T)) then
-            @:DEALLOCATE(wc_T, wc_w, wc_g, wc_ext, wc_q, wc_cut, wc_on, wc_gp)
-        end if
-        n_wc = 0
-        wc_ready = .false.
+        call s_wc_finalize()
         call s_finalize_ib_patches()
 #ifdef MFC_MPI
         if (allocated(ib_nbrs)) deallocate (ib_nbrs, ib_send_counts, ib_reqs, ib_stats, ib_send_bufs, ib_recv_bufs, &
@@ -5757,55 +6116,27 @@ contains
     !! carries 1/sum|n_i| of its own area.
     impure subroutine s_ib_flux_wall_setup()
 
-        integer                :: i, j, k, l, q, d, sgn, pid
-        logical                :: wet, blow
-        real(wp)               :: area, area_glb, vol
-        real(wp), dimension(3) :: rv
+        integer  :: q, j, k, l
+        real(wp) :: area, area_glb, vol
+
+        ! the allocation extents hold an AMR fine batch's slab
 
         do q = 1, ibw_a
-            @:ALLOCATE(ib_wall_src(q)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, &
-                       & idwbuff(3)%beg:idwbuff(3)%end))
+            @:ALLOCATE(ib_wall_src(q)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                       & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(ib_wall_src(q))
         end do
-        @:ALLOCATE(ib_wall_theta%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
+        @:ALLOCATE(ib_wall_theta%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                   & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
         @:ACC_SETUP_SFs(ib_wall_theta)
+        if (allocated(gp_park)) then
+            @:ALLOCATE(ibw_park(ibw_a, size(gp_park, kind=8)))
+        end if
+        ibw_fine = .false.
+        $:GPU_UPDATE(device='[ibw_fine]')
 
-        $:GPU_PARALLEL_LOOP(private='[j, k, l, q]', collapse=3)
-        do l = idwbuff(3)%beg, idwbuff(3)%end
-            do k = idwbuff(2)%beg, idwbuff(2)%end
-                do j = idwbuff(1)%beg, idwbuff(1)%end
-                    ib_wall_theta%sf(j, k, l) = 1._wp
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do q = 1, ibw_a
-                        ib_wall_src(q)%sf(j, k, l) = 0._wp
-                    end do
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-
-        $:GPU_PARALLEL_LOOP(private='[i, j, k, l, d, sgn, wet, pid, blow, rv]', present='[ghost_points]')
-        do i = 1, num_gps
-            j = ghost_points(i)%loc(1); k = ghost_points(i)%loc(2); l = ghost_points(i)%loc(3)
-            wet = .false.
-            do d = 1, num_dims
-                do sgn = -1, 1, 2
-                    if (ib_markers%sf(j + sgn*merge(1, 0, d == 1), k + sgn*merge(1, 0, d == 2), l + sgn*merge(1, 0, &
-                        & d == 3)) == 0) wet = .true.
-                end do
-            end do
-            ! A reacting body; a no-slip, non-blowing inert one (its zero source carries no mass), or a blowing body's no-slip
-            ! surface off its port; or, without chemistry, an injected fluid's port (all bodies are fixed: case validator)
-            pid = ghost_points(i)%ib_patch_id
-            rv = f_gp_radial_vector(ghost_points(i))
-            blow = patch_ib(pid)%v_blow > 0._wp .and. f_in_inj_port(ghost_points(i), pid, rv)
-            if (wet .and. patch_ib(pid)%inj_species == 0 .and. sum(abs(ghost_points(i)%levelset_norm)) > 0._wp &
-                & .and. (patch_ib(pid)%surface_reaction == 1 .or. (.not. ghost_points(i)%slip .and. .not. blow) .or. (blow &
-                & .and. patch_ib(pid)%inj_fluid > 0 .and. .not. chemistry))) then
-                ib_wall_src(ibw_a)%sf(j, k, l) = sqrt(sum(ghost_points(i)%levelset_norm**2))/sum(abs(ghost_points(i)%levelset_norm))
-            end if
-        end do
-        $:END_GPU_PARALLEL_LOOP()
+        call s_ib_wall_src_zero()
+        call s_ib_flux_wall_areas()
         call s_ib_wall_src_buffers()
 
         area = 0._wp
@@ -5827,6 +6158,127 @@ contains
 
     end subroutine s_ib_flux_wall_setup
 
+    !> ib_flux_wall: zero the wall fields (theta 1) over their whole extent
+    impure subroutine s_ib_wall_src_zero()
+
+        integer               :: j, k, l, q
+        integer, dimension(3) :: lo, hi  !< idwbuff_alloc lives on the host only
+
+        lo = idwbuff_alloc(:)%beg; hi = idwbuff_alloc(:)%end
+        $:GPU_PARALLEL_LOOP(private='[j, k, l, q]', collapse=3, copyin='[lo, hi]')
+        do l = lo(3), hi(3)
+            do k = lo(2), hi(2)
+                do j = lo(1), hi(1)
+                    ib_wall_theta%sf(j, k, l) = 1._wp
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do q = 1, ibw_a
+                        ib_wall_src(q)%sf(j, k, l) = 0._wp
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ib_wall_src_zero
+
+    !> ib_flux_wall: clear the wall fields at the ghost points of the list in ghost_points and give those with a fluid face neighbor
+    !! their wall area per face area (ibw_a), from the markers of the current frame
+    impure subroutine s_ib_flux_wall_areas()
+
+        integer                :: i, j, k, l, q, d, sgn, pid
+        logical                :: wet, blow
+        real(wp), dimension(3) :: rv
+
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, l, q, d, sgn, wet, pid, blow, rv]', present='[ghost_points]')
+        do i = 1, num_gps
+            j = ghost_points(i)%loc(1); k = ghost_points(i)%loc(2); l = ghost_points(i)%loc(3)
+            $:GPU_LOOP(parallelism='[seq]')
+            do q = 1, ibw_a
+                ib_wall_src(q)%sf(j, k, l) = 0._wp
+            end do
+            wet = .false.
+            do d = 1, num_dims
+                do sgn = -1, 1, 2
+                    if (ib_markers%sf(j + sgn*merge(1, 0, d == 1), k + sgn*merge(1, 0, d == 2), l + sgn*merge(1, 0, &
+                        & d == 3)) == 0) wet = .true.
+                end do
+            end do
+            ! A reacting body; a no-slip, non-blowing inert one (its zero source carries no mass), or a blowing body's no-slip
+            ! surface off its port; or, without chemistry, an injected fluid's port (all bodies are fixed: case validator)
+            pid = ghost_points(i)%ib_patch_id
+            rv = f_gp_radial_vector(ghost_points(i))
+            blow = patch_ib(pid)%v_blow > 0._wp .and. f_in_inj_port(ghost_points(i), pid, rv)
+            if (wet .and. patch_ib(pid)%inj_species == 0 .and. sum(abs(ghost_points(i)%levelset_norm)) > 0._wp &
+                & .and. (patch_ib(pid)%surface_reaction == 1 .or. (.not. ghost_points(i)%slip .and. .not. blow) .or. (blow &
+                & .and. patch_ib(pid)%inj_fluid > 0 .and. .not. chemistry))) then
+                ib_wall_src(ibw_a)%sf(j, k, l) = sqrt(sum(ghost_points(i)%levelset_norm**2))/sum(abs(ghost_points(i)%levelset_norm))
+            end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ib_flux_wall_areas
+
+    !> AMR ib_flux_wall: move the wall fields of n ghost points between the grid, at their cells shifted by o, and ibw_park(:, off +
+    !! 1:off + n): to the park, clearing the cells (save), or back. The cells are those of gp_park(off + 1:off + n) (parked) or
+    !! ghost_points(1:n).
+    impure subroutine s_ibw_park(off, n, save, parked, o)
+
+        integer(kind=8), intent(in) :: off
+        integer, intent(in)         :: n
+        logical, intent(in)         :: save, parked
+        integer, intent(in)         :: o(3)
+        integer(kind=8)             :: f
+        integer                     :: a, q, j, k, l, nn, o1, o2, o3
+        logical                     :: sv, pk
+
+        if (n == 0) return
+        f = off; nn = n; sv = save; pk = parked; o1 = o(1); o2 = o(2); o3 = o(3)
+        $:GPU_PARALLEL_LOOP(private='[a, q, j, k, l]', firstprivate='[f, nn, sv, pk, o1, o2, o3]', &
+                            & present='[ghost_points, gp_park]')
+        do a = 1, nn
+            if (pk) then
+                j = gp_park(f + a)%loc(1); k = gp_park(f + a)%loc(2); l = gp_park(f + a)%loc(3)
+            else
+                j = ghost_points(a)%loc(1); k = ghost_points(a)%loc(2); l = ghost_points(a)%loc(3)
+            end if
+            j = j + o1; k = k + o2; l = l + o3
+            $:GPU_LOOP(parallelism='[seq]')
+            do q = 1, ibw_a
+                if (sv) then
+                    ibw_park(q, f + a) = ib_wall_src(q)%sf(j, k, l)
+                    ib_wall_src(q)%sf(j, k, l) = 0._wp
+                else
+                    ib_wall_src(q)%sf(j, k, l) = ibw_park(q, f + a)
+                end if
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_ibw_park
+
+    !> AMR ib_flux_wall, around a fine batch's RHS: park the coarse ghosts' wall fields and lay out each member's at its slab offset
+    !! (enter, after s_ibm_load_fine_markers), or clear the slab and put the coarse ones back
+    impure subroutine s_ib_flux_wall_slab(enter)
+
+        logical, intent(in) :: enter
+        integer             :: ibm, o(3)
+
+        if (.not. allocated(ibw_park)) return
+        if (enter) call s_ibw_park(0_8, num_gps, .true., .false., [0, 0, 0])
+        call s_ib_wall_src_zero()
+        if (enter) then
+            do ibm = 1, fine_lay_nb
+                o = 0; o(fine_lay_sd) = (ibm - 1)*fine_lay_w
+                call s_ibw_park(ib_fine(fine_lay_slots(ibm))%off, ib_fine(fine_lay_slots(ibm))%num_gps, .false., .true., o)
+            end do
+        else
+            call s_ibw_park(0_8, num_gps, .false., .false., [0, 0, 0])
+        end if
+        ibw_fine = enter
+        $:GPU_UPDATE(device='[ibw_fine]')
+
+    end subroutine s_ib_flux_wall_slab
+
     !> ib_flux_wall, before each Riemann solve (primitive buffers filled): fill ib_wall_src's buffer cells and set the positivity
     !! factor of every fluid cell in the domain and its first buffer layer (a wall face on a rank seam is solved on both sides), the
     !! largest theta <= 1 for which its wall faces take at most ib_wall_safety of any species in one forward-Euler step of size dt
@@ -5839,19 +6291,27 @@ contains
         real(wp)                                            :: dt_loc, use, th, rhoY, tot
         integer, dimension(3)                               :: lo, hi
         integer                                             :: j, k, l, q
+        logical                                             :: fluid
 
-        call s_ib_wall_src_buffers()
+        ! an AMR fine slab holds every face it solves (s_ib_flux_wall_slab)
+
+        if (.not. ibw_fine) call s_ib_wall_src_buffers()
         dt_loc = dt
         lo = 0; hi = [m, n, p]
         do q = 1, num_dims
             lo(q) = -1; hi(q) = hi(q) + 1
         end do
-        $:GPU_PARALLEL_LOOP(private='[j, k, l, q, use, th, rhoY, tot]', collapse=3, copyin='[dt_loc, lo, hi]')
+        $:GPU_PARALLEL_LOOP(private='[j, k, l, q, use, th, rhoY, tot, fluid]', collapse=3, copyin='[dt_loc, lo, hi]')
         do l = lo(3), hi(3)
             do k = lo(2), hi(2)
                 do j = lo(1), hi(1)
                     th = 1._wp
-                    if (ib_markers%sf(j, k, l) == 0) then
+                    if (ibw_fine) then
+                        fluid = ib_markers_fine%sf(j, k, l) == 0
+                    else
+                        fluid = ib_markers%sf(j, k, l) == 0
+                    end if
+                    if (fluid) then
                         if (f_wall_face_sum(ib_wall_src, j, k, l, 0) > 0._wp) then
                             tot = 0._wp
                             $:GPU_LOOP(parallelism='[seq]')

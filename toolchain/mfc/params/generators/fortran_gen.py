@@ -90,7 +90,7 @@ SIM_GPU_DECL_VARS = {
     "mp_weno",
     "mhd",
     "mpp_lim",
-    "muscl_eps",
+    "muscl_char",
     "muscl_lim",
     "muscl_order",
     "muscl_polyn",
@@ -542,10 +542,6 @@ _STRUCT_ROOTS = frozenset({"bc_x", "bc_y", "bc_z", "x_domain", "y_domain", "z_do
 _MANUAL_ARRAY_RESIDUE = frozenset({"synth_n_waves_per_shell", "synth_k_shell", "synth_amp_shell", "turb_pos", "synth_L"})
 
 # Variables excluded from broadcast generation (derived post-broadcast or non-namelist).
-# muscl_eps was previously excluded here on the assumption that it was derived
-# post-broadcast, but the derivation only fires under f_is_default(muscl_eps),
-# and default values are assigned on rank 0 only.  Every multi-rank MUSCL run
-# therefore had rank-divergent muscl_eps.  Removed from exclusion to fix the bug.
 _BCAST_EXCLUDE: frozenset = frozenset()
 
 # Post-process scalars that are namelist-bound but consumed on rank 0 only (reading/init).

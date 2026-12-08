@@ -735,9 +735,13 @@ contains
         real(wp), dimension(3), intent(in) :: location
         logical                            :: owns_collision, periodic_owner
         real(wp)                           :: temp_neighbor_domain
+        real(wp), dimension(3)             :: loc
         integer                            :: i
 
         owns_collision = .true.
+        ! 3D cylindrical: a body is placed in Cartesian space, the ranks hold (x, r, theta) ranges
+        loc = location
+        if (cyl_coord .and. p > 0) loc = f_cart_to_cyl(location)
 
 #ifdef MFC_MPI
         if (num_procs > 2) then
@@ -748,15 +752,15 @@ contains
                     if (ib_bc_${X}$%beg == BC_PERIODIC .and. neighbor_domain_${X}$%beg >= neighbor_domain_${X}$%end) then
                         ! project right side to the left
                         temp_neighbor_domain = neighbor_domain_${X}$%end + (glb_bounds(${ID}$)%end - glb_bounds(${ID}$)%beg)
-                        periodic_owner = neighbor_domain_${X}$%beg <= location(${ID}$) .and. location(${ID}$) < temp_neighbor_domain
+                        periodic_owner = neighbor_domain_${X}$%beg <= loc(${ID}$) .and. loc(${ID}$) < temp_neighbor_domain
                         ! project the left side to the right
                         temp_neighbor_domain = neighbor_domain_${X}$%beg - (glb_bounds(${ID}$)%end - glb_bounds(${ID}$)%beg)
-                        periodic_owner = periodic_owner .or. (temp_neighbor_domain <= location(${ID}$) .and. location(${ID}$) &
+                        periodic_owner = periodic_owner .or. (temp_neighbor_domain <= loc(${ID}$) .and. loc(${ID}$) &
                                                               & < neighbor_domain_${X}$%end)
 
                         owns_collision = owns_collision .and. periodic_owner
                     else
-                        owns_collision = owns_collision .and. neighbor_domain_${X}$%beg <= location(${ID}$) .and. location(${ID}$) &
+                        owns_collision = owns_collision .and. neighbor_domain_${X}$%beg <= loc(${ID}$) .and. loc(${ID}$) &
                             & < neighbor_domain_${X}$%end
                     end if
                 end if

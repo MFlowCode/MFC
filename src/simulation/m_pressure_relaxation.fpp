@@ -176,10 +176,14 @@ contains
         integer, intent(out)                                   :: hit_cap, unusable
         real(wp), intent(out)                                  :: resid
         real(wp)                                               :: pres_relax, f_pres, df_pres
-        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
+        ! Fixed extents unless case-optimized: a num_fluids-sized local is device-heap allocated per thread, which on an
+        ! H200 exhausts the heap (DEVICE FORTRAN AUTO ALLOCATION FAILED) or, with a larger heap, runs ~70x slower
+        #:if MFC_CASE_OPTIMIZATION
+            real(wp), dimension(num_fluids) :: pres_K_init, rho_K_init, rho_K_s
+        #:elif FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: pres_K_init, rho_K_init, rho_K_s
         #:else
-            real(wp), dimension(num_fluids) :: pres_K_init, rho_K_init, rho_K_s
+            real(wp), dimension(num_fluids_max) :: pres_K_init, rho_K_init, rho_K_s
         #:endif
         real(wp)           :: gamma_K, pi_inf_K, dpi_K, dgamma_K, c2_K, alpha_i, alpha_rho_i, rho_i, p_i, rho_s_i
         real(wp)           :: isen_resid, isen_resid_i  !< worst relative density step the isentrope inverse stopped on

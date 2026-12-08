@@ -15,7 +15,7 @@ module m_amr_frame
     use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_hypoelastic, only: s_hypoelastic_update_fd_coeffs
-    use m_weno, only: s_weno_update_coefficients_y
+    use m_weno, only: s_weno_fine_weights, s_weno_update_coefficients_y
     use m_igr, only: jac, jac_old
     use m_amr_state
     use m_amr_distribution
@@ -64,6 +64,7 @@ contains
         if (amr_swap_depth == 1) then
             sw_m = m; sw_n = n; sw_p = p
             sw_idwint = idwint; sw_idwbuff = idwbuff; sw_bc_y_beg = bc_y%beg
+            if (null_weights) call s_weno_fine_weights(.true.)
         end if
         m = amr_slots(amr_cur)%m; n = amr_slots(amr_cur)%n; p = amr_slots(amr_cur)%p
         idwint%beg = 0; idwint%end = [m, n, p]
@@ -181,6 +182,7 @@ contains
         if (amr_swap_depth > 0) return
         m = sw_m; n = sw_n; p = sw_p
         idwint = sw_idwint; idwbuff = sw_idwbuff
+        if (null_weights) call s_weno_fine_weights(.false.)
         ! restore full coarse coords
         #:for D, X, E in [(1, 'x', 'm'), (2, 'y', 'n'), (3, 'z', 'p')]
             if (amr_dim(${D}$)) then; ${X}$_cb = sw_${X}$_cb; ${X}$_cc = sw_${X}$_cc; d${X}$ = sw_d${X}$; end if

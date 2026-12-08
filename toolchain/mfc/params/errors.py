@@ -198,6 +198,7 @@ RENAMED_PARAMS = {
 # Parameters removed outright, with why
 REMOVED_PARAMS = {
     "ib_smooth_contact": "it had no effect once HLLC used the central tangential velocity in the viscous work (#2517)",
+    "muscl_eps": "MUSCL limiters use the plain sign test; a threshold zeroed small smooth slopes",
 }
 
 
