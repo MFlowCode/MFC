@@ -203,8 +203,12 @@ exit 0
                     # $MFC_INTEL_GPU_DEVICE (e.g. pvc) compiles ahead of time; otherwise SPIR-V is JIT-compiled at each launch
                     if (DEFINED ENV{MFC_INTEL_GPU_DEVICE})
                         target_compile_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64_gen)
+                        # ocloc compiles one device module on one thread; per-kernel modules compile in parallel (2x faster link)
+                        include(ProcessorCount)
+                        ProcessorCount(_mfc_ncpu)
                         target_link_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64_gen
-                            "SHELL:-Xopenmp-target-backend \"-device $ENV{MFC_INTEL_GPU_DEVICE}\"")
+                            "SHELL:-Xopenmp-target-backend \"-device $ENV{MFC_INTEL_GPU_DEVICE}\""
+                            -fopenmp-device-code-split=per_kernel -fopenmp-max-parallel-link-jobs=${_mfc_ncpu})
                     else()
                         target_compile_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
                         target_link_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
