@@ -32,7 +32,8 @@ module m_riemann_solver_hllc
     use m_thermochem, only: gas_constant, get_mixture_molecular_weight, get_species_enthalpies_rt, molecular_weights
     use m_thermochem_state, only: get_mixture_caloric_state
     use m_riemann_state
-    use m_ibm, only: ib_markers, ib_wall_src, ib_wall_theta, ibw_e, ibw_u, ibw_a, ibw_m, ibw_v, ibw_f, inj_alpha_trace
+    use m_ibm, only: ib_markers, ib_markers_fine, ibw_fine, ib_wall_src, ib_wall_theta, ibw_e, ibw_u, ibw_a, ibw_m, ibw_v, ibw_f, &
+        & inj_alpha_trace
 
     implicit none
 
@@ -1454,11 +1455,17 @@ contains
                                         #:if not HYPO
                                             ib_fw = .false.
                                             if (ib_flux_wall) then
-                                                if ((ib_markers%sf(${SF('')}$) == 0) .neqv. (ib_markers%sf(${SF(' + 1')}$) == 0)) &
-                                                    & then
+                                                ! an AMR fine slab's markers are ib_markers_fine
+                                                if (ibw_fine) then
+                                                    ib_fw = (ib_markers_fine%sf(${SF('')}$) == 0) &
+                                                             & .neqv. (ib_markers_fine%sf(${SF(' + 1')}$) == 0)
+                                                    fw_o = merge(0, 1, ib_markers_fine%sf(${SF('')}$) /= 0)
+                                                else
+                                                    ib_fw = (ib_markers%sf(${SF('')}$) == 0) .neqv. (ib_markers%sf(${SF(' + 1')}$) &
+                                                             & == 0)
                                                     fw_o = merge(0, 1, ib_markers%sf(${SF('')}$) /= 0)
-                                                    ib_fw = ib_wall_src(ibw_a)%sf(${SF(' + fw_o')}$) > 0._wp
                                                 end if
+                                                if (ib_fw) ib_fw = ib_wall_src(ibw_a)%sf(${SF(' + fw_o')}$) > 0._wp
                                             end if
                                             if (ib_fw) then
                                                 fw_a = real(1 - 2*fw_o, &

@@ -13,7 +13,7 @@ module m_amr_state
     use m_derived_types  ! scalar_field, t_box, int_bounds_info
     use m_global_parameters
     use m_amr_restart_io, only: s_amr_subdivide_cb
-    use m_constants, only: mapCells, eos_mie_gruneisen
+    use m_constants, only: mapCells, eos_mie_gruneisen, dflt_T_guess
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_array_max
     use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_g, f_amr_cyl_child_xi
@@ -714,9 +714,12 @@ contains
             @:ACC_SETUP_SFs(amr_scr_prim(i))
             @:ACC_SETUP_SFs(amr_scr_rhs(i))
         end do
-        if (mean_temp_wall > 0._wp) then
+        ! also the wall columns' (chemistry diffusion with ib), whose time-step limit converts from it as the first guess
+        if (mean_temp_wall > 0._wp .or. (ib .and. chemistry .and. chem_params%diffusion)) then
             @:ALLOCATE(amr_T_blk%sf(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3)))
             @:ACC_SETUP_SFs(amr_T_blk)
+            amr_T_blk%sf = dflt_T_guess
+            $:GPU_UPDATE(device='[amr_T_blk%sf]')
         end if
         if (ib .or. synthetic_turbulence .or. mean_temp_wall > 0._wp) then
             allocate (tmp_p(1:sys_size)); call move_alloc(tmp_p, amr_scr_prim_blk)

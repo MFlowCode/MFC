@@ -120,12 +120,12 @@ def depth_errors(a, b, blk):
     return worst
 
 
-def verdict(initial, final, active, reach, tol):  # pylint: disable=redefined-outer-name
+def verdict(initial, final, active, reach, tol, ic_on_blocks=False):  # pylint: disable=redefined-outer-name
     """(passed, reason). The core is the block cells at least `reach` cells from every block edge."""
     core = [d for d in final if d >= reach]
     if not core:
         return False, f"the block is too small: no cell is {reach} cells from its edges (fewer --steps or a larger block)"
-    if max(initial.values()) > tol:
+    if not ic_on_blocks and max(initial.values()) > tol:
         return False, f"the initial data differs by {max(initial.values()):.1e}: interpolating the coarse initial condition does not reproduce the fine one"
     if max(active[d] for d in core) == 0.0:
         return False, "the core did not change during the run: put part of the flow inside the block"
@@ -168,7 +168,7 @@ def amr_check():
     fine = [restrict(f, blk, ratio(case.params), r) for f in saves["fine"]]
     initial, final = (depth_errors(a, f, blk) for a, f in zip(saves["amr"], fine))
     active = depth_errors(fine[1], fine[0], blk)
-    passed, reason = verdict(initial, final, active, far, tol)
+    passed, reason = verdict(initial, final, active, far, tol, ARG("ic_on_blocks"))
     cons.print(f"Block {blk}, {steps} step(s); core = cells at least {far} from every block edge.")
     cons.print("  depth  |amr - fine|")
     for depth in sorted(d for d in final if d < far):
