@@ -660,7 +660,9 @@ contains
 
     end subroutine s_store_normal
 
-    !> v = rotation*v, written out: matmul here, inlined into the levelset kernels, crashes ifx 2026.1 at -O1 and above
+    !> v = rotation*v, written out: matmul here, inlined into the levelset kernels, crashes ifx 2026.1 at -O1 and above.
+    !! m_ib_patches writes the same product out in s_get_ib_aabb rather than calling this: NVHPC cannot inline a device subroutine
+    !! across files.
     subroutine s_rotate(rotation, v)
 
         $:GPU_ROUTINE(parallelism='[seq]')
@@ -686,11 +688,11 @@ contains
         type(ghost_point), intent(inout)      :: gp
         real(wp), dimension(3, 3), intent(in) :: rotation
         real(wp), dimension(3), intent(in)    :: v
-        integer                               :: d
+        real(wp), dimension(3)                :: rv
 
-        do d = 1, 3
-            gp%levelset_norm(d) = rotation(d, 1)*v(1) + rotation(d, 2)*v(2) + rotation(d, 3)*v(3)
-        end do
+        rv = v
+        call s_rotate(rotation, rv)
+        call s_store_normal(gp, rv)
 
     end subroutine s_store_rotated_normal
 

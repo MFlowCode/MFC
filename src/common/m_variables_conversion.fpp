@@ -218,7 +218,7 @@ contains
                 alpha_K(i) = min(max(0._wp, alpha_K(i)), 1._wp)
                 alpha_K_sum = alpha_K_sum + alpha_K(i)
             end do
-            ! Only the fluids: with AMD flang these arrays are declared with 3 elements, more than a caller may pass
+            ! Only the fluids: in FIXED_BOUNDS builds these arrays are declared with 3 elements, more than a caller may pass
             alpha_K(1:num_fluids) = alpha_K(1:num_fluids)/max(alpha_K_sum, sgm_eps)
         end if
         call s_compute_mixture_coefficients(alpha_rho_K, alpha_K, rho_K, gamma_K, pi_inf_K, qv_K)

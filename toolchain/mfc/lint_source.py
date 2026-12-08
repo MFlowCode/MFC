@@ -773,16 +773,17 @@ def check_device_routine_element_args(repo_root: Path) -> list[str]:
     return errors
 
 
-def check_amd_species_array_sizes(repo_root: Path) -> list[str]:
-    """Species-length locals in an AMD branch must not be sized by a literal.
+def check_fixed_bounds_species_array_sizes(repo_root: Path) -> list[str]:
+    """Species-length locals in a FIXED_BOUNDS branch must not be sized by a literal.
 
     Species arrays are sized ${NUM_SPECIES}$, the generated mechanism's species count. A literal
-    in a USING_AMD branch instead is a silent buffer overrun rather than a compile error: any
-    larger mechanism writes past it. One such declaration -- Ys_s at dimension(10), against a
-    shipped 11-species mechanism -- reached review.
+    in a FIXED_BOUNDS branch (amdflang, Intel GPUs) instead is a silent buffer overrun rather than a
+    compile error: any larger mechanism writes past it. One such declaration -- Ys_s at
+    dimension(10), against a shipped 11-species mechanism -- reached review.
 
     Only flags declarations whose name matches a species-array convention (Ys_*, Xs_*, omega_*,
-    ...), inside a `#:if ... USING_AMD` block, dimensioned by a plain integer literal.
+    ...), inside a `#:if ... FIXED_BOUNDS` or `#:elif ... FIXED_BOUNDS` branch, dimensioned by a plain
+    integer literal.
     """
     errors: list[str] = []
     species_name = re.compile(r"\b(?:Ys|Xs|Cp_i|Gamma_i|h_i|omega|rhoYks|W_species|R_species|D_s|B_s|G_s)\w*", re.IGNORECASE)
@@ -791,33 +792,53 @@ def check_amd_species_array_sizes(repo_root: Path) -> list[str]:
     for src in _fortran_fpp_files(repo_root / SRC_DIR):
         lines = src.read_text(encoding="utf-8").splitlines()
         rel = src.relative_to(repo_root)
-        in_amd = False
+        in_branch = False
         depth = 0
 
         for i, line in enumerate(lines):
             stripped = line.strip()
-            if stripped.startswith("#:if") and "USING_AMD" in stripped:
-                in_amd, depth = True, 1
-                continue
-            if in_amd:
+            opens = (stripped.startswith("#:if") or stripped.startswith("#:elif")) and "FIXED_BOUNDS" in stripped
+            if in_branch:
                 if stripped.startswith("#:if"):
                     depth += 1
                 elif stripped.startswith("#:endif"):
                     depth -= 1
                     if depth == 0:
-                        in_amd = False
+                        in_branch = False
                         continue
-                elif stripped.startswith("#:else") and depth == 1:
-                    in_amd = False
+                elif depth == 1 and (stripped.startswith("#:else") or stripped.startswith("#:elif")):
+                    in_branch = opens
                     continue
-            if not in_amd or _is_comment_or_blank(stripped):
+            elif opens:
+                in_branch, depth = True, 1
+                continue
+            if not in_branch or _is_comment_or_blank(stripped):
                 continue
 
             match = decl.match(stripped.split("!")[0].strip())
             if match and species_name.search(match.group(2)):
                 name = match.group(2).strip()
-                errors.append(f"{rel}:{i + 1}: species array '{name}' is dimension({match.group(1)}) in a " "USING_AMD branch; use ${NUM_SPECIES}$ so a larger mechanism cannot overrun it")
+                errors.append(f"{rel}:{i + 1}: species array '{name}' is dimension({match.group(1)}) in a " "FIXED_BOUNDS branch; use ${NUM_SPECIES}$ so a larger mechanism cannot overrun it")
 
+    return errors
+
+
+def check_no_using_amd_size_guards(repo_root: Path) -> list[str]:
+    """Fixed-extent guards must name FIXED_BOUNDS, not USING_AMD.
+
+    FIXED_BOUNDS is USING_AMD or an Intel GPU build: IGC miscompiles runtime-sized automatic arrays in
+    device routines. A new `#:if ... USING_AMD` guard compiles everywhere but leaves Intel GPUs on
+    runtime-sized locals, which gives wrong answers there.
+    """
+    errors: list[str] = []
+    for src in _fortran_fpp_files(repo_root / SRC_DIR):
+        if src.name == "shared_parallel_macros.fpp":
+            continue
+        rel = src.relative_to(repo_root)
+        for i, line in enumerate(src.read_text(encoding="utf-8").splitlines()):
+            stripped = line.strip()
+            if (stripped.startswith("#:if") or stripped.startswith("#:elif")) and re.search(r"\bUSING_AMD\b", stripped):
+                errors.append(f"{rel}:{i + 1}: guard names USING_AMD; use FIXED_BOUNDS so Intel GPU builds get the fixed extents too")
     return errors
 
 
@@ -883,7 +904,8 @@ def main():
     all_errors.extend(check_hardcoded_byte_size(repo_root))
     all_errors.extend(check_manual_registry_bcasts(repo_root))
     all_errors.extend(check_checker_input_constraints(repo_root))
-    all_errors.extend(check_amd_species_array_sizes(repo_root))
+    all_errors.extend(check_fixed_bounds_species_array_sizes(repo_root))
+    all_errors.extend(check_no_using_amd_size_guards(repo_root))
     all_errors.extend(check_cluster_menu_slugs(repo_root))
     all_errors.extend(check_device_routine_element_args(repo_root))
 

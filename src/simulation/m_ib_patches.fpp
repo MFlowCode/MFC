@@ -627,7 +627,8 @@ contains
                 do cy = 1, 2
                     do cz = 1, 2
                         local_corner(1) = lx(cx); local_corner(2) = ly(cy); local_corner(3) = lz(cz)
-                        ! Explicit products: this matmul, once inlined into a target region, crashes ifx 2026.1 at -O1+
+                        ! Explicit products: this matmul, once inlined into a target region, crashes ifx 2026.1 at -O1+ (same as
+                        ! s_rotate in m_compute_levelset, which NVHPC could not inline from here)
                         do d = 1, 3
                             world_corner(d) = patch%rotation_matrix(d, 1)*local_corner(1) + patch%rotation_matrix(d, &
                                          & 2)*local_corner(2) + patch%rotation_matrix(d, 3)*local_corner(3) + center(d)

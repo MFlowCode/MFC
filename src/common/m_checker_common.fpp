@@ -5,7 +5,7 @@
 #:include 'case.fpp'
 #:include 'macros.fpp'
 
-!> @brief Shared input validation checks for grid dimensions and AMD GPU compiler limits
+!> @brief Shared input validation checks for grid dimensions and the fixed-bound limits (amdflang, Intel GPUs)
 module m_checker_common
 
     use m_global_parameters
