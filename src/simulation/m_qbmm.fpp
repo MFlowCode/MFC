@@ -589,7 +589,7 @@ contains
         $:GPU_ROUTINE(function_name='s_coeff_nonpoly',parallelism='[seq]', cray_inline=True)
 
         real(wp), intent(in) :: pres, rho, c
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             real(wp), dimension(32,0:2,0:2), intent(out) :: coeffs
         #:else
             real(wp), dimension(nterms,0:2,0:2), intent(out) :: coeffs
@@ -668,7 +668,7 @@ contains
         $:GPU_ROUTINE(function_name='s_coeff',parallelism='[seq]', cray_inline=True)
 
         real(wp), intent(in) :: pres, rho, c
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             real(wp), dimension(32,0:2,0:2), intent(out) :: coeffs
         #:else
             real(wp), dimension(nterms,0:2,0:2), intent(out) :: coeffs
@@ -743,14 +743,14 @@ contains
         real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout)  :: rhs_mv
         type(int_bounds_info), intent(in)                                                          :: ix, iy, iz
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(6)             :: moms, msum
             real(wp), dimension(4, amd_nb_max) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
         #:else
             real(wp), dimension(nmom)      :: moms, msum
             real(wp), dimension(nnode, nb) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
         #:endif
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             real(wp), dimension(32,0:2,0:2) :: coeff
         #:else
             real(wp), dimension(nterms,0:2,0:2) :: coeff
@@ -930,7 +930,7 @@ contains
 
             $:GPU_ROUTINE(function_name='s_coeff_selector',parallelism='[seq]', cray_inline=True)
             real(wp), intent(in) :: pres, rho, c
-            #:if USING_AMD
+            #:if FIXED_BOUNDS
                 real(wp), dimension(32,0:2,0:2), intent(out) :: coeff
             #:else
                 real(wp), dimension(nterms,0:2,0:2), intent(out) :: coeff
@@ -1029,7 +1029,7 @@ contains
         function f_quad(abscX, abscY, wght_in, q, r, s)
 
             $:GPU_ROUTINE(parallelism='[seq]')
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
                 real(wp), dimension(4, amd_nb_max), intent(in) :: abscX, abscY, wght_in
             #:else
                 real(wp), dimension(nnode, nb), intent(in) :: abscX, abscY, wght_in
@@ -1055,7 +1055,7 @@ contains
         function f_quad2D(abscX, abscY, wght_in, pow)
 
             $:GPU_ROUTINE(parallelism='[seq]')
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
                 real(wp), dimension(4), intent(in) :: abscX, abscY, wght_in
             #:else
                 real(wp), dimension(nnode), intent(in) :: abscX, abscY, wght_in

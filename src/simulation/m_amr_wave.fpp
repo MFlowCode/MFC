@@ -16,7 +16,7 @@ module m_amr_wave
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_amr_state, only: s_amr_size_int, s_amr_size_int3, s_amr_size_real, amr_tsq, amr_tsq_tch, amr_n_tsq, amr_tag_gen, &
-        & amr_tag_base
+        & amr_tag_base, amr_tag_ngen
 
     implicit none
 
@@ -134,7 +134,7 @@ contains
             end do
             amr_n_tsq(d) = 0
         end do
-        amr_tag_gen(band) = mod(amr_tag_gen(band) + 1, 16)
+        amr_tag_gen(band) = mod(amr_tag_gen(band) + 1, amr_tag_ngen)
 
     end subroutine s_amr_tag_wave_open
 
@@ -157,7 +157,7 @@ contains
 
         integer, intent(in) :: band, sq
 
-        t = amr_tag_base + band*65536 + amr_tag_gen(band)*4096 + sq
+        t = amr_tag_base + (band*amr_tag_ngen + amr_tag_gen(band))*4096 + sq
 
     end function f_amr_wave_tag_of
 

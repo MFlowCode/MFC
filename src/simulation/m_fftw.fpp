@@ -4,7 +4,12 @@
 
 #:include 'macros.fpp'
 
-!> @brief Forward and inverse FFT wrappers (FFTW/cuFFT/hipFFT) for azimuthal Fourier filtering in cylindrical geometries
+#if defined(MFC_GPU) && defined(__INTEL_LLVM_COMPILER)
+#define MFC_ONEMKL_FFT
+include "mkl_dfti_omp_offload.f90"
+#endif
+
+!> @brief Forward and inverse FFT wrappers (FFTW/cuFFT/hipFFT/oneMKL) for azimuthal Fourier filtering in cylindrical geometries
 module m_fftw
 
     use, intrinsic :: iso_c_binding
@@ -15,6 +20,8 @@ module m_fftw
     use m_mpi_proxy
 #if defined(MFC_GPU) && defined(__PGI)
     use cufft
+#elif defined(MFC_ONEMKL_FFT)
+    use mkl_dfti_omp_offload, forget => DFTI_DOUBLE, DFTI_DOUBLE => DFTI_DOUBLE_R
 #elif defined(MFC_GPU)
     use hipfort
     use hipfort_check
@@ -46,6 +53,8 @@ module m_fftw
     !> @cond
 #if defined(__PGI)
     integer :: fwd_plan_gpu, bwd_plan_gpu
+#elif defined(MFC_ONEMKL_FFT)
+    type(DFTI_DESCRIPTOR), pointer :: fwd_plan_gpu => null(), bwd_plan_gpu => null()
 #else
     !> @endcond
     type(c_ptr) :: fwd_plan_gpu, bwd_plan_gpu
@@ -206,6 +215,9 @@ contains
                              & CUFFT_D2Z, batch_size)
         ierr = cufftPlanMany(bwd_plan_gpu, rank, gpu_fft_size, iembed, istride, cmplx_size, oembed, ostride, real_size, &
                              & CUFFT_Z2D, batch_size)
+#elif defined(MFC_ONEMKL_FFT)
+        call s_create_dfti_plan(fwd_plan_gpu, real_size, cmplx_size)
+        call s_create_dfti_plan(bwd_plan_gpu, cmplx_size, real_size)
 #else
         ierr = hipfftPlanMany(fwd_plan_gpu, rank, gpu_fft_size, iembed, istride, real_size, oembed, ostride, cmplx_size, &
                               & HIPFFT_D2Z, batch_size)
@@ -221,7 +233,6 @@ contains
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
         integer                                                :: i, j, k, l  !< Generic loop iterators
-        integer                                                :: ierr        !< Generic flag used to identify and report GPU errors
         ! Restrict filter to processors that have cells adjacent to axis
 
         if (bc_y%beg >= 0) return
@@ -246,14 +257,7 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        #:call GPU_HOST_DATA(use_device_addr='[data_real_gpu, data_cmplx_gpu, data_fltr_cmplx_gpu]')
-#if defined(__PGI)
-            ierr = cufftExecD2Z(fwd_plan_gpu, data_real_gpu, data_cmplx_gpu)
-#else
-            ierr = hipfftExecD2Z(fwd_plan_gpu, data_real_gpu, data_cmplx_gpu)
-            call hipCheck(hipDeviceSynchronize())
-#endif
-        #:endcall GPU_HOST_DATA
+        call s_gpu_fft_forward()
         Nfq = 3
         $:GPU_UPDATE(device='[Nfq]')
 
@@ -268,14 +272,7 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        #:call GPU_HOST_DATA(use_device_addr='[data_real_gpu, data_cmplx_gpu, data_fltr_cmplx_gpu]')
-#if defined(__PGI)
-            ierr = cufftExecZ2D(bwd_plan_gpu, data_fltr_cmplx_gpu, data_real_gpu)
-#else
-            ierr = hipfftExecZ2D(bwd_plan_gpu, data_fltr_cmplx_gpu, data_real_gpu)
-            call hipCheck(hipDeviceSynchronize())
-#endif
-        #:endcall GPU_HOST_DATA
+        call s_gpu_fft_backward()
 
         $:GPU_PARALLEL_LOOP(collapse=3)
         do k = 1, sys_size
@@ -313,14 +310,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
 
-            #:call GPU_HOST_DATA(use_device_addr='[data_real_gpu, data_cmplx_gpu, data_fltr_cmplx_gpu]')
-#if defined(__PGI)
-                ierr = cufftExecD2Z(fwd_plan_gpu, data_real_gpu, data_cmplx_gpu)
-#else
-                ierr = hipfftExecD2Z(fwd_plan_gpu, data_real_gpu, data_cmplx_gpu)
-                call hipCheck(hipDeviceSynchronize())
-#endif
-            #:endcall GPU_HOST_DATA
+            call s_gpu_fft_forward()
 
             Nfq = min(floor(2_dp*real(i, dp)*pi), cmplx_size)
             $:GPU_UPDATE(device='[Nfq]')
@@ -336,14 +326,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
 
-            #:call GPU_HOST_DATA(use_device_addr='[data_real_gpu, data_cmplx_gpu, data_fltr_cmplx_gpu]')
-#if defined(__PGI)
-                ierr = cufftExecZ2D(bwd_plan_gpu, data_fltr_cmplx_gpu, data_real_gpu)
-#else
-                ierr = hipfftExecZ2D(bwd_plan_gpu, data_fltr_cmplx_gpu, data_real_gpu)
-                call hipCheck(hipDeviceSynchronize())
-#endif
-            #:endcall GPU_HOST_DATA
+            call s_gpu_fft_backward()
 
             $:GPU_PARALLEL_LOOP(collapse=3)
             do k = 1, sys_size
@@ -400,6 +383,9 @@ contains
 #if defined(__PGI)
         ierr = cufftDestroy(fwd_plan_gpu)
         ierr = cufftDestroy(bwd_plan_gpu)
+#elif defined(MFC_ONEMKL_FFT)
+        ierr = DftiFreeDescriptor(fwd_plan_gpu)
+        ierr = DftiFreeDescriptor(bwd_plan_gpu)
 #else
         ierr = hipfftDestroy(fwd_plan_gpu)
         ierr = hipfftDestroy(bwd_plan_gpu)
@@ -421,4 +407,70 @@ contains
 
     end subroutine s_finalize_fftw_module
 
+#if defined(MFC_GPU)
+    !> Batched real-to-complex FFT of data_real_gpu into data_cmplx_gpu, on the device
+    impure subroutine s_gpu_fft_forward
+
+        integer :: ierr
+
+#if defined(MFC_ONEMKL_FFT)
+        $:GPU_DISPATCH()
+        ierr = DftiComputeForward(fwd_plan_gpu, data_real_gpu, data_cmplx_gpu)
+        if (ierr /= 0) call s_mpi_abort('oneMKL forward FFT failed')
+#else
+        #:call GPU_HOST_DATA(use_device_addr='[data_real_gpu, data_cmplx_gpu, data_fltr_cmplx_gpu]')
+#if defined(__PGI)
+            ierr = cufftExecD2Z(fwd_plan_gpu, data_real_gpu, data_cmplx_gpu)
+#else
+            ierr = hipfftExecD2Z(fwd_plan_gpu, data_real_gpu, data_cmplx_gpu)
+            call hipCheck(hipDeviceSynchronize())
+#endif
+        #:endcall GPU_HOST_DATA
+#endif
+
+    end subroutine s_gpu_fft_forward
+
+    !> Batched complex-to-real FFT of data_fltr_cmplx_gpu into data_real_gpu, on the device (unnormalized)
+    impure subroutine s_gpu_fft_backward
+
+        integer :: ierr
+
+#if defined(MFC_ONEMKL_FFT)
+        $:GPU_DISPATCH()
+        ierr = DftiComputeBackward(bwd_plan_gpu, data_fltr_cmplx_gpu, data_real_gpu)
+        if (ierr /= 0) call s_mpi_abort('oneMKL backward FFT failed')
+#else
+        #:call GPU_HOST_DATA(use_device_addr='[data_real_gpu, data_cmplx_gpu, data_fltr_cmplx_gpu]')
+#if defined(__PGI)
+            ierr = cufftExecZ2D(bwd_plan_gpu, data_fltr_cmplx_gpu, data_real_gpu)
+#else
+            ierr = hipfftExecZ2D(bwd_plan_gpu, data_fltr_cmplx_gpu, data_real_gpu)
+            call hipCheck(hipDeviceSynchronize())
+#endif
+        #:endcall GPU_HOST_DATA
+#endif
+
+    end subroutine s_gpu_fft_backward
+#endif
+
+#if defined(MFC_ONEMKL_FFT)
+    !> Create and commit, on the device, a batched 1D real DFT plan with the given per-transform input/output strides
+    impure subroutine s_create_dfti_plan(plan, in_dist, out_dist)
+
+        type(DFTI_DESCRIPTOR), pointer, intent(inout) :: plan
+        integer, intent(in)                           :: in_dist, out_dist
+        integer                                       :: ierr, istat
+
+        istat = DftiCreateDescriptor(plan, DFTI_DOUBLE, DFTI_REAL, 1, real_size)
+        istat = ior(istat, DftiSetValue(plan, DFTI_CONJUGATE_EVEN_STORAGE, DFTI_COMPLEX_COMPLEX))
+        istat = ior(istat, DftiSetValue(plan, DFTI_PLACEMENT, DFTI_NOT_INPLACE))
+        istat = ior(istat, DftiSetValue(plan, DFTI_NUMBER_OF_TRANSFORMS, batch_size))
+        istat = ior(istat, DftiSetValue(plan, DFTI_INPUT_DISTANCE, in_dist))
+        istat = ior(istat, DftiSetValue(plan, DFTI_OUTPUT_DISTANCE, out_dist))
+        $:GPU_DISPATCH()
+        ierr = DftiCommitDescriptor(plan)
+        if (ior(istat, ierr) /= 0) call s_mpi_abort('oneMKL DFTI plan creation failed')
+
+    end subroutine s_create_dfti_plan
+#endif
 end module m_fftw

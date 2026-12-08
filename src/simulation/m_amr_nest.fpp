@@ -660,7 +660,7 @@ contains
             real(wp)            :: r, u2, gam, pinf, qv, T, gk, ee, pm, p, alf
             real(wp)            :: Ys(num_species)
             integer             :: f
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
                 real(wp), dimension(amd_num_fluids_max) :: ar, al, gs
             #:else
                 real(wp), dimension(num_fluids) :: ar, al, gs

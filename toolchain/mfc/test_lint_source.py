@@ -2,12 +2,13 @@
 
 from mfc.lint_source import (
     _extract_bcast_roots,
-    check_amd_species_array_sizes,
     check_device_routine_element_args,
     check_double_precision,
+    check_fixed_bounds_species_array_sizes,
     check_gpu_attach,
     check_integer_wp,
     check_manual_registry_bcasts,
+    check_no_using_amd_size_guards,
     check_stage_guards,
 )
 
@@ -288,7 +289,7 @@ def test_constructor_commas_and_unprefixed_functions_and_contained_scoping(tmp_p
 
 def _amd_block(decl):
     return [
-        "        #:if not MFC_CASE_OPTIMIZATION and USING_AMD",
+        "        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS",
         f"            {decl}",
         "        #:else",
         "            real(wp), dimension(num_species) :: Ys_s",
@@ -303,7 +304,7 @@ def test_amd_species_array_at_a_literal_is_flagged(tmp_path):
     src.mkdir(parents=True)
     (src / "m_x.fpp").write_text("\n".join(_amd_block("real(wp), dimension(10) :: Ys_s")), encoding="utf-8")
 
-    errors = check_amd_species_array_sizes(tmp_path)
+    errors = check_fixed_bounds_species_array_sizes(tmp_path)
 
     assert len(errors) == 1
     assert "Ys_s" in errors[0] and "dimension(10)" in errors[0]
@@ -314,7 +315,7 @@ def test_amd_species_array_at_num_species_is_accepted(tmp_path):
     src.mkdir(parents=True)
     (src / "m_x.fpp").write_text("\n".join(_amd_block("real(wp), dimension(${NUM_SPECIES}$) :: Ys_s")), encoding="utf-8")
 
-    assert check_amd_species_array_sizes(tmp_path) == []
+    assert check_fixed_bounds_species_array_sizes(tmp_path) == []
 
 
 def test_a_literal_outside_an_amd_branch_is_not_the_rules_business(tmp_path):
@@ -323,7 +324,7 @@ def test_a_literal_outside_an_amd_branch_is_not_the_rules_business(tmp_path):
     src.mkdir(parents=True)
     (src / "m_x.fpp").write_text("        real(wp), dimension(10) :: Ys_s\n", encoding="utf-8")
 
-    assert check_amd_species_array_sizes(tmp_path) == []
+    assert check_fixed_bounds_species_array_sizes(tmp_path) == []
 
 
 def test_a_non_species_array_is_not_flagged(tmp_path):
@@ -332,7 +333,37 @@ def test_a_non_species_array_is_not_flagged(tmp_path):
     src.mkdir(parents=True)
     (src / "m_x.fpp").write_text("\n".join(_amd_block("real(wp), dimension(3) :: alpha_rho_IP")), encoding="utf-8")
 
-    assert check_amd_species_array_sizes(tmp_path) == []
+    assert check_fixed_bounds_species_array_sizes(tmp_path) == []
+
+
+def test_species_array_in_an_elif_fixed_bounds_branch_is_flagged(tmp_path):
+    """m_pressure_relaxation's form: case-optimized extent first, fixed extent in the elif."""
+    src = tmp_path / "src" / "simulation"
+    src.mkdir(parents=True)
+    block = [
+        "        #:if MFC_CASE_OPTIMIZATION",
+        "            real(wp), dimension(num_species) :: Ys_a",
+        "        #:elif FIXED_BOUNDS",
+        "            real(wp), dimension(10) :: Ys_s",
+        "        #:else",
+        "            real(wp), dimension(11) :: Ys_t",
+        "        #:endif",
+    ]
+    (src / "m_x.fpp").write_text("\n".join(block), encoding="utf-8")
+
+    errors = check_fixed_bounds_species_array_sizes(tmp_path)
+
+    assert len(errors) == 1 and "Ys_s" in errors[0]
+
+
+def test_using_amd_size_guard_is_flagged(tmp_path):
+    """A USING_AMD guard would leave Intel GPU builds on runtime-sized locals."""
+    _write_src(tmp_path, "simulation/m_a.fpp", "        #:if not MFC_CASE_OPTIMIZATION and USING_AMD\n        #:endif\n")
+    _write_src(tmp_path, "common/include/shared_parallel_macros.fpp", "#:set FIXED_BOUNDS = USING_AMD or USING_INTEL_GPU\n")
+
+    errors = check_no_using_amd_size_guards(tmp_path)
+
+    assert len(errors) == 1 and "m_a.fpp:1" in errors[0]
 
 
 def test_gpu_attach_flagged_outside_enter_data(tmp_path):

@@ -61,7 +61,7 @@ contains
         real(wp) :: TvF                   !< total volume fraction
         logical :: ptg_conv               !< pTg Newton solver converged
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: p_infpT, sk, hk, gk, ek, rhok
         #:else
             real(wp), dimension(num_fluids) :: p_infpT, sk, hk, gk, ek, rhok
@@ -218,7 +218,7 @@ contains
             mQ = mQ + q_cons_vf(i + eqn_idx%cont%beg - 1)%sf(j, k, l)*qvs(i)
         end do
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             if (num_fluids < 3) then
                 $:GPU_LOOP(parallelism='[seq]')
                 do i = num_fluids + 1, 3

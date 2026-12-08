@@ -151,7 +151,7 @@ contains
         real(wp) :: n_tait, B_tait, qv_bub
         real(wp) :: chi_vw_l, k_mw_l, rho_mw_l     !< Per-thread bubble-wall scratch (avoid module-scalar race)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_nb_max)         :: Rtmp, Vtmp
             real(wp), dimension(amd_num_fluids_max) :: myalpha, myalpha_rho
         #:else

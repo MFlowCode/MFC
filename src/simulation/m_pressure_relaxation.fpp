@@ -32,7 +32,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
         integer                                                :: i, j, k, l
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_rho, alpha
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, alpha
@@ -180,7 +180,7 @@ contains
         ! H200 exhausts the heap (DEVICE FORTRAN AUTO ALLOCATION FAILED) or, with a larger heap, runs ~70x slower
         #:if MFC_CASE_OPTIMIZATION
             real(wp), dimension(num_fluids) :: pres_K_init, rho_K_init, rho_K_s
-        #:elif USING_AMD
+        #:elif FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: pres_K_init, rho_K_init, rho_K_s
         #:else
             real(wp), dimension(num_fluids_max) :: pres_K_init, rho_K_init, rho_K_s

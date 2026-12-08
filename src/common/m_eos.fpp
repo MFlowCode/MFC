@@ -299,7 +299,7 @@ contains
 
         $:GPU_ROUTINE(function_name='f_mixture_temperature', parallelism='[seq]', cray_inline=True)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in) :: alpha_rho_K
         #:else
             real(wp), dimension(num_fluids), intent(in) :: alpha_rho_K
@@ -586,7 +586,7 @@ contains
 
         $:GPU_ROUTINE(function_name='s_compute_mixture_coefficients', parallelism='[seq]', cray_inline=True)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in) :: alpha_rho_K, alpha_K
         #:else
             real(wp), dimension(num_fluids), intent(in) :: alpha_rho_K, alpha_K
@@ -631,7 +631,7 @@ contains
 
         $:GPU_ROUTINE(function_name='s_compute_mixture_coefficients_dt', parallelism='[seq]', cray_inline=True)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in) :: dalpha_rho_dt, dadv_dt, alpha_rho, adv
         #:else
             real(wp), dimension(num_fluids), intent(in) :: dalpha_rho_dt, dadv_dt, alpha_rho, adv
@@ -672,13 +672,13 @@ contains
         $:GPU_ROUTINE(parallelism='[seq]')
 
         real(wp), intent(in) :: pres, rho, gamma, pi_inf
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in) :: adv
         #:else
             real(wp), dimension(num_fluids), intent(in) :: adv
         #:endif
         real(wp), intent(out) :: c
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in), optional :: alpha_rho
         #:else
             real(wp), dimension(num_fluids), intent(in), optional :: alpha_rho
@@ -759,13 +759,13 @@ contains
         $:GPU_ROUTINE(parallelism='[seq]')
 
         real(wp), intent(in) :: pres, rho, gamma, pi_inf, qv, vel_sum, H, c_c
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in) :: adv
         #:else
             real(wp), dimension(num_fluids), intent(in) :: adv
         #:endif
         real(wp), intent(out) :: c
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in), optional :: alpha_rho
         #:else
             real(wp), dimension(num_fluids), intent(in), optional :: alpha_rho

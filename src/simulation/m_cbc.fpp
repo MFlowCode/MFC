@@ -473,12 +473,12 @@ contains
         real(wp)                                            :: dpres_ds
         real(wp)                                            :: ramp  !< inflow ramp factor; unity unless a ramp is set
 
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             real(wp), dimension(${AMD_SYS_SIZE_MAX}$) :: L
         #:else
             real(wp), dimension(sys_size) :: L
         #:endif
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_rho, dalpha_rho_ds, mf
             real(wp), dimension(num_dims_max)       :: vel, dvel_ds
             real(wp), dimension(amd_num_fluids_max) :: adv_local, dadv_ds

@@ -42,6 +42,13 @@
 #endif
 #:enddef
 
+! Run the next statement's device variant (an OpenMP-offload library call such as oneMKL); OpenACC has no equivalent
+#:def GPU_DISPATCH()
+#if defined(MFC_OpenMP)
+    !$omp dispatch
+#endif
+#:enddef
+
 ! Required closing for GPU_PARALLEL_LOOP
 #:def END_GPU_PARALLEL_LOOP()
     #:set acc_end_directive = '!$acc end parallel loop'

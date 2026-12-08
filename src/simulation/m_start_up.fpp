@@ -890,14 +890,14 @@ contains
         else
             mytime = t_step_start*dt
         end if
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             #:for BC in [-5, -6, -7, -8, -9, -10, -11, -12, -13]
                 @:PROHIBIT(any((/bc_x%beg, bc_x%end, bc_y%beg, bc_y%end, bc_z%beg, &
                            & bc_z%end/) == ${BC}$) .and. eqn_idx%adv%end > 70 .and. (.not. chemistry), &
-                           & "CBC module with AMD compiler requires eqn_idx%adv%end <= 70 when case optimization is turned off")
+                           & "CBC module on this compiler requires eqn_idx%adv%end <= 70 when case optimization is turned off")
                 @:PROHIBIT(any((/bc_x%beg, bc_x%end, bc_y%beg, bc_y%end, bc_z%beg, &
                            & bc_z%end/) == ${BC}$) .and. sys_size > 70 .and. (chemistry), &
-                           & "CBC module with AMD compiler and chemistry requires sys_size <= 70 when case optimization is turned off")
+                           & "CBC module on this compiler with chemistry requires sys_size <= 70 when case optimization is turned off")
             #:endfor
         #:endif
         if (bubbles_euler .or. bubbles_lagrange) then

@@ -77,7 +77,7 @@ contains
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         type(scalar_field), dimension(num_dims), intent(in) :: grad_x_vf, grad_y_vf, grad_z_vf
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max), intent(in) :: alpha_visc
         #:else
             real(wp), dimension(num_fluids), intent(in) :: alpha_visc
@@ -130,7 +130,7 @@ contains
         real(wp) :: rho_visc, gamma_visc, pi_inf_visc, qv_visc, alpha_visc_sum  !< Mixture variables
         real(wp), dimension(2) :: Re_visc
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max)         :: alpha_visc, alpha_rho_visc
             real(wp), dimension(num_dims_max, num_dims_max) :: tau_Re
         #:else
@@ -368,7 +368,7 @@ contains
         real(wp)                                               :: alpha_visc_sum, ur_r, div_v, tau_tt
         real(wp), dimension(2)                                 :: Re_visc
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(amd_num_fluids_max) :: alpha_visc
         #:else
             real(wp), dimension(num_fluids) :: alpha_visc

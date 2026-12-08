@@ -40,6 +40,7 @@ done
 if [ -z "$u_c" ]; then
     log   "Select a system:"
     log   "$G""ORNL$W:    Ascent     (a) | Frontier (f) | Frontier CCE (fcce)"
+    log   "$R""ANL$W:     Aurora     (aurora)"
     log   "$B""LLNL $W:   Tuolumne   (t) | Tuolumne CCE (tcce)"
     log   "$C""ACCESS$W:  Bridges2   (b) | Expanse (e) | Delta  (d) | DeltaAI (dai)"
     log   "$Y""Gatech$W:  Phoenix    (p) | Phoenix IFX (pifx)"
@@ -50,7 +51,7 @@ if [ -z "$u_c" ]; then
     log   "$OR""Florida$W: HiPerGator (h)"
     log   "$C""WPI $W:   Turing   (turing)"
     log   "$R""AMD$W:     HPCFund  (amdfund)"
-    log_n "(${G}a${W}/${G}f${W}/${G}fcce${W}/${B}t${W}/${B}tcce${W}/${C}b${W}/${C}e${CR}/${C}d/${C}dai${CR}/${Y}p${CR}/${Y}pifx${CR}/${C}san${CR}/${R}r${CR}/${B}cc${CR}/${B}c${CR}/${B}n${CR}/${BR}o${CR}/${OR}h${CR}/${C}turing${CR}/${R}amdfund${CR}): "
+    log_n "(${G}a${W}/${G}f${W}/${G}fcce${W}/${R}aurora${W}/${B}t${W}/${B}tcce${W}/${C}b${W}/${C}e${CR}/${C}d/${C}dai${CR}/${Y}p${CR}/${Y}pifx${CR}/${C}san${CR}/${R}r${CR}/${B}cc${CR}/${B}c${CR}/${B}n${CR}/${BR}o${CR}/${OR}h${CR}/${C}turing${CR}/${R}amdfund${CR}): "
     read u_c
     log
 fi
