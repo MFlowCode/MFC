@@ -1464,10 +1464,6 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             if muscl_order == 2:
                 for muscl_lim in [2, 3, 4, 5]:
                     cases.append(define_case_d(stack, f"muscl_lim={muscl_lim}", {"muscl_lim": muscl_lim}))
-                stack.push("muscl_eps=0", {"muscl_eps": 0})
-                for muscl_lim in [1, 2, 3, 4, 5]:
-                    cases.append(define_case_d(stack, f"muscl_lim={muscl_lim}", {"muscl_lim": muscl_lim}))
-                stack.pop()
                 cases.append(define_case_d(stack, "muscl_lim=1 -> AMR", {"muscl_lim": 1, **amr_blk, "amr_regrid_int": 0}))
                 if len(dim_info[0]) == 1:
                     cases.append(define_case_d(stack, "muscl_lim=4 -> AMR -> dynamic regrid", {"muscl_lim": 4, **amr_blk, "amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}))

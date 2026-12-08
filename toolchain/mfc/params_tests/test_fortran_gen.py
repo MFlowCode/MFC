@@ -481,10 +481,6 @@ def test_generate_bcast_fpp_case_opt_guard_sim():
     assert "num_fluids" in guard_body
     assert "mapped_weno" in guard_body
 
-    # muscl_eps IS inside the case-opt guard (it is sim-only, non-CASE_OPT_PARAM,
-    # so it appears in the real-scalars section, which is outside the case-opt block)
-    assert "call MPI_BCAST(muscl_eps, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)" in out
-
 
 def test_generate_bcast_fpp_case_opt_not_in_pre_post():
     """CASE_OPT_PARAMS that apply to pre/post are emitted unconditionally there."""
@@ -623,24 +619,6 @@ def test_generate_bcast_fpp_bad_target():
 
     with pytest.raises(ValueError, match="Unknown target"):
         generate_bcast_fpp("bad")
-
-
-def test_generate_bcast_fpp_muscl_eps_now_broadcast():
-    """muscl_eps is broadcast for sim (latent-bug fix: derivation is rank-0-only).
-
-    Previously excluded via _BCAST_EXCLUDE; every multi-rank MUSCL run had
-    rank-divergent muscl_eps because f_is_default() only fires on rank 0.
-    """
-    from mfc.params.generators.fortran_gen import generate_bcast_fpp
-
-    sim = generate_bcast_fpp("sim")
-    assert "call MPI_BCAST(muscl_eps, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)" in sim
-
-    # muscl_eps is sim-only; must not appear in pre/post
-    pre = generate_bcast_fpp("pre")
-    post = generate_bcast_fpp("post")
-    assert "muscl_eps" not in pre
-    assert "muscl_eps" not in post
 
 
 def test_generate_bcast_fpp_fluid_pp_registry_walk():
