@@ -668,34 +668,40 @@ contains
         integer, intent(out)                   :: num_considered_collisions
         real(wp)                               :: distance_squared
         integer                                :: i, j, pair_idx, num_found, max_pairs, num_stored
+        integer                                :: i_beg, i_end, chunk
 
         num_found = 0
         max_pairs = size(collision_lookup, 1)
         num_stored = num_particles + num_halo
 
         ! one thread per (i, j) so the GPU is filled; a per-i thread walking all j used under 1% of an A100
-        $:GPU_PARALLEL_LOOP(private='[i, j, distance_squared, pair_idx]', copy='[num_found]', copyin='[max_pairs, num_stored]', &
-                            & collapse=2)
-        do i = 1, num_particles
-            do j = 1, num_stored
-                if (j <= i) cycle
+        ! launch in chunks of i so each collapsed i*j trip count stays below 2**31 (larger counts wrap silently)
+        chunk = max(1, huge(0)/max(num_stored, 1))
+        do i_beg = 1, num_particles, chunk
+            i_end = min(i_beg + chunk - 1, num_particles)
+            $:GPU_PARALLEL_LOOP(private='[i, j, distance_squared, pair_idx]', copy='[num_found]', copyin='[max_pairs, num_stored, &
+                                & i_beg, i_end]', collapse=2)
+            do i = i_beg, i_end
+                do j = 1, num_stored
+                    if (j <= i) cycle
 
-                ! squared distances avoid norm2; d < r_i + r_j is the overlap test
-                distance_squared = (positions(j, 1, 2) - positions(i, 1, 2))**2 + (positions(j, 2, 2) - positions(i, 2, 2))**2
-                if (num_dims == 3) distance_squared = distance_squared + (positions(j, 3, 2) - positions(i, 3, 2))**2
-                if (distance_squared >= (radii(i) + radii(j))**2) cycle
+                    ! squared distances avoid norm2; d < r_i + r_j is the overlap test
+                    distance_squared = (positions(j, 1, 2) - positions(i, 1, 2))**2 + (positions(j, 2, 2) - positions(i, 2, 2))**2
+                    if (num_dims == 3) distance_squared = distance_squared + (positions(j, 3, 2) - positions(i, 3, 2))**2
+                    if (distance_squared >= (radii(i) + radii(j))**2) cycle
 
-                $:GPU_ATOMIC(atomic='capture')
-                num_found = num_found + 1
-                pair_idx = num_found
-                $:END_GPU_ATOMIC_CAPTURE()
+                    $:GPU_ATOMIC(atomic='capture')
+                    num_found = num_found + 1
+                    pair_idx = num_found
+                    $:END_GPU_ATOMIC_CAPTURE()
 
-                if (pair_idx > max_pairs) cycle
-                collision_lookup(pair_idx, 1) = i
-                collision_lookup(pair_idx, 2) = j
+                    if (pair_idx > max_pairs) cycle
+                    collision_lookup(pair_idx, 1) = i
+                    collision_lookup(pair_idx, 2) = j
+                end do
             end do
+            $:END_GPU_PARALLEL_LOOP()
         end do
-        $:END_GPU_PARALLEL_LOOP()
 
         num_considered_collisions = num_found
 
