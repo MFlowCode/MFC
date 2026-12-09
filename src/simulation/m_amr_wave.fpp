@@ -15,6 +15,7 @@ module m_amr_wave
     use m_precision_select
     use m_global_parameters
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
+    use m_mpi_common, only: f_rdma_padded_count
     use m_amr_state, only: s_amr_size_int, s_amr_size_int3, s_amr_size_real, amr_tsq, amr_tsq_tch, amr_n_tsq, amr_tag_gen, &
         & amr_tag_base, amr_tag_ngen
 
@@ -268,6 +269,7 @@ contains
             r = s%prank(ip)
             s%pnx(ip) = bnx(r)
             s%pwords(ip) = bwords(r)
+            if (dev) s%pwords(ip) = f_rdma_padded_count(bwords(r))  ! device messages: see m_mpi_common
             s%pbase(ip) = base; base = base + s%pwords(ip)
             bmap(r) = 0; bnx(r) = 0; bwords(r) = 0
         end do

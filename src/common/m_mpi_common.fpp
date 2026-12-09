@@ -48,12 +48,12 @@ module m_mpi_common
     logical, private :: exchange_all_chemistry_temperatures = .false.
     logical, private :: use_rdma_transport = .false.
 
-    !> GPU-aware MPI sends device-resident messages padded to a multiple of this many bytes (see f_rdma_padded_count); 0 turns
-    !! padding off. Only Intel GPUs (Aurora's MPICH) need it.
+    !> GPU-aware MPI pads device-resident messages to a multiple of this many words (64 KiB; see f_rdma_padded_count). Only Intel
+    !! GPUs (Aurora's MPICH) need it; 0 turns padding off.
     #:if USING_INTEL_GPU
-        integer, parameter, private :: rdma_pad_bytes = 65536
+        integer, parameter, private :: rdma_pad_words = 65536/(storage_size(0._wp)/8)
     #:else
-        integer, parameter, private :: rdma_pad_bytes = 0
+        integer, parameter, private :: rdma_pad_words = 0
     #:endif
 
 contains
@@ -112,7 +112,7 @@ contains
         end if
 
         ! Room for the padding f_rdma_padded_count adds to each of the two messages
-        if (use_rdma_transport .and. rdma_pad_bytes > 0) halo_size = halo_size + rdma_pad_bytes/(storage_size(0._wp)/8)
+        if (use_rdma_transport) halo_size = halo_size + rdma_pad_words
 
         $:GPU_UPDATE(device='[halo_size, v_size]')
 
@@ -1266,20 +1266,18 @@ contains
 
     end subroutine s_mpi_sendrecv_variables_buffers
 
-    !> Words to send for a device-resident message of cnt words. With GPU-aware MPI on Intel GPUs, cnt rounded up to a multiple of
-    !! rdma_pad_bytes: Aurora's MPICH (5.0, OFI pipeline) stages device buffers through the NIC in 1 MiB chunks and crashes
-    !! (ofi_pipeline.c assertion, GPU copy-engine page faults) when the last chunk is only a few KiB. Padded, the last chunk is
-    !! empty or at least 64 KiB for any chunk size that is a multiple of 64 KiB. Both sides of an exchange compute the same cnt, so
-    !! they pad alike; the padding is sent but never packed or unpacked.
+    !> Words to send for a device-resident message of cnt words: with GPU-aware MPI on Intel GPUs, cnt rounded up to a multiple of
+    !! rdma_pad_words. Aurora's MPICH (5.0, OFI pipeline) stages device buffers through the NIC in 1 MiB chunks and crashes
+    !! (ofi_pipeline.c assertion, GPU copy-engine page faults) when the last chunk is only a few KiB; padded, the last chunk is
+    !! empty or at least 64 KiB. Both sides of an exchange compute the same cnt, so they pad alike; the padding is sent but never
+    !! packed or unpacked. Public for m_amr_wave's device-resident messages.
     pure integer function f_rdma_padded_count(cnt) result(padded)
 
         integer, intent(in) :: cnt
-        integer             :: words
 
         padded = cnt
-        if (.not. use_rdma_transport .or. rdma_pad_bytes == 0) return
-        words = rdma_pad_bytes/(storage_size(0._wp)/8)
-        padded = (cnt + words - 1)/words*words
+        if (.not. use_rdma_transport .or. rdma_pad_words == 0) return
+        padded = (cnt + rdma_pad_words - 1)/rdma_pad_words*rdma_pad_words
 
     end function f_rdma_padded_count
 
