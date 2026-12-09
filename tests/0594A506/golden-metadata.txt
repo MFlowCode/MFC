@@ -1,10 +1,10 @@
-This file was created on 2026-12-09 10:19:37.206719.
+This file was created on 2026-12-09 14:04:40.899467.
 
 mfc.sh:
 
     Invocation: test --generate -o 0594A506 --no-gpu --mpi -j 2
     Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        3c94e6ce5be61c5476e937ef280a67ddb7d958cb on cyl-axis-fix (dirty)
+    Git:        fceffc36c7d3c018fcd6dee00e039fd63395cbc1 on cyl-axis-fix (dirty)
 
 pre_process:
 
@@ -33,9 +33,9 @@ pre_process:
     
     Configuration Environment:
     
-        CC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc
-        CXX      : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc++
-        FC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran
+        CC       : nvc
+        CXX      : nvc++
+        FC       : nvfortran
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
@@ -52,6 +52,40 @@ simulation:
         PRE_PROCESS   : OFF
         SIMULATION    : ON
         POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylpr/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : nvc
+        CXX      : nvc++
+        FC       : nvfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+post_process:
+
+    CMake Configuration:
+    
+        CMake v3.30.2 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc)
+        Fortran : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : ON
         SYSCHECK      : OFF
         DOCUMENTATION : OFF
         ALL           : OFF
@@ -101,43 +135,9 @@ syscheck:
     
     Configuration Environment:
     
-        CC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc
-        CXX      : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc++
-        FC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
-
-post_process:
-
-    CMake Configuration:
-    
-        CMake v3.30.2 on gh-login01.delta.ncsa.illinois.edu
-    
-        C       : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc)
-        Fortran : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran)
-    
-        PRE_PROCESS   : OFF
-        SIMULATION    : OFF
-        POST_PROCESS  : ON
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : ON
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylpr/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc
-        CXX      : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc++
-        FC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran
+        CC       : nvc
+        CXX      : nvc++
+        FC       : nvfortran
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
@@ -160,7 +160,7 @@ CPU:
     Stepping:                                r0p0
     Frequency boost:                         disabled
     CPU(s) scaling MHz:                      100%
-    CPU max MHz:                             3420.0000
+    CPU max MHz:                             3411.0000
     CPU min MHz:                             81.0000
     BogoMIPS:                                2000.00
     Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svepmull svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 dgh bti
