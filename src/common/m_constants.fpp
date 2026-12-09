@@ -39,10 +39,11 @@ module m_constants
     integer, parameter  :: num_fluids_max = 10  !< Maximum number of fluids in the simulation
     integer, parameter  :: num_dims_max = 3     !< Maximum number of spatial dimensions
 
-    ! AMD flang cannot size locals/dummies of device routines with runtime bounds (num_fluids, num_dims, nb), so the
-    ! USING_AMD branches without case optimization fall back to these fixed extents. Exceeding them under-sizes the arrays.
-    integer, parameter :: amd_num_fluids_max = 3   !< Fixed extent of num_fluids-sized arrays in the AMD no-case-opt workaround
-    integer, parameter :: amd_nb_max = 3           !< Fixed extent of nb-sized (bubble bin) arrays in the AMD no-case-opt workaround
+    ! amdflang cannot size locals/dummies of device routines with runtime bounds (num_fluids, num_dims, nb), and IGC on Intel
+    ! GPUs miscompiles them, so the FIXED_BOUNDS branches without case optimization fall back to these fixed extents.
+    ! Exceeding them under-sizes the arrays.
+    integer, parameter :: amd_num_fluids_max = 3   !< num_fluids extent of FIXED_BOUNDS arrays without case optimization
+    integer, parameter :: amd_nb_max = 3           !< nb (bubble bin) extent of FIXED_BOUNDS arrays without case optimization
     integer, parameter :: num_probes_max = 64      !< Maximum number of flow probes in the simulation
     integer, parameter :: num_patches_max = 10     !< Maximum number of IC patches
     integer, parameter :: num_ib_airfoils_max = 5  !< Maximum number of ib_airfoil instances

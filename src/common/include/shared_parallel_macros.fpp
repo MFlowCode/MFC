@@ -6,12 +6,17 @@
 
 #:set USING_NVHPC = (MFC_COMPILER == NVIDIA_COMPILER_ID or MFC_COMPILER == PGI_COMPILER_ID)
 #:set USING_CCE = (MFC_COMPILER == CCE_COMPILER_ID)
+#:set INTEL_LLVM_COMPILER_ID="IntelLLVM"
 #:set USING_AMD = (MFC_COMPILER == AMD_COMPILER_ID)
+#:set USING_INTEL_GPU = (MFC_COMPILER == INTEL_LLVM_COMPILER_ID and defined('MFC_OMP_OFFLOAD') and MFC_OMP_OFFLOAD)
+#! Size num_fluids-, nb- and sys_size-sized locals by the fixed maxima below. amdflang needs it; on Intel GPUs, IGC (2026.1)
+#! miscompiles a runtime-sized automatic array in a device routine at its default optimization.
+#:set FIXED_BOUNDS = USING_AMD or USING_INTEL_GPU
 
 #! NUM_SPECIES (m_thermochem's species count) and CHEMISTRY, written per build by the toolchain.
 #:include 'thermochem.fpp'
 
-#! Fallback extent the USING_AMD guards substitute for sys_size arrays when case optimization is off.
+#! Fallback extent the FIXED_BOUNDS guards substitute for sys_size arrays when case optimization is off.
 #! Chemistry pins num_fluids to 1, leaving at most 10 flow variables beside the species.
 #:set AMD_SYS_SIZE_MAX = 10 + NUM_SPECIES if CHEMISTRY else 70
 

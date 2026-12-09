@@ -608,7 +608,7 @@ contains
         real(wp), dimension(3)                :: world_corner, local_corner
         real(wp), dimension(2)                :: lx, ly, lz
         real(wp)                              :: bound
-        integer                               :: cx, cy, cz
+        integer                               :: cx, cy, cz, d
 
         if (patch%geometry == ib_model_2d .or. patch%geometry == ib_model_3d) then
             ! local box extents (min = 1, max = 3 in the third index); a 2D model's corners sit at z = 0
@@ -627,7 +627,12 @@ contains
                 do cy = 1, 2
                     do cz = 1, 2
                         local_corner(1) = lx(cx); local_corner(2) = ly(cy); local_corner(3) = lz(cz)
-                        world_corner = matmul(patch%rotation_matrix, local_corner) + center
+                        ! Explicit products: this matmul, once inlined into a target region, crashes ifx 2026.1 at -O1+ (same as
+                        ! s_rotate in m_compute_levelset, which NVHPC could not inline from here)
+                        do d = 1, 3
+                            world_corner(d) = patch%rotation_matrix(d, 1)*local_corner(1) + patch%rotation_matrix(d, &
+                                         & 2)*local_corner(2) + patch%rotation_matrix(d, 3)*local_corner(3) + center(d)
+                        end do
                         bbox_min = min(bbox_min, world_corner)
                         bbox_max = max(bbox_max, world_corner)
                     end do

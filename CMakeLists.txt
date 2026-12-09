@@ -105,6 +105,11 @@ elseif ((CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC") OR (CMAKE_Fortran_COMPILER_
     if ((CMAKE_Fortran_COMPILER_VERSION VERSION_GREATER_EQUAL 26.5) AND (CMAKE_Fortran_COMPILER_VERSION VERSION_LESS 26.6) AND (MFC_OpenACC OR MFC_OpenMP))
         message(FATAL_ERROR "ERROR: NVHPC 26.5 cannot run MFC on GPUs: its compiler allocates ~115 GB of private arrays at the first kernel launch. Use another NVHPC release; CPU builds are not affected.\n${__err_msg}")
     endif()
+
+    # NVHPC 25.5 fort1 (OpenACC declare-create mirrors): putsname copies a name out of the symbol-name table after growing
+    # that table, and segfaults when the grow moved it to a new mmap. Whether a file crashes depends on the table's size, so
+    # unrelated edits trigger it. A 32 MiB mmap threshold (glibc's maximum) keeps the table on the heap.
+    set(CMAKE_Fortran_COMPILER_LAUNCHER "${CMAKE_COMMAND};-E;env;MALLOC_MMAP_THRESHOLD_=33554432")
 elseif (CMAKE_Fortran_COMPILER_ID STREQUAL "AppleClang" OR CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
     message(FATAL_ERROR "ERROR: MFC does not support the Apple Clang compilers. Please consult the documentation.\n${__err_msg}")
 endif()

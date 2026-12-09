@@ -128,6 +128,7 @@ Run simulations with GPU support:
 | NVIDIA | NVHPC (nvfortran) | Yes | Yes |
 | AMD | Cray (ftn) | Yes | Yes |
 | AMD | AMD (amdflang) | No | Yes |
+| Intel | Intel (ifx) | No | Yes |
 
 ### Environment Setup
 

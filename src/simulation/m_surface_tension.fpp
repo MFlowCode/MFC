@@ -102,7 +102,7 @@ contains
         $:GPU_ROUTINE(function_name='s_compute_capillary_stress_tensor', parallelism='[seq]', cray_inline=True)
 
         real(wp), intent(in) :: sigma_c, w1, w2, w3, normW
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(num_dims_max, num_dims_max), intent(inout) :: Omega
         #:else
             real(wp), dimension(num_dims, num_dims), intent(inout) :: Omega
@@ -204,7 +204,7 @@ contains
         integer, intent(in)               :: id
         type(int_bounds_info), intent(in) :: isx, isy, isz
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(num_dims_max, num_dims_max) :: Omega
         #:else
             real(wp), dimension(num_dims, num_dims) :: Omega
@@ -273,7 +273,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(in)    :: q_prim_vf
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(num_dims_max, num_dims_max) :: Omega
         #:else
             real(wp), dimension(num_dims, num_dims) :: Omega

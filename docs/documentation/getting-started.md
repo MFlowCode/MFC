@@ -144,7 +144,7 @@ MFC can be built with support for various (compile-time) features:
 | **Unified Memory** | `--unified` | `--no-unified` | Off     | Build MFC with unified CPU/GPU memory (GH200 superchip only)  |
 | **Single**         | `--single`  | `--no-single`  | Off     | Build MFC in single precision                                   |
 
-_Warning: The `--gpu` option requires a supported compiler: NVHPC for NVIDIA GPUs (OpenACC or OpenMP), Cray for AMD GPUs (OpenACC or OpenMP), or AMD compilers for AMD GPUs (OpenMP only)._
+_Warning: The `--gpu` option requires a supported compiler: NVHPC for NVIDIA GPUs (OpenACC or OpenMP), Cray for AMD GPUs (OpenACC or OpenMP), AMD compilers for AMD GPUs (OpenMP only), or ifx for Intel GPUs (OpenMP only)._
 
 These options, when given to `mfc.sh`, are remembered when you issue future commands.
 You can enable and disable features anytime by passing any of the arguments above.

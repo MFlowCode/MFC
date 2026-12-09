@@ -964,10 +964,10 @@ contains
         type(int_bounds_info), intent(in)                                                      :: is1_weno_d, is2_weno_d, is3_weno_d
         logical, optional, intent(in)                                                          :: packed  !< v_rs_weno holds v_vf
 
-        ! Non-case-optimized amdflang sizes these 0:4 (weno_num_stencils is not constant): whole-array ops span all five entries, so
-        ! unused ones are zeroed (alpha) or the op is sliced (WENO5)
+        ! Non-case-optimized FIXED_BOUNDS builds size these 0:4 (weno_num_stencils is not constant): whole-array ops span all five
+        ! entries, so unused ones are zeroed (alpha) or the op is sliced (WENO5)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(-3:2) :: dvd
             real(wp), dimension(0:4)  :: poly
             real(wp), dimension(0:4)  :: alpha
