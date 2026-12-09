@@ -171,7 +171,7 @@ MFC weak scales on multiple exascale GPU platforms with high efficiency:
 - **CSCS Alps**: NVIDIA GH200 GPUs
 - **ALCF Aurora**: Intel Data Center GPU Max 1550 (12,288 GPUs, 95% efficiency; see below)
 
-<img src="../res/weakScaling/weakscaling-dark.png" style="width:60%; border-radius: 10pt"/>
+<img src="../res/weakScaling/weakscaling.svg" style="width:60%"/>
 
 ### Intel Data Center GPU Max 1550 (ALCF Aurora)
 
