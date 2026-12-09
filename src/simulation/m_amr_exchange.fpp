@@ -692,18 +692,22 @@ contains
             integer :: i, s, g, r, n1, n2, ci, cj, ck, stot, nsl, lo, hi, md, rr, fi0, fj0, fk0, ddi, ddj, ddk, dj_hi, dk_hi, nchild
             real(wp) :: acc, wy
             logical :: cyl
+            integer :: ip, ivr, ivt  !< 3D cylindrical: the children's (r, theta) momentum pair turned into the parent's basis
+            real(wp) :: sg, dthc, cdk, sdk
+            logical :: rot
 
             stot = f_amr_slab_push(nsl)
             if (stot == 0) return
             rr = amr_ref_ratio
             dj_hi = merge(rr - 1, 0, amr_dim(2)); dk_hi = merge(rr - 1, 0, amr_dim(3)); nchild = rr**num_dims
             cyl = amr_cyl
+            rot = amr_cyl3; ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real(p_glb + 1, wp)
             #:if SFX == 'wire'
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
-                                    & acc, wy]', copyout='[buf]', firstprivate='[cyl]')
+                                    & acc, wy, ip, sg, cdk, sdk]', copyout='[buf]', firstprivate='[cyl, rot, ivr, ivt, dthc]')
             #:else
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
-                                    & acc, wy]', firstprivate='[cyl]')
+                                    & acc, wy, ip, sg, cdk, sdk]', firstprivate='[cyl, rot, ivr, ivt, dthc]')
             #:endif
             do i = 1, amr_nst
                 do g = 0, stot - 1
@@ -720,13 +724,26 @@ contains
                     ck = amr_slab_tab(3, s) + r/(n1*n2)
                     fi0 = (ci - amr_slab_tab(10, s))*rr; fj0 = (cj - amr_slab_tab(11, s))*rr; fk0 = (ck - amr_slab_tab(12, s))*rr
                     acc = 0._wp
+                    ip = i; sg = 0._wp
+                    if (rot .and. i == ivr) then; ip = ivt; sg = -1._wp; end if
+                    if (rot .and. i == ivt) then; ip = ivr; sg = 1._wp; end if
                     do ddk = 0, dk_hi
+                        if (sg /= 0._wp) then
+                            cdk = cos((real(ddk, wp) - 0.5_wp*real(dk_hi, wp))/real(dk_hi + 1, wp)*dthc)
+                            sdk = sg*sin((real(ddk, wp) - 0.5_wp*real(dk_hi, wp))/real(dk_hi + 1, wp)*dthc)
+                        end if
                         do ddj = 0, dj_hi
                             ! axisymmetric: volume-weighted, the child's r*dr over the mean child's
                             wy = 1._wp
                             if (cyl) wy = f_amr_cyl_child_w(cj, ddj, rr, 1)
                             do ddi = 0, rr - 1
-                                acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
+                                if (sg /= 0._wp) then
+                                    acc = acc + wy*(cdk*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), &
+                                                    & wp) + sdk*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, ip, &
+                                                    & amr_slab_tab(9, s)), wp))
+                                else
+                                    acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
+                                end if
                             end do
                         end do
                     end do

@@ -6,13 +6,14 @@
 #! under its own launch condition.
 #:set MFC_OMP_PRESENT_ALLOCATABLE = True
 #:include 'macros.fpp'
+#:include 'amr_cyl3_macros.fpp'
 
 !> @brief Coarse-to-fine ghost fill: slab table, limited-linear or quartic fill, quartic positivity guard, volume-fraction closure.
 module m_amr_ghost
 
     use m_derived_types
     use m_global_parameters
-    use m_amr_cyl, only: amr_cyl
+    use m_amr_cyl, only: amr_cyl, amr_cyl3
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
     use m_amr_state
     use m_amr_registers, only: f_amr_cyl_child_xi, s_amr_cyl_parent_frame
@@ -121,6 +122,9 @@ contains
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         real(wp)                                           :: av, asum
         real(wp)                                           :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
+        integer                                            :: jc, ivr, ivt  !< 3D cylindrical momentum pair (AMR_CYL3_PROLONG_PAIR)
+        real(wp)                                           :: a1, a2, cr(-2:2), sr(-2:2), rv(2), dthc
+        logical                                            :: rot
 
         ! patch-local coarse index = row coarse origin (global) + f/rr - patch frame; fine indices are block-local
 
@@ -129,10 +133,12 @@ contains
         quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3); cyl = amr_cyl
         multi = num_fluids > 1 .and. (.not. bubbles_lagrange)  ! EL alphas sum to beta, not 1: no sum-to-one closure
         advb = eqn_idx%adv%beg; adve = eqn_idx%adv%end
+        rot = amr_cyl3; ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(private='[s, lo, hi, md, r, n1, n2, fi, fj, fk, i, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, &
-                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz, iq]')
+                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz, iq, jc, a1, &
+                            & a2, cr, sr, rv, dthc]')
         do g = 0, stot - 1
             lo = 1; hi = nsl
             do while (lo < hi)
@@ -184,6 +190,12 @@ contains
                     if (d3) u0 = f_amr_quartic_child(ln, xiz)
                     amr_cons_st(fi, fj, fk, i, loc) = u0
                 end do
+                if (rot) then
+                    dthc = 2._wp*pi/real((p_glb + 1)*amr_slab_tab(17, s), wp)
+                    $:AMR_CYL3_PROLONG_PAIR('q_coarse', 'quart', 'dthc', 'amr_cons_st(fi, fj, fk, {}, loc)', &
+                                            & 'amr_slab_tab(16, s) + lo2 + floor(real(fj, wp)/real(rr, wp))', 'modulo(fj, rr)', &
+                                            & 'rr', 'amr_slab_tab(17, s)')
+                end if
                 lin = .not. f_amr_cons_ok(fi, fj, fk, loc)  ! inadmissible quartic cell: limited linear instead
             end if
             if (lin) then
@@ -202,6 +214,10 @@ contains
                     end if
                     amr_cons_st(fi, fj, fk, i, loc) = f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz)
                 end do
+                if (rot) then
+                    dthc = 2._wp*pi/real((p_glb + 1)*amr_slab_tab(17, s), wp)
+                    $:AMR_CYL3_PROLONG_PAIR('q_coarse', 'lin', 'dthc', 'amr_cons_st(fi, fj, fk, {}, loc)')
+                end if
             end if
             if (multi) then
                 ! volume fractions: shared limiter switch over all fluids, interpolate + clamp advb..adve-1, alpha_n = 1 - sum

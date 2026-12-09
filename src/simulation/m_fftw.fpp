@@ -73,6 +73,16 @@ module m_fftw
     integer               :: fb_np = -1, fb_rl = -1
     $:GPU_DECLARE(create='[fb_ker, fb_tmp, fb_nfq]')
 
+    !> The limiter on the filter (s_cyl_limit_filtered_rings): the averages of the unfiltered lines (held in fb_tmp) over chunks of
+    !! cells, and the number of chunks on each global ring for an azimuth of fl_np cells
+    real(wp), allocatable :: fl_avg(:,:,:,:)
+    integer, allocatable  :: fl_nc(:)
+    integer               :: fl_np = -1
+    $:GPU_DECLARE(create='[fl_avg, fl_nc]')
+
+    !> Fraction of a ring's range by which the limiter's bounds are widened on a nearly uniform ring
+    real(wp), parameter :: fl_relax = 0.05_wp
+
 contains
 
     !> Modes ring jg keeps out of an azimuth of np cells: 3 on ring 0, min(floor(2 pi jg), np/2 + 1) on the others (np/2 + 1 keeps
@@ -114,6 +124,218 @@ contains
 
     end subroutine s_cyl_swap_momentum_basis
 
+    !> Sizes the line copies for rows 0:nr of the current frame, and sets the limiter's chunk counts for global rings 0:ng.
+    impure subroutine s_filter_line_buffers(nr, ng)
+
+        integer, intent(in) :: nr, ng
+        integer             :: jg, np, sz
+
+        np = p + 1
+        if (allocated(fb_tmp)) then
+            if (size(fb_tmp, 1) < np .or. size(fb_tmp, 2) < m + 1 .or. size(fb_tmp, 3) < nr + 1) then
+                @:DEALLOCATE(fb_tmp, fl_avg)
+            end if
+        end if
+        if (.not. allocated(fb_tmp)) then
+            @:ALLOCATE(fb_tmp(0:np - 1, 0:m, 0:nr, 1:sys_size), fl_avg(0:np - 1, 0:m, 0:nr, 1:sys_size))
+        end if
+
+        if (allocated(fl_nc)) then
+            if (np /= fl_np .or. ubound(fl_nc, 1) < ng) then
+                @:DEALLOCATE(fl_nc)
+            end if
+        end if
+        if (.not. allocated(fl_nc)) then
+            @:ALLOCATE(fl_nc(0:ng))
+            ! Chunks about one radial spacing wide: the largest power of two cells no wider than that, and at least 4 chunks
+            do jg = 0, ng
+                sz = 1
+                do while (real(2*sz, wp)*pi*real(2*jg + 1, wp) <= real(np, wp))
+                    sz = 2*sz
+                end do
+                fl_nc(jg) = min(np, max(4, (np + sz - 1)/sz))
+            end do
+            $:GPU_UPDATE(device='[fl_nc]')
+            fl_np = np
+        end if
+
+    end subroutine s_filter_line_buffers
+
+    !> Copies rows 0:nr of the conservative variables to the line copies (fb_tmp), for the filter's limiter.
+    subroutine s_cyl_save_unfiltered_rings(q_cons_vf, nr)
+
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
+        integer, intent(in)                                 :: nr
+        integer                                             :: i, j, k, l
+
+        $:GPU_PARALLEL_LOOP(collapse=4, copyin='[nr]')
+        do i = 1, sys_size
+            do k = 0, nr
+                do j = 0, m
+                    do l = 0, p
+                        fb_tmp(l, j, k, i) = real(q_cons_vf(i)%sf(j, k, l), wp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_cyl_save_unfiltered_rings
+
+    !> Limits the filtered rows 0:nr (row k is global ring j0 + k) against the unfiltered ones in fb_tmp. Truncating the azimuthal
+    !! modes of a ring that holds a jump over- and undershoots, which can leave a negative density or internal energy. Each filtered
+    !! line is pulled back toward a target T that has the same sum and cannot overshoot, the averages of the unfiltered line over
+    !! chunks of cells: q = T + t (q - T), with one t in [0, 1] per line for every variable. t is the largest value that keeps each
+    !! partial density and volume fraction inside the range it had on the line before filtering, and the internal energy above its
+    !! smallest value there (the internal energy is concave in the conservative variables, so the bound holds along the segment).
+    !! The bounds are widened by fl_relax (min/max)^2 times that range: fl_relax times the range on a nearly uniform line, where
+    !! truncating a smooth profile overshoots its extremes slightly, and nothing across a strong jump. A line whose truncation stays
+    !! inside the bounds has t = 1 and keeps the plain filter. Momentum is in Cartesian components here.
+    subroutine s_cyl_limit_filtered_rings(q_cons_vf, nr, j0)
+
+        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
+        integer, intent(in) :: nr, j0
+        integer :: i, j, k, l, c, nc, l0, l1, np, ii
+        real(wp) :: acc, t, t2, r0, r1, lo, hi, tol, qv, tv, rho, ke, e, et, e0, e1, rmx
+
+        np = p + 1
+
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, c, nc, l0, l1, acc]', copyin='[nr, j0, np]')
+        do i = 1, sys_size
+            do k = 0, nr
+                do j = 0, m
+                    nc = fl_nc(j0 + k)
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do c = 0, nc - 1
+                        ! cells l with floor(l*nc/np) = c
+                        l0 = (c*np + nc - 1)/nc; l1 = ((c + 1)*np + nc - 1)/nc - 1
+                        acc = 0._wp
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do l = l0, l1
+                            acc = acc + fb_tmp(l, j, k, i)
+                        end do
+                        acc = acc/real(l1 - l0 + 1, wp)
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do l = l0, l1
+                            fl_avg(l, j, k, i) = acc
+                        end do
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        $:GPU_PARALLEL_LOOP(collapse=2, private='[i, j, k, l, ii, t, t2, r0, r1, lo, hi, tol, qv, tv, rho, ke, e, et, e0, e1, &
+                            & rmx]', copyin='[nr]')
+        do k = 0, nr
+            do j = 0, m
+                t = 1._wp
+                ! Round-off allowance: relative to the line's largest density for the partial densities, to 1 for volume fractions
+                rmx = 0._wp
+                $:GPU_LOOP(parallelism='[seq]')
+                do l = 0, p
+                    rho = 0._wp
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do ii = eqn_idx%cont%beg, eqn_idx%cont%end
+                        rho = rho + fb_tmp(l, j, k, ii)
+                    end do
+                    rmx = max(rmx, abs(rho))
+                end do
+                ! Partial densities and volume fractions: inside their range on the unfiltered line
+                $:GPU_LOOP(parallelism='[seq]')
+                do i = 1, sys_size
+                    if ((i >= eqn_idx%cont%beg .and. i <= eqn_idx%cont%end) .or. (i >= eqn_idx%adv%beg .and. i <= eqn_idx%adv%end) &
+                        & ) then
+                        r0 = fb_tmp(0, j, k, i); r1 = r0
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do l = 1, p
+                            r0 = min(r0, fb_tmp(l, j, k, i)); r1 = max(r1, fb_tmp(l, j, k, i))
+                        end do
+                        tol = 1.e3_wp*epsilon(1._stp)
+                        if (i <= eqn_idx%cont%end) tol = tol*rmx
+                        lo = r0 - tol; hi = r1 + tol
+                        if (r0 > 0._wp) then
+                            lo = lo - fl_relax*(r1 - r0)*(r0/r1)**2; hi = hi + fl_relax*(r1 - r0)*(r0/r1)**2
+                        end if
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do l = 0, p
+                            qv = real(q_cons_vf(i)%sf(j, k, l), wp); tv = fl_avg(l, j, k, i)
+                            if (qv < lo) then
+                                t = min(t, (tv - lo)/(tv - qv))
+                            else if (qv > hi) then
+                                t = min(t, (hi - tv)/(qv - tv))
+                            end if
+                        end do
+                    end if
+                end do
+                t = max(t, 0._wp)
+
+                ! Internal energy: above its smallest value on the unfiltered line
+                e0 = huge(1._wp); e1 = -huge(1._wp)
+                $:GPU_LOOP(parallelism='[seq]')
+                do l = 0, p
+                    rho = 0._wp; ke = 0._wp
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do ii = eqn_idx%cont%beg, eqn_idx%cont%end
+                        rho = rho + fb_tmp(l, j, k, ii)
+                    end do
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do ii = eqn_idx%mom%beg, eqn_idx%mom%end
+                        ke = ke + fb_tmp(l, j, k, ii)**2
+                    end do
+                    e = fb_tmp(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps)
+                    e0 = min(e0, e); e1 = max(e1, e)
+                end do
+                lo = e0 - 1.e3_wp*epsilon(1._stp)*max(abs(e0), abs(e1))
+                if (e0 > 0._wp) lo = lo - fl_relax*(e1 - e0)*(e0/e1)**2
+                t2 = 1._wp
+                $:GPU_LOOP(parallelism='[seq]')
+                do l = 0, p
+                    ! the line at the factor t found above
+                    rho = 0._wp; ke = 0._wp
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do ii = eqn_idx%cont%beg, eqn_idx%cont%end
+                        rho = rho + fl_avg(l, j, k, ii) + t*(real(q_cons_vf(ii)%sf(j, k, l), wp) - fl_avg(l, j, k, ii))
+                    end do
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do ii = eqn_idx%mom%beg, eqn_idx%mom%end
+                        ke = ke + (fl_avg(l, j, k, ii) + t*(real(q_cons_vf(ii)%sf(j, k, l), wp) - fl_avg(l, j, k, ii)))**2
+                    end do
+                    e = fl_avg(l, j, k, eqn_idx%E) + t*(real(q_cons_vf(eqn_idx%E)%sf(j, k, l), wp) - fl_avg(l, j, k, &
+                               & eqn_idx%E)) - 0.5_wp*ke/max(rho, sgm_eps)
+                    if (e < lo) then
+                        ! the target's internal energy
+                        rho = 0._wp; ke = 0._wp
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do ii = eqn_idx%cont%beg, eqn_idx%cont%end
+                            rho = rho + fl_avg(l, j, k, ii)
+                        end do
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do ii = eqn_idx%mom%beg, eqn_idx%mom%end
+                            ke = ke + fl_avg(l, j, k, ii)**2
+                        end do
+                        et = fl_avg(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps)
+                        if (et > e) t2 = min(t2, max((et - lo)/(et - e), 0._wp))
+                    end if
+                end do
+                t = t*t2
+
+                if (t < 1._wp) then
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do i = 1, sys_size
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do l = 0, p
+                            q_cons_vf(i)%sf(j, k, l) = real(fl_avg(l, j, k, i) + t*(real(q_cons_vf(i)%sf(j, k, l), &
+                                      & wp) - fl_avg(l, j, k, i)), stp)
+                        end do
+                    end do
+                end if
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_cyl_limit_filtered_rings
+
     !> The azimuthal filter on an AMR fine block in 3D cylindrical coordinates, whose frame spans the whole azimuth (p + 1 cells).
     !! Its row k is global fine ring jg = amr_cyl_j0 + k of level ratio amr_cyl_rl; rings jg < amr_cyl_rl*(fourier_rings + 1), the
     !! radius level 0 filters, keep f_fourier_ring_modes(jg, p + 1) modes, the level-0 rule at the fine ring index. The FFT plans
@@ -149,28 +371,10 @@ contains
             $:GPU_UPDATE(device='[fb_ker, fb_nfq]')
             fb_np = np; fb_rl = amr_cyl_rl
         end if
-        if (allocated(fb_tmp)) then
-            if (size(fb_tmp, 1) < np .or. size(fb_tmp, 2) < m + 1 .or. size(fb_tmp, 3) < nr + 1) then
-                @:DEALLOCATE(fb_tmp)
-            end if
-        end if
-        if (.not. allocated(fb_tmp)) then
-            @:ALLOCATE(fb_tmp(0:np - 1, 0:m, 0:nr, 1:sys_size))
-        end if
+        call s_filter_line_buffers(nr, nf - 1)
 
         call s_cyl_swap_momentum_basis(q_cons_vf, nr)
-
-        $:GPU_PARALLEL_LOOP(collapse=4, copyin='[np, nr]')
-        do i = 1, sys_size
-            do k = 0, nr
-                do j = 0, m
-                    do l = 0, np - 1
-                        fb_tmp(l, j, k, i) = real(q_cons_vf(i)%sf(j, k, l), wp)
-                    end do
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
+        call s_cyl_save_unfiltered_rings(q_cons_vf, nr)
         ! a ring keeping every mode (np/2 + 1) is unchanged
         $:GPU_PARALLEL_LOOP(collapse=4, private='[jg, ll, acc]', copyin='[np, nr, j0]')
         do i = 1, sys_size
@@ -193,6 +397,7 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
+        call s_cyl_limit_filtered_rings(q_cons_vf, nr, j0)
         call s_cyl_swap_momentum_basis(q_cons_vf, nr)
 
     end subroutine s_apply_fourier_filter_block
@@ -265,7 +470,9 @@ contains
         ! Restrict filter to processors that have cells adjacent to axis
 
         if (bc_y%beg >= 0) return
+        call s_filter_line_buffers(min(fourier_rings, n), fourier_rings)
         call s_cyl_swap_momentum_basis(q_cons_vf, min(fourier_rings, n))
+        call s_cyl_save_unfiltered_rings(q_cons_vf, min(fourier_rings, n))
 #if defined(MFC_GPU)
         $:GPU_PARALLEL_LOOP(collapse=3)
         do k = 1, sys_size
@@ -400,6 +607,7 @@ contains
             end do
         end do
 #endif
+        call s_cyl_limit_filtered_rings(q_cons_vf, min(fourier_rings, n), 0)
         call s_cyl_swap_momentum_basis(q_cons_vf, min(fourier_rings, n))
 
     end subroutine s_apply_fourier_filter
@@ -432,8 +640,11 @@ contains
         if (allocated(fb_ker)) then
             @:DEALLOCATE(fb_ker, fb_nfq)
         end if
+        if (allocated(fl_nc)) then
+            @:DEALLOCATE(fl_nc)
+        end if
         if (allocated(fb_tmp)) then
-            @:DEALLOCATE(fb_tmp)
+            @:DEALLOCATE(fb_tmp, fl_avg)
         end if
 
     end subroutine s_finalize_fftw_module

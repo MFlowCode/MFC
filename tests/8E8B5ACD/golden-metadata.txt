@@ -1,121 +1,19 @@
-This file was created on 2026-09-19 10:33:23.258120.
+This file was created on 2026-12-09 02:48:26.860706.
 
 mfc.sh:
 
-    Invocation: test --generate --only 8E8B5ACD -j 4
-    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        59541d9c3b8b95b70047f5e210d8e3e86602b68b on heat (dirty)
-
-syscheck:
-
-    CMake Configuration:
-    
-        CMake v3.25.2 on k006-004-v4.hpcfund
-    
-        C       : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc)
-        Fortran : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran)
-    
-        PRE_PROCESS   : OFF
-        SIMULATION    : OFF
-        POST_PROCESS  : OFF
-        SYSCHECK      : ON
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : ON
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /home1/sbryngelson/work/mfc-heat/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc
-        CXX      : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/c++
-        FC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
-
-post_process:
-
-    CMake Configuration:
-    
-        CMake v3.25.2 on k006-004-v4.hpcfund
-    
-        C       : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc)
-        Fortran : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran)
-    
-        PRE_PROCESS   : OFF
-        SIMULATION    : OFF
-        POST_PROCESS  : ON
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : ON
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /home1/sbryngelson/work/mfc-heat/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc
-        CXX      : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/c++
-        FC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
-
-pre_process:
-
-    CMake Configuration:
-    
-        CMake v3.25.2 on k006-004-v4.hpcfund
-    
-        C       : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc)
-        Fortran : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran)
-    
-        PRE_PROCESS   : ON
-        SIMULATION    : OFF
-        POST_PROCESS  : OFF
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : ON
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /home1/sbryngelson/work/mfc-heat/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc
-        CXX      : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/c++
-        FC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
+    Invocation: test --generate -o 02772BF1 4C1D77D7 4CEF5A7E 5A74C84C 6FEA09D2 8055D561 872A4241 88FB3D08 8E8B5ACD 9B1B63E4 A4D601A3 AF351991 BFEC45F3 D01B6EC2 E46F0A5D ED076E89 FBD81266 --no-gpu --no-mpi -j 12
+    Lock:       mpi=No & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        417bc88e355c176d894db3bf3601ee24c67ce1e2 on cyl-fixes (dirty)
 
 simulation:
 
     CMake Configuration:
     
-        CMake v3.25.2 on k006-004-v4.hpcfund
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
     
-        C       : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc)
-        Fortran : GNU v12.2.0 (/opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran)
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
     
         PRE_PROCESS   : OFF
         SIMULATION    : ON
@@ -124,20 +22,122 @@ simulation:
         DOCUMENTATION : OFF
         ALL           : OFF
     
-        MPI     : ON
+        MPI     : OFF
         OpenACC : OFF
         OpenMP  : OFF
     
-        Fypp    : /home1/sbryngelson/work/mfc-heat/build/venv/bin/fypp
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
     
     Configuration Environment:
     
-        CC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/cc
-        CXX      : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/c++
-        FC       : /opt/ohpc/pub/compiler/gcc/12.2.0/bin/gfortran
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+post_process:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : ON
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
@@ -146,31 +146,31 @@ CPU:
 
     CPU Info:
     From lscpu
-    Architecture:                            x86_64
-    CPU op-mode(s):                          32-bit, 64-bit
-    Address sizes:                           48 bits physical, 48 bits virtual
+    Architecture:                            aarch64
+    CPU op-mode(s):                          64-bit
     Byte Order:                              Little Endian
-    CPU(s):                                  16
-    On-line CPU(s) list:                     0-15
-    Vendor ID:                               AuthenticAMD
-    Model name:                              AMD EPYC 7V13 64-Core Processor
-    CPU family:                              25
-    Model:                                   1
+    CPU(s):                                  144
+    On-line CPU(s) list:                     0-143
+    Vendor ID:                               ARM
+    Model name:                              Neoverse-V2
+    Model:                                   0
     Thread(s) per core:                      1
-    Core(s) per socket:                      1
-    Socket(s):                               16
-    Stepping:                                1
-    BogoMIPS:                                4890.81
-    Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm rep_good nopl cpuid extd_apicid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw perfctr_core ssbd ibrs ibpb stibp vmmcall fsgsbase tsc_adjust bmi1 avx2 smep bmi2 invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves clzero xsaveerptr wbnoinvd arat npt lbrv nrip_save tsc_scale vmcb_clean flushbyasid pausefilter pfthreshold v_vmsave_vmload vgif umip pku ospke vaes vpclmulqdq rdpid overflow_recov succor arch_capabilities
-    Virtualization:                          AMD-V
-    Hypervisor vendor:                       KVM
-    Virtualization type:                     full
-    L1d cache:                               1 MiB (16 instances)
-    L1i cache:                               1 MiB (16 instances)
-    L2 cache:                                8 MiB (16 instances)
-    L3 cache:                                256 MiB (16 instances)
-    NUMA node(s):                            1
-    NUMA node0 CPU(s):                       0-15
+    Core(s) per socket:                      72
+    Socket(s):                               2
+    Stepping:                                r0p0
+    Frequency boost:                         disabled
+    CPU(s) scaling MHz:                      100%
+    CPU max MHz:                             3492.0000
+    CPU min MHz:                             81.0000
+    BogoMIPS:                                2000.00
+    Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svepmull svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 dgh bti
+    L1d cache:                               9 MiB (144 instances)
+    L1i cache:                               9 MiB (144 instances)
+    L2 cache:                                144 MiB (144 instances)
+    L3 cache:                                228 MiB (2 instances)
+    NUMA node(s):                            2
+    NUMA node0 CPU(s):                       0-71
+    NUMA node1 CPU(s):                       72-143
     Vulnerability Gather data sampling:      Not affected
     Vulnerability Indirect target selection: Not affected
     Vulnerability Itlb multihit:             Not affected
@@ -180,12 +180,12 @@ CPU:
     Vulnerability Mmio stale data:           Not affected
     Vulnerability Reg file data sampling:    Not affected
     Vulnerability Retbleed:                  Not affected
-    Vulnerability Spec rstack overflow:      Vulnerable: Safe RET, no microcode
+    Vulnerability Spec rstack overflow:      Not affected
     Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
-    Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
-    Vulnerability Spectre v2:                Mitigation; Retpolines; IBPB conditional; IBRS_FW; STIBP disabled; RSB filling; PBRSB-eIBRS Not affected; BHI Not affected
+    Vulnerability Spectre v1:                Mitigation; __user pointer sanitization
+    Vulnerability Spectre v2:                Mitigation; CSV2, BHB
     Vulnerability Srbds:                     Not affected
-    Vulnerability Tsa:                       Vulnerable: No microcode
+    Vulnerability Tsa:                       Not affected
     Vulnerability Tsx async abort:           Not affected
     Vulnerability Vmscape:                   Not affected
 

@@ -1,78 +1,10 @@
-This file was created on 2026-12-08 21:32:21.629496.
+This file was created on 2026-12-09 02:48:34.900768.
 
 mfc.sh:
 
-    Invocation: test --generate -o 02772BF1 0F69A875 4C1D77D7 4CEF5A7E 5A74C84C 6BCB4DD9 6FEA09D2 8055D561 872A4241 887481FA 88FB3D08 9B1B63E4 A4D601A3 AF351991 BFEC45F3 D01B6EC2 E46F0A5D ED076E89 FBD81266 --no-gpu --no-mpi -j 12
+    Invocation: test --generate -o 02772BF1 4C1D77D7 4CEF5A7E 5A74C84C 6FEA09D2 8055D561 872A4241 88FB3D08 8E8B5ACD 9B1B63E4 A4D601A3 AF351991 BFEC45F3 D01B6EC2 E46F0A5D ED076E89 FBD81266 --no-gpu --no-mpi -j 12
     Lock:       mpi=No & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        0684428bb2bcabc7dac5377f5d3010e8a8846dee on cyl-fixes (dirty)
-
-syscheck:
-
-    CMake Configuration:
-    
-        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
-    
-        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
-        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
-    
-        PRE_PROCESS   : OFF
-        SIMULATION    : OFF
-        POST_PROCESS  : OFF
-        SYSCHECK      : ON
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : OFF
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/cray/pe/craype/2.7.35/bin/cc
-        CXX      : /opt/cray/pe/craype/2.7.35/bin/CC
-        FC       : /opt/cray/pe/craype/2.7.35/bin/ftn
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
-
-pre_process:
-
-    CMake Configuration:
-    
-        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
-    
-        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
-        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
-    
-        PRE_PROCESS   : ON
-        SIMULATION    : OFF
-        POST_PROCESS  : OFF
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : OFF
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : /opt/cray/pe/craype/2.7.35/bin/cc
-        CXX      : /opt/cray/pe/craype/2.7.35/bin/CC
-        FC       : /opt/cray/pe/craype/2.7.35/bin/ftn
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
+    Git:        417bc88e355c176d894db3bf3601ee24c67ce1e2 on cyl-fixes (dirty)
 
 simulation:
 
@@ -101,9 +33,43 @@ simulation:
     
     Configuration Environment:
     
-        CC       : /opt/cray/pe/craype/2.7.35/bin/cc
-        CXX      : /opt/cray/pe/craype/2.7.35/bin/CC
-        FC       : /opt/cray/pe/craype/2.7.35/bin/ftn
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
@@ -135,9 +101,43 @@ post_process:
     
     Configuration Environment:
     
-        CC       : /opt/cray/pe/craype/2.7.35/bin/cc
-        CXX      : /opt/cray/pe/craype/2.7.35/bin/CC
-        FC       : /opt/cray/pe/craype/2.7.35/bin/ftn
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 

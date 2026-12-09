@@ -27,6 +27,7 @@ from .convergence import (
     run_amp_sweep,
     run_amr_check,
     run_amr_conservation,
+    run_amr_cyl_cross_axis,
     run_amr_uniform,
     run_capillary_axis,
     run_capillary_work,
@@ -8891,6 +8892,13 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             uni.update({"patch_icpp(1)%vel(1)": u, "patch_icpp(2)%vel(1)": u})
             spec = ConvergenceSpec(runner=run_amr_uniform, case_path="", expected_order=0.0, tol=1.0e-13, params=uni)
             cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> {label}", spec))
+        # so does a uniform flow across the axis, whose (r, theta) momentum components turn with theta: the transfers between
+        # levels and the flux correction on the block's radial faces treat the pair as a vector
+        cross = {**BASE_CFG, **cyl3, "t_step_stop": 20, "t_step_save": 5, "patch_icpp(2)%pres": 1.0, "patch_icpp(2)%alpha_rho(1)": 1.0}
+        off_axis = {"amr_block_beg(2)": 6, "amr_block_end(2)": 17}
+        for label, mods in (("static", {}), ("off the axis", off_axis), ("subcycle", {"amr_subcycle": "T"}), ("quartic", {"amr_prolong": 2})):
+            spec = ConvergenceSpec(runner=run_amr_cyl_cross_axis, case_path="", expected_order=0.0, tol=1.0e-11, params={**cross, **mods})
+            cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> uniform flow across the axis -> {label}", spec))
         # amr_check on an annulus r in [0.5, 1.5] (the half-width axis cell keeps a uniform fine grid from nesting the coarse
         # cells): a square on coarse faces inside the block core, which restricts r dr-weighted
         ann = {**BASE_CFG, **axi, "y_domain%beg": 0.5, "y_domain%end": 1.5, "bc_x%beg": -3, "bc_x%end": -3, "dt": 2.0e-3, "t_step_stop": 6}

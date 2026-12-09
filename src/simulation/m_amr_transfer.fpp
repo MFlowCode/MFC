@@ -6,6 +6,7 @@
 #! under its own launch condition.
 #:set MFC_OMP_PRESENT_ALLOCATABLE = True
 #:include 'macros.fpp'
+#:include 'amr_cyl3_macros.fpp'
 
 !> @brief Prolongation, restriction and Berger-Colella reflux, including the restrict/reflux/freg waves.
 module m_amr_transfer
@@ -490,6 +491,56 @@ contains
 
     end subroutine s_prolong_one_var
 
+    !> 3D cylindrical: the (r, theta) momentum pair of the fine interior, prolonged as a vector (AMR_CYL3_PROLONG_PAIR) over the
+    !! values s_prolong_one_var left for the two components.
+    impure subroutine s_prolong_cyl3_pair(qc, loc)
+
+        type(scalar_field), dimension(amr_nst), intent(in) :: qc
+        integer, intent(in) :: loc                !< flat-store slot of the fine target
+        integer :: jc, ivr, ivt
+        real(wp) :: a1, a2, cr(-2:2), sr(-2:2), rv(2), dthc
+        integer :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, ky, kz, wy, wz, iq, jcy, lcy
+        real(wp) :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
+        real(wp) :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
+        logical :: d2, d3, quart, cyl
+
+        ! qc is the gathered patch amr_cg: amr_isect_lo + f/rr - amr_cpat_off = nmar + f/rr is the patch-local coarse index.
+        ! Device kernel reading the patch's device mirror (pushed once per dispatch by s_interpolate_coarse_to_fine).
+
+        ox = amr_cpat_off(1); oy = amr_cpat_off(2); oz = amr_cpat_off(3)
+        rrat = amr_slots(amr_cur)%amr_ref_ratio
+        mm = amr_slots(amr_cur)%m; nn = amr_slots(amr_cur)%n; pp = amr_slots(amr_cur)%p
+        il1 = amr_isect_lo(1); il2 = amr_isect_lo(2); il3 = amr_isect_lo(3)
+        jcy = 0; lcy = 1
+        if (amr_cyl) call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), jcy, lcy)
+        d2 = n_glb > 0; d3 = p_glb > 0
+        quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3); cyl = amr_cyl
+        ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, ky, kz, q5, pl, ln, iq, &
+                            & jc, a1, a2, cr, sr, rv]', firstprivate='[cyl, jcy, lcy, dthc, ivr, ivt]')
+        do fk = 0, pp
+            do fj = 0, nn
+                do fi = 0, mm
+                    ck = il3 + fk/rrat - oz; if (.not. d3) ck = 0
+                    xiz = 0._wp; if (d3) xiz = (real(mod(fk, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
+                    cj = il2 + fj/rrat - oy; if (.not. d2) cj = 0
+                    xiy = 0._wp; if (d2) xiy = (real(mod(fj, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
+                    if (d2 .and. amr_cyl) xiy = f_amr_cyl_child_xi(jcy + il2 + fj/rrat, mod(fj, rrat), rrat, lcy)
+                    ci = il1 + fi/rrat - ox
+                    xix = (real(mod(fi, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
+                    if (quart) then
+                        $:AMR_CYL3_PROLONG_PAIR('qc', 'quart', 'dthc', 'amr_cons_st(fi, fj, fk, {}, loc)', 'jcy + il2 + fj/rrat', &
+                                                & 'mod(fj, rrat)', 'rrat', 'lcy')
+                    else
+                        $:AMR_CYL3_PROLONG_PAIR('qc', 'lin', 'dthc', 'amr_cons_st(fi, fj, fk, {}, loc)')
+                    end if
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_prolong_cyl3_pair
+
     !> Positivity safety net: a parent whose children leave the admissible state (non-positive density or internal energy) is
     !! re-prolonged minmod-limited linear (amr_prolong = 2) and, if still inadmissible, every child takes the parent state.
     impure subroutine s_prolong_guard(qc, loc)
@@ -500,6 +551,9 @@ contains
         integer                                            :: ox, oy, oz, il1, il2, il3, nx, ny, nz, advb, adve, spb, spe, jcy, lcy
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         logical                                            :: d2, d3, bad, skip_alpha, cyl
+        integer                                            :: jc, kz, ivr, ivt  !< 3D cylindrical momentum pair
+        real(wp)                                           :: a1, a2, cr(-2:2), sr(-2:2), rv(2), dthc
+        logical                                            :: rot
 
         ox = amr_cpat_off(1); oy = amr_cpat_off(2); oz = amr_cpat_off(3)
         rrat = amr_slots(amr_cur)%amr_ref_ratio
@@ -511,8 +565,9 @@ contains
         advb = eqn_idx%adv%beg; adve = eqn_idx%adv%end; spb = eqn_idx%species%beg; spe = eqn_idx%species%end
         jcy = 0; lcy = 1; cyl = amr_cyl
         if (cyl) call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), jcy, lcy)
+        rot = amr_cyl3; ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, a, b, c, fi, fj, fk, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, &
-                            & bad]', firstprivate='[cyl, jcy, lcy]')
+                            & bad, jc, kz, a1, a2, cr, sr, rv]', firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
         do pk = 0, nz - 1
             do pj = 0, ny - 1
                 do pi = 0, nx - 1
@@ -555,6 +610,9 @@ contains
                                         end if
                                         amr_cons_st(fi, fj, fk, i, loc) = f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz)
                                     end do
+                                    if (rot) then
+                                        $:AMR_CYL3_PROLONG_PAIR('qc', 'lin', 'dthc', 'amr_cons_st(fi, fj, fk, {}, loc)')
+                                    end if
                                 end do
                             end do
                         end do
@@ -575,6 +633,15 @@ contains
                                     do i = 1, amr_nst
                                         amr_cons_st(pi*rrat + a, pj*ry + b, pk*rz + c, i, loc) = real(qc(i)%sf(ci, cj, ck), wp)
                                     end do
+                                    if (rot) then
+                                        ! the parent's momentum pair, turned into the child's basis
+                                        xiz = (real(c, wp) - real(rz - 1, wp)*0.5_wp)/real(rz, wp)
+                                        a1 = cos(xiz*dthc); a2 = sin(xiz*dthc)
+                                        amr_cons_st(pi*rrat + a, pj*ry + b, pk*rz + c, ivr, loc) = real(qc(ivr)%sf(ci, cj, ck), &
+                                                    & wp)*a1 + real(qc(ivt)%sf(ci, cj, ck), wp)*a2
+                                        amr_cons_st(pi*rrat + a, pj*ry + b, pk*rz + c, ivt, loc) = -real(qc(ivr)%sf(ci, cj, ck), &
+                                                    & wp)*a2 + real(qc(ivt)%sf(ci, cj, ck), wp)*a1
+                                    end if
                                 end do
                             end do
                         end do
@@ -604,6 +671,8 @@ contains
             loc_cur = amr_loc_of(amr_cur)
             call s_prolong_one_var(amr_cg(i), loc_cur, i)
         end do
+        loc_cur = amr_loc_of(amr_cur)
+        if (amr_cyl3) call s_prolong_cyl3_pair(amr_cg, loc_cur)
         loc_cur = amr_loc_of(amr_cur)
         if (num_fluids > 1 .and. (.not. bubbles_lagrange)) call s_prolong_alphas_closure(amr_cg, loc_cur)
         loc_cur = amr_loc_of(amr_cur)
@@ -1172,21 +1241,26 @@ contains
                 real(wp), intent(inout), contiguous :: buf(:)
             #:endif
             integer, intent(in) :: loc, bl(3), bh(3), rlo(3), rr, jcy, lcy${OARGS}$  !< jcy, lcy: s_amr_cyl_parent_frame
-            integer             :: i, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, dj_hi, dk_hi, nchild
-            integer             :: bl1, bl2, bl3, bh1, bh2, bh3, rl1, rl2, rl3, n1, n2, n3
-            real(wp)            :: acc, wy
-            logical             :: cyl
+            integer :: i, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, dj_hi, dk_hi, nchild
+            integer :: bl1, bl2, bl3, bh1, bh2, bh3, rl1, rl2, rl3, n1, n2, n3
+            real(wp) :: acc, wy
+            logical :: cyl
+            integer :: ip, ivr, ivt  !< 3D cylindrical: the children's (r, theta) momentum pair turned into the parent's basis
+            real(wp) :: sg, dthc, cdk, sdk
+            logical :: rot
 
             bl1 = bl(1); bl2 = bl(2); bl3 = bl(3); bh1 = bh(1); bh2 = bh(2); bh3 = bh(3)
             rl1 = rlo(1); rl2 = rlo(2); rl3 = rlo(3)
             n1 = bh1 - bl1 + 1; n2 = bh2 - bl2 + 1; n3 = bh3 - bl3 + 1
             dj_hi = merge(rr - 1, 0, amr_dim(2)); dk_hi = merge(rr - 1, 0, amr_dim(3)); nchild = rr**num_dims
             cyl = amr_cyl
+            rot = amr_cyl3; ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
             #:if SFX == 'wire'
-                $:GPU_PARALLEL_LOOP(collapse=4, private='[fi0, fj0, fk0, ddi, ddj, ddk, acc, wy]', copyout='[buf]', &
-                                    & firstprivate='[cyl, jcy, lcy]')
+                $:GPU_PARALLEL_LOOP(collapse=4, private='[fi0, fj0, fk0, ddi, ddj, ddk, acc, wy, ip, sg, cdk, sdk]', &
+                                    & copyout='[buf]', firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
             #:else
-                $:GPU_PARALLEL_LOOP(collapse=4, private='[fi0, fj0, fk0, ddi, ddj, ddk, acc, wy]', firstprivate='[cyl, jcy, lcy]')
+                $:GPU_PARALLEL_LOOP(collapse=4, private='[fi0, fj0, fk0, ddi, ddj, ddk, acc, wy, ip, sg, cdk, sdk]', &
+                                    & firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
             #:endif
             do i = 1, amr_nst
                 do ck = bl3, bh3
@@ -1194,13 +1268,26 @@ contains
                         do ci = bl1, bh1
                             fi0 = (ci - rl1)*rr; fj0 = (cj - rl2)*rr; fk0 = (ck - rl3)*rr
                             acc = 0._wp
+                            ip = i; sg = 0._wp
+                            if (rot .and. i == ivr) then; ip = ivt; sg = -1._wp; end if
+                            if (rot .and. i == ivt) then; ip = ivr; sg = 1._wp; end if
                             do ddk = 0, dk_hi
+                                if (sg /= 0._wp) then
+                                    cdk = cos((real(ddk, wp) - 0.5_wp*real(dk_hi, wp))/real(dk_hi + 1, wp)*dthc)
+                                    sdk = sg*sin((real(ddk, wp) - 0.5_wp*real(dk_hi, wp))/real(dk_hi + 1, wp)*dthc)
+                                end if
                                 do ddj = 0, dj_hi
                                     ! axisymmetric: volume-weighted, the child's r*dr over the mean child's
                                     wy = 1._wp
                                     if (cyl) wy = f_amr_cyl_child_w(jcy + cj, ddj, rr, lcy)
                                     do ddi = 0, rr - 1
-                                        acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, loc), wp)
+                                        if (sg /= 0._wp) then
+                                            acc = acc + wy*(cdk*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, loc), &
+                                                            & wp) + sdk*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, ip, &
+                                                            & loc), wp))
+                                        else
+                                            acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, loc), wp)
+                                        end if
                                     end do
                                 end do
                             end do
