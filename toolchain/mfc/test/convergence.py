@@ -884,9 +884,7 @@ def run_cyl_cross_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
         th = np.broadcast_to((0.5 * (zb[1:] + zb[:-1]))[:, None, None], shape)
         ic = [np.ones(shape), np.zeros(shape), U * np.sin(th), U * np.cos(th), np.full(shape, 1.0 / (gam - 1.0) + 0.5 * U * U), np.ones(shape)]
         for i, v in enumerate(ic, 1):
-            data = np.ascontiguousarray(v, dtype=np.float64).tobytes()
-            with open(os.path.join(tmpdir, "p_all", "p0", "0", f"q_cons_vf{i}.dat"), "wb") as f:
-                f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+            _write_field(tmpdir, 0, i, v)
         _run_targets(case, ["simulation"], 1)
         q = [np.array([_rank_record(tmpdir, 0, s, f"q_cons_vf{i}").reshape(shape) for i in range(1, 6)]) for s in (0, last)]
     names = ("rho", "rho u_x", "rho u_r", "rho u_theta", "E")
@@ -916,9 +914,7 @@ def run_amr_cyl_cross_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
         th = np.broadcast_to((0.5 * (zb[1:] + zb[:-1]))[:, None, None], shape)
         ic = [np.ones(shape), np.zeros(shape), U * np.sin(th), U * np.cos(th), np.full(shape, E), np.ones(shape)]
         for i, v in enumerate(ic, 1):
-            data = np.ascontiguousarray(v, dtype=np.float64).tobytes()
-            with open(os.path.join(tmpdir, "p_all", "p0", "0", f"q_cons_vf{i}.dat"), "wb") as f:
-                f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+            _write_field(tmpdir, 0, i, v)
         _run_targets(case, ["simulation"], 1)
         q_init = np.array([v.ravel() for v in ic[:5]])
         worst0, worstb, nblk = 0.0, 0.0, 0

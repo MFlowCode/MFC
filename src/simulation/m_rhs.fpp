@@ -2336,14 +2336,16 @@ contains
             if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
                 & call s_compute_capillary_hoop_source(q_prim_vf, rhs_vf)
         else if (idir == 3) then  ! z-direction
-            ! In 3D cylindrical z is theta (dz in radians): the divergence is (1/r) dF/dtheta, as in the advection path
+            ! In 3D cylindrical z is theta (dz in radians). The colour function's c div(u) term takes the metric of its advective
+            ! flux, 2 r sin(dz/2), so the two cancel for a uniform c. The viscous, capillary, heat and diffusion fluxes below keep
+            ! (1/r) dF/dtheta with r dz, which differs from it at second order in dz.
             if (surface_tension) then
                 $:GPU_PARALLEL_LOOP(private='[j, k, l, inv_ds]', collapse=3)
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
                             inv_ds = 1._wp/dz(l)
-                            if (grid_geometry == 3) inv_ds = inv_ds/y_cc(k)
+                            if (grid_geometry == 3) inv_ds = 1._wp/(2._wp*sin(5.e-1_wp*dz(l))*y_cc(k))
                             rhs_vf(eqn_idx%c)%sf(j, k, l) = rhs_vf(eqn_idx%c)%sf(j, k, l) + inv_ds*q_prim_vf(eqn_idx%c)%sf(j, k, &
                                    & l)*(flux_src_rs_vf(j, k, l, eqn_idx%adv%beg) - flux_src_rs_vf(j, k, l - 1, eqn_idx%adv%beg))
                         end do

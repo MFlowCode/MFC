@@ -1,10 +1,10 @@
-This file was created on 2026-12-09 10:00:25.491417.
+This file was created on 2026-12-09 12:57:42.486126.
 
 mfc.sh:
 
-    Invocation: test --generate -o 02772BF1 4C1D77D7 4CEF5A7E 5A74C84C 6FEA09D2 8055D561 872A4241 88FB3D08 8E8B5ACD 9B1B63E4 A4D601A3 AF351991 BFEC45F3 D01B6EC2 E46F0A5D ED076E89 FBD81266 --no-gpu --no-mpi -j 8
+    Invocation: test --generate -o 88FB3D08 --no-gpu --no-mpi -j 2
     Lock:       mpi=No & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        605c677d4c45b9ec67678619fb0731e826056765 on cyl-fixes (dirty)
+    Git:        2d6948642fdb66f8eb09ced4a4ed0d4e9b4542a7 on cyl-fixes (dirty)
 
 simulation:
 
