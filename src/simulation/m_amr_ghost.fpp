@@ -123,7 +123,7 @@ contains
         real(wp)                                           :: av, asum
         real(wp)                                           :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
         integer                                            :: jc, ivr, ivt  !< 3D cylindrical momentum pair (AMR_CYL3_PROLONG_PAIR)
-        real(wp)                                           :: a1, a2, cr(-2:2), sr(-2:2), rv(2), dthc
+        real(wp)                                           :: a1, a2, cd, sd, rv1, rv2, dthc
         logical                                            :: rot
 
         ! patch-local coarse index = row coarse origin (global) + f/rr - patch frame; fine indices are block-local
@@ -138,7 +138,7 @@ contains
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(private='[s, lo, hi, md, r, n1, n2, fi, fj, fk, i, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, &
                             & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz, iq, jc, a1, &
-                            & a2, cr, sr, rv, dthc]')
+                            & a2, cd, sd, rv1, rv2, dthc]')
         do g = 0, stot - 1
             lo = 1; hi = nsl
             do while (lo < hi)

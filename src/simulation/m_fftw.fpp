@@ -189,12 +189,14 @@ contains
     !> Limits the filtered rows 0:nr (row k is global ring j0 + k) against the unfiltered ones in fb_tmp. Truncating the azimuthal
     !! modes of a ring that holds a jump over- and undershoots, which can leave a negative density or internal energy. Each filtered
     !! line is pulled back toward a target T that has the same sum and cannot overshoot, the averages of the unfiltered line over
-    !! chunks of cells: q = T + t (q - T), with one t in [0, 1] per line for every variable. t is the largest value that keeps each
-    !! partial density and volume fraction inside the range it had on the line before filtering, and the internal energy above its
-    !! smallest value there (the internal energy is concave in the conservative variables, so the bound holds along the segment).
-    !! The bounds are widened by fl_relax (min/max)^2 times that range: fl_relax times the range on a nearly uniform line, where
-    !! truncating a smooth profile overshoots its extremes slightly, and nothing across a strong jump. A line whose truncation stays
-    !! inside the bounds has t = 1 and keeps the plain filter. Momentum is in Cartesian components here.
+    !! chunks of cells: q = T + t (q - T) with t in [0, 1]. First every partial density takes the largest t that keeps it inside the
+    !! range it had on the line before filtering, and the volume fractions together take the largest t that does so for all of them
+    !! (one factor, so their sum is kept). Then one further factor for every variable of the line keeps the internal energy above
+    !! its smallest value on the unfiltered line (the internal energy is concave in the conservative variables, so the bound holds
+    !! along the segment to T). A variable's own factor depends only on that variable, so a nearly uniform field cannot set the
+    !! factor of one that varies. The bounds are widened by fl_relax (min/max)^2 times the range: fl_relax times the range on a
+    !! nearly uniform line, where truncating a smooth profile overshoots its extremes slightly, and nothing across a strong jump. A
+    !! line whose truncation stays inside the bounds keeps the plain filter. Momentum is in Cartesian components here.
     subroutine s_cyl_limit_filtered_rings(q_cons_vf, nr, j0)
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
@@ -294,14 +296,19 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        ! The factor of each line so far, and the bound on its internal energy: its smallest value on the unfiltered line
+        ! The volume fractions share one factor, so that their sum is kept. The bound on the internal energy of each line: its
+        ! smallest value on the unfiltered line
         $:GPU_PARALLEL_LOOP(collapse=2, private='[i, j, k, l, t, e0, e1, lo]', copyin='[nr]')
         do k = 0, nr
             do j = 0, m
                 t = 1._wp
                 $:GPU_LOOP(parallelism='[seq]')
-                do i = 1, sys_size
+                do i = eqn_idx%adv%beg, eqn_idx%adv%end
                     t = min(t, fl_ti(j, k, i))
+                end do
+                $:GPU_LOOP(parallelism='[seq]')
+                do i = eqn_idx%adv%beg, eqn_idx%adv%end
+                    fl_ti(j, k, i) = t
                 end do
                 e0 = huge(1._wp); e1 = -huge(1._wp)
                 $:GPU_LOOP(parallelism='[seq]')
@@ -310,28 +317,28 @@ contains
                 end do
                 lo = e0 - 1.e3_wp*epsilon(1._stp)*max(abs(e0), abs(e1))
                 if (e0 > 0._wp) lo = lo - fl_relax*(e1 - e0)*(e0/e1)**2
-                fl_tl(j, k) = t; fl_elo(j, k) = lo
+                fl_tl(j, k) = 1._wp; fl_elo(j, k) = lo
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        ! The further factor each cell allows: its internal energy at the line's factor against the target's
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, t, lo, rho, ke, e, et]', copyin='[nr]')
+        ! The further factor each cell allows: its internal energy with the factors above against the target's
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, lo, rho, ke, e, et]', copyin='[nr]')
         do k = 0, nr
             do j = 0, m
                 do l = 0, p
-                    t = fl_tl(j, k); lo = fl_elo(j, k)
+                    lo = fl_elo(j, k)
                     rho = 0._wp; ke = 0._wp
                     $:GPU_LOOP(parallelism='[seq]')
                     do ii = eqn_idx%cont%beg, eqn_idx%cont%end
-                        rho = rho + fl_avg(l, j, k, ii) + t*(real(q_cons_vf(ii)%sf(j, k, l), wp) - fl_avg(l, j, k, ii))
+                        rho = rho + fl_avg(l, j, k, ii) + fl_ti(j, k, ii)*(real(q_cons_vf(ii)%sf(j, k, l), wp) - fl_avg(l, j, k, &
+                                           & ii))
                     end do
                     $:GPU_LOOP(parallelism='[seq]')
                     do ii = eqn_idx%mom%beg, eqn_idx%mom%end
-                        ke = ke + (fl_avg(l, j, k, ii) + t*(real(q_cons_vf(ii)%sf(j, k, l), wp) - fl_avg(l, j, k, ii)))**2
+                        ke = ke + real(q_cons_vf(ii)%sf(j, k, l), wp)**2
                     end do
-                    e = fl_avg(l, j, k, eqn_idx%E) + t*(real(q_cons_vf(eqn_idx%E)%sf(j, k, l), wp) - fl_avg(l, j, k, &
-                               & eqn_idx%E)) - 0.5_wp*ke/max(rho, sgm_eps)
+                    e = real(q_cons_vf(eqn_idx%E)%sf(j, k, l), wp) - 0.5_wp*ke/max(rho, sgm_eps)
                     fl_e(l, j, k) = 1._wp
                     if (e < lo) then
                         rho = 0._wp; ke = 0._wp
@@ -359,7 +366,7 @@ contains
                 do l = 0, p
                     t = min(t, fl_e(l, j, k))
                 end do
-                fl_tl(j, k) = fl_tl(j, k)*t
+                fl_tl(j, k) = t
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
@@ -369,9 +376,9 @@ contains
             do k = 0, nr
                 do j = 0, m
                     do l = 0, p
-                        if (fl_tl(j, k) < 1._wp) then
-                            q_cons_vf(i)%sf(j, k, l) = real(fl_avg(l, j, k, i) + fl_tl(j, k)*(real(q_cons_vf(i)%sf(j, k, l), &
-                                      & wp) - fl_avg(l, j, k, i)), stp)
+                        if (fl_tl(j, k)*fl_ti(j, k, i) < 1._wp) then
+                            q_cons_vf(i)%sf(j, k, l) = real(fl_avg(l, j, k, i) + fl_tl(j, k)*fl_ti(j, k, &
+                                      & i)*(real(q_cons_vf(i)%sf(j, k, l), wp) - fl_avg(l, j, k, i)), stp)
                         end if
                     end do
                 end do

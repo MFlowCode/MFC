@@ -1,12 +1,12 @@
-This file was created on 2026-12-09 02:48:26.916819.
+This file was created on 2026-12-09 09:24:18.002881.
 
 mfc.sh:
 
-    Invocation: test --generate -o 02772BF1 4C1D77D7 4CEF5A7E 5A74C84C 6FEA09D2 8055D561 872A4241 88FB3D08 8E8B5ACD 9B1B63E4 A4D601A3 AF351991 BFEC45F3 D01B6EC2 E46F0A5D ED076E89 FBD81266 --no-gpu --no-mpi -j 12
+    Invocation: test --generate -o 02772BF1 4C1D77D7 4CEF5A7E 5A74C84C 6FEA09D2 8055D561 872A4241 88FB3D08 8E8B5ACD 9B1B63E4 A4D601A3 AF351991 BFEC45F3 D01B6EC2 E46F0A5D ED076E89 FBD81266 --no-gpu --no-mpi -j 8
     Lock:       mpi=No & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        417bc88e355c176d894db3bf3601ee24c67ce1e2 on cyl-fixes (dirty)
+    Git:        b9abce196b5db15e9181e1ec53928ee9bf1da03f on cyl-fixes (dirty)
 
-simulation:
+pre_process:
 
     CMake Configuration:
     
@@ -15,8 +15,8 @@ simulation:
         C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
         Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
     
-        PRE_PROCESS   : OFF
-        SIMULATION    : ON
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
         POST_PROCESS  : OFF
         SYSCHECK      : OFF
         DOCUMENTATION : OFF
@@ -40,7 +40,7 @@ simulation:
         OMPI_CXX : 
         OMPI_FC  : 
 
-syscheck:
+simulation:
 
     CMake Configuration:
     
@@ -50,9 +50,9 @@ syscheck:
         Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
     
         PRE_PROCESS   : OFF
-        SIMULATION    : OFF
+        SIMULATION    : ON
         POST_PROCESS  : OFF
-        SYSCHECK      : ON
+        SYSCHECK      : OFF
         DOCUMENTATION : OFF
         ALL           : OFF
     
@@ -108,7 +108,7 @@ post_process:
         OMPI_CXX : 
         OMPI_FC  : 
 
-pre_process:
+syscheck:
 
     CMake Configuration:
     
@@ -117,10 +117,10 @@ pre_process:
         C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
         Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
     
-        PRE_PROCESS   : ON
+        PRE_PROCESS   : OFF
         SIMULATION    : OFF
         POST_PROCESS  : OFF
-        SYSCHECK      : OFF
+        SYSCHECK      : ON
         DOCUMENTATION : OFF
         ALL           : OFF
     

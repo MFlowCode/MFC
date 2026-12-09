@@ -498,7 +498,7 @@ contains
         type(scalar_field), dimension(amr_nst), intent(in) :: qc
         integer, intent(in) :: loc                !< flat-store slot of the fine target
         integer :: jc, ivr, ivt
-        real(wp) :: a1, a2, cr(-2:2), sr(-2:2), rv(2), dthc
+        real(wp) :: a1, a2, cd, sd, rv1, rv2, dthc
         integer :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, ky, kz, wy, wz, iq, jcy, lcy
         real(wp) :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         real(wp) :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
@@ -517,7 +517,7 @@ contains
         quart = amr_prolong == 2; wy = merge(2, 0, d2); wz = merge(2, 0, d3); cyl = amr_cyl
         ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
         $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, ky, kz, q5, pl, ln, iq, &
-                            & jc, a1, a2, cr, sr, rv]', firstprivate='[cyl, jcy, lcy, dthc, ivr, ivt]')
+                            & jc, a1, a2, cd, sd, rv1, rv2]', firstprivate='[cyl, jcy, lcy, dthc, ivr, ivt]')
         do fk = 0, pp
             do fj = 0, nn
                 do fi = 0, mm
@@ -552,7 +552,7 @@ contains
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         logical                                            :: d2, d3, bad, skip_alpha, cyl
         integer                                            :: jc, kz, ivr, ivt  !< 3D cylindrical momentum pair
-        real(wp)                                           :: a1, a2, cr(-2:2), sr(-2:2), rv(2), dthc
+        real(wp)                                           :: a1, a2, cd, sd, rv1, rv2, dthc
         logical                                            :: rot
 
         ox = amr_cpat_off(1); oy = amr_cpat_off(2); oz = amr_cpat_off(3)
@@ -567,7 +567,7 @@ contains
         if (cyl) call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), jcy, lcy)
         rot = amr_cyl3; ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, a, b, c, fi, fj, fk, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, &
-                            & bad, jc, kz, a1, a2, cr, sr, rv]', firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
+                            & bad, jc, kz, a1, a2, cd, sd, rv1, rv2]', firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
         do pk = 0, nz - 1
             do pj = 0, ny - 1
                 do pi = 0, nx - 1
