@@ -1,44 +1,10 @@
-This file was created on 2026-12-09 09:24:31.022914.
+This file was created on 2026-12-09 10:00:37.470915.
 
 mfc.sh:
 
     Invocation: test --generate -o 02772BF1 4C1D77D7 4CEF5A7E 5A74C84C 6FEA09D2 8055D561 872A4241 88FB3D08 8E8B5ACD 9B1B63E4 A4D601A3 AF351991 BFEC45F3 D01B6EC2 E46F0A5D ED076E89 FBD81266 --no-gpu --no-mpi -j 8
     Lock:       mpi=No & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        b9abce196b5db15e9181e1ec53928ee9bf1da03f on cyl-fixes (dirty)
-
-pre_process:
-
-    CMake Configuration:
-    
-        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
-    
-        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
-        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
-    
-        PRE_PROCESS   : ON
-        SIMULATION    : OFF
-        POST_PROCESS  : OFF
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : OFF
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : cc
-        CXX      : CC
-        FC       : ftn
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
+    Git:        605c677d4c45b9ec67678619fb0731e826056765 on cyl-fixes (dirty)
 
 simulation:
 
@@ -121,6 +87,40 @@ syscheck:
         SIMULATION    : OFF
         POST_PROCESS  : OFF
         SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-cylfix/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : cc
+        CXX      : CC
+        FC       : ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
         DOCUMENTATION : OFF
         ALL           : OFF
     
