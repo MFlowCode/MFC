@@ -34,6 +34,7 @@ from .convergence import (
     run_csf_drop_period,
     run_csf_static_drop,
     run_curvature_cap,
+    run_cyl_cross_axis,
     run_cyl_wall_swirl,
     run_drop_mode2,
     run_dt_sweep,
@@ -976,6 +977,13 @@ def _cyl_wall_checks(cases):
     for label, wall in (("slip", {"bc_y%end": -15}), ("reflective", {"bc_y%end": -2}), ("no-slip", {"bc_y%end": -16, "bc_y%ve3": 0.1})):
         spec = ConvergenceSpec(runner=run_cyl_wall_swirl, case_path="", expected_order=0.0, tol=1.0e-10, params={**cyl, **wall})
         cases.append(define_convergence_case(f"Convergence -> 3D Cylindrical -> {label} wall at r = R -> solid-body rotation", spec))
+    # A uniform flow across the axis is steady: the wedge cells keep it to round-off (exact azimuthal face projection, Cartesian
+    # velocity components in the azimuthal reconstruction and in the axis filter)
+    cross = {k: v for k, v in cyl.items() if not k.startswith("fluid_pp(1)%Re") and k != "weno_Re_flux"}
+    cross.update({"bc_y%end": -3, "dt": 1.0e-3, "t_step_stop": 20, "t_step_save": 20})
+    for label, rs in (("HLL", {"riemann_solver": 1}), ("HLLC", {"riemann_solver": 2})):
+        spec = ConvergenceSpec(runner=run_cyl_cross_axis, case_path="", expected_order=0.0, tol=1.0e-10, params={**cross, **rs})
+        cases.append(define_convergence_case(f"Convergence -> Cylindrical -> uniform flow across the axis -> {label}", spec))
     # Off-axis disk on an x face (Cartesian y, z) and a circle on r = R across theta = 0 (arc length R dtheta, wrapped)
     patches = {"num_bc_patches": 2, "bc_x%beg": -3, "bc_x%end": -3, "bc_y%end": -3}
     for i, (d, loc, typ, c, rad) in enumerate([(1, -1, -16, {2: 0.35, 3: -0.2}, 0.3), (2, 1, -15, {1: 0.5, 3: 0.1}, 0.4)], 1):

@@ -89,6 +89,31 @@ contains
 
     end function f_fourier_ring_modes
 
+    !> Swaps the r-theta momentum components of rings 0:nr between the local (r, theta) basis and the Cartesian one. A flow that
+    !! crosses the axis has r and theta components that vary as sin/cos around a ring though the vector is smooth; the filter acts
+    !! on the Cartesian components, where a uniform momentum is the ring's mode 0. The map is its own inverse.
+    subroutine s_cyl_swap_momentum_basis(q_cons_vf, nr)
+
+        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
+        integer, intent(in)                                    :: nr
+        integer                                                :: j, k, l
+        real(wp)                                               :: a, b, sn, cs
+
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, a, b, sn, cs]', copyin='[nr]')
+        do l = 0, p
+            do k = 0, nr
+                do j = 0, m
+                    sn = sin(z_cc(l)); cs = cos(z_cc(l))
+                    a = q_cons_vf(eqn_idx%mom%beg + 1)%sf(j, k, l); b = q_cons_vf(eqn_idx%mom%end)%sf(j, k, l)
+                    q_cons_vf(eqn_idx%mom%beg + 1)%sf(j, k, l) = a*sn + b*cs
+                    q_cons_vf(eqn_idx%mom%end)%sf(j, k, l) = a*cs - b*sn
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_cyl_swap_momentum_basis
+
     !> The azimuthal filter on an AMR fine block in 3D cylindrical coordinates, whose frame spans the whole azimuth (p + 1 cells).
     !! Its row k is global fine ring jg = amr_cyl_j0 + k of level ratio amr_cyl_rl; rings jg < amr_cyl_rl*(fourier_rings + 1), the
     !! radius level 0 filters, keep f_fourier_ring_modes(jg, p + 1) modes, the level-0 rule at the fine ring index. The FFT plans
@@ -133,6 +158,8 @@ contains
             @:ALLOCATE(fb_tmp(0:np - 1, 0:m, 0:nr, 1:sys_size))
         end if
 
+        call s_cyl_swap_momentum_basis(q_cons_vf, nr)
+
         $:GPU_PARALLEL_LOOP(collapse=4, copyin='[np, nr]')
         do i = 1, sys_size
             do k = 0, nr
@@ -165,6 +192,8 @@ contains
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
+
+        call s_cyl_swap_momentum_basis(q_cons_vf, nr)
 
     end subroutine s_apply_fourier_filter_block
 
@@ -236,6 +265,7 @@ contains
         ! Restrict filter to processors that have cells adjacent to axis
 
         if (bc_y%beg >= 0) return
+        call s_cyl_swap_momentum_basis(q_cons_vf, min(fourier_rings, n))
 #if defined(MFC_GPU)
         $:GPU_PARALLEL_LOOP(collapse=3)
         do k = 1, sys_size
@@ -370,6 +400,7 @@ contains
             end do
         end do
 #endif
+        call s_cyl_swap_momentum_basis(q_cons_vf, min(fourier_rings, n))
 
     end subroutine s_apply_fourier_filter
 

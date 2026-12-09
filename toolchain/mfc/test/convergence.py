@@ -867,6 +867,36 @@ def run_cyl_wall_swirl(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return ok_t and ok_p, "\n".join(lines) + "\n"
 
 
+def run_cyl_cross_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """3D cylinder (one fluid, model_eqns 2) holding a uniform flow U across the axis, (u_r, u_theta) = U (sin, cos)(theta) with
+    uniform density and pressure, advanced spec.params["t_step_stop"] steps. The flow is an exact steady state of the Euler
+    equations, and of the wedge-shaped cells too once their azimuthal faces are projected with the exact half angle: every
+    conserved field must stay at its initial value within spec.tol. With the small-angle metric r*dtheta the momentum residual
+    is O(dtheta^2/r), O(1) at the axis."""
+    params = {**spec.params, "parallel_io": "F"}
+    U, gam = 1.5, 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+    shape = (int(params["p"]) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+    last = int(params["t_step_stop"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        case = _write_case(tmpdir, spec, params)
+        _run_targets(case, ["pre_process"], 1)
+        zb = _rank_record(tmpdir, 0, 0, "z_cb")
+        th = np.broadcast_to((0.5 * (zb[1:] + zb[:-1]))[:, None, None], shape)
+        ic = [np.ones(shape), np.zeros(shape), U * np.sin(th), U * np.cos(th), np.full(shape, 1.0 / (gam - 1.0) + 0.5 * U * U), np.ones(shape)]
+        for i, v in enumerate(ic, 1):
+            data = np.ascontiguousarray(v, dtype=np.float64).tobytes()
+            with open(os.path.join(tmpdir, "p_all", "p0", "0", f"q_cons_vf{i}.dat"), "wb") as f:
+                f.write(struct.pack("i", len(data)) + data + struct.pack("i", len(data)))
+        _run_targets(case, ["simulation"], 1)
+        q = [np.array([_rank_record(tmpdir, 0, s, f"q_cons_vf{i}").reshape(shape) for i in range(1, 6)]) for s in (0, last)]
+    names = ("rho", "rho u_x", "rho u_r", "rho u_theta", "E")
+    dev = [float(np.abs(q[1][i] - q[0][i]).max()) for i in range(5)]
+    passed = bool(np.isfinite(q[1]).all()) and max(dev) <= spec.tol
+    lines = [f"  uniform flow U = {U} across the axis after {last} steps: max change " + ", ".join(f"{n} {d:.2e}" for n, d in zip(names, dev))]
+    lines.append(f"  (exact 0, need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
 def run_patch_bc_cells(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """pre_process of spec.params (3D cylindrical, serial I/O, 1 rank) with circle patch_bc on the x faces and on r = R: the
     face cells each patch tags must be those whose centre lies in the disk, (y, z) = r (sin theta, cos theta) on an x face and
