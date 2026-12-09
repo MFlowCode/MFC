@@ -125,7 +125,7 @@ MFC is an SPEChpc benchmark candidate, part of the JSC JUPITER Early Access Prog
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/res/weakScaling/weakscaling-dark.svg"/>
       <source media="(prefers-color-scheme: light)" srcset="docs/res/weakScaling/weakscaling.svg"/>
-      <img src="docs/res/weakScaling/weakscaling.svg" alt="Weak scaling on El Capitan, Frontier, Alps, and Aurora" width="400"/>
+      <img src="docs/res/weakScaling/weakscaling.svg" alt="Weak scaling on El Capitan, Frontier, Alps, and Aurora" width="520"/>
     </picture>
 </p>
 
