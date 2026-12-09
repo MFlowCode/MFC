@@ -184,7 +184,7 @@ The base is 8 nodes rather than 1 so that every rank exchanges halos with ranks 
 Each run writes its case directory, restart data included, to node-local `/tmp` with ``file_per_process = 'T'``.
 GPU-aware MPI (``rdma_mpi = 'T'``) and host-staged MPI (``rdma_mpi = 'F'``) are both shown.
 
-**16M grid cells per GPU** (`--scaling weak --memory 32`):
+Results are for 16M grid cells per GPU (`--scaling weak --memory 32`):
 
 | Nodes | GPUs | Grid cells | GPU-aware s/rhs | Efficiency | Host-staged s/rhs | Efficiency |
 | ----: | ----: | ----: | ----: | ----: | ----: | ----: |
@@ -196,20 +196,8 @@ GPU-aware MPI (``rdma_mpi = 'T'``) and host-staged MPI (``rdma_mpi = 'F'``) are 
 | 1,024 | 6,144 | 97B | 0.0949 | 96% | 0.0997 | 98% |
 | 2,048 | 12,288 | 194B | 0.0953 | 95% | 0.1026 | 95% |
 
-**4M grid cells per GPU** (`--scaling weak --memory 8`):
-
-| Nodes | GPUs | GPU-aware s/rhs | Efficiency | Host-staged s/rhs | Efficiency |
-| ----: | ----: | ----: | ----: | ----: | ----: |
-| 8 | 48 | 0.0254 | 100% | 0.0273 | 100% |
-| 16 | 96 | 0.0256 | 99% | 0.0276 | 99% |
-| 64 | 384 | 0.0259 | 98% | | |
-| 256 | 1,536 | 0.0262 | 97% | | |
-| 512 | 3,072 | | | 0.0288 | 95% |
-| 1,024 | 6,144 | | | 0.0289 | 94% |
-| 2,048 | 12,288 | | | 0.0298 | 91% |
-
 The 8- and 16-node times are the mean of two runs, which differed by less than 1%.
-GPU-aware MPI is 4-9% faster than host-staged MPI at these sizes.
+GPU-aware MPI is 3-9% faster than host-staged MPI.
 With Aurora's current MPICH, some domain decompositions crash under GPU-aware MPI (an `ofi_pipeline.c` assertion in `MPI_Waitall`); if that happens, use ``rdma_mpi = 'F'``.
 
 ### NVIDIA V100 GPU (historical)
