@@ -545,6 +545,22 @@ contains
 
     end function f_amr_lin
 
+    !> 3D cylindrical: one component of an (r, theta) vector, given in a basis turned by the angle ang from the local one, in the
+    !! local basis. second = .false. returns the r component, .true. the theta component. The (r, theta) basis turns with theta, so
+    !! the components of one vector differ between a cell and its azimuthal neighbours, and between a parent and its children.
+    pure real(wp) function f_amr_cyl3_turn(vr, vt, ang, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: vr, vt, ang
+        logical, intent(in)  :: second
+
+        if (second) then
+            v = vr*sin(ang) + vt*cos(ang)
+        else
+            v = vr*cos(ang) - vt*sin(ang)
+        end if
+
+    end function f_amr_cyl3_turn
+
     !> Admissible fine cell: positive density and (except model 4) positive internal energy; a NaN state is inadmissible.
     pure logical function f_amr_cons_ok(fi, fj, fk, loc) result(ok)
 
