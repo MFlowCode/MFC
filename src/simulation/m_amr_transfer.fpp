@@ -565,12 +565,13 @@ contains
     end subroutine s_prolong_cyl3_pair
 
     !> Positivity safety net: a parent whose children leave the admissible state (non-positive density or internal energy) is
-    !! re-prolonged minmod-limited linear (amr_prolong = 2) and, if still inadmissible, every child takes the parent state.
+    !! re-prolonged minmod-limited linear (amr_prolong = 2) and, if still inadmissible, every child takes the parent state. The
+    !! parent cell's indices are px, py, pz: a local named pi would hide the constant pi.
     impure subroutine s_prolong_guard(qc, loc)
 
         type(scalar_field), dimension(amr_nst), intent(in) :: qc
         integer, intent(in)                                :: loc
-        integer                                            :: i, pi, pj, pk, a, b, c, fi, fj, fk, ci, cj, ck, rrat, ry, rz
+        integer                                            :: i, px, py, pz, a, b, c, fi, fj, fk, ci, cj, ck, rrat, ry, rz
         integer                                            :: ox, oy, oz, il1, il2, il3, nx, ny, nz, advb, adve, spb, spe, jcy, lcy
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         logical                                            :: d2, d3, bad, skip_alpha, cyl
@@ -591,31 +592,31 @@ contains
         rot = amr_cyl3; ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, a, b, c, fi, fj, fk, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, &
                             & bad, vr, vt, cr, ct]', firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
-        do pk = 0, nz - 1
-            do pj = 0, ny - 1
-                do pi = 0, nx - 1
+        do pz = 0, nz - 1
+            do py = 0, ny - 1
+                do px = 0, nx - 1
                     bad = .false.
                     do c = 0, rz - 1
                         do b = 0, ry - 1
                             do a = 0, rrat - 1
-                                fi = pi*rrat + a; fj = pj*ry + b; fk = pk*rz + c
+                                fi = px*rrat + a; fj = py*ry + b; fk = pz*rz + c
                                 if (.not. f_amr_cons_ok(fi, fj, fk, loc)) bad = .true.
                             end do
                         end do
                     end do
                     if (bad) then
-                        ci = il1 + pi - ox; cj = 0; ck = 0
-                        if (d2) cj = il2 + pj - oy
-                        if (d3) ck = il3 + pk - oz
+                        ci = il1 + px - ox; cj = 0; ck = 0
+                        if (d2) cj = il2 + py - oy
+                        if (d3) ck = il3 + pz - oz
                     end if
                     if (bad .and. amr_prolong == 2) then
                         do c = 0, rz - 1
                             do b = 0, ry - 1
                                 do a = 0, rrat - 1
-                                    fi = pi*rrat + a; fj = pj*ry + b; fk = pk*rz + c
+                                    fi = px*rrat + a; fj = py*ry + b; fk = pz*rz + c
                                     xix = (real(a, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                                     xiy = 0._wp; if (d2) xiy = (real(b, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
-                                    if (d2 .and. cyl) xiy = f_amr_cyl_child_xi(jcy + il2 + pj, b, rrat, lcy)
+                                    if (d2 .and. cyl) xiy = f_amr_cyl_child_xi(jcy + il2 + py, b, rrat, lcy)
                                     xiz = 0._wp; if (d3) xiz = (real(c, wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, amr_nst
@@ -654,7 +655,7 @@ contains
                         do c = 0, rz - 1
                             do b = 0, ry - 1
                                 do a = 0, rrat - 1
-                                    if (.not. f_amr_cons_ok(pi*rrat + a, pj*ry + b, pk*rz + c, loc)) bad = .true.
+                                    if (.not. f_amr_cons_ok(px*rrat + a, py*ry + b, pz*rz + c, loc)) bad = .true.
                                 end do
                             end do
                         end do
@@ -665,15 +666,15 @@ contains
                                 do a = 0, rrat - 1
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, amr_nst
-                                        amr_cons_st(pi*rrat + a, pj*ry + b, pk*rz + c, i, loc) = real(qc(i)%sf(ci, cj, ck), wp)
+                                        amr_cons_st(px*rrat + a, py*ry + b, pz*rz + c, i, loc) = real(qc(i)%sf(ci, cj, ck), wp)
                                     end do
                                     if (rot) then
                                         ! the parent's momentum pair, turned into the child's basis
                                         xiz = (real(c, wp) - real(rz - 1, wp)*0.5_wp)/real(rz, wp)
                                         vr = real(qc(ivr)%sf(ci, cj, ck), wp); vt = real(qc(ivt)%sf(ci, cj, ck), wp)
-                                        amr_cons_st(pi*rrat + a, pj*ry + b, pk*rz + c, ivr, loc) = f_amr_cyl3_unturn(vr, vt, &
+                                        amr_cons_st(px*rrat + a, py*ry + b, pz*rz + c, ivr, loc) = f_amr_cyl3_unturn(vr, vt, &
                                                     & xiz*dthc, .false.)
-                                        amr_cons_st(pi*rrat + a, pj*ry + b, pk*rz + c, ivt, loc) = f_amr_cyl3_unturn(vr, vt, &
+                                        amr_cons_st(px*rrat + a, py*ry + b, pz*rz + c, ivt, loc) = f_amr_cyl3_unturn(vr, vt, &
                                                     & xiz*dthc, .true.)
                                     end if
                                 end do
