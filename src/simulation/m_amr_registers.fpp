@@ -495,13 +495,14 @@ contains
         end if
         dthp = 2._wp*pi/real((p_glb + 1)*rlp, wp); scl = 1._wp
         if (rot) scl = real(rr, wp)*sin(0.5_wp*dthp/real(rr, wp))/sin(0.5_wp*dthp)
+        ! The capture kernel below names freg_ring in every geometry, and OpenMP offload needs every array a kernel names to be
+        ! on the device even where the branch never runs: keep it allocated, at full size only where it is used.
+        if (.not. allocated(freg_ring)) then
+            @:ALLOCATE(freg_ring(1:1, 0:0, 1:1, 1:2))
+        end if
         if (rot .and. id == 2) then
-            if (allocated(freg_ring)) then
-                if (size(freg_ring, 2) < maxt1 + 1 .or. size(freg_ring, 3) < nb) then
-                    @:DEALLOCATE(freg_ring)
-                end if
-            end if
-            if (.not. allocated(freg_ring)) then
+            if (size(freg_ring, 1) < sys_size .or. size(freg_ring, 2) < maxt1 + 1 .or. size(freg_ring, 3) < nb) then
+                @:DEALLOCATE(freg_ring)
                 @:ALLOCATE(freg_ring(1:sys_size, 0:maxt1, 1:nb, 1:2))
             end if
             $:GPU_PARALLEL_LOOP(collapse=3, private='[i1, i2, i3, j1, j2, j3, tt, v, vm, vp, ip, dl]', firstprivate='[icap, ivr, &
