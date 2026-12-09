@@ -198,7 +198,7 @@ Results are for 16M grid cells per GPU (`--scaling weak --memory 32`):
 
 The 8- and 16-node times are the mean of two runs, which differed by less than 1%.
 GPU-aware MPI is 3-9% faster than host-staged MPI.
-With Aurora's current MPICH, some domain decompositions crash under GPU-aware MPI (an `ofi_pipeline.c` assertion in `MPI_Waitall`); if that happens, use ``rdma_mpi = 'F'``.
+On Intel GPUs, MFC pads GPU-aware MPI halo messages to a multiple of 64 KiB: Aurora's MPICH crashes (an `ofi_pipeline.c` assertion in `MPI_Waitall`) when the last 1 MiB pipeline chunk of a device message is only a few KiB, which uneven domain decompositions produce.
 
 ### NVIDIA V100 GPU (historical)
 
