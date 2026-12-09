@@ -480,8 +480,8 @@ contains
         rlp = 1; jy0 = 0
         ! 3D cylindrical fine faces. The rr children in theta of a parent face sit at the angles dl = +-dthp/4 (rr = 2) from it,
         ! and the apply takes their plain mean:
-        ! - the (r, theta) momentum pair of each child is a vector: it is taken in Cartesian components and put in the parent's
-        !   basis, on x and r faces;
+        ! - the (r, theta) momentum pair of each child is a vector. On x faces it is mapped to the parent's basis as restriction
+        !   maps the state (f_amr_cyl3_turn). On r faces it is taken in Cartesian components and then in the parent's basis;
         ! - on r faces, the level's flux of a field that varies around the ring as a uniform flow's does is the flux through the
         !   chord of the face (the theta metric is 2 r sin(dtheta/2), s_compute_rhs), and the children's chords are together
         !   longer than the parent's by scl = rr sin(dthp/(2 rr))/sin(dthp/2). The departure of every flux from its mean around
@@ -493,7 +493,8 @@ contains
         if (wcyl .or. rot) then
             rlp = rr**(amr_block_level(amr_cur) - 1); jy0 = rlp*amr_region_lo(2)
         end if
-        dthp = 2._wp*pi/real((p_glb + 1)*rlp, wp); scl = real(rr, wp)*sin(0.5_wp*dthp/real(rr, wp))/sin(0.5_wp*dthp)
+        dthp = 2._wp*pi/real((p_glb + 1)*rlp, wp); scl = 1._wp
+        if (rot) scl = real(rr, wp)*sin(0.5_wp*dthp/real(rr, wp))/sin(0.5_wp*dthp)
         if (rot .and. id == 2) then
             if (allocated(freg_ring)) then
                 if (size(freg_ring, 2) < maxt1 + 1 .or. size(freg_ring, 3) < nb) then
@@ -573,20 +574,28 @@ contains
                                         ip = ivt; if (eq == ivt) ip = ivr
                                         @:FACE_FLUX(vp, ${IX}$, ip)
                                         dl = (real(t2, wp) + 0.5_wp)*dthp/real(rr, wp)
-                                        if (eq == ivr) then
-                                            cy = v*sin(dl) + vp*cos(dl); cz = v*cos(dl) - vp*sin(dl)
+                                        if (id == 1) then
+                                            ! x faces: the child's pair mapped to the parent's basis as restriction does
+                                            dl = dl - (real(t2/rr, wp) + 0.5_wp)*dthp
+                                            if (eq == ivr) then
+                                                v = v - tan(0.5_wp*dl)*vp
+                                            else
+                                                v = v + tan(0.5_wp*dl)*vp
+                                            end if
                                         else
-                                            cy = vp*sin(dl) + v*cos(dl); cz = vp*cos(dl) - v*sin(dl)
-                                        end if
-                                        if (id == 2) then
+                                            if (eq == ivr) then
+                                                cy = v*sin(dl) + vp*cos(dl); cz = v*cos(dl) - vp*sin(dl)
+                                            else
+                                                cy = vp*sin(dl) + v*cos(dl); cz = vp*cos(dl) - v*sin(dl)
+                                            end if
                                             cy = freg_ring(ivr, t1, slot, ${SD}$) + scl*(cy - freg_ring(ivr, t1, slot, ${SD}$))
                                             cz = freg_ring(ivt, t1, slot, ${SD}$) + scl*(cz - freg_ring(ivt, t1, slot, ${SD}$))
-                                        end if
-                                        dl = (real(t2/rr, wp) + 0.5_wp)*dthp
-                                        if (eq == ivr) then
-                                            v = cy*sin(dl) + cz*cos(dl)
-                                        else
-                                            v = cy*cos(dl) - cz*sin(dl)
+                                            dl = (real(t2/rr, wp) + 0.5_wp)*dthp
+                                            if (eq == ivr) then
+                                                v = cy*sin(dl) + cz*cos(dl)
+                                            else
+                                                v = cy*cos(dl) - cz*sin(dl)
+                                            end if
                                         end if
                                     else if (id == 2) then
                                         v = freg_ring(eq, t1, slot, ${SD}$) + scl*(v - freg_ring(eq, t1, slot, ${SD}$))

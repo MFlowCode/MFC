@@ -729,8 +729,8 @@ contains
                     if (rot .and. i == ivt) then; ip = ivr; sg = 1._wp; end if
                     do ddk = 0, dk_hi
                         if (sg /= 0._wp) then
-                            cdk = cos((real(ddk, wp) - 0.5_wp*real(dk_hi, wp))/real(dk_hi + 1, wp)*dthc)
-                            sdk = sg*sin((real(ddk, wp) - 0.5_wp*real(dk_hi, wp))/real(dk_hi + 1, wp)*dthc)
+                            cdk = 1._wp  ! the child's pair in the parent's basis, as f_amr_cyl3_turn
+                            sdk = sg*tan(0.5_wp*(real(ddk, wp) - 0.5_wp*real(dk_hi, wp))/real(dk_hi + 1, wp)*dthc)
                         end if
                         do ddj = 0, dj_hi
                             ! axisymmetric: volume-weighted, the child's r*dr over the mean child's

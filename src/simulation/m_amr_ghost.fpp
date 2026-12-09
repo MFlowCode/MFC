@@ -122,7 +122,7 @@ contains
         real(wp)                                           :: av, asum
         real(wp)                                           :: q5(-2:2), pl(-2:2), ln(-2:2)  !< staged x, y, z
         integer                                            :: ivr, ivt  !< 3D cylindrical: the (r, theta) momentum pair
-        real(wp)                                           :: vr, vt, dthc
+        real(wp)                                           :: dthc, qr(-2:2), qt(-2:2)
         logical                                            :: rot
 
         ! patch-local coarse index = row coarse origin (global) + f/rr - patch frame; fine indices are block-local
@@ -136,7 +136,7 @@ contains
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(private='[s, lo, hi, md, r, n1, n2, fi, fj, fk, i, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, &
-                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz, iq, vr, vt, dthc]')
+                            & zp, ky, kz, q5, pl, ln, ox, oy, oz, lo1, lo2, lo3, loc, lin, av, asum, shx, shy, shz, iq, dthc, qr, qt]')
         do g = 0, stot - 1
             lo = 1; hi = nsl
             do while (lo < hi)
@@ -168,9 +168,6 @@ contains
             ci = lo1 + floor(real(fi, wp)/real(rr, wp)) - ox
             xix = (real(modulo(fi, rr), wp) - real(rr - 1, wp)*0.5_wp)/real(rr, wp)
             lin = .not. quart
-            ! 3D cylindrical: the momentum pair is interpolated as a vector. Each stencil cell's pair is turned into the parent
-            ! cell's basis (a cell kz cells away in theta is at the angle kz*dthc), the two components are interpolated like any
-            ! other variable, and the result is turned into the child's basis at the end.
             dthc = 0._wp
             if (rot) dthc = 2._wp*pi/real((p_glb + 1)*amr_slab_tab(17, s), wp)
             if (quart) then
@@ -181,10 +178,6 @@ contains
                         do ky = -wy, wy
                             do iq = -2, 2
                                 q5(iq) = real(q_coarse(i)%sf(ci + iq, cj + ky, ck + kz), wp)
-                                if (rot .and. (i == ivr .or. i == ivt)) then
-                                    q5(iq) = f_amr_cyl3_turn(real(q_coarse(ivr)%sf(ci + iq, cj + ky, ck + kz), wp), &
-                                       & real(q_coarse(ivt)%sf(ci + iq, cj + ky, ck + kz), wp), real(kz, wp)*dthc, i == ivt)
-                                end if
                             end do
                             pl(ky) = f_amr_quartic_child(q5, xix)
                         end do
@@ -197,6 +190,17 @@ contains
                     if (d3) u0 = f_amr_quartic_child(ln, xiz)
                     amr_cons_st(fi, fj, fk, i, loc) = u0
                 end do
+                if (rot) then
+                    ! 3D cylindrical: the momentum pair is a vector (f_amr_cyl3_pair_fix)
+                    qr = 0._wp; qt = 0._wp
+                    do kz = -2, 2
+                        qr(kz) = real(q_coarse(ivr)%sf(ci, cj, ck + kz), wp); qt(kz) = real(q_coarse(ivt)%sf(ci, cj, ck + kz), wp)
+                    end do
+                    amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + f_amr_cyl3_pair_fix(qr, qt, &
+                                & xiz, dthc, .true., .false.)
+                    amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), wp) + f_amr_cyl3_pair_fix(qr, qt, &
+                                & xiz, dthc, .true., .true.)
+                end if
                 lin = .not. f_amr_cons_ok(fi, fj, fk, loc)  ! inadmissible quartic cell: limited linear instead
             end if
             if (lin) then
@@ -212,21 +216,20 @@ contains
                     zm = u0; zp = u0
                     if (d3) then
                         zm = real(q_coarse(i)%sf(ci, cj, ck - 1), wp); zp = real(q_coarse(i)%sf(ci, cj, ck + 1), wp)
-                        if (rot .and. (i == ivr .or. i == ivt)) then
-                            zm = f_amr_cyl3_turn(real(q_coarse(ivr)%sf(ci, cj, ck - 1), wp), real(q_coarse(ivt)%sf(ci, cj, &
-                                                 & ck - 1), wp), -dthc, i == ivt)
-                            zp = f_amr_cyl3_turn(real(q_coarse(ivr)%sf(ci, cj, ck + 1), wp), real(q_coarse(ivt)%sf(ci, cj, &
-                                                 & ck + 1), wp), dthc, i == ivt)
-                        end if
                     end if
                     amr_cons_st(fi, fj, fk, i, loc) = f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz)
                 end do
-            end if
-            if (rot) then
-                ! from the parent's basis to the child's, which is at the angle xiz*dthc from it
-                vr = real(amr_cons_st(fi, fj, fk, ivr, loc), wp); vt = real(amr_cons_st(fi, fj, fk, ivt, loc), wp)
-                amr_cons_st(fi, fj, fk, ivr, loc) = f_amr_cyl3_turn(vr, vt, -xiz*dthc, .false.)
-                amr_cons_st(fi, fj, fk, ivt, loc) = f_amr_cyl3_turn(vr, vt, -xiz*dthc, .true.)
+                if (rot) then
+                    ! 3D cylindrical: the momentum pair is a vector (f_amr_cyl3_pair_fix)
+                    qr = 0._wp; qt = 0._wp
+                    do kz = -1, 1
+                        qr(kz) = real(q_coarse(ivr)%sf(ci, cj, ck + kz), wp); qt(kz) = real(q_coarse(ivt)%sf(ci, cj, ck + kz), wp)
+                    end do
+                    amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + f_amr_cyl3_pair_fix(qr, qt, &
+                                & xiz, dthc, .false., .false.)
+                    amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), wp) + f_amr_cyl3_pair_fix(qr, qt, &
+                                & xiz, dthc, .false., .true.)
+                end if
             end if
             if (multi) then
                 ! volume fractions: shared limiter switch over all fluids, interpolate + clamp advb..adve-1, alpha_n = 1 - sum

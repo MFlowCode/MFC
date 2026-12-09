@@ -134,17 +134,22 @@ contains
     impure subroutine s_filter_line_buffers(nr, ng)
 
         integer, intent(in) :: nr, ng
-        integer             :: jg, np, sz
+        integer             :: jg, np, sz, n1, n2, n3
 
-        np = p + 1
+        ! The copies only grow, each extent to the largest asked for so far: with AMR the level and its blocks call in turn with
+        ! different extents
+
+        np = p + 1; n1 = np; n2 = m + 1; n3 = nr + 1
         if (allocated(fb_tmp)) then
-            if (size(fb_tmp, 1) < np .or. size(fb_tmp, 2) < m + 1 .or. size(fb_tmp, 3) < nr + 1) then
+            n1 = max(n1, size(fb_tmp, 1)); n2 = max(n2, size(fb_tmp, 2)); n3 = max(n3, size(fb_tmp, 3))
+            if (size(fb_tmp, 1) < n1 .or. size(fb_tmp, 2) < n2 .or. size(fb_tmp, 3) < n3) then
                 @:DEALLOCATE(fb_tmp, fl_avg, fl_ti, fl_tl, fl_elo, fl_e)
             end if
         end if
         if (.not. allocated(fb_tmp)) then
-            @:ALLOCATE(fb_tmp(0:np - 1, 0:m, 0:nr, 1:sys_size), fl_avg(0:np - 1, 0:m, 0:nr, 1:sys_size))
-            @:ALLOCATE(fl_ti(0:m, 0:nr, 1:sys_size), fl_tl(0:m, 0:nr), fl_elo(0:m, 0:nr), fl_e(0:np - 1, 0:m, 0:nr))
+            @:ALLOCATE(fb_tmp(0:n1 - 1, 0:n2 - 1, 0:n3 - 1, 1:sys_size), fl_avg(0:n1 - 1, 0:n2 - 1, 0:n3 - 1, 1:sys_size))
+            @:ALLOCATE(fl_ti(0:n2 - 1, 0:n3 - 1, 1:sys_size), fl_tl(0:n2 - 1, 0:n3 - 1), fl_elo(0:n2 - 1, 0:n3 - 1))
+            @:ALLOCATE(fl_e(0:n1 - 1, 0:n2 - 1, 0:n3 - 1))
         end if
 
         if (allocated(fl_nc)) then
@@ -190,11 +195,11 @@ contains
     end subroutine s_cyl_save_unfiltered_rings
 
     !> Limits the filtered rows 0:nr (row k is global ring j0 + k) against the unfiltered ones in fb_tmp. Truncating the azimuthal
-    !! modes of a ring that holds a jump over- and undershoots, which can leave a negative density or internal energy. Each filtered
-    !! line is pulled back toward a target T that has the same sum and cannot overshoot, the averages of the unfiltered line over
-    !! chunks of cells: q = T + t (q - T), with one t in [0, 1] per line for every variable. t is the largest value that keeps each
-    !! partial density and volume fraction inside the range it had on the line before filtering, and the internal energy above its
-    !! smallest value there (the internal energy is concave in the conservative variables, so the bound holds along the segment).
+    !! modes of a ring that holds a jump over- and undershoots, which can leave a negative density or a pressure below -p_inf. Each
+    !! filtered line is pulled back toward a target T that has the same sum and cannot overshoot, the averages of the unfiltered
+    !! line over chunks of cells: q = T + t (q - T), with one t in [0, 1] per line for every variable. t is the largest value that
+    !! keeps each partial density and advected variable inside the range it had on the line before filtering, and the energy g
+    !! (below) above its smallest value there (g is concave in the conservative variables, so the bound holds along the segment).
     !! The bounds are widened by fl_slack times the line's smallest value, and by fl_relax (min/max)^2 times that range: fl_relax
     !! times the range on a nearly uniform line, where truncating a smooth profile overshoots its extremes slightly, and nothing
     !! across a strong jump. A line whose truncation stays inside the bounds has t = 1 and keeps the plain filter. Momentum is in
@@ -205,8 +210,15 @@ contains
         integer, intent(in)                                    :: nr, j0
         integer                                                :: i, j, k, l, c, nc, l0, l1, np, ii
         real(wp)                                               :: acc, t, r0, r1, lo, hi, tol, qv, tv, rho, ke, e, et, e0, e1, rmx
+        real(wp)                                               :: pinf, cr, ct
+        logical                                                :: stiff
 
         np = p + 1
+        ! The energy the limiter bounds is g = E - |m|^2/(2 rho) - Pi_inf - q_v + Gamma p_inf = Gamma (p + p_inf), with p_inf of
+        ! the stiffest fluid (as s_bound_face_states_zs): for ideal gases the internal energy. Pi_inf, q_v and Gamma are linear in
+        ! the volume fractions and partial densities, so g is concave along the blend.
+        stiff = model_eqns == 2 .or. model_eqns == 3; pinf = 0._wp
+        if (stiff) pinf = maxval(pi_infs(1:num_fluids)/(gammas(1:num_fluids) + 1._wp))
 
         ! The target: every cell takes the average of the unfiltered line over its chunk, the cells l with floor(l*nc/np) = c
         $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l, ii, c, nc, l0, l1, acc]', copyin='[nr, j0, np]')
@@ -242,9 +254,10 @@ contains
                         do l = 1, p
                             r0 = min(r0, fb_tmp(l, j, k, i)); r1 = max(r1, fb_tmp(l, j, k, i))
                         end do
-                        ! Round-off allowance: relative to the line's largest density for a partial density, to 1 for a volume
-                        ! fraction
-                        tol = 1.e3_wp*epsilon(1._stp)
+                        ! Round-off allowance: relative to the line's largest density for a partial density, and to 1 or the
+                        ! line's largest magnitude for an advected variable (a volume fraction, or gamma and pi_inf of the
+                        ! gamma-law model)
+                        tol = 1.e3_wp*epsilon(1._stp)*max(1._wp, abs(r0), abs(r1))
                         if (i <= eqn_idx%cont%end) then
                             rmx = 0._wp
                             $:GPU_LOOP(parallelism='[seq]')
@@ -285,8 +298,8 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        ! Internal energy of the unfiltered cells
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, rho, ke]', copyin='[nr]')
+        ! The energy g of the unfiltered cells
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, rho, ke, cr]', copyin='[nr, stiff, pinf]')
         do k = 0, nr
             do j = 0, m
                 do l = 0, p
@@ -299,13 +312,21 @@ contains
                     do ii = eqn_idx%mom%beg, eqn_idx%mom%end
                         ke = ke + fb_tmp(l, j, k, ii)**2
                     end do
-                    fl_e(l, j, k) = fb_tmp(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps)
+                    cr = 0._wp
+                    if (stiff) then
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do ii = 1, num_fluids
+                            cr = cr + fb_tmp(l, j, k, eqn_idx%adv%beg + ii - 1)*(pi_infs(ii) - gammas(ii)*pinf) + fb_tmp(l, j, k, &
+                                             & eqn_idx%cont%beg + ii - 1)*qvs(ii)
+                        end do
+                    end if
+                    fl_e(l, j, k) = fb_tmp(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps) - cr
                 end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        ! The factor of each line so far, and the bound on its internal energy: its smallest value on the unfiltered line
+        ! The factor of each line so far, and the bound on its energy g: its smallest value on the unfiltered line
         $:GPU_PARALLEL_LOOP(collapse=2, private='[i, j, k, l, t, e0, e1, lo]', copyin='[nr]')
         do k = 0, nr
             do j = 0, m
@@ -326,8 +347,8 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        ! The further factor each cell allows: its internal energy at the line's factor against the target's
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, t, lo, rho, ke, e, et]', copyin='[nr]')
+        ! The further factor each cell allows: its energy g at the line's factor against the target's
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, t, lo, rho, ke, e, et, cr, ct]', copyin='[nr, stiff, pinf]')
         do k = 0, nr
             do j = 0, m
                 do l = 0, p
@@ -341,8 +362,20 @@ contains
                     do ii = eqn_idx%mom%beg, eqn_idx%mom%end
                         ke = ke + (fl_avg(l, j, k, ii) + t*(real(q_cons_vf(ii)%sf(j, k, l), wp) - fl_avg(l, j, k, ii)))**2
                     end do
+                    ! Pi_inf + q_v - Gamma p_inf of the target (ct) and of the filtered cell (cr)
+                    cr = 0._wp; ct = 0._wp
+                    if (stiff) then
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do ii = 1, num_fluids
+                            ct = ct + fl_avg(l, j, k, eqn_idx%adv%beg + ii - 1)*(pi_infs(ii) - gammas(ii)*pinf) + fl_avg(l, j, k, &
+                                             & eqn_idx%cont%beg + ii - 1)*qvs(ii)
+                            cr = cr + real(q_cons_vf(eqn_idx%adv%beg + ii - 1)%sf(j, k, l), &
+                                           & wp)*(pi_infs(ii) - gammas(ii)*pinf) + real(q_cons_vf(eqn_idx%cont%beg + ii &
+                                           & - 1)%sf(j, k, l), wp)*qvs(ii)
+                        end do
+                    end if
                     e = fl_avg(l, j, k, eqn_idx%E) + t*(real(q_cons_vf(eqn_idx%E)%sf(j, k, l), wp) - fl_avg(l, j, k, &
-                               & eqn_idx%E)) - 0.5_wp*ke/max(rho, sgm_eps)
+                               & eqn_idx%E)) - 0.5_wp*ke/max(rho, sgm_eps) - (ct + t*(cr - ct))
                     fl_e(l, j, k) = 1._wp
                     if (e < lo) then
                         rho = 0._wp; ke = 0._wp
@@ -354,7 +387,7 @@ contains
                         do ii = eqn_idx%mom%beg, eqn_idx%mom%end
                             ke = ke + fl_avg(l, j, k, ii)**2
                         end do
-                        et = fl_avg(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps)
+                        et = fl_avg(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps) - ct
                         if (et > e) fl_e(l, j, k) = max((et - lo)/(et - e), 0._wp)
                     end if
                 end do

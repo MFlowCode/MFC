@@ -1078,7 +1078,8 @@ contains
     end subroutine s_cyl_swap_velocity_basis
 
     !> Turns the azimuthal face states' velocity back to (u_r, u_theta) at the face's theta and restores the ring mean: the left
-    !! state of cell l sits at z_cb(l - 1), the right state at z_cb(l).
+    !! state of cell l sits at z_cb(l - 1), the right state at z_cb(l). Reads z_cb of the current frame: AMR blocks are advanced one
+    !! at a time in 3D cylindrical (amr_bat_lim = 1), since a batch of stacked blocks would not carry each member's cell boundaries.
     subroutine s_cyl_face_velocity_to_polar()
 
         integer  :: j, k, l, lb, le, kb, ke, jb, je

@@ -545,21 +545,98 @@ contains
 
     end function f_amr_lin
 
-    !> 3D cylindrical: one component of an (r, theta) vector, given in a basis turned by the angle ang from the local one, in the
-    !! local basis. second = .false. returns the r component, .true. the theta component. The (r, theta) basis turns with theta, so
-    !! the components of one vector differ between a cell and its azimuthal neighbours, and between a parent and its children.
+    !> 3D cylindrical: one component of the (r, theta) momentum pair of a cell at the angle ang from a reference cell, mapped to the
+    !! reference cell's basis. second = .false. returns the r component, .true. the theta component. The (r, theta) basis turns with
+    !! theta, so the components of one vector differ between a cell and its azimuthal neighbours, and between a parent and its
+    !! children. The map is I + tan(ang/2) J, with J a quarter turn: a turn by ang/2 over cos(ang/2), not the turn by ang. With it,
+    !! a pair that is the same around the ring (axisymmetric flow) maps to v + tan(ang/2) J v and a uniform vector maps to u -
+    !! tan(ang/2) J u: both are a constant plus tan(ang/2) times a constant. The coarse-fine transfers are exact for such data, so
+    !! they keep an axisymmetric flow and a uniform flow across the axis, and the children's maps average to the parent.
     pure real(wp) function f_amr_cyl3_turn(vr, vt, ang, second) result(v)
         $:GPU_ROUTINE(parallelism='[seq]')
         real(wp), intent(in) :: vr, vt, ang
         logical, intent(in)  :: second
 
         if (second) then
-            v = vr*sin(ang) + vt*cos(ang)
+            v = vt + tan(0.5_wp*ang)*vr
         else
-            v = vr*cos(ang) - vt*sin(ang)
+            v = vr - tan(0.5_wp*ang)*vt
         end if
 
     end function f_amr_cyl3_turn
+
+    !> Inverse of f_amr_cyl3_turn: a pair given in the reference cell's basis, as the pair of the cell at the angle ang from it.
+    pure real(wp) function f_amr_cyl3_unturn(vr, vt, ang, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: vr, vt, ang
+        logical, intent(in)  :: second
+        real(wp)             :: t
+
+        t = tan(0.5_wp*ang)
+        if (second) then
+            v = (vt - t*vr)/(1._wp + t*t)
+        else
+            v = (vr + t*vt)/(1._wp + t*t)
+        end if
+
+    end function f_amr_cyl3_unturn
+
+    !> 3D cylindrical: the theta interpolation of one component of the mapped pair (f_amr_cyl3_turn) to the child at the offset xiz
+    !! of a parent of width dth. ln holds the component at the parent and its two neighbours each way in theta. The part of ln that
+    !! goes as tan(k dth/2) is taken out, evaluated at the child as tan(xiz dth/2), and the rest is interpolated as any other
+    !! variable. The two children's values still average to ln(0).
+    pure real(wp) function f_amr_cyl3_quartic_theta(ln, xiz, dth) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: ln(-2:2), xiz, dth
+        real(wp)             :: b, w(-2:2)
+        integer              :: k
+
+        b = (ln(1) - ln(-1))/(2._wp*tan(0.5_wp*dth))
+        do k = -2, 2
+            w(k) = ln(k) - tan(0.5_wp*real(k, wp)*dth)*b
+        end do
+        v = f_amr_quartic_child(w, xiz) + tan(0.5_wp*xiz*dth)*b
+
+    end function f_amr_cyl3_quartic_theta
+
+    !> 3D cylindrical: what to add to one component of a child's (r, theta) momentum pair after the pair was interpolated component
+    !! by component as any other variable. qr and qt hold the pair of the parent and of its neighbours in theta (two each way with
+    !! quart, else one), xiz is the child's offset in theta and dth the parent's width. The theta interpolation of the components
+    !! along that line is taken out and replaced by the interpolation of the mapped pair (f_amr_cyl3_turn), mapped to the child's
+    !! basis. The x and r parts stay as interpolated. An axisymmetric pair and a uniform vector both come out exact, and the
+    !! correction of the two children in theta, mapped to the parent's basis, averages to zero.
+    pure real(wp) function f_amr_cyl3_pair_fix(qr, qt, xiz, dth, quart, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: qr(-2:2), qt(-2:2), xiz, dth
+        logical, intent(in)  :: quart, second
+        real(wp)             :: ln(-2:2), c(2), b, xil
+        integer              :: k, jc
+
+        ! the mapped pair of the two exact fields is linear in tan(k dth/2), not in k: hence this offset for the linear slope
+        xil = tan(0.5_wp*xiz*dth)/tan(0.5_wp*dth)
+        do jc = 1, 2
+            do k = -2, 2
+                ln(k) = f_amr_cyl3_turn(qr(k), qt(k), real(k, wp)*dth, jc == 2)
+            end do
+            if (quart) then
+                c(jc) = f_amr_cyl3_quartic_theta(ln, xiz, dth)
+            else
+                c(jc) = f_amr_lin(ln(0), ln(0), ln(0), ln(0), ln(0), ln(-1), ln(1), 0._wp, 0._wp, xil)
+            end if
+        end do
+        if (second) then
+            ln = qt
+        else
+            ln = qr
+        end if
+        if (quart) then
+            b = f_amr_quartic_child(ln, xiz)
+        else
+            b = f_amr_lin(ln(0), ln(0), ln(0), ln(0), ln(0), ln(-1), ln(1), 0._wp, 0._wp, xiz)
+        end if
+        v = f_amr_cyl3_unturn(c(1), c(2), xiz*dth, second) - b
+
+    end function f_amr_cyl3_pair_fix
 
     !> Admissible fine cell: positive density and (except model 4) positive internal energy; a NaN state is inadmissible.
     pure logical function f_amr_cons_ok(fi, fj, fk, loc) result(ok)

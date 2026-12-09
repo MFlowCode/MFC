@@ -27,6 +27,7 @@ from .convergence import (
     run_amp_sweep,
     run_amr_check,
     run_amr_conservation,
+    run_amr_cyl_axisym,
     run_amr_cyl_cross_axis,
     run_amr_uniform,
     run_capillary_axis,
@@ -8899,6 +8900,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         for label, mods in (("static", {}), ("off the axis", off_axis), ("subcycle", {"amr_subcycle": "T"}), ("quartic", {"amr_prolong": 2})):
             spec = ConvergenceSpec(runner=run_amr_cyl_cross_axis, case_path="", expected_order=0.0, tol=1.0e-11, params={**cross, **mods})
             cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> uniform flow across the axis -> {label}", spec))
+            # and an axisymmetric flow with radial and swirl momentum, whose pair is the same around each ring
+            spec = ConvergenceSpec(runner=run_amr_cyl_axisym, case_path="", expected_order=0.0, tol=1.0e-11, params={**cross, **mods})
+            cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> axisymmetric radial and swirl flow -> {label}", spec))
         # amr_check on an annulus r in [0.5, 1.5] (the half-width axis cell keeps a uniform fine grid from nesting the coarse
         # cells): a square on coarse faces inside the block core, which restricts r dr-weighted
         ann = {**BASE_CFG, **axi, "y_domain%beg": 0.5, "y_domain%end": 1.5, "bc_x%beg": -3, "bc_x%end": -3, "dt": 2.0e-3, "t_step_stop": 6}
