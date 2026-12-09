@@ -11,7 +11,7 @@ module m_stage_hooks
     use m_derived_types
     use m_global_parameters
     use m_body_forces, only: s_apply_bodyforces, s_apply_synthetic_turbulence_force
-    use m_fftw, only: s_apply_fourier_filter
+    use m_fftw, only: s_apply_fourier_filter, s_apply_fourier_filter_block
     use m_pressure_relaxation, only: s_pressure_relaxation_procedure
     use m_bubbles_EE, only: s_comp_alpha_from_n
     use m_hypoelastic, only: s_enforce_cont_damage_bounds
@@ -25,9 +25,9 @@ module m_stage_hooks
 
 contains
 
-    !> Sources and closures, before the IB correction. on_block: q_cons is an AMR fine block in its own frame, where the azimuthal
-    !! filter does not apply (it is a whole-ring transform; case_validator rejects cylindrical grids with amr). q_prim is read by
-    !! the synthetic turbulence forcing only.
+    !> Sources and closures, before the IB correction. on_block: q_cons is an AMR fine block in its own frame, which in 3D
+    !! cylindrical coordinates spans the whole azimuth and takes the azimuthal filter on its own rings
+    !! (s_apply_fourier_filter_block). q_prim is read by the synthetic turbulence forcing only.
     impure subroutine s_stage_hooks_pre_ib(q_cons, q_prim, rhs, ldt, on_block, q_T_sf)
 
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_cons, rhs
@@ -40,7 +40,13 @@ contains
 
         if (bodyForces .and. .not. proj_method) call s_apply_bodyforces(q_cons, q_prim, rhs, ldt, on_block, q_T_sf)
         if (synthetic_turbulence) call s_apply_synthetic_turbulence_force(q_cons, q_prim, rhs, ldt)
-        if (grid_geometry == 3 .and. .not. on_block) call s_apply_fourier_filter(q_cons)
+        if (grid_geometry == 3) then
+            if (on_block) then
+                call s_apply_fourier_filter_block(q_cons)
+            else
+                call s_apply_fourier_filter(q_cons)
+            end if
+        end if
         if (model_eqns == model_eqns_6eq .and. (.not. relax)) call s_pressure_relaxation_procedure(q_cons)
         if (adv_n) call s_comp_alpha_from_n(q_cons)
 
@@ -61,7 +67,7 @@ contains
     pure logical function f_stage_hooks_pre_ib_on_block() result(on)
 
         on = (bodyForces .and. .not. proj_method) .or. synthetic_turbulence .or. (model_eqns == model_eqns_6eq .and. (.not. relax) &
-              & ) .or. adv_n
+              & ) .or. adv_n .or. grid_geometry == 3
 
     end function f_stage_hooks_pre_ib_on_block
 

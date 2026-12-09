@@ -102,8 +102,28 @@ contains
         real(stp), optional, dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: pb_in, mv_in
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         type(scalar_field), optional, intent(inout) :: q_T_sf
+        type(int_bounds_info) :: bc_per            !< an AMR fine frame's whole-azimuth theta faces
 
-        if (amr_in_fine_advance) return  ! AMR fine block: ghosts pre-filled from the coarse level
+        ! AMR fine block: ghosts pre-filled from the coarse level, except below the axis of an axisymmetric block resting on it,
+        ! which mirror the block's own rows (its frame reads bc_y%beg as the axis code), and, in 3D cylindrical coordinates, the
+        ! theta ghosts: every block spans the whole azimuth, so they are its own periodic images (after the axis rows, so the
+        ! corners below the axis wrap too)
+
+        if (amr_in_fine_advance) then
+            #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
+                if (cyl_coord .and. n > 0 .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) then
+                    call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, bc_y%beg)
+                end if
+            #:endif
+            #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
+                if (cyl_coord .and. p > 0) then
+                    bc_per%beg = BC_PERIODIC; bc_per%end = BC_PERIODIC
+                    call s_populate_bc_direction(3, -1, bc_per, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, BC_PERIODIC)
+                    call s_populate_bc_direction(3, 1, bc_per, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, BC_PERIODIC)
+                end if
+            #:endif
+            return
+        end if
 
         skip = .false.; if (present(skip_mpi)) skip = skip_mpi
         call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf)
@@ -133,16 +153,17 @@ contains
 
     !> Populate the variable buffers along one direction and location by dispatching the per-cell BC routines over a physical
     !! boundary face; processor boundaries are left to the MPI exchange in s_populate_variables_buffers.
-    impure subroutine s_populate_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_prim_vf, pb_in, mv_in, q_T_sf)
+    impure subroutine s_populate_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_prim_vf, pb_in, mv_in, q_T_sf, bc_whole)
 
         integer, intent(in) :: bc_dir, bc_loc
+        integer, optional, intent(in) :: bc_whole  !< one code for the whole face (an AMR frame wider than bc_type_edge)
         type(int_bounds_info), intent(in) :: bc_bounds
         type(integer_field), intent(in) :: bc_type_edge
         type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf
         real(stp), optional, dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: pb_in, mv_in
         type(scalar_field), optional, intent(inout) :: q_T_sf
         integer :: bc_edge, k_beg, k_end, l_beg, l_end
-        integer :: bc_code, k, l
+        integer :: bc_code, k, l, bc_fix
 
         if (bc_loc == -1) then
             bc_edge = bc_bounds%beg
@@ -161,10 +182,15 @@ contains
             k_beg = -buff_size; k_end = m + buff_size; l_beg = -buff_size; l_end = n + buff_size
         end if
 
-        $:GPU_PARALLEL_LOOP(private='[l, k, bc_code]', collapse=2)
+        bc_fix = 0
+        if (present(bc_whole)) bc_fix = bc_whole
+
+        $:GPU_PARALLEL_LOOP(private='[l, k, bc_code]', collapse=2, copyin='[bc_fix]')
         do l = l_beg, l_end
             do k = k_beg, k_end
-                if (bc_dir == 1) then
+                if (bc_fix /= 0) then
+                    bc_code = bc_fix
+                else if (bc_dir == 1) then
                     bc_code = int(bc_type_edge%sf(0, k, l))
                 else if (bc_dir == 2) then
                     bc_code = int(bc_type_edge%sf(k, 0, l))

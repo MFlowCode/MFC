@@ -102,6 +102,7 @@
             "m_box",
             "m_amr",
             "m_amr_state",
+            "m_amr_cyl",
             "m_amr_distribution",
             "m_amr_wave",
             "m_amr_store",

@@ -905,7 +905,8 @@ can therefore be removed once CI no longer uses 24.3.
 
 A temporary whose size or layout amdflang cannot fix at compile time becomes a per-thread device heap
 allocation (`__llvm_libc::gpu::allocate`, `malloc`, or `__kmpc_alloc_shared`) at every launch. CCE does the
-same for some of them (`__cray_device_alloc_vla`). Such a kernel can run 30x slower and use gigabytes of
+same for some of them (`__cray_device_alloc_vla`), and NVHPC does it for a `GPU_ROUTINE` local sized at run time
+(`DEVICE FORTRAN AUTO ALLOCATION FAILED` once the heap is exhausted). Such a kernel can run 30x slower and use gigabytes of
 extra device memory. Not every use of these forms allocates, but each one has in MFC. Inside a GPU
 kernel or `GPU_ROUTINE`, write the alternative instead:
 
@@ -1034,6 +1035,14 @@ the answer is wrong, or one backend diverges from all the others.
   to 4.6 ms on a 20-particle cloud, +62 % per step), with correct results. Assign the
   expression to a local array first. Look for the remark in the build's `-Minfo` output, or
   for one kernel that dominates an `nsys` profile after a small change.
+- **In a kernel body, assign an array-valued function's result straight to a private array that is not
+  among its arguments.** When the result is used in an expression (`f_ib_cell_xyz(i, j, k) - center`) or
+  overwrites an argument (`r = f_cyl_to_cart(r)`), NVHPC 25.5 (OpenACC and OpenMP) puts the result in a
+  temporary in the host routine. The kernel then shares it across all threads, whether the call is inlined
+  or not. `-Minfo` lists it as a numbered copy of the result name, `default present(xyz8(:))` (OpenACC) or
+  `implicit map(tofrom:xyz8(:))` (OpenMP). In PR #2605, the IB marker kernels raced on this
+  temporary, and a sphere marked no cells. The moving-wall force of `s_accumulate_ib_face_fluxes` raced in
+  the same way. AMD and Cray were correct. Write `x = f(...)`, then `x = x - c`.
 - **Run `GPU_UPDATE(device=...)` and `GPU_ENTER_DATA` of static module data only after the
   rank is bound to its GPU.** `s_mpi_initialize` (`src/common/m_mpi_common.fpp`) updated
   `num_procs` and `proc_rank` on the device before `s_initialize_mpi_domain`

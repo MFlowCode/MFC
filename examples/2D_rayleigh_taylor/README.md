@@ -22,7 +22,7 @@ quadratic eigenproblem, which gives 6.507 1/s, whereas sqrt(A g k) = 12.41 1/s w
 | 64 | NVIDIA A100 | 6.4560 | -0.78 % |
 | 100 | NVIDIA A100 | 6.4611 | -0.70 % |
 
-The 32-cell CPU run takes 66 minutes, and the 100-cell GPU run takes about 1.5 hours. For NVIDIA GPUs, use
-`--case-optimization` ([#2466](https://github.com/MFlowCode/MFC/issues/2466)). See @ref validation_interface_instabilities.
+The 32-cell CPU run takes 66 minutes, and the 100-cell GPU run takes about 1.5 hours. On GPUs,
+`--case-optimization` makes it faster. See @ref validation_interface_instabilities.
 
 This case runs without `mpp_lim`, which breaks pressure equilibrium at material interfaces (see `mpp_lim` in @ref case).

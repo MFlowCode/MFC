@@ -280,8 +280,8 @@ contains
         do i = 1, num_ibs
             #:for VAR in [ 'radius', 'length_x', 'length_y', 'length_z', &
                 & 'x_centroid', 'y_centroid', 'z_centroid', 'slip', 'mass', 'v_blow', &
-                & 'Twall', 'rho_solid', 'cp_solid', 'emissivity', 'T_rad', 'heat_power', 'burn_rate_exp', 'burn_rate_pref', &
-                & 'wall_column_len', 'inj_rho', 'inj_radius', 'inj_swirl', 'inj_tau']
+                & 'Twall', 'thermal_layer', 'rho_solid', 'cp_solid', 'emissivity', 'T_rad', 'heat_power', 'burn_rate_exp', &
+                & 'burn_rate_pref', 'wall_column_len', 'inj_rho', 'inj_radius', 'inj_swirl', 'inj_tau']
                 call MPI_BCAST(patch_ib(i)%${VAR}$, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)
             #:endfor
             #:for VAR in ['vel', 'angular_vel', 'angles', 'kin_hinge', 'kin_offset', 'inj_center']

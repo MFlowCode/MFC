@@ -22,7 +22,11 @@ module m_amr_advance
         & s_update_mib, s_ibm_reset_fine_park, moving_immersed_boundary_flag, num_gps, f_ibm_fine_gps, s_ibm_pack_fine_tcond, &
         & s_ibm_fine_tcond_from_box, s_write_tcond_records, f_tcond_open, s_read_tcond_box, s_prescribed_kinematics, &
         & s_update_ib_rotation_matrices, s_fill_uncovered_cells, s_add_swept_cells, f_ib_swept_weight, s_ib_shell_mass, &
-        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers
+        & s_conserve_ib_mass, ib_exchange, ib_dt_frac, ib_poses_kept, s_ib_check_poses_kept, ib_markers, ib_wall_col, &
+        & s_ibm_wall_columns, s_wc_records, s_wc_from_box, f_wall_column_dt, s_ib_flux_wall_slab, s_wc_book_cut, &
+        & f_ib_stage_weight, f_ib_cov_mode
+    use m_ib_wall_column, only: wc_nrec, f_wc_count
+    use m_variables_conversion, only: s_convert_conservative_to_primitive_variables
     use m_amr_state
     use m_amr_rk_update, only: s_amr_fine_rk_update_batch
     use m_amr_distribution
@@ -35,7 +39,7 @@ module m_amr_advance
 
     private
     public :: s_amr_fine_stage_advance_batched, s_amr_setup_ib, s_amr_fine_stage_ib, s_amr_ib_tcond_restart, s_amr_ib_pose_begin, &
-        & s_amr_ib_pose, s_amr_ib_mass
+        & s_amr_ib_pose, s_amr_ib_mass, f_amr_wall_column_dt
 
     !> Subcycling with prescribed motion: the bodies' step-end pose (host), and the coarse step's t_step and dt
     type(ib_patch_parameters), allocatable :: ib_end(:)
@@ -69,73 +73,145 @@ contains
     end subroutine s_amr_setup_ib
 
     !> Write (wrt) or restore the T_cond of the fine blocks' ghosts: one ib_tcond file per level, keyed by the level's global cell
-    !! index like the coarse file (s_write_ib_conduction_temperature). Collective; the restore follows s_amr_setup_ib.
+    !! index like the coarse file (s_write_ib_conduction_temperature), and so their wall columns (ib_wcol). Collective; the restore
+    !! follows s_amr_setup_ib.
     impure subroutine s_amr_ib_tcond_restart(t_step, wrt)
 
-        integer, intent(in)                     :: t_step
-        logical, intent(in)                     :: wrt
-        real(wp), allocatable, dimension(:,:)   :: rec
-        real(wp), allocatable, dimension(:,:,:) :: tc
-        integer(kind=8)                         :: head(4)
-        integer(kind=8), allocatable            :: tab(:,:)
-        integer                                 :: lev, islot, k, n_f, file_unit, s(3), save_cur
+        integer, intent(in)                   :: t_step
+        logical, intent(in)                   :: wrt
+        real(wp), allocatable, dimension(:,:) :: rec
+        integer(kind=8)                       :: head(4)
+        integer(kind=8), allocatable          :: tab(:,:)
+        integer                               :: lev, islot, k, file_unit, save_cur, nr
+        logical                               :: wc
 
         save_cur = amr_cur
         do lev = 1, amr_max_level
-            if (wrt) then
-                allocate (rec(4, max(sum([(f_ibm_fine_gps(islot), islot=1, amr_num_blocks)]), 1)))
-                k = 0
-            else if (.not. f_tcond_open(t_step, lev, file_unit, head, tab)) then
-                cycle
-            end if
-            do islot = 1, amr_num_blocks
-                call s_amr_select_slot(islot)
-                n_f = f_ibm_fine_gps(islot)
-                if (.not. amr_rank_owns_block .or. amr_block_level(islot) /= lev .or. n_f == 0) cycle
-                ! the block's first cell in the level's global indices
-                s = 0
-                #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
-                    if (amr_dim(${D}$)) s(${D}$) = nint((amr_slots(islot)%${X}$_cc(0) - glb_bounds(${D}$)%beg) &
-                        & /amr_slots(islot)%d${X}$(0) - 0.5_wp)
-                #:endfor
+            do nr = 4, merge(wc_nrec, 4, ib_wall_col), wc_nrec - 4
+                wc = nr /= 4
                 if (wrt) then
-                    call s_ibm_pack_fine_tcond(islot, s, rec(:,k + 1:k + n_f))
-                    k = k + n_f
+                    allocate (rec(nr, max(sum([(merge(f_wc_count(islot), f_ibm_fine_gps(islot), wc), islot=1, amr_num_blocks)]), &
+                              & 1)))
+                    k = 0
+                else if (.not. f_tcond_open(t_step, lev, file_unit, head, tab, nr)) then
+                    cycle
+                end if
+                call s_amr_ib_tcond_level(lev, wrt, wc, rec, k, file_unit, head, tab)
+                if (wrt) then
+                    call s_write_tcond_records(t_step, lev, rec, k)
+                    deallocate (rec)
                 else
-                    call s_read_tcond_box(file_unit, head, tab, s, s + [amr_slots(islot)%m, amr_slots(islot)%n, &
-                                          & amr_slots(islot)%p], tc)
-                    call s_ibm_fine_tcond_from_box(islot, s, tc)
+                    close (file_unit)
                 end if
             end do
-            if (wrt) then
-                call s_write_tcond_records(t_step, lev, rec, k)
-                deallocate (rec)
-            else
-                close (file_unit)
-            end if
         end do
         call s_amr_select_slot(save_cur)
 
     end subroutine s_amr_ib_tcond_restart
 
+    !> Level lev's part of s_amr_ib_tcond_restart: its owned blocks' T_cond, or wall columns (wc), appended to rec(:, 1:k) (wrt) or
+    !! restored from the open file
+    impure subroutine s_amr_ib_tcond_level(lev, wrt, wc, rec, k, file_unit, head, tab)
+
+        integer, intent(in)                                  :: lev, file_unit
+        logical, intent(in)                                  :: wrt, wc
+        real(wp), allocatable, dimension(:,:), intent(inout) :: rec  !< unallocated unless wrt
+        integer, intent(inout)                               :: k
+        integer(kind=8), intent(in)                          :: head(4), tab(:,:)
+        real(wp), allocatable, dimension(:,:)                :: keep
+        real(wp), allocatable, dimension(:,:,:)              :: tc
+        integer                                              :: islot, n_f, s(3), e(3)
+
+        do islot = 1, amr_num_blocks
+            call s_amr_select_slot(islot)
+            n_f = f_ibm_fine_gps(islot)
+            if (.not. amr_rank_owns_block .or. amr_block_level(islot) /= lev .or. n_f == 0) cycle
+            ! the block's first and last cells in the level's global indices
+            s = 0
+            #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
+                if (amr_dim(${D}$)) s(${D}$) = nint((amr_slots(islot)%${X}$_cc(0) - glb_bounds(${D}$)%beg) &
+                    & /amr_slots(islot)%d${X}$(0) - 0.5_wp)
+            #:endfor
+            e = s + [amr_slots(islot)%m, amr_slots(islot)%n, amr_slots(islot)%p]
+            if (wc) then
+                ! the ghosts' cells in gp_tc_rec, which the columns are keyed by
+                call s_ibm_pack_fine_tcond(islot, s)
+                if (wrt) then
+                    call s_wc_records(islot, rec(:,k + 1:))
+                    k = k + f_wc_count(islot)
+                else
+                    call s_read_tcond_box(file_unit, head, tab, s, e, tc, keep)
+                    call s_wc_from_box(islot, s, tc, keep)
+                end if
+            else if (wrt) then
+                call s_ibm_pack_fine_tcond(islot, s, rec(:,k + 1:k + n_f))
+                k = k + n_f
+            else
+                call s_read_tcond_box(file_unit, head, tab, s, e, tc)
+                call s_ibm_fine_tcond_from_box(islot, s, tc)
+            end if
+        end do
+
+    end subroutine s_amr_ib_tcond_level
+
+    !> The wall-column time-step limit of the owned fine blocks' columns, each from f_wall_column_dt in its block's frame on its
+    !! state at the step start; as a coarse step, so times amr_ref_ratio**level when subcycled
+    impure function f_amr_wall_column_dt() result(dt_lim)
+
+        real(wp) :: dt_lim
+        integer  :: kk, blk, save_cur
+
+        dt_lim = huge(1._wp)
+        save_cur = amr_cur
+        call s_amr_refresh_my_blocks()
+        do kk = 1, amr_n_my
+            blk = amr_my_blk(kk)
+            if (f_wc_count(blk) == 0) cycle
+            call s_amr_select_slot(blk)
+            call s_amr_fine_enter()
+            call s_ibm_swap_to_fine(blk, gps_on_device=.true.)
+            call s_convert_conservative_to_primitive_variables(amr_cons_br, amr_T_blk, amr_scr_prim_blk, idwint)
+            dt_lim = min(dt_lim, f_wall_column_dt(amr_scr_prim_blk, amr_T_blk)*merge(real(amr_ref_ratio, &
+                         & wp)**amr_block_level(blk), 1._wp, amr_subcycle))
+            call s_ibm_restore_from_fine(blk)
+            call s_amr_restore_coarse()
+        end do
+        call s_amr_select_slot(save_cur)
+
+    end function f_amr_wall_column_dt
+
     !> Apply the IB state correction on the current fine block after its RK update, mirroring the coarse s_ibm_correct_state.
     !! amr_cur is set by the caller.
-    impure subroutine s_amr_ib_correct_fine(q_prim_b, pb_in, mv_in)
+    impure subroutine s_amr_ib_correct_fine(q_prim_b, pb_in, mv_in, s)
 
         !> the q_prim the block's RHS pass filled (pooled scratch)
         type(scalar_field), dimension(1:sys_size), intent(inout) :: q_prim_b
         real(stp), dimension(:,:,:,:,:), intent(inout)           :: pb_in, mv_in  !< unread: amr excludes ib with bubbles
+        integer, intent(in)                                      :: s  !< RK stage
         integer                                                  :: loc_cur  !< plain scalars for device routines (NVHPC -Minline)
+        integer                                                  :: lead
 
         if (.not. ib) return
         if (.not. amr_rank_owns_block) return
         ! the swap moves the whole marker field through the host, and a block with no ghost point needs no correction
         if (f_ibm_fine_gps(amr_cur) == 0) return
+        ! the surface records skip the ghost points under the block's children
+        if (ib_surface_wrt .or. ib_exchange) then
+            lead = amr_bat_blk(1)
+            call s_amr_block_cov_tables()
+            amr_bat_blk(1) = lead
+        end if
         call s_amr_swap_to_fine()
         call s_ibm_swap_to_fine(amr_cur, gps_on_device=.true.)
         loc_cur = amr_loc_of(amr_cur)
         call s_amr_br_load(loc_cur)
         call s_ibm_correct_state(amr_cons_br, q_prim_b, pb_in, mv_in, amr_block_level(amr_cur))
+        ! the guard cut this stage's (batched) RHS used, booked before the columns refresh it (s_accumulate_ib_face_fluxes)
+        if (ib_wall_col .and. ib_exchange .and. (ib_heat_wrt .or. ib_mass_relax > 0)) then
+            call s_wc_book_cut(f_ib_stage_weight(s)*ib_dt_frac, f_ib_cov_mode(.true.), amr_cov_n)
+        end if
+        ! the block's temperatures from this stage's RHS (s_amr_batch_post_rk_hooks)
+        call s_ibm_wall_columns(amr_cons_br, q_prim_b, amr_T_blk, s)
         loc_cur = amr_loc_of(amr_cur)
         call s_amr_br_store(loc_cur)
         call s_ibm_restore_from_fine(amr_cur)
@@ -306,9 +382,11 @@ contains
                 call s_ibm_load_fine_markers(amr_bat_n, amr_bat_blk(1:amr_bat_n), amr_bat_mext(:,1:amr_bat_n), amr_bat_sd, &
                                              & amr_bat_w)
                 call s_amr_bat_ib_tables()
+                call s_ib_flux_wall_slab(.true.)
             end if
             call s_compute_rhs(amr_cons_br, q_T_sf, amr_scr_prim, bc_type, amr_scr_rhs, amr_pb_br, amr_rhs_pb, amr_mv_br, &
                                & amr_rhs_mv, t_step, s)
+            if (ib) call s_ib_flux_wall_slab(.false.)
             call s_phase_toc(PH_RHS)
             call s_phase_tic(PH_SWAP)
             call s_amr_restore_coarse(sync_device=last_batch)
@@ -323,7 +401,7 @@ contains
             h_merge_1_wp_dt_igr = merge(1._wp, dt, igr)
             call s_amr_fine_rk_update_batch(amr_bat_n, amr_scr_rhs, h_coefs_1, h_coefs_2, h_coefs_3, h_coefs_4, h_merge_1_wp_dt_igr)
             if (ib .or. f_stage_hooks_pre_ib_on_block() .or. f_stage_hooks_post_ib()) then
-                call s_amr_batch_post_rk_hooks(coefs, pb_in, mv_in, q_T_sf)
+                call s_amr_batch_post_rk_hooks(s, coefs, pb_in, mv_in, q_T_sf)
             end if
             call s_phase_toc(PH_RK)
         end do
@@ -396,8 +474,9 @@ contains
     end subroutine s_amr_bat_ib_tables
 
     !> Per-member post-RK hooks of the coarse stage (q_cons_ts(1), m_time_steppers).
-    impure subroutine s_amr_batch_post_rk_hooks(coefs, pb_in, mv_in, q_T_sf)
+    impure subroutine s_amr_batch_post_rk_hooks(s, coefs, pb_in, mv_in, q_T_sf)
 
+        integer, intent(in)                            :: s
         real(wp), intent(in)                           :: coefs(4)
         real(stp), dimension(:,:,:,:,:), intent(inout) :: pb_in, mv_in
         type(scalar_field), intent(in)                 :: q_T_sf  !< the slab's temperatures from this stage's RHS
@@ -440,8 +519,12 @@ contains
                     call s_amr_ibp_save(ibm)
                     cycle
                 end if
-                call s_amr_bat_member_prim(ibm, amr_scr_prim, amr_scr_prim_blk)
-                call s_amr_ib_correct_fine(amr_scr_prim_blk, pb_in, mv_in)
+                if (ib_wall_col) then
+                    call s_amr_bat_member_prim(ibm, amr_scr_prim, amr_scr_prim_blk, q_T_sf, amr_T_blk)
+                else
+                    call s_amr_bat_member_prim(ibm, amr_scr_prim, amr_scr_prim_blk)
+                end if
+                call s_amr_ib_correct_fine(amr_scr_prim_blk, pb_in, mv_in, s)
             end if
             if (post .and. amr_rank_owns_block) call s_amr_fine_hooks_post_ib()
         end do
@@ -550,7 +633,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
             call s_amr_update_mib_fine(s, coefs)
-            call s_amr_ib_correct_fine(amr_scr_prim_blk, pb_in, mv_in)
+            call s_amr_ib_correct_fine(amr_scr_prim_blk, pb_in, mv_in, s)
             if (post) call s_amr_fine_hooks_post_ib()
         end do
         amr_bat_n = 0

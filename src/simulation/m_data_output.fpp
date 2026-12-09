@@ -281,7 +281,12 @@ contains
                                 if (p > 0) icfl = max(icfl, dt*abs(vel(3))/dz(l))
                             #:endif
                         end if
-                        if (amr_on) call s_amr_scale_stability(amr_cfl_rf(j, k, l), pw1, pw2, pw3, icfl, vcfl, Rc, ccfl, tcfl)
+                        if (amr_on) then
+                            call s_amr_scale_stability(amr_cfl_rf(j, k, l), pw1, pw2, pw3, icfl, vcfl, Rc, ccfl, tcfl)
+                            ! 3D cylindrical: the fine rings' own azimuthal widths (s_compute_dt)
+                            if (grid_geometry == 3 .and. amr_cfl_rf(j, k, l) > 1._wp) icfl = dt*amr_cfl_rf(j, k, &
+                                & l)**(pw1 - 1._wp)/f_amr_cyl3_fine_tlim(vel, c, j, k, l, amr_cfl_rf(j, k, l))
+                        end if
 
                         icfl_max_loc = max(icfl_max_loc, icfl)
                         vcfl_max_loc = max(vcfl_max_loc, merge(vcfl, 0.0_wp, viscous))
@@ -444,8 +449,12 @@ contains
                     end if
 
                     call s_compute_stability_from_dt(vel, c, rho, Re, alpha, alpha_rho, 0._wp, j, k, l, icfl, vcfl, Rc, ccfl, tcfl)
-                    if (amr) call s_amr_scale_stability(amr_cfl_rf(j, k, l), amr_cfl_pow(1), amr_cfl_pow(2), amr_cfl_pow(3), &
-                        & icfl, vcfl, Rc, ccfl, tcfl)
+                    if (amr) then
+                        call s_amr_scale_stability(amr_cfl_rf(j, k, l), amr_cfl_pow(1), amr_cfl_pow(2), amr_cfl_pow(3), icfl, &
+                                                   & vcfl, Rc, ccfl, tcfl)
+                        if (grid_geometry == 3 .and. amr_cfl_rf(j, k, l) > 1._wp) icfl = dt*amr_cfl_rf(j, k, &
+                            & l)**(amr_cfl_pow(1) - 1._wp)/f_amr_cyl3_fine_tlim(vel, c, j, k, l, amr_cfl_rf(j, k, l))
+                    end if
 
                     if (.not. f_approx_equal(icfl, icfl)) then
                         nan_hit = .true.

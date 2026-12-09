@@ -68,6 +68,5 @@ python3 examples/2D_rayleigh_taylor/check_rt.py examples/2D_rayleigh_taylor --ca
 ```
 
 `case.py` takes `-N` (cells per wavelength, default 200), `--tend` (default 2 s) and `--saves` (default 100). The defaults are the
-original deck. Build with `--case-optimization` on NVIDIA GPUs. Without this flag, the 6-equation pressure relaxation allocates on
-the device heap and the default 240k-cell deck aborts ([#2466](https://github.com/MFlowCode/MFC/issues/2466)). As every registered
+original deck. On GPUs, `--case-optimization` makes it faster but is not required. As every registered
 example does, this example runs in the test suite at a reduced size. No test was added.

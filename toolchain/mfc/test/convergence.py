@@ -79,16 +79,16 @@ class ConvergenceSpec:
 # Low-level helpers.
 
 
+def _read_record(path: str) -> np.ndarray:
+    """The one float64 record of a Fortran-unformatted file."""
+    with open(path, "rb") as f:
+        rec_len = struct.unpack("i", f.read(4))[0]
+        return np.frombuffer(f.read(rec_len), dtype=np.float64).copy()
+
+
 def _read_field(run_dir: str, step: int, var_idx: int, num_ranks: int, expected_size: int) -> np.ndarray:
     """Read q_cons_vf<var_idx>.dat across all ranks, in rank order."""
-    chunks = []
-    for rank in range(num_ranks):
-        path = os.path.join(run_dir, "p_all", f"p{rank}", str(step), f"q_cons_vf{var_idx}.dat")
-        with open(path, "rb") as f:
-            rec_len = struct.unpack("i", f.read(4))[0]
-            chunks.append(np.frombuffer(f.read(rec_len), dtype=np.float64).copy())
-            f.read(4)
-    arr = np.concatenate(chunks)
+    arr = np.concatenate([_read_record(os.path.join(run_dir, "p_all", f"p{rank}", str(step), f"q_cons_vf{var_idx}.dat")) for rank in range(num_ranks)])
     if arr.size != expected_size:
         raise common.MFCException(f"Expected {expected_size} cells, got {arr.size}")
     return arr
@@ -565,6 +565,22 @@ def run_amr_check(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return run.returncode == 0, run.stdout[-3000:] + run.stderr[-1000:]
 
 
+def _cyl_weights(run_dir: str, num_ranks: int) -> np.ndarray:
+    """Per-cell r dr (2D) or r dr dtheta (3D) of a cylindrical run (the volume the cylindrical flux form conserves), all ranks in
+    rank order."""
+    out = []
+    for rank in range(num_ranks):
+        d0 = os.path.join(run_dir, "p_all", f"p{rank}", "0")
+        xcb, ycb = (_read_record(os.path.join(d0, f"{d}_cb.dat")) for d in "xy")
+        rdr = 0.5 * (ycb[1:] ** 2 - ycb[:-1] ** 2)
+        if os.path.exists(os.path.join(d0, "z_cb.dat")):
+            dth = np.diff(_read_record(os.path.join(d0, "z_cb.dat")))
+            out.append(np.einsum("k,j,i->kji", dth, rdr, np.ones(len(xcb) - 1)).ravel())
+        else:
+            out.append(np.tile(rdr, (len(xcb) - 1, 1)).T.ravel())
+    return np.concatenate(out)
+
+
 def run_amr_conservation(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """Run spec.params on spec.num_ranks ranks: each total in spec.cons_vars may drift by at most spec.tol of its total |q| from the
     first save after step 0 (step 0 is pre_process's level-0 data, before the fresh blocks are restricted onto it)."""
@@ -578,12 +594,36 @@ def run_amr_conservation(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
         run = subprocess.run([MFC, "run", case, "-t", "pre_process", "simulation", "-n", str(spec.num_ranks)] + list(ARG("--") or []), capture_output=True, text=True, check=False)
         if run.returncode != 0:
             raise common.MFCException(f"./mfc.sh run failed\n{run.stdout[-3000:]}\n{run.stderr}")
+        w = _cyl_weights(tmpdir, spec.num_ranks) if params.get("cyl_coord") == "T" else 1.0
         for name, idx in spec.cons_vars:
-            q = [_read_field(tmpdir, s, idx, spec.num_ranks, cells) for s in saves]
+            q = [w * _read_field(tmpdir, s, idx, spec.num_ranks, cells) for s in saves]
             drift = max(abs(float(np.sum(a)) - float(np.sum(q[0]))) for a in q[1:]) / max(float(np.sum(np.abs(q[0]))), 1e-300)
             passed = passed and drift <= spec.tol
             lines.append(f"  {name:<12}: drift {drift:.2e} of the total |q| (need <= {spec.tol:.2g})  {'OK' if drift <= spec.tol else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
+
+
+def run_amr_uniform(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Run spec.params (a uniform state) on one rank: at every save each conserved variable, on level 0 and on every block cell,
+    must stay within spec.tol of its initial value (relative to the largest |q|, floored at 1)."""
+    from ..viz.reader import read_amr_restart  # pylint: disable=import-outside-toplevel
+
+    params = {**spec.params, "parallel_io": "F"}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _run_case(spec, params, tmpdir)
+        worst, nblk = 0.0, 0
+        q_init = None
+        for s in _saves(params)[1:]:
+            q0, blocks = read_amr_restart(tmpdir, s)
+            if q_init is None:  # step 0 holds level 0 only
+                q_init = np.array([_read_record(os.path.join(tmpdir, "p_all", "p0", "0", f"q_cons_vf{i}.dat")) for i in range(1, len(q0) + 1)])
+                init = q_init[:, :1]
+                worst = float(np.max(np.abs(q_init - init) / np.maximum(np.abs(init), 1.0)))  # the case must start uniform
+            cells = [q0] + [b.q.reshape(b.q.shape[0], -1) for b in blocks]
+            nblk = max(nblk, len(blocks))
+            worst = max([worst] + [float(np.max(np.abs(c - init) / np.maximum(np.abs(init), 1.0))) for c in cells])
+    passed = worst <= spec.tol and nblk > 0
+    return passed, f"  max |q - q(0)| over level 0 and {nblk} block(s): {worst:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
 
 
 def _beta_integral(run_dir: str, step: int, cell_area: float) -> float:
@@ -1270,9 +1310,14 @@ def _write_record(path: str, a: np.ndarray) -> None:
         f.write(struct.pack("i", len(b)) + b + struct.pack("i", len(b)))
 
 
-def _record(path: str) -> np.ndarray:
+def _record(path: str, dtype=np.float64) -> np.ndarray:
     with open(path, "rb") as f:
-        return np.frombuffer(f.read(struct.unpack("i", f.read(4))[0]), dtype=np.float64).copy()
+        return np.frombuffer(f.read(struct.unpack("i", f.read(4))[0]), dtype=dtype).copy()
+
+
+def _record_int(path: str) -> np.ndarray:
+    """One Fortran-unformatted default-integer record (the IB markers' serial output)."""
+    return _record(path, np.int32)
 
 
 # Manufactured flows for run_visc_rate, in cylindrical (x, r, theta) or Cartesian (x, y) coordinates: velocity (u_x, u_r, u_theta)
@@ -1359,6 +1404,116 @@ def run_visc_rate(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
                 passed = passed and ok
                 lines.append(f"  {flow:<12} {name:<15}: worst |rate - exact| / {scale:.3e} = {err[k]:.2e} at r = {0.5 * (rm[k] + rp[k]):.4f} (need <= {spec.tol:.2g})  {'OK' if ok else 'FAIL'}")
     return passed, "\n".join(lines) + "\n"
+
+
+def _ib_cell_centres(params: dict, d0: str) -> typing.Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cartesian (X, Y, Z) of the cell centres of the run whose grid pre_process wrote to d0, arrays of shape (p + 1, n + 1, m + 1):
+    3D cylindrical (x, r, theta) as (x, r sin theta, r cos theta), 2D at Z = 0."""
+    dims = 3 if int(params.get("p", 0)) > 0 else 2
+    cc = [0.5 * (b[1:] + b[:-1]) for b in (_record(os.path.join(d0, f"{c}_cb.dat")) for c in "xyz"[:dims])]
+    if dims == 2:
+        cc.append(np.zeros(1))
+    T, R, X = np.meshgrid(cc[2], cc[1], cc[0], indexing="ij")
+    if dims == 3 and params.get("cyl_coord", "F") == "T":
+        return X, R * np.sin(T), R * np.cos(T)
+    return X, R, T
+
+
+def _ib_pressure_run(spec: ConvergenceSpec, params: dict, G, run_dir: str) -> typing.Tuple[np.ndarray, int]:
+    """Run params (one fluid, gas at rest at rho = 1) from p = patch_icpp(1)%pres + G . X (G a Cartesian vector, or a number for
+    G e_x), written into pre_process's initial state. Returns the rows of D/ib_forces.dat (time, force, torque, velocity, ...)
+    and the number of cells whose marker disagrees with the analytic body patch_ib(1) (a circle/sphere, cuboid, x-aligned
+    cylinder or ellipsoid) at their Cartesian centre."""
+    os.makedirs(run_dir, exist_ok=True)
+    case = _write_case(run_dir, spec, {**params, "parallel_io": "F", "t_step_start": 0})
+    d0 = os.path.join(run_dir, "p_all", "p0", "0")
+    G = np.array([G, 0.0, 0.0]) if np.isscalar(G) else np.asarray(G, dtype=float)
+    for target in ("pre_process", "simulation"):
+        if target == "simulation":
+            X, Y, Z = _ib_cell_centres(params, d0)
+            pres = float(params["patch_icpp(1)%pres"]) + G[0] * X + G[1] * Y + G[2] * Z
+            e_idx = 4 if Z.shape[0] == 1 else 5
+            _write_record(os.path.join(d0, f"q_cons_vf{e_idx}.dat"), (pres * float(params["fluid_pp(1)%gamma"])).ravel())
+        run = subprocess.run([MFC, "run", case, "-t", target, "-n", "1"] + list(ARG("--") or []), capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            raise common.MFCException(f"./mfc.sh run -t {target} failed\n{run.stdout[-3000:]}\n{run.stderr}")
+    c = np.array([float(params.get(f"patch_ib(1)%{k}_centroid", 0.0)) for k in "xyz"])
+    X, Y, Z = X - c[0], Y - c[1], Z - c[2]
+    geometry = int(params["patch_ib(1)%geometry"])
+    if geometry in (2, 8, 10):
+        inside = (Y**2 + Z**2 + (X**2 if geometry != 10 else 0.0)) <= float(params["patch_ib(1)%radius"]) ** 2
+        if geometry == 10:
+            inside &= abs(X) <= 0.5 * float(params["patch_ib(1)%length_x"])
+    else:
+        half = [0.5 * float(params[f"patch_ib(1)%length_{k}"]) for k in "xyz"]
+        if geometry == 13:
+            inside = (X / half[0]) ** 2 + (Y / half[1]) ** 2 + (Z / half[2]) ** 2 <= 1.0
+        else:
+            inside = (abs(X) <= half[0]) & (abs(Y) <= half[1]) & (abs(Z) <= half[2])
+    markers = _record_int(os.path.join(d0, "ib_data.dat")).reshape(X.shape)
+    with open(os.path.join(run_dir, "D", "ib_forces.dat")) as f:
+        rows = np.array([[float(v) for v in line.split()[1:]] for line in f if line.strip()])
+    return rows, int(np.sum((markers != 0) != inside))
+
+
+def run_ib_force_at_rest(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """Each spec.params[tag] = (case, V, G): a body (patch_ib(1)) of 3D volume V at rest in gas at rest, p = p0 + G . X, one
+    forward-Euler step. Its cells must be marked exactly as the analytic body's, and the recorded force must be the buoyancy
+    -G V within spec.tol of |G| V and the torque zero within spec.tol of |G| V R (R the body's bounding radius);
+    with G = 0 both zero within 1e-12 of p0 A (A = pi R^2, R) -- in 2D axisymmetric coordinates the force on the body of
+    revolution (unweighted face sums gave a radial force of -2 p0 R for a sphere on the axis, #2592), in 3D cylindrical ones
+    with the face fluxes rotated to Cartesian components."""
+    lines, passed = [], True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for idx, (tag, (case, V, g)) in enumerate(spec.params.items()):
+            params = {**case, "time_stepper": 1, "t_step_stop": 2, "t_step_save": 2}
+            rows, mism = _ib_pressure_run(spec, params, g, os.path.join(tmpdir, str(idx)))
+            F, T = rows[0, 1:4], rows[0, 4:7]
+            G = np.array([g, 0.0, 0.0]) if np.isscalar(g) else np.asarray(g, dtype=float)
+            half = [0.5 * float(params.get(f"patch_ib(1)%length_{k}", 0.0)) for k in "xyz"]
+            R = math.sqrt(float(params.get("patch_ib(1)%radius", 0.0)) ** 2 + sum(h**2 for h in half))  # bounding radius
+            p0 = float(params["patch_icpp(1)%pres"])
+            want = -V * G
+            gv = float(np.linalg.norm(G)) * V
+            ef = float(np.linalg.norm(F - want)) / (gv if gv else p0 * math.pi * R**2)
+            et = float(np.linalg.norm(T)) / ((gv if gv else p0 * math.pi * R**2) * R)
+            tol = spec.tol if gv else 1e-12
+            ok = mism == 0 and ef <= tol and et <= tol
+            passed = passed and ok
+            lines.append(
+                f"  {tag:<34} markers off {mism}; F = ({F[0]:+.6e}, {F[1]:+.6e}, {F[2]:+.6e}), want ({want[0]:+.6e}, {want[1]:+.6e}, {want[2]:+.6e}):"
+                f" rel. err {ef:.2e}, torque {et:.2e} (need <= {tol:.0e})  {'OK' if ok else 'FAIL'}"
+            )
+    return passed, "\n".join(lines) + "\n"
+
+
+def run_ib_axisym_added_mass(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """2D axisymmetric or 3D cylindrical: a two-way sphere (spec.params["case"], 3D volume spec.params["V"], mass m) released
+    from rest in gas at rest at rho = 1 under the axial body force g_x = G, from the hydrostatic p = p0 + G x. Buoyancy and the
+    added mass rho V / 2 give the acceleration a = G (m - V)/(m + V/2) once the acoustic start-up has passed: the slope of the
+    body's velocity over spec.params["window"] must be a within spec.tol. With spec.params["perp_tol"] (a sphere off the axis in
+    3D cylindrical coordinates) its transverse velocity must also stay below perp_tol times its final axial one."""
+    params, V, (t0, t1) = spec.params["case"], spec.params["V"], spec.params["window"]
+    G, m = float(params["g_x"]), float(params["patch_ib(1)%mass"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        rows = _ib_pressure_run(spec, params, G, tmpdir)[0]
+    t, u = rows[:, 0], rows[:, 7]
+    sel = (t >= t0) & (t <= t1)
+    a = float(np.polyfit(t[sel], u[sel], 1)[0])
+    want = G * (m - V) / (m + 0.5 * V)
+    rel = abs(a - want) / abs(want)
+    passed = rel <= spec.tol
+    out = (
+        f"  acceleration over t in [{t0}, {t1}]: {a:.6e}; G (m - V)/(m + V/2) = {want:.6e} (no added mass: {G * (m - V) / m:.6e})"
+        f"  rel. diff {rel:.2e} (need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+    )
+    perp_tol = spec.params.get("perp_tol")
+    if perp_tol is not None:
+        perp = float(np.max(np.hypot(rows[:, 8], rows[:, 9]))) / abs(float(u[-1]))
+        ok = perp <= perp_tol
+        passed = passed and ok
+        out += f"  max transverse speed / final axial speed {perp:.2e} (need <= {perp_tol:.0e})  {'OK' if ok else 'FAIL'}\n"
+    return passed, out
 
 
 def run_case(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:

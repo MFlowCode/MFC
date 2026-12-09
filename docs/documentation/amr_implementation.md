@@ -70,6 +70,12 @@ installs a block's (or batch's) grid, recomputes the spacing-dependent coefficie
 during the fine advance must be swapped there (see the swap contract at the `sw_*` declarations in `m_amr_state`) or
 refreshed at its use site, including its device copy. CCE OpenACC reads a stale device copy.
 
+In 2D axisymmetric coordinates (`amr_cyl`) the swap also sets `bc_y%%beg`. A block that rests on the axis gets the axis code, and every
+other block gets an interior code, so the axis-row treatments (the hoop source, the viscous stress, the capillary hoop
+term) act on the axis rows of a fine block and nowhere else. The swap recomputes the WENO y-coefficients for each block, since the
+base grid is non-uniform at the axis. Restriction, prolongation, the ghost fill and the reflux weight each child by its volume
+\f$r\,\Delta r\f$ (`f_amr_cyl_child_w`, `f_amr_cyl_child_xi`), and stacked batches are off.
+
 AMR fails closed on physics switches. With `amr = T` the case validator rejects any logical switch set true that
 is not in `AMR_VETTED_FLAGS` (`toolchain/mfc/case_validator.py`). New physics joins that list only after it meets the
 swap contract above and has an AMR test.

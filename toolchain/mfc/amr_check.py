@@ -86,10 +86,27 @@ def _cells(blk):
     return itertools.product(*(range(lo, hi + 1) for lo, hi in blk))
 
 
-def restrict(fine, blk, rr):
-    """Mean of the fine cells under each block cell."""
+def radii(params):
+    """Fine-cell radius by y index for a cylindrical case (uniform annulus), else None."""
+    if params.get("cyl_coord") != "T":
+        return None
+    beg, end = params["y_domain%beg"], params["y_domain%end"]
+    if beg <= 0.0:
+        raise MFCException(
+            "amr_check with cyl_coord needs an annulus (y_domain%beg > 0) and a block clear of its inner wall: the half-width axis cell keeps the uniform fine grid from nesting the coarse cells."
+        )
+    cells = ratio(params) * (params["n"] + 1)
+    return [beg + (j + 0.5) * (end - beg) / cells for j in range(cells)]
+
+
+def restrict(fine, blk, rr, r=None):
+    """Mean of the fine cells under each block cell, weighted by the radius r (fine y index) when given."""
     corners = list(itertools.product(range(rr), repeat=len(blk)))
-    return {var: {c: sum(f[tuple(rr * i + o for i, o in zip(c, corner))] for corner in corners) / len(corners) for c in _cells(blk)} for var, f in fine.items()}
+
+    def w(c, corner):
+        return 1.0 if r is None else r[rr * c[1] + corner[1]]
+
+    return {var: {c: sum(w(c, o) * f[tuple(rr * i + k for i, k in zip(c, o))] for o in corners) / sum(w(c, o) for o in corners) for c in _cells(blk)} for var, f in fine.items()}
 
 
 def depth_errors(a, b, blk):
@@ -103,12 +120,12 @@ def depth_errors(a, b, blk):
     return worst
 
 
-def verdict(initial, final, active, reach, tol):  # pylint: disable=redefined-outer-name
+def verdict(initial, final, active, reach, tol, ic_on_blocks=False):  # pylint: disable=redefined-outer-name
     """(passed, reason). The core is the block cells at least `reach` cells from every block edge."""
     core = [d for d in final if d >= reach]
     if not core:
         return False, f"the block is too small: no cell is {reach} cells from its edges (fewer --steps or a larger block)"
-    if max(initial.values()) > tol:
+    if not ic_on_blocks and max(initial.values()) > tol:
         return False, f"the initial data differs by {max(initial.values()):.1e}: interpolating the coarse initial condition does not reproduce the fine one"
     if max(active[d] for d in core) == 0.0:
         return False, "the core did not change during the run: put part of the flow inside the block"
@@ -141,17 +158,17 @@ def amr_check():
     """Run the case with a block and on the uniform fine grid, then compare the block's interior."""
     case = run_input.load(ARG("input"), do_print=False)
     steps, tol = ARG("steps"), ARG("tol")
-    blk, far = block(case.params), reach(case.params, steps)
+    blk, far, r = block(case.params), reach(case.params, steps), radii(case.params)
     work = os.path.join(case.dirpath, "amr_check")
     saves = {}
     for name, params in zip(("amr", "fine"), variants(absolute_paths(case.params, case.dirpath), steps)):
         cons.print(f"Running the {name} case in {os.path.join(work, name)}...")
         _run(os.path.join(work, name), params)
         saves[name] = [load_fields(os.path.join(work, name), t) for t in (0, params["t_step_stop"])]
-    fine = [restrict(f, blk, ratio(case.params)) for f in saves["fine"]]
+    fine = [restrict(f, blk, ratio(case.params), r) for f in saves["fine"]]
     initial, final = (depth_errors(a, f, blk) for a, f in zip(saves["amr"], fine))
     active = depth_errors(fine[1], fine[0], blk)
-    passed, reason = verdict(initial, final, active, far, tol)
+    passed, reason = verdict(initial, final, active, far, tol, ARG("ic_on_blocks"))
     cons.print(f"Block {blk}, {steps} step(s); core = cells at least {far} from every block edge.")
     cons.print("  depth  |amr - fine|")
     for depth in sorted(d for d in final if d < far):
