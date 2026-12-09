@@ -76,9 +76,12 @@ module m_fftw
     !> The limiter on the filter (s_cyl_limit_filtered_rings): the averages of the unfiltered lines (held in fb_tmp) over chunks of
     !! cells, and the number of chunks on each global ring for an azimuth of fl_np cells
     real(wp), allocatable :: fl_avg(:,:,:,:)
+    !> Work arrays of the limiter: the factor each variable allows on a line, the factor of the line, its internal-energy bound, and
+    !! a value per cell (the unfiltered internal energy, then the factor that cell allows)
+    real(wp), allocatable :: fl_ti(:,:,:), fl_tl(:,:), fl_elo(:,:), fl_e(:,:,:)
     integer, allocatable  :: fl_nc(:)
     integer               :: fl_np = -1
-    $:GPU_DECLARE(create='[fl_avg, fl_nc]')
+    $:GPU_DECLARE(create='[fl_avg, fl_nc, fl_ti, fl_tl, fl_elo, fl_e]')
 
     !> Fraction of a ring's range by which the limiter's bounds are widened on a nearly uniform ring
     real(wp), parameter :: fl_relax = 0.05_wp
@@ -133,11 +136,12 @@ contains
         np = p + 1
         if (allocated(fb_tmp)) then
             if (size(fb_tmp, 1) < np .or. size(fb_tmp, 2) < m + 1 .or. size(fb_tmp, 3) < nr + 1) then
-                @:DEALLOCATE(fb_tmp, fl_avg)
+                @:DEALLOCATE(fb_tmp, fl_avg, fl_ti, fl_tl, fl_elo, fl_e)
             end if
         end if
         if (.not. allocated(fb_tmp)) then
             @:ALLOCATE(fb_tmp(0:np - 1, 0:m, 0:nr, 1:sys_size), fl_avg(0:np - 1, 0:m, 0:nr, 1:sys_size))
+            @:ALLOCATE(fl_ti(0:m, 0:nr, 1:sys_size), fl_tl(0:m, 0:nr), fl_elo(0:m, 0:nr), fl_e(0:np - 1, 0:m, 0:nr))
         end if
 
         if (allocated(fl_nc)) then
@@ -194,56 +198,39 @@ contains
     subroutine s_cyl_limit_filtered_rings(q_cons_vf, nr, j0)
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_vf
-        integer, intent(in) :: nr, j0
-        integer :: i, j, k, l, c, nc, l0, l1, np, ii
-        real(wp) :: acc, t, t2, r0, r1, lo, hi, tol, qv, tv, rho, ke, e, et, e0, e1, rmx
+        integer, intent(in)                                    :: nr, j0
+        integer                                                :: i, j, k, l, c, nc, l0, l1, np, ii
+        real(wp)                                               :: acc, t, r0, r1, lo, hi, tol, qv, tv, rho, ke, e, et, e0, e1, rmx
 
         np = p + 1
 
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, c, nc, l0, l1, acc]', copyin='[nr, j0, np]')
+        ! The target: every cell takes the average of the unfiltered line over its chunk, the cells l with floor(l*nc/np) = c
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l, ii, c, nc, l0, l1, acc]', copyin='[nr, j0, np]')
         do i = 1, sys_size
             do k = 0, nr
                 do j = 0, m
-                    nc = fl_nc(j0 + k)
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do c = 0, nc - 1
-                        ! cells l with floor(l*nc/np) = c
+                    do l = 0, p
+                        nc = fl_nc(j0 + k)
+                        c = (l*nc)/np
                         l0 = (c*np + nc - 1)/nc; l1 = ((c + 1)*np + nc - 1)/nc - 1
                         acc = 0._wp
                         $:GPU_LOOP(parallelism='[seq]')
-                        do l = l0, l1
-                            acc = acc + fb_tmp(l, j, k, i)
+                        do ii = l0, l1
+                            acc = acc + fb_tmp(ii, j, k, i)
                         end do
-                        acc = acc/real(l1 - l0 + 1, wp)
-                        $:GPU_LOOP(parallelism='[seq]')
-                        do l = l0, l1
-                            fl_avg(l, j, k, i) = acc
-                        end do
+                        fl_avg(l, j, k, i) = acc/real(l1 - l0 + 1, wp)
                     end do
                 end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        $:GPU_PARALLEL_LOOP(collapse=2, private='[i, j, k, l, ii, t, t2, r0, r1, lo, hi, tol, qv, tv, rho, ke, e, et, e0, e1, &
-                            & rmx]', copyin='[nr]')
-        do k = 0, nr
-            do j = 0, m
-                t = 1._wp
-                ! Round-off allowance: relative to the line's largest density for the partial densities, to 1 for volume fractions
-                rmx = 0._wp
-                $:GPU_LOOP(parallelism='[seq]')
-                do l = 0, p
-                    rho = 0._wp
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do ii = eqn_idx%cont%beg, eqn_idx%cont%end
-                        rho = rho + fb_tmp(l, j, k, ii)
-                    end do
-                    rmx = max(rmx, abs(rho))
-                end do
-                ! Partial densities and volume fractions: inside their range on the unfiltered line
-                $:GPU_LOOP(parallelism='[seq]')
-                do i = 1, sys_size
+        ! Partial densities and volume fractions: the factor that keeps each inside its range on the unfiltered line
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, ii, t, r0, r1, lo, hi, tol, qv, tv, rho, rmx]', copyin='[nr]')
+        do i = 1, sys_size
+            do k = 0, nr
+                do j = 0, m
+                    t = 1._wp
                     if ((i >= eqn_idx%cont%beg .and. i <= eqn_idx%cont%end) .or. (i >= eqn_idx%adv%beg .and. i <= eqn_idx%adv%end) &
                         & ) then
                         r0 = fb_tmp(0, j, k, i); r1 = r0
@@ -251,8 +238,22 @@ contains
                         do l = 1, p
                             r0 = min(r0, fb_tmp(l, j, k, i)); r1 = max(r1, fb_tmp(l, j, k, i))
                         end do
+                        ! Round-off allowance: relative to the line's largest density for a partial density, to 1 for a volume
+                        ! fraction
                         tol = 1.e3_wp*epsilon(1._stp)
-                        if (i <= eqn_idx%cont%end) tol = tol*rmx
+                        if (i <= eqn_idx%cont%end) then
+                            rmx = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do l = 0, p
+                                rho = 0._wp
+                                $:GPU_LOOP(parallelism='[seq]')
+                                do ii = eqn_idx%cont%beg, eqn_idx%cont%end
+                                    rho = rho + fb_tmp(l, j, k, ii)
+                                end do
+                                rmx = max(rmx, abs(rho))
+                            end do
+                            tol = tol*rmx
+                        end if
                         lo = r0 - tol; hi = r1 + tol
                         if (r0 > 0._wp) then
                             lo = lo - fl_relax*(r1 - r0)*(r0/r1)**2; hi = hi + fl_relax*(r1 - r0)*(r0/r1)**2
@@ -267,12 +268,16 @@ contains
                             end if
                         end do
                     end if
+                    fl_ti(j, k, i) = max(t, 0._wp)
                 end do
-                t = max(t, 0._wp)
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
 
-                ! Internal energy: above its smallest value on the unfiltered line
-                e0 = huge(1._wp); e1 = -huge(1._wp)
-                $:GPU_LOOP(parallelism='[seq]')
+        ! Internal energy of the unfiltered cells
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, rho, ke]', copyin='[nr]')
+        do k = 0, nr
+            do j = 0, m
                 do l = 0, p
                     rho = 0._wp; ke = 0._wp
                     $:GPU_LOOP(parallelism='[seq]')
@@ -283,15 +288,39 @@ contains
                     do ii = eqn_idx%mom%beg, eqn_idx%mom%end
                         ke = ke + fb_tmp(l, j, k, ii)**2
                     end do
-                    e = fb_tmp(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps)
-                    e0 = min(e0, e); e1 = max(e1, e)
+                    fl_e(l, j, k) = fb_tmp(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps)
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        ! The factor of each line so far, and the bound on its internal energy: its smallest value on the unfiltered line
+        $:GPU_PARALLEL_LOOP(collapse=2, private='[i, j, k, l, t, e0, e1, lo]', copyin='[nr]')
+        do k = 0, nr
+            do j = 0, m
+                t = 1._wp
+                $:GPU_LOOP(parallelism='[seq]')
+                do i = 1, sys_size
+                    t = min(t, fl_ti(j, k, i))
+                end do
+                e0 = huge(1._wp); e1 = -huge(1._wp)
+                $:GPU_LOOP(parallelism='[seq]')
+                do l = 0, p
+                    e0 = min(e0, fl_e(l, j, k)); e1 = max(e1, fl_e(l, j, k))
                 end do
                 lo = e0 - 1.e3_wp*epsilon(1._stp)*max(abs(e0), abs(e1))
                 if (e0 > 0._wp) lo = lo - fl_relax*(e1 - e0)*(e0/e1)**2
-                t2 = 1._wp
-                $:GPU_LOOP(parallelism='[seq]')
+                fl_tl(j, k) = t; fl_elo(j, k) = lo
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        ! The further factor each cell allows: its internal energy at the line's factor against the target's
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, ii, t, lo, rho, ke, e, et]', copyin='[nr]')
+        do k = 0, nr
+            do j = 0, m
                 do l = 0, p
-                    ! the line at the factor t found above
+                    t = fl_tl(j, k); lo = fl_elo(j, k)
                     rho = 0._wp; ke = 0._wp
                     $:GPU_LOOP(parallelism='[seq]')
                     do ii = eqn_idx%cont%beg, eqn_idx%cont%end
@@ -303,8 +332,8 @@ contains
                     end do
                     e = fl_avg(l, j, k, eqn_idx%E) + t*(real(q_cons_vf(eqn_idx%E)%sf(j, k, l), wp) - fl_avg(l, j, k, &
                                & eqn_idx%E)) - 0.5_wp*ke/max(rho, sgm_eps)
+                    fl_e(l, j, k) = 1._wp
                     if (e < lo) then
-                        ! the target's internal energy
                         rho = 0._wp; ke = 0._wp
                         $:GPU_LOOP(parallelism='[seq]')
                         do ii = eqn_idx%cont%beg, eqn_idx%cont%end
@@ -315,21 +344,37 @@ contains
                             ke = ke + fl_avg(l, j, k, ii)**2
                         end do
                         et = fl_avg(l, j, k, eqn_idx%E) - 0.5_wp*ke/max(rho, sgm_eps)
-                        if (et > e) t2 = min(t2, max((et - lo)/(et - e), 0._wp))
+                        if (et > e) fl_e(l, j, k) = max((et - lo)/(et - e), 0._wp)
                     end if
                 end do
-                t = t*t2
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
 
-                if (t < 1._wp) then
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do i = 1, sys_size
-                        $:GPU_LOOP(parallelism='[seq]')
-                        do l = 0, p
-                            q_cons_vf(i)%sf(j, k, l) = real(fl_avg(l, j, k, i) + t*(real(q_cons_vf(i)%sf(j, k, l), &
+        $:GPU_PARALLEL_LOOP(collapse=2, private='[j, k, l, t]', copyin='[nr]')
+        do k = 0, nr
+            do j = 0, m
+                t = 1._wp
+                $:GPU_LOOP(parallelism='[seq]')
+                do l = 0, p
+                    t = min(t, fl_e(l, j, k))
+                end do
+                fl_tl(j, k) = fl_tl(j, k)*t
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l]', copyin='[nr]')
+        do i = 1, sys_size
+            do k = 0, nr
+                do j = 0, m
+                    do l = 0, p
+                        if (fl_tl(j, k) < 1._wp) then
+                            q_cons_vf(i)%sf(j, k, l) = real(fl_avg(l, j, k, i) + fl_tl(j, k)*(real(q_cons_vf(i)%sf(j, k, l), &
                                       & wp) - fl_avg(l, j, k, i)), stp)
-                        end do
+                        end if
                     end do
-                end if
+                end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
@@ -644,7 +689,7 @@ contains
             @:DEALLOCATE(fl_nc)
         end if
         if (allocated(fb_tmp)) then
-            @:DEALLOCATE(fb_tmp, fl_avg)
+            @:DEALLOCATE(fb_tmp, fl_avg, fl_ti, fl_tl, fl_elo, fl_e)
         end if
 
     end subroutine s_finalize_fftw_module
