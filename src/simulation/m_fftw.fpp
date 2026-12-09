@@ -214,10 +214,14 @@ contains
         logical                                                :: stiff
 
         np = p + 1
-        ! The energy the limiter bounds is g = E - |m|^2/(2 rho) - Pi_inf - q_v + Gamma p_inf = Gamma (p + p_inf), with p_inf of
-        ! the stiffest fluid (as s_bound_face_states_zs): for ideal gases the internal energy. Pi_inf, q_v and Gamma are linear in
-        ! the volume fractions and partial densities, so g is concave along the blend.
-        stiff = model_eqns == 2 .or. model_eqns == 3; pinf = 0._wp
+        ! The energy the limiter bounds, g, is concave along the blend, so a lower bound on it holds along the whole segment.
+        ! - Stiffened-gas and ideal-gas fluids of the 5- and 6-equation models: g = E - |m|^2/(2 rho) - Pi_inf - q_v + Gamma p_inf
+        !   = Gamma (p + p_inf), with p_inf of the stiffest fluid (as s_bound_face_states_zs). Pi_inf, q_v and Gamma are linear
+        !   in the volume fractions and partial densities. Keeping g above its smallest value on the line keeps p + p_inf > 0.
+        ! - Any other case (a state-dependent equation of state such as Mie-Gruneisen or JWL, whose pressure is not linear in
+        !   these variables, or another model): g = E - |m|^2/(2 rho), the internal energy. The filter then creates no new
+        !   minimum of the internal energy, but that alone does not bound the pressure of such a fluid.
+        stiff = (model_eqns == 2 .or. model_eqns == 3) .and. .not. any_state_dependent_eos; pinf = 0._wp
         if (stiff) pinf = maxval(pi_infs(1:num_fluids)/(gammas(1:num_fluids) + 1._wp))
 
         ! The target: every cell takes the average of the unfiltered line over its chunk, the cells l with floor(l*nc/np) = c

@@ -581,62 +581,29 @@ contains
 
     end function f_amr_cyl3_unturn
 
-    !> 3D cylindrical: the theta interpolation of one component of the mapped pair (f_amr_cyl3_turn) to the child at the offset xiz
-    !! of a parent of width dth. ln holds the component at the parent and its two neighbours each way in theta. The part of ln that
-    !! goes as tan(k dth/2) is taken out, evaluated at the child as tan(xiz dth/2), and the rest is interpolated as any other
-    !! variable. The two children's values still average to ln(0).
-    pure real(wp) function f_amr_cyl3_quartic_theta(ln, xiz, dth) result(v)
+    !> 3D cylindrical, limited-linear prolongation: what to add to one component of a child's (r, theta) momentum pair after the
+    !! pair was interpolated component by component as any other variable. (rm, tm), (r0, t0), (rp, tp) are the pair of the parent's
+    !! lower neighbour in theta, of the parent and of its upper neighbour, xiz is the child's offset in theta and dth the parent's
+    !! width. The theta slope of the components is taken out and replaced by that of the mapped pair (f_amr_cyl3_turn), mapped to
+    !! the child's basis. The mapped pair of an axisymmetric pair and of a uniform vector is linear in tan(k dth/2), not in k, so
+    !! its slope is evaluated at tan(xiz dth/2)/tan(dth/2). Both fields then come out exact, the x and r slopes stay as
+    !! interpolated, and the corrections of the two children in theta, mapped to the parent's basis, average to zero.
+    pure real(wp) function f_amr_cyl3_lin_fix(rm, r0, rp, tm, t0, tp, xiz, dth, second) result(v)
         $:GPU_ROUTINE(parallelism='[seq]')
-        real(wp), intent(in) :: ln(-2:2), xiz, dth
-        real(wp)             :: b, w(-2:2)
-        integer              :: k
+        real(wp), intent(in) :: rm, r0, rp, tm, t0, tp, xiz, dth
+        logical, intent(in)  :: second
+        real(wp)             :: xil, cr, ct
 
-        b = (ln(1) - ln(-1))/(2._wp*tan(0.5_wp*dth))
-        do k = -2, 2
-            w(k) = ln(k) - tan(0.5_wp*real(k, wp)*dth)*b
-        end do
-        v = f_amr_quartic_child(w, xiz) + tan(0.5_wp*xiz*dth)*b
-
-    end function f_amr_cyl3_quartic_theta
-
-    !> 3D cylindrical: what to add to one component of a child's (r, theta) momentum pair after the pair was interpolated component
-    !! by component as any other variable. qr and qt hold the pair of the parent and of its neighbours in theta (two each way with
-    !! quart, else one), xiz is the child's offset in theta and dth the parent's width. The theta interpolation of the components
-    !! along that line is taken out and replaced by the interpolation of the mapped pair (f_amr_cyl3_turn), mapped to the child's
-    !! basis. The x and r parts stay as interpolated. An axisymmetric pair and a uniform vector both come out exact, and the
-    !! correction of the two children in theta, mapped to the parent's basis, averages to zero.
-    pure real(wp) function f_amr_cyl3_pair_fix(qr, qt, xiz, dth, quart, second) result(v)
-        $:GPU_ROUTINE(parallelism='[seq]')
-        real(wp), intent(in) :: qr(-2:2), qt(-2:2), xiz, dth
-        logical, intent(in)  :: quart, second
-        real(wp)             :: ln(-2:2), c(2), b, xil
-        integer              :: k, jc
-
-        ! the mapped pair of the two exact fields is linear in tan(k dth/2), not in k: hence this offset for the linear slope
         xil = tan(0.5_wp*xiz*dth)/tan(0.5_wp*dth)
-        do jc = 1, 2
-            do k = -2, 2
-                ln(k) = f_amr_cyl3_turn(qr(k), qt(k), real(k, wp)*dth, jc == 2)
-            end do
-            if (quart) then
-                c(jc) = f_amr_cyl3_quartic_theta(ln, xiz, dth)
-            else
-                c(jc) = f_amr_lin(ln(0), ln(0), ln(0), ln(0), ln(0), ln(-1), ln(1), 0._wp, 0._wp, xil)
-            end if
-        end do
+        cr = r0 + minmod(f_amr_cyl3_turn(rp, tp, dth, .false.) - r0, r0 - f_amr_cyl3_turn(rm, tm, -dth, .false.))*xil
+        ct = t0 + minmod(f_amr_cyl3_turn(rp, tp, dth, .true.) - t0, t0 - f_amr_cyl3_turn(rm, tm, -dth, .true.))*xil
         if (second) then
-            ln = qt
+            v = f_amr_cyl3_unturn(cr, ct, xiz*dth, .true.) - (t0 + minmod(tp - t0, t0 - tm)*xiz)
         else
-            ln = qr
+            v = f_amr_cyl3_unturn(cr, ct, xiz*dth, .false.) - (r0 + minmod(rp - r0, r0 - rm)*xiz)
         end if
-        if (quart) then
-            b = f_amr_quartic_child(ln, xiz)
-        else
-            b = f_amr_lin(ln(0), ln(0), ln(0), ln(0), ln(0), ln(-1), ln(1), 0._wp, 0._wp, xiz)
-        end if
-        v = f_amr_cyl3_unturn(c(1), c(2), xiz*dth, second) - b
 
-    end function f_amr_cyl3_pair_fix
+    end function f_amr_cyl3_lin_fix
 
     !> Admissible fine cell: positive density and (except model 4) positive internal energy; a NaN state is inadmissible.
     pure logical function f_amr_cons_ok(fi, fj, fk, loc) result(ok)

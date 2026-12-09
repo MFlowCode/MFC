@@ -491,14 +491,14 @@ contains
     end subroutine s_prolong_one_var
 
     !> 3D cylindrical: the (r, theta) momentum pair of the fine interior is a vector. s_prolong_one_var interpolated its two
-    !! components as any other variable; this adds f_amr_cyl3_pair_fix to each. Restriction maps the children to the parent's basis
-    !! (f_amr_cyl3_turn), and the corrections of a parent's children then average to zero.
+    !! components as any other variable; this corrects each along the theta line through the parent. Restriction maps the children
+    !! to the parent's basis (f_amr_cyl3_turn), and the corrections of a parent's children then average to zero.
     impure subroutine s_prolong_cyl3_pair(qc, loc)
 
         type(scalar_field), dimension(amr_nst), intent(in) :: qc
         integer, intent(in) :: loc  !< flat-store slot of the fine target
-        integer :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, kz, kw, ivr, ivt, jcy, lcy
-        real(wp) :: xiz, dthc, qr(-2:2), qt(-2:2)
+        integer :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, kz, iq, ivr, ivt, jcy, lcy
+        real(wp) :: xiz, dthc, cr, ct, br, bt, sl, q5(-2:2), pl(-2:2), ln(-2:2)
         logical :: quart
 
         ! qc is the gathered patch amr_cg, indexed as in s_prolong_one_var
@@ -509,22 +509,54 @@ contains
         il1 = amr_isect_lo(1); il2 = amr_isect_lo(2); il3 = amr_isect_lo(3)
         jcy = 0; lcy = 1
         call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), jcy, lcy)
-        quart = amr_prolong == 2; kw = merge(2, 1, quart)
+        quart = amr_prolong == 2
         ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xiz, kz, qr, qt]', firstprivate='[quart, kw, dthc, ivr, ivt]')
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[ci, cj, ck, xiz, kz, iq, cr, ct, br, bt, sl, q5, pl, ln]', &
+                            & firstprivate='[quart, dthc, ivr, ivt]')
         do fk = 0, pp
             do fj = 0, nn
                 do fi = 0, mm
                     ci = il1 + fi/rrat - ox; cj = il2 + fj/rrat - oy; ck = il3 + fk/rrat - oz
                     xiz = (real(mod(fk, rrat), wp) - real(rrat - 1, wp)*0.5_wp)/real(rrat, wp)
-                    qr = 0._wp; qt = 0._wp
-                    do kz = -kw, kw
-                        qr(kz) = real(qc(ivr)%sf(ci, cj, ck + kz), wp); qt(kz) = real(qc(ivt)%sf(ci, cj, ck + kz), wp)
-                    end do
-                    amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + f_amr_cyl3_pair_fix(qr, qt, &
-                                & xiz, dthc, quart, .false.)
-                    amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), wp) + f_amr_cyl3_pair_fix(qr, qt, &
-                                & xiz, dthc, quart, .true.)
+                    if (quart) then
+                        ! 3D cylindrical: the momentum pair is a vector. Along the theta line through the parent, the interpolation
+                        ! of each component (br, bt) is replaced by that of the mapped pair (f_amr_cyl3_turn), mapped to the child's
+                        ! basis. The mapped pair of an axisymmetric pair and of a uniform vector is a constant plus tan(k dthc/2)
+                        ! times a constant: that part (slope sl) is taken out, evaluated at the child as tan(xiz dthc/2), and the
+                        ! rest is interpolated.
+                        do iq = 1, 2
+                            do kz = -2, 2
+                                ln(kz) = f_amr_cyl3_turn(real(qc(ivr)%sf(ci, cj, ck + kz), wp), real(qc(ivt)%sf(ci, cj, ck + kz), &
+                                   & wp), real(kz, wp)*dthc, iq == 2)
+                            end do
+                            sl = (ln(1) - ln(-1))/(2._wp*tan(0.5_wp*dthc))
+                            do kz = -2, 2
+                                ln(kz) = ln(kz) - tan(0.5_wp*real(kz, wp)*dthc)*sl
+                            end do
+                            if (iq == 1) cr = f_amr_quartic_child(ln, xiz) + tan(0.5_wp*xiz*dthc)*sl
+                            if (iq == 2) ct = f_amr_quartic_child(ln, xiz) + tan(0.5_wp*xiz*dthc)*sl
+                        end do
+                        do kz = -2, 2
+                            q5(kz) = real(qc(ivr)%sf(ci, cj, ck + kz), wp); pl(kz) = real(qc(ivt)%sf(ci, cj, ck + kz), wp)
+                        end do
+                        br = f_amr_quartic_child(q5, xiz); bt = f_amr_quartic_child(pl, xiz)
+                        amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + f_amr_cyl3_unturn(cr, &
+                                    & ct, xiz*dthc, .false.) - br
+                        amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), wp) + f_amr_cyl3_unturn(cr, &
+                                    & ct, xiz*dthc, .true.) - bt
+                    else
+                        ! limited linear: f_amr_cyl3_lin_fix
+                        cr = f_amr_cyl3_lin_fix(real(qc(ivr)%sf(ci, cj, ck - 1), wp), real(qc(ivr)%sf(ci, cj, ck), wp), &
+                                                & real(qc(ivr)%sf(ci, cj, ck + 1), wp), real(qc(ivt)%sf(ci, cj, ck - 1), wp), &
+                                                & real(qc(ivt)%sf(ci, cj, ck), wp), real(qc(ivt)%sf(ci, cj, ck + 1), wp), xiz, &
+                                                & dthc, .false.)
+                        ct = f_amr_cyl3_lin_fix(real(qc(ivr)%sf(ci, cj, ck - 1), wp), real(qc(ivr)%sf(ci, cj, ck), wp), &
+                                                & real(qc(ivr)%sf(ci, cj, ck + 1), wp), real(qc(ivt)%sf(ci, cj, ck - 1), wp), &
+                                                & real(qc(ivt)%sf(ci, cj, ck), wp), real(qc(ivt)%sf(ci, cj, ck + 1), wp), xiz, &
+                                                & dthc, .true.)
+                        amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + cr
+                        amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), wp) + ct
+                    end if
                 end do
             end do
         end do
@@ -542,8 +574,8 @@ contains
         integer                                            :: ox, oy, oz, il1, il2, il3, nx, ny, nz, advb, adve, spb, spe, jcy, lcy
         real(wp)                                           :: u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz
         logical                                            :: d2, d3, bad, skip_alpha, cyl
-        integer                                            :: ivr, ivt, kz  !< 3D cylindrical: the (r, theta) momentum pair
-        real(wp)                                           :: vr, vt, dthc, qr(-2:2), qt(-2:2)
+        integer                                            :: ivr, ivt  !< 3D cylindrical: the (r, theta) momentum pair
+        real(wp)                                           :: vr, vt, dthc, cr, ct
         logical                                            :: rot
 
         ox = amr_cpat_off(1); oy = amr_cpat_off(2); oz = amr_cpat_off(3)
@@ -558,7 +590,7 @@ contains
         if (cyl) call s_amr_cyl_parent_frame(amr_cur, f_amr_parent_block(amr_cur), jcy, lcy)
         rot = amr_cyl3; ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end; dthc = 2._wp*pi/real((p_glb + 1)*lcy, wp)
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, a, b, c, fi, fj, fk, ci, cj, ck, xix, xiy, xiz, u0, xm, xp, ym, yp, zm, zp, &
-                            & bad, vr, vt, qr, qt, kz]', firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
+                            & bad, vr, vt, cr, ct]', firstprivate='[cyl, jcy, lcy, rot, ivr, ivt, dthc]')
         do pk = 0, nz - 1
             do pj = 0, ny - 1
                 do pi = 0, nx - 1
@@ -602,16 +634,18 @@ contains
                                         amr_cons_st(fi, fj, fk, i, loc) = f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz)
                                     end do
                                     if (rot) then
-                                        ! 3D cylindrical: the momentum pair is a vector (f_amr_cyl3_pair_fix)
-                                        qr = 0._wp; qt = 0._wp
-                                        do kz = -1, 1
-                                            qr(kz) = real(qc(ivr)%sf(ci, cj, ck + kz), wp); qt(kz) = real(qc(ivt)%sf(ci, cj, &
-                                               & ck + kz), wp)
-                                        end do
-                                        amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), &
-                                                    & wp) + f_amr_cyl3_pair_fix(qr, qt, xiz, dthc, .false., .false.)
-                                        amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), &
-                                                    & wp) + f_amr_cyl3_pair_fix(qr, qt, xiz, dthc, .false., .true.)
+                                        ! 3D cylindrical: the momentum pair is a vector (f_amr_cyl3_lin_fix)
+                                        cr = f_amr_cyl3_lin_fix(real(qc(ivr)%sf(ci, cj, ck - 1), wp), real(qc(ivr)%sf(ci, cj, &
+                                                                & ck), wp), real(qc(ivr)%sf(ci, cj, ck + 1), wp), &
+                                                                & real(qc(ivt)%sf(ci, cj, ck - 1), wp), real(qc(ivt)%sf(ci, cj, &
+                                                                & ck), wp), real(qc(ivt)%sf(ci, cj, ck + 1), wp), xiz, dthc, &
+                                                                & .false.)
+                                        ct = f_amr_cyl3_lin_fix(real(qc(ivr)%sf(ci, cj, ck - 1), wp), real(qc(ivr)%sf(ci, cj, &
+                                                                & ck), wp), real(qc(ivr)%sf(ci, cj, ck + 1), wp), &
+                                                                & real(qc(ivt)%sf(ci, cj, ck - 1), wp), real(qc(ivt)%sf(ci, cj, &
+                                                                & ck), wp), real(qc(ivt)%sf(ci, cj, ck + 1), wp), xiz, dthc, .true.)
+                                        amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + cr
+                                        amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), wp) + ct
                                     end if
                                 end do
                             end do
