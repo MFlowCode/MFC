@@ -39,7 +39,7 @@ module m_collisions
     end type t_bin_grid
 
     !> Most bins per stored body in a contact-search grid; sparser sets get wider bins
-    real(wp), parameter :: max_bins_per_body = 8._wp
+    real(wp), parameter :: max_bins_per_body = 16._wp
 
     !> EL contact cell list: el_bin_head(b) is the last particle pushed onto bin b (0 if empty), el_bin_next(k) the next one in k's
     !! bin
