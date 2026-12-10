@@ -80,13 +80,13 @@ jobs:
 
   # The container steps follow the NVHPC lanes of test.yml.
   nvhpc:
-    name: Checks | NVHPC 26.9 (cpu)
+    name: Checks | NVHPC 26.11 (cpu)
     if: github.repository == 'MFlowCode/MFC'
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     env:
       TITLE: 'Runtime checks fail with NVHPC on CPU'
-      IMAGE: nvcr.io/nvidia/nvhpc:26.9-devel-cuda_multi-ubuntu22.04
+      IMAGE: nvcr.io/nvidia/nvhpc:26.11-devel-cuda_multi-ubuntu22.04
     steps:
       - name: Free disk space
         run: |
