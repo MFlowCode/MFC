@@ -168,7 +168,7 @@ jobs:
           ${{ fromJSON(format('[{0}{1}]',
           '{"os": "ubuntu", "mpi": "mpi", "precision": "single", "debug": "no-debug", "intel": false},
           {"nvhpc": "25.5",  "target": "cpu"}, {"nvhpc": "25.5", "target": "gpu-acc"}, {"nvhpc": "25.5", "target": "gpu-omp"},
-          {"nvhpc": "26.9",  "target": "cpu"}, {"nvhpc": "26.9", "target": "gpu-acc"}, {"nvhpc": "26.9", "target": "gpu-omp"}',
+          {"nvhpc": "26.11", "target": "cpu"}, {"nvhpc": "26.11", "target": "gpu-acc"}, {"nvhpc": "26.11", "target": "gpu-omp"}',
           github.event_name != 'pull_request' && ',
           {"nvhpc": "25.7",  "target": "cpu"}, {"nvhpc": "25.7", "target": "gpu-acc"}, {"nvhpc": "25.7", "target": "gpu-omp"},
           {"nvhpc": "25.9",  "target": "cpu"}, {"nvhpc": "25.9", "target": "gpu-acc"}, {"nvhpc": "25.9", "target": "gpu-omp"},
