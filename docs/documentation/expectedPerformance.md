@@ -188,7 +188,7 @@ The case is `examples/scaling/benchmark.py` (3D, two-fluid 5-equation model, WEN
 Time per right-hand-side evaluation (s/rhs, the maximum over ranks, from `time_data.dat`) should stay constant; efficiency is the 8-node time divided by the time at N nodes.
 The base is 8 nodes rather than 1 so that every rank exchanges halos with ranks on other nodes, as at scale.
 Each run writes its case directory, restart data included, to node-local `/tmp` with ``file_per_process = 'T'``.
-GPU-aware MPI (``rdma_mpi = 'T'``) and host-staged MPI (``rdma_mpi = 'F'``) are both shown; in the figure, host-staged results are the hollow markers.
+GPU-aware MPI (``rdma_mpi = 'T'``) and host-staged MPI (``rdma_mpi = 'F'``) are both shown.
 
 Results are for 16M grid cells per GPU (`--scaling weak --memory 32`):
 

@@ -118,7 +118,7 @@ Run `./mfc.sh <command> --help` for detailed options, or see the [full documenta
 
 ## Is this _really_ exascale?
 
-MFC weak scales to the full machines on [El Capitan](https://hpc.llnl.gov/hardware/compute-platforms/el-capitan) (MI300A), [Frontier](https://www.olcf.ornl.gov/frontier/) (MI250X), and [Alps](https://www.cscs.ch/computers/alps) (GH200) with near-ideal efficiency, and to 24,576 GPUs on [Aurora](https://www.alcf.anl.gov/aurora) (Intel GPU Max 1550) at 94% efficiency.
+MFC weak scales to the full machines on [El Capitan](https://hpc.llnl.gov/hardware/compute-platforms/el-capitan) (MI300A), [Frontier](https://www.olcf.ornl.gov/frontier/) (MI250X), and [Alps](https://www.cscs.ch/computers/alps) (GH200) with near-ideal efficiency, and to 12,288 GPUs on [Aurora](https://www.alcf.anl.gov/aurora) (Intel GPU Max 1550) at 95% efficiency.
 MFC is an SPEChpc benchmark candidate, part of the JSC JUPITER Early Access Program, and used OLCF Frontier and LLNL El Capitan early access systems.
 
 <p align="center">

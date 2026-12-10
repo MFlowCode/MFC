@@ -83,16 +83,10 @@
         \panel{10752}{alps}{(64,1.0) (192,1.00064) (512,1.00319) (1536,1.00206) (4096,1.00142) (9200,1.00013)}
             {(c) Alps (GH200)}
 
-    % Aurora: 6 GPUs per node, 10,624 nodes; base is 8 nodes (48 GPUs), the mean of two runs.
-    % Filled: GPU-aware MPI (rdma_mpi = T). Hollow: host-staged MPI (rdma_mpi = F), normalized by its own 8-node time.
+    % Aurora: 6 GPUs per node, 10,624 nodes; base is 8 nodes (48 GPUs), the mean of two runs
     \nextgroupplot[xlabel={Number of Devices}]
         \panel{63744}{aurora}{(48,1.0) (96,1.0087) (384,1.0387) (1536,1.0448) (3072,1.0514) (6144,1.0447) (12288,1.0489)}
             {(d) Aurora (Intel GPU Max 1550)}
-        \addplot[aurora, mark=o, mark size=2.5, thick, only marks] coordinates
-            {(48,1.0) (96,1.0238) (1536,1.0064) (3072,1.0107) (6144,1.0202) (12288,1.0500) (24576,1.0615)};
-        \node at (axis cs:30,1.5) [below right, inner sep=2pt] {%
-            \tikz[baseline=-0.6ex]\fill[aurora] (0,0) circle (2.5pt); GPU-aware MPI\enspace
-            \tikz[baseline=-0.6ex]\draw[aurora, thick] (0,0) circle (2.5pt); Host-staged MPI};
 
     \end{groupplot}
 \end{tikzpicture}
