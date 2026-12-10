@@ -181,14 +181,14 @@ MFC weak scales on multiple exascale GPU platforms with high efficiency:
 
 ### Intel Data Center GPU Max 1550 (ALCF Aurora)
 
-MFC weak scales to 2,048 Aurora nodes (12,288 GPUs, about 19% of the machine) with 95% efficiency relative to 8 nodes.
-The largest run has 194 billion grid cells (8031 x 6023 x 4015).
+MFC weak scales to 2,048 Aurora nodes (12,288 GPUs, about 19% of the machine) with 95% efficiency relative to 8 nodes, and with host-staged MPI to 4,096 nodes (24,576 GPUs, about 39% of the machine) with 94% efficiency.
+The largest run has 389 billion grid cells (8031 x 8031 x 6023).
 
 The case is `examples/scaling/benchmark.py` (3D, two-fluid 5-equation model, WENO5, HLLC) with `--case-optimization`, 20 time steps, one MPI rank per GPU (six per node, `ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE`), built with ifx 2026.1 (`--gpu mp`) and run with Aurora's MPICH 5.0.
 Time per right-hand-side evaluation (s/rhs, the maximum over ranks, from `time_data.dat`) should stay constant; efficiency is the 8-node time divided by the time at N nodes.
 The base is 8 nodes rather than 1 so that every rank exchanges halos with ranks on other nodes, as at scale.
 Each run writes its case directory, restart data included, to node-local `/tmp` with ``file_per_process = 'T'``.
-GPU-aware MPI (``rdma_mpi = 'T'``) and host-staged MPI (``rdma_mpi = 'F'``) are both shown.
+GPU-aware MPI (``rdma_mpi = 'T'``) and host-staged MPI (``rdma_mpi = 'F'``) are both shown; in the figure, host-staged results are the hollow markers.
 
 Results are for 16M grid cells per GPU (`--scaling weak --memory 32`):
 
@@ -201,10 +201,14 @@ Results are for 16M grid cells per GPU (`--scaling weak --memory 32`):
 | 512 | 3,072 | 49B | 0.0955 | 95% | 0.0988 | 99% |
 | 1,024 | 6,144 | 97B | 0.0949 | 96% | 0.0997 | 98% |
 | 2,048 | 12,288 | 194B | 0.0953 | 95% | 0.1026 | 95% |
+| 4,096 | 24,576 | 389B | | | 0.1037 | 94% |
 
 The 8- and 16-node times are the mean of two runs, which differed by less than 1%.
 GPU-aware MPI is 3-9% faster than host-staged MPI.
 On Intel GPUs, MFC pads GPU-aware MPI halo messages to a multiple of 64 KiB: Aurora's MPICH crashes (an `ofi_pipeline.c` assertion in `MPI_Waitall`) when the last 1 MiB pipeline chunk of a device message is only a few KiB, which uneven domain decompositions produce.
+At 4,096 nodes, ROMIO's collective read of the grid files (`MPI_File_read_all` in `s_read_parallel_grid_data_files`) stalled for more than 10 minutes; at 2,048 nodes pre-processing took 14 s.
+With the case directory on node-local storage, every rank can read its own copy: put `romio_cb_read disable` in a file and point the `ROMIO_HINTS` environment variable at it.
+Pre-processing at 4,096 nodes then took 16 s.
 
 ### NVIDIA V100 GPU (historical)
 
