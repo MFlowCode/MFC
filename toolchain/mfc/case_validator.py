@@ -1190,11 +1190,17 @@ class CaseValidator:
                         self.get(f"patch_ib({i})%geometry", 0) == 10 and extent > 0 and length > extent * (1 + 1e-9),
                         f"patch_ib({i})%length_{d} must not exceed the domain ({extent:g}) when thermal_bc = 3",
                     )
+            if thermal_bc in (2, 3):
                 emissivity = self.get(f"patch_ib({i})%emissivity", 0.0) or 0.0
+                T_rad = self.get(f"patch_ib({i})%T_rad", 0.0) or 0.0
                 self.prohibit(not 0 <= emissivity <= 1, f"patch_ib({i})%emissivity must be in [0, 1]")
                 self.prohibit(
-                    emissivity > 0 and (self.get(f"patch_ib({i})%T_rad", 0.0) or 0.0) <= 0,
-                    f"patch_ib({i})%T_rad must be > 0 when emissivity > 0",
+                    emissivity > 0 and (not math.isfinite(T_rad) or T_rad <= 0),
+                    f"patch_ib({i})%T_rad must be > 0 when emissivity > 0 and must be finite",
+                )
+                self.prohibit(
+                    thermal_bc == 2 and emissivity > 0 and T_rad > math.sqrt(math.sqrt(3.4e38)),
+                    f"patch_ib({i})%T_rad**4 must fit in single precision",
                 )
 
             # The initial conductive layer is the analytic solution around a circle or sphere at Twall (prescribed, or the initial value of a lumped body).

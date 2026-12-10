@@ -45,7 +45,7 @@ Examples: `examples/2D_ibm_burning_grain`, `examples/2D_ibm_flameholder`, `examp
 
 ## Heat transfer and chemistry
 
-`thermal_bc` selects the wall condition: zero-gradient (0), prescribed `Twall` (1), reacting-surface energy balance (2), lumped solid with an evolving temperature (3).
+`thermal_bc` selects the wall condition: zero-gradient (0), prescribed `Twall` (1), reacting-surface energy balance with optional radiation (2), lumped solid with an evolving temperature (3).
 `wall_column` adds a sub-grid conduction column to a fixed isothermal circle or sphere, and `ib_flux_wall` sets the face fluxes of a reacting wall from its surface solve.
 Examples: `examples/2D_ibm_lumped_wall`, `examples/2D_ibm_wall_mass_budget`, `examples/2D_ibm_conduction_annulus`.
 

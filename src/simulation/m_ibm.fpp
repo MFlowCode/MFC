@@ -942,7 +942,8 @@ contains
                         if (d > 0._wp) then
                             call s_solve_surface(pres_IP, T_IP, patch_ib(patch_id)%Twall, d, Ys_IP, W_species, merge(1, &
                                                  & patch_ib(patch_id)%thermal_bc, f_holds_twall(patch_ib(patch_id)%thermal_bc)), &
-                                                 & Ys_s, T_s, mdot_s, surface_converged)
+                                                 & patch_ib(patch_id)%emissivity, patch_ib(patch_id)%T_rad, Ys_s, T_s, mdot_s, &
+                                                 & surface_converged)
                             if (.not. surface_converged) then
                                 $:GPU_ATOMIC(atomic='update')
                                 n_not_converged = n_not_converged + 1
@@ -2441,7 +2442,6 @@ contains
 
         real(wp), intent(in) :: dt_step
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
-        real(wp), parameter :: sigma_sb = 5.670374419e-8_wp  !< Stefan-Boltzmann constant [W/m^2/K^4]
         real(wp), parameter :: T_ref = 298.15_wp
         real(wp) :: q_in, bank, rel
         integer :: i, g, n_relax

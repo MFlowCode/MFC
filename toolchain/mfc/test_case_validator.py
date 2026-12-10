@@ -1214,6 +1214,17 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**body, "patch_ib(1)%emissivity": 1.5, "patch_ib(1)%T_rad": 300.0}, "emissivity must be in [0, 1]")
         self.assertAccepts({**body, "patch_ib(1)%emissivity": 0.9, "patch_ib(1)%T_rad": 300.0, "patch_ib(1)%heat_power": 5.0})
 
+    def test_a_reacting_surface_radiates_only_with_valid_inputs(self):
+        body = {**self.case(thermal_bc=2, surface_reaction=1), "chemistry": "T", "surface_cantera_file": "surface.yaml", "surface_phase": "surface"}
+        emissivity, bath = "patch_ib(1)%emissivity", "patch_ib(1)%T_rad"
+        self.assertAccepts(body)
+        self.assertAccepts({**body, emissivity: 0.8, bath: 300.0})
+        for invalid in (-0.1, 1.1, float("nan"), float("inf")):
+            self.assertRejects({**body, emissivity: invalid, bath: 300.0}, "emissivity must be in [0, 1]")
+        for invalid in (0.0, -1.0, float("nan"), float("inf")):
+            self.assertRejects({**body, emissivity: 0.8, bath: invalid}, "T_rad must be > 0")
+        self.assertRejects({**body, emissivity: 0.8, bath: 1e10}, "T_rad**4 must fit in single precision")
+
     def test_a_wall_column_needs_a_fixed_inert_isothermal_circle_or_sphere(self):
         col = {
             **self.case(thermal_bc=1, Twall=300.0, wall_column="T", wall_column_len=1.0e-3),
