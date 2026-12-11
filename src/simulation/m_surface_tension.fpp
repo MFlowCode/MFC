@@ -22,7 +22,7 @@ module m_surface_tension
 
     private; public :: s_initialize_surface_tension_module, s_compute_capillary_source_flux, s_get_capillary, &
         & s_compute_capillary_axis_source, s_compute_capillary_hoop_source, s_compute_capillary_work, &
-        & s_finalize_surface_tension_module, f_capillary_face_mom, f_csf_face_kappa, s_compute_csf_source, csf_pc_face
+        & s_finalize_surface_tension_module, f_capillary_face_mom, f_csf_face_kappa, s_compute_csf_source, csf_pc_face, csf_flux
 
     !> @name color function gradient components and magnitude
     !> @{
@@ -45,6 +45,8 @@ module m_surface_tension
     type(scalar_field)                            :: csf_pc_face
     !> @}
     $:GPU_DECLARE(create='[csf_cs, csf_kappa_raw, csf_kappa, csf_pc_face]')
+    !> Balanced-force model in the HLLC flux. With proj_method it acts on faces in m_projection instead.
+    logical               :: csf_flux
     integer, parameter    :: csf_smooth_passes = 2  !< (1, 2, 1) filter passes on the colour function before its normals
     integer, parameter    :: csf_avg_rad = 1        !< half-width of the |grad c|-weighted curvature average
     type(int_bounds_info) :: is1, is2, is3, iv
@@ -56,6 +58,8 @@ contains
     impure subroutine s_initialize_surface_tension_module
 
         integer :: j
+
+        csf_flux = surface_tension_model == surface_tension_model_csf .and. .not. proj_method
 
         @:ALLOCATE(c_divs(1:num_dims + 1))
 
@@ -70,7 +74,7 @@ contains
         @:ALLOCATE(gR_x(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                    & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, num_dims + 1))
 
-        if (surface_tension_model == surface_tension_model_csf .or. curvature_cap > 0._wp) then
+        if (csf_flux .or. curvature_cap > 0._wp) then
             @:ALLOCATE(csf_cs(1:1), csf_kappa_raw(1:1), csf_kappa(1:1))
             @:ALLOCATE(csf_cs(1)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
@@ -82,7 +86,7 @@ contains
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(csf_kappa(1))
         end if
-        if (surface_tension_model == surface_tension_model_csf) then
+        if (csf_flux) then
             @:ALLOCATE(csf_pc_face%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(csf_pc_face)
@@ -766,7 +770,7 @@ contains
 
         iv%beg = 1; iv%end = num_dims + 1
 
-        if (surface_tension_model == surface_tension_model_csf) then
+        if (csf_flux) then
             call s_compute_csf_curvature(q_prim_vf, bc_type)
             return
         end if
@@ -814,11 +818,11 @@ contains
 
         @:DEALLOCATE(gL_x, gR_x)
 
-        if (surface_tension_model == surface_tension_model_csf .or. curvature_cap > 0._wp) then
+        if (csf_flux .or. curvature_cap > 0._wp) then
             @:DEALLOCATE(csf_cs(1)%sf, csf_kappa_raw(1)%sf, csf_kappa(1)%sf)
             @:DEALLOCATE(csf_cs, csf_kappa_raw, csf_kappa)
         end if
-        if (surface_tension_model == surface_tension_model_csf) then
+        if (csf_flux) then
             @:DEALLOCATE(csf_pc_face%sf)
         end if
 
