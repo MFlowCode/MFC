@@ -4,7 +4,9 @@ import glob
 import hashlib
 import itertools
 import json
+import math
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -664,6 +666,8 @@ def input_particles(self):
         subprocess.run([sys.executable, gen, self.get_dirpath()], check=True)
     elif "Wall Layer" in trace:
         create_input_wall_particles(self.get_dirpath())
+    elif "Dense Lattice" in trace:
+        create_input_lattice_particles(self.get_dirpath())
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
     elif "cloud under block" in trace:
@@ -761,6 +765,28 @@ def create_input_collision_particles(path_test: str):
         ((0.008, 0.3125, 0.0), (0.4, 0.0, 0.0)),
         ((0.71, 0.0105, 0.0), (0.0, -0.5, 0.0)),
     ]
+    write_input_particles(path_test, rows, rp)
+
+
+# Number of particles create_input_lattice_particles writes
+PARTICLE_LATTICE_TEST_COUNT = 512
+
+
+def create_input_lattice_particles(path_test: str):
+    """Write PARTICLE_LATTICE_TEST_COUNT 3D particles at rest in two FCC blocks of 4x4x4 unit cells with nearest neighbours 0.99
+    diameters apart, so each interior particle touches 12 neighbours (2352 pairs): one block across the mid-planes (the 2-rank face) and one
+    around the corner (the periodic seams in x, y and z). The jitter keeps every pair overlapping but unequal, so the contact
+    forces do not cancel and a missed or doubled pair changes the result."""
+    rp = 5.0e-3
+    a = 0.99 * 2.0 * rp * math.sqrt(2.0)
+    basis = ((0.0, 0.0, 0.0), (0.5, 0.5, 0.0), (0.5, 0.0, 0.5), (0.0, 0.5, 0.5))
+    rng = random.Random(7)
+    rows = []
+    for centre in ((0.5013, 0.5027, 0.5041), (0.0013, 0.0027, 0.0041)):
+        for cell in itertools.product(range(4), repeat=3):
+            for b in basis:
+                pos = tuple((c + (n + o - 2.0) * a + rng.uniform(-1.5e-5, 1.5e-5)) % 1.0 for c, n, o in zip(centre, cell, b))
+                rows.append((pos, (0.0, 0.0, 0.0)))
     write_input_particles(path_test, rows, rp)
 
 
