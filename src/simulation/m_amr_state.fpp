@@ -545,6 +545,66 @@ contains
 
     end function f_amr_lin
 
+    !> 3D cylindrical: one component of the (r, theta) momentum pair of a cell at the angle ang from a reference cell, mapped to the
+    !! reference cell's basis. second = .false. returns the r component, .true. the theta component. The (r, theta) basis turns with
+    !! theta, so the components of one vector differ between a cell and its azimuthal neighbours, and between a parent and its
+    !! children. The map is I + tan(ang/2) J, with J a quarter turn: a turn by ang/2 over cos(ang/2), not the turn by ang. With it,
+    !! a pair that is the same around the ring (axisymmetric flow) maps to v + tan(ang/2) J v and a uniform vector maps to u -
+    !! tan(ang/2) J u: both are a constant plus tan(ang/2) times a constant. The coarse-fine transfers are exact for such data, so
+    !! they keep an axisymmetric flow and a uniform flow across the axis, and the children's maps average to the parent.
+    pure real(wp) function f_amr_cyl3_turn(vr, vt, ang, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: vr, vt, ang
+        logical, intent(in)  :: second
+
+        if (second) then
+            v = vt + tan(0.5_wp*ang)*vr
+        else
+            v = vr - tan(0.5_wp*ang)*vt
+        end if
+
+    end function f_amr_cyl3_turn
+
+    !> Inverse of f_amr_cyl3_turn: a pair given in the reference cell's basis, as the pair of the cell at the angle ang from it.
+    pure real(wp) function f_amr_cyl3_unturn(vr, vt, ang, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: vr, vt, ang
+        logical, intent(in)  :: second
+        real(wp)             :: t
+
+        t = tan(0.5_wp*ang)
+        if (second) then
+            v = (vt - t*vr)/(1._wp + t*t)
+        else
+            v = (vr + t*vt)/(1._wp + t*t)
+        end if
+
+    end function f_amr_cyl3_unturn
+
+    !> 3D cylindrical, limited-linear prolongation: what to add to one component of a child's (r, theta) momentum pair after the
+    !! pair was interpolated component by component as any other variable. (rm, tm), (r0, t0), (rp, tp) are the pair of the parent's
+    !! lower neighbour in theta, of the parent and of its upper neighbour, xiz is the child's offset in theta and dth the parent's
+    !! width. The theta slope of the components is taken out and replaced by that of the mapped pair (f_amr_cyl3_turn), mapped to
+    !! the child's basis. The mapped pair of an axisymmetric pair and of a uniform vector is linear in tan(k dth/2), not in k, so
+    !! its slope is evaluated at tan(xiz dth/2)/tan(dth/2). Both fields then come out exact, the x and r slopes stay as
+    !! interpolated, and the corrections of the two children in theta, mapped to the parent's basis, average to zero.
+    pure real(wp) function f_amr_cyl3_lin_fix(rm, r0, rp, tm, t0, tp, xiz, dth, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: rm, r0, rp, tm, t0, tp, xiz, dth
+        logical, intent(in)  :: second
+        real(wp)             :: xil, cr, ct
+
+        xil = tan(0.5_wp*xiz*dth)/tan(0.5_wp*dth)
+        cr = r0 + minmod(f_amr_cyl3_turn(rp, tp, dth, .false.) - r0, r0 - f_amr_cyl3_turn(rm, tm, -dth, .false.))*xil
+        ct = t0 + minmod(f_amr_cyl3_turn(rp, tp, dth, .true.) - t0, t0 - f_amr_cyl3_turn(rm, tm, -dth, .true.))*xil
+        if (second) then
+            v = f_amr_cyl3_unturn(cr, ct, xiz*dth, .true.) - (t0 + minmod(tp - t0, t0 - tm)*xiz)
+        else
+            v = f_amr_cyl3_unturn(cr, ct, xiz*dth, .false.) - (r0 + minmod(rp - r0, r0 - rm)*xiz)
+        end if
+
+    end function f_amr_cyl3_lin_fix
+
     !> Admissible fine cell: positive density and (except model 4) positive internal energy; a NaN state is inadmissible.
     pure logical function f_amr_cons_ok(fi, fj, fk, loc) result(ok)
 

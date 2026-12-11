@@ -1614,6 +1614,10 @@ class TestMusclChar(ConstraintTestCase):
         # surface tension splits the MUSCL call around the energy, and the pass needs the whole primitive vector
         self.assertRejects({**self.MUSCL, "muscl_char": "T", "surface_tension": "T"}, "muscl_char does not support surface_tension")
 
+    def test_rejects_muscl_char_3d_cylindrical(self):
+        # the azimuthal sweep reconstructs a Cartesian remainder of the velocity pair, not the normal velocity
+        self.assertRejects({**self.MUSCL, "muscl_char": "T", "cyl_coord": "T", "p": 8}, "muscl_char does not support 3D cylindrical coordinates")
+
 
 class TestCylinderAxis(ConstraintTestCase):
     MSG = "length_x must be > 0 for a cylinder"

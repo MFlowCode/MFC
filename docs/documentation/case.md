@@ -770,7 +770,7 @@ Note that `time_stepper = 3` specifies the total variation diminishing (TVD), th
 where `muscl_lim = 1`, `2`, `3`, `4`, and `5` correspond to minmod, monotonized central, Van Albada, Van Leer, and SUPERBEE, respectively.
 Each is the textbook limiter: the slope is nonzero whenever a cell's two one-sided differences have the same sign.
 
-- `muscl_char = T` limits the acoustic waves \f$p \pm \rho c\, u_n\f$ and the entropy parts of the partial densities, \f$\alpha_k\rho_k\f$ less \f$\alpha_k\rho_k\, \delta p / \rho c^2\f$, in place of \f$p\f$, \f$u_n\f$ and \f$\alpha_k\rho_k\f$; other variables are limited as they are.
+- `muscl_char = T` limits the acoustic waves \f$p \pm \rho c\, u_n\f$ and the entropy parts of the partial densities, \f$\alpha_k\rho_k\f$ less \f$\alpha_k\rho_k\, \delta p / \rho c^2\f$, in place of \f$p\f$, \f$u_n\f$ and \f$\alpha_k\rho_k\f$; other variables are limited as they are. It is not available in 3D cylindrical coordinates, where the azimuthal sweep reconstructs a Cartesian form of the velocity.
 Limiting \f$p\f$ and \f$u_n\f$ separately turns part of an outgoing acoustic wave into an incoming one wherever the limiter acts, as at a characteristic boundary.
 With MC, Van Albada and Van Leer, characteristic boundaries reflect much less with `muscl_char = T`.
 It requires `muscl_order = 2`, `model_eqns = 2` and stiffened-gas fluids, and does not support chemistry, Euler-Euler bubbles, MHD, hypo- or hyperelasticity, relativity, continuum damage or surface tension.

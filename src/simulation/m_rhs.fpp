@@ -146,6 +146,9 @@ module m_rhs
     real(wp), allocatable, dimension(:,:,:,:) :: dqL_rs_vf, dqR_rs_vf
     $:GPU_DECLARE(create='[blkmod1, blkmod2, alpha1, alpha2, Kterm]')
     $:GPU_DECLARE(create='[qL_rs_vf, qR_rs_vf]')
+    !> Azimuthal mean of (u_r, u_theta) on each ring of a 3D cylindrical grid, (x, r, component), for the azimuthal reconstruction
+    real(wp), allocatable, dimension(:,:,:) :: cyl_vel_mean
+    $:GPU_DECLARE(create='[cyl_vel_mean]')
     $:GPU_DECLARE(create='[dqL_rs_vf, dqR_rs_vf]')
 
     integer :: iglob
@@ -356,6 +359,9 @@ contains
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, 1:sys_size))
             @:ALLOCATE(qR_rs_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, 1:sys_size))
+            if (grid_geometry == 3) then
+                @:ALLOCATE(cyl_vel_mean(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, 1:2))
+            end if
 
             if (.not. viscous) then
                 do i = 1, num_dims
@@ -1030,6 +1036,90 @@ contains
 
     end subroutine s_compute_rhs
 
+    !> Moves the r-theta velocity of a 3D cylindrical primitive field to (to_cart) or back from the form the azimuthal sweep
+    !! reconstructs: each ring's azimuthal mean of (u_r, u_theta) is set aside in cyl_vel_mean, and the remainder is held in
+    !! Cartesian components, (u_Y, u_Z) = (u_r sin + u_theta cos, u_r cos - u_theta sin) at the cell's theta (a map that is its own
+    !! inverse). An axisymmetric flow is all mean and a uniform flow across the axis is a constant remainder, so the reconstruction
+    !! is exact for both.
+    subroutine s_cyl_swap_velocity_basis(v_vf, to_cart)
+
+        type(scalar_field), dimension(sys_size), intent(inout) :: v_vf
+        logical, intent(in)                                    :: to_cart
+        integer                                                :: j, k, l
+        real(wp)                                               :: a, b, sn, cs, sum_r, sum_t
+
+        if (to_cart) then
+            $:GPU_PARALLEL_LOOP(collapse=2, private='[j, k, l, sum_r, sum_t]')
+            do k = idwbuff(2)%beg, idwbuff(2)%end
+                do j = idwbuff(1)%beg, idwbuff(1)%end
+                    sum_r = 0._wp; sum_t = 0._wp
+                    $:GPU_LOOP(parallelism='[seq]')
+                    do l = 0, p
+                        sum_r = sum_r + v_vf(eqn_idx%mom%beg + 1)%sf(j, k, l)
+                        sum_t = sum_t + v_vf(eqn_idx%mom%end)%sf(j, k, l)
+                    end do
+                    cyl_vel_mean(j, k, 1) = sum_r/real(p + 1, wp)
+                    cyl_vel_mean(j, k, 2) = sum_t/real(p + 1, wp)
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, a, b, sn, cs]')
+        do l = idwbuff(3)%beg, idwbuff(3)%end
+            do k = idwbuff(2)%beg, idwbuff(2)%end
+                do j = idwbuff(1)%beg, idwbuff(1)%end
+                    sn = sin(z_cc(l)); cs = cos(z_cc(l))
+                    a = v_vf(eqn_idx%mom%beg + 1)%sf(j, k, l); b = v_vf(eqn_idx%mom%end)%sf(j, k, l)
+                    if (to_cart) then
+                        a = a - cyl_vel_mean(j, k, 1); b = b - cyl_vel_mean(j, k, 2)
+                        v_vf(eqn_idx%mom%beg + 1)%sf(j, k, l) = a*sn + b*cs
+                        v_vf(eqn_idx%mom%end)%sf(j, k, l) = a*cs - b*sn
+                    else
+                        v_vf(eqn_idx%mom%beg + 1)%sf(j, k, l) = a*sn + b*cs + cyl_vel_mean(j, k, 1)
+                        v_vf(eqn_idx%mom%end)%sf(j, k, l) = a*cs - b*sn + cyl_vel_mean(j, k, 2)
+                    end if
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_cyl_swap_velocity_basis
+
+    !> Turns the azimuthal face states' velocity back to (u_r, u_theta) at the face's theta and restores the ring mean: the left
+    !! state of cell l sits at z_cb(l - 1), the right state at z_cb(l). Reads z_cb of the current frame: AMR blocks are advanced one
+    !! at a time in 3D cylindrical (amr_bat_lim = 1), since a batch of stacked blocks would not carry each member's cell boundaries.
+    subroutine s_cyl_face_velocity_to_polar()
+
+        integer  :: j, k, l, lb, le, kb, ke, jb, je
+        real(wp) :: a, b, sn, cs
+
+        lb = idwbuff(3)%beg + merge(weno_polyn, muscl_polyn, recon_type == recon_type_weno)
+        le = idwbuff(3)%end - merge(weno_polyn, muscl_polyn, recon_type == recon_type_weno)
+        jb = idwbuff(1)%beg; je = idwbuff(1)%end; kb = idwbuff(2)%beg; ke = idwbuff(2)%end
+        if (amr_in_fine_advance .and. .not. viscous) then
+            jb = 0; je = m; kb = 0; ke = n
+        end if
+
+        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, a, b, sn, cs]', copyin='[lb, le, kb, ke, jb, je]')
+        do l = lb, le
+            do k = kb, ke
+                do j = jb, je
+                    sn = sin(z_cb(l - 1)); cs = cos(z_cb(l - 1))
+                    a = qL_rs_vf(j, k, l, eqn_idx%mom%beg + 1); b = qL_rs_vf(j, k, l, eqn_idx%mom%end)
+                    qL_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = a*sn + b*cs + cyl_vel_mean(j, k, 1)
+                    qL_rs_vf(j, k, l, eqn_idx%mom%end) = a*cs - b*sn + cyl_vel_mean(j, k, 2)
+                    sn = sin(z_cb(l)); cs = cos(z_cb(l))
+                    a = qR_rs_vf(j, k, l, eqn_idx%mom%beg + 1); b = qR_rs_vf(j, k, l, eqn_idx%mom%end)
+                    qR_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = a*sn + b*cs + cyl_vel_mean(j, k, 1)
+                    qR_rs_vf(j, k, l, eqn_idx%mom%end) = a*cs - b*sn + cyl_vel_mean(j, k, 2)
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_cyl_face_velocity_to_polar
+
     !> Reconstructs the left/right Riemann states (cell-boundary values) for one sweep direction into the module face buffers
     !! (qL/qR_rs*_vf and, for WENO-reconstructed viscous fluxes, dqL/dqR_rs*_vf). Depends only on q_prim_qp, so it runs once per
     !! sweep direction; both anchored passes of the fused dual-pass HLLD solve in that direction reuse these buffers.
@@ -1037,8 +1127,16 @@ contains
 
         integer, intent(in) :: id
         integer             :: i, j, k, l  !< Generic loop iterators
+        logical             :: cyl_cart    !< Azimuthal sweep of a 3D cylindrical grid
 
         call nvtxStartRange("RHS-RECONSTRUCTION")
+
+        ! The (u_r, u_theta) basis turns by dtheta from one cell to the next, so the components of a uniform velocity vary as
+        ! sin/cos across an azimuthal stencil and their reconstruction is not the face's velocity. The azimuthal sweep
+        ! reconstructs Cartesian components in the r-theta plane instead, less each ring's mean (u_r, u_theta), and turns the
+        ! face states back to the face's own basis.
+        cyl_cart = grid_geometry == 3 .and. id == 3
+        if (cyl_cart) call s_cyl_swap_velocity_basis(q_prim_qp%vf, .true.)
 
         ! The capillary stress model reconstructs the pressure at first order. The balanced-force model needs it at the order of
         ! the colour function: its flux takes p - sigma*kappa_f*c, uniform at a drop's equilibrium only if p and c are
@@ -1049,7 +1147,7 @@ contains
                 iv%beg = 1; iv%end = sys_size
                 ! q_prim_qp is unchanged across sweeps, so sweeps 2-3 reuse the packed input; WENO viscous fluxes repack it
                 call s_reconstruct_cell_boundary_values(q_prim_qp%vf(1:sys_size), qL_rs_vf, qR_rs_vf, id, &
-                                                        & packed=id > 1 .and. .not. weno_Re_flux)
+                                                        & packed=id > 1 .and. .not. weno_Re_flux .and. .not. cyl_cart)
             else
                 iv%beg = 1; iv%end = eqn_idx%cont%end
                 call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
@@ -1057,18 +1155,24 @@ contains
                 iv%beg = eqn_idx%mom%beg; iv%end = eqn_idx%mom%end; iglob = id
                 $:GPU_UPDATE(device='[iv, iglob]')
 
-                $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l]')
-                do i = iv%beg, iv%end
-                    do l = idwbuff(3)%beg, idwbuff(3)%end
-                        do k = idwbuff(2)%beg, idwbuff(2)%end
-                            do j = idwbuff(1)%beg, idwbuff(1)%end
-                                qL_rs_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
-                                qR_rs_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
+                if (cyl_cart) then
+                    ! The viscous module's face velocities were reconstructed in the (u_r, u_theta) basis; the inviscid flux
+                    ! takes them from the azimuthal sweep's own form (see above)
+                    call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
+                else
+                    $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l]')
+                    do i = iv%beg, iv%end
+                        do l = idwbuff(3)%beg, idwbuff(3)%end
+                            do k = idwbuff(2)%beg, idwbuff(2)%end
+                                do j = idwbuff(1)%beg, idwbuff(1)%end
+                                    qL_rs_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
+                                    qR_rs_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
+                                end do
                             end do
                         end do
                     end do
-                end do
-                $:END_GPU_PARALLEL_LOOP()
+                    $:END_GPU_PARALLEL_LOOP()
+                end if
 
                 iv%beg = eqn_idx%E; iv%end = sys_size
                 call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
@@ -1097,18 +1201,24 @@ contains
                 iv%beg = eqn_idx%mom%beg; iv%end = eqn_idx%mom%end; iglob = id
                 $:GPU_UPDATE(device='[iv, iglob]')
 
-                $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l]')
-                do i = iv%beg, iv%end
-                    do l = idwbuff(3)%beg, idwbuff(3)%end
-                        do k = idwbuff(2)%beg, idwbuff(2)%end
-                            do j = idwbuff(1)%beg, idwbuff(1)%end
-                                qL_rs_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
-                                qR_rs_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
+                if (cyl_cart) then
+                    ! The viscous module's face velocities were reconstructed in the (u_r, u_theta) basis; the inviscid flux
+                    ! takes them from the azimuthal sweep's own form (see above)
+                    call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
+                else
+                    $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l]')
+                    do i = iv%beg, iv%end
+                        do l = idwbuff(3)%beg, idwbuff(3)%end
+                            do k = idwbuff(2)%beg, idwbuff(2)%end
+                                do j = idwbuff(1)%beg, idwbuff(1)%end
+                                    qL_rs_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
+                                    qR_rs_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
+                                end do
                             end do
                         end do
                     end do
-                end do
-                $:END_GPU_PARALLEL_LOOP()
+                    $:END_GPU_PARALLEL_LOOP()
+                end if
 
                 iv%beg = eqn_idx%E; iv%end = eqn_idx%E
                 call s_reconstruct_cell_boundary_values_first_order(q_prim_qp%vf(eqn_idx%E), qL_rs_vf, qR_rs_vf, id)
@@ -1122,6 +1232,11 @@ contains
         if (chemistry) call s_bound_species_faces(q_prim_qp%vf, qL_rs_vf, qR_rs_vf, id)
         if (face_bound == 1) call s_bound_face_states(q_prim_qp%vf, qL_rs_vf, qR_rs_vf, id)
         if (face_bound == 2) call s_bound_face_states_zs(q_prim_qp%vf, qL_rs_vf, qR_rs_vf, id)
+
+        if (cyl_cart) then
+            call s_cyl_swap_velocity_basis(q_prim_qp%vf, .false.)
+            call s_cyl_face_velocity_to_polar()
+        end if
 
         ! Reconstruct viscous derivatives for viscosity
         if (weno_Re_flux) then
@@ -1578,12 +1693,21 @@ contains
             end if
 
             if (grid_geometry == 3) then  ! Cylindrical Coordinates
+                ! A cell is a wedge whose azimuthal faces are turned by -/+ dtheta/2 from the cell's basis. Projecting their
+                ! flux vectors on that basis with the exact half angle (not its small-angle limit) replaces r*dtheta by
+                ! 2 r sin(dtheta/2) for the scalar rows and by 2 r tan(dtheta/2) for the r and theta momentum rows, and leaves
+                ! the hoop and Coriolis terms below as they are. A uniform flow then has zero residual at any dtheta; with
+                ! r*dtheta its momentum residual is O(dtheta^2/r), O(1) at the axis.
                 $:GPU_PARALLEL_LOOP(collapse=4,private='[j, k, l, q, inv_ds, flux_face1, flux_face2]')
                 do j = 1, sys_size
                     do k = 0, p
                         do q = 0, n
                             do l = 0, m
-                                inv_ds = 1._wp/(dz(k)*y_cc(q))
+                                if (j == eqn_idx%mom%beg + 1 .or. j == eqn_idx%mom%end) then
+                                    inv_ds = 1._wp/(2._wp*tan(5.e-1_wp*dz(k))*y_cc(q))
+                                else
+                                    inv_ds = 1._wp/(2._wp*sin(5.e-1_wp*dz(k))*y_cc(q))
+                                end if
                                 flux_face1 = flux_rs_vf(l, q, k - 1, j)
                                 flux_face2 = flux_rs_vf(l, q, k, j)
                                 rhs_vf(j)%sf(l, q, k) = rhs_vf(j)%sf(l, q, k) + inv_ds*(flux_face1 - flux_face2)
@@ -1878,7 +2002,7 @@ contains
                             do k_idx = 0, p  ! z_extent
                                 do q_idx = 0, n  ! y_extent
                                     do l_idx = 0, m  ! x_extent
-                                        local_inv_ds = 1._wp/(dz(k_idx)*y_cc(q_idx))
+                                        local_inv_ds = 1._wp/(2._wp*sin(5.e-1_wp*dz(k_idx))*y_cc(q_idx))
                                         local_term_coeff = q_prim_vf_arg%vf(eqn_idx%cont%end + current_idir)%sf(l_idx, q_idx, k_idx)
                                         local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, j_adv)
                                         local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx, j_adv)
@@ -1893,7 +2017,7 @@ contains
                             $:GPU_PARALLEL_LOOP(collapse=3, private='[k_idx, l_idx, q_idx, local_inv_ds, local_k_term_val, &
                                                 & local_flux1, local_flux2]')
                             do k_idx = 0, p; do q_idx = 0, n; do l_idx = 0, m
-                                local_inv_ds = 1._wp/(dz(k_idx)*y_cc(q_idx))
+                                local_inv_ds = 1._wp/(2._wp*sin(5.e-1_wp*dz(k_idx))*y_cc(q_idx))
                                 local_k_term_val = Kterm_arg(l_idx, q_idx, k_idx)
                                 local_flux1 = nc_iface_vel_n(3)%vf(3)%sf(l_idx, q_idx, k_idx)
                                 local_flux2 = nc_iface_vel_n(3)%vf(3)%sf(l_idx, q_idx, k_idx - 1)
@@ -1910,7 +2034,7 @@ contains
                                             & local_flux1, local_flux2]')
                         do j_adv = eqn_idx%adv%beg, eqn_idx%adv%end
                             do k_idx = 0, p; do q_idx = 0, n; do l_idx = 0, m
-                                local_inv_ds = 1._wp/(dz(k_idx)*y_cc(q_idx))
+                                local_inv_ds = 1._wp/(2._wp*sin(5.e-1_wp*dz(k_idx))*y_cc(q_idx))
                                 local_term_coeff = q_cons_vf_arg%vf(j_adv)%sf(l_idx, q_idx, k_idx)
                                 local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
                                 local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
@@ -1923,7 +2047,7 @@ contains
                             $:GPU_PARALLEL_LOOP(collapse=3, private='[k_idx, l_idx, q_idx, local_inv_ds, local_k_term_val, &
                                                 & local_flux1, local_flux2]')
                             do k_idx = 0, p; do q_idx = 0, n; do l_idx = 0, m
-                                local_inv_ds = 1._wp/(dz(k_idx)*y_cc(q_idx))
+                                local_inv_ds = 1._wp/(2._wp*sin(5.e-1_wp*dz(k_idx))*y_cc(q_idx))
                                 local_k_term_val = Kterm_arg(l_idx, q_idx, k_idx)
                                 local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
                                 local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
@@ -2269,14 +2393,16 @@ contains
             if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
                 & call s_compute_capillary_hoop_source(q_prim_vf, rhs_vf)
         else if (idir == 3) then  ! z-direction
-            ! In 3D cylindrical z is theta (dz in radians): the divergence is (1/r) dF/dtheta, as in the advection path
+            ! In 3D cylindrical z is theta (dz in radians). The colour function's c div(u) term takes the metric of its advective
+            ! flux, 2 r sin(dz/2), so the two cancel for a uniform c. The viscous, capillary, heat and diffusion fluxes below keep
+            ! (1/r) dF/dtheta with r dz, which differs from it at second order in dz.
             if (surface_tension) then
                 $:GPU_PARALLEL_LOOP(private='[j, k, l, inv_ds]', collapse=3)
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
                             inv_ds = 1._wp/dz(l)
-                            if (grid_geometry == 3) inv_ds = inv_ds/y_cc(k)
+                            if (grid_geometry == 3) inv_ds = 1._wp/(2._wp*sin(5.e-1_wp*dz(l))*y_cc(k))
                             rhs_vf(eqn_idx%c)%sf(j, k, l) = rhs_vf(eqn_idx%c)%sf(j, k, l) + inv_ds*q_prim_vf(eqn_idx%c)%sf(j, k, &
                                    & l)*(flux_src_rs_vf(j, k, l, eqn_idx%adv%beg) - flux_src_rs_vf(j, k, l - 1, eqn_idx%adv%beg))
                         end do
@@ -2506,6 +2632,9 @@ contains
 
         if (.not. igr) then
             @:DEALLOCATE(qL_rs_vf, qR_rs_vf)
+            if (grid_geometry == 3) then
+                @:DEALLOCATE(cyl_vel_mean)
+            end if
 
             if (viscous) then
                 do l = eqn_idx%mom%beg, eqn_idx%mom%end
