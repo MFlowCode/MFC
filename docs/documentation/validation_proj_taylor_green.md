@@ -1,4 +1,4 @@
-@page validation_proj_taylor_green Low Mach: Taylor-Green Vortex
+@page validation_proj_taylor_green All Mach: Taylor-Green Vortex
 
 # All-Mach projection: Taylor-Green vortex and conservation
 

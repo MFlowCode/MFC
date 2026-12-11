@@ -1,4 +1,4 @@
-@page validation_proj_wall_bounded Low Mach: Wall-Bounded Flows
+@page validation_proj_wall_bounded All Mach: Wall-Bounded Flows
 
 # All-Mach projection: wall-bounded viscous flows
 

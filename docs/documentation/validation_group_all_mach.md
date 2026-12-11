@@ -1,4 +1,4 @@
-@page validation-low-mach Low Mach
+@page validation-all-mach All Mach
 
 Validation of low-Mach-number flow with the all-Mach pressure projection (`proj_method`).
 

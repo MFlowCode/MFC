@@ -1,4 +1,4 @@
-@page validation_proj_convergence Low Mach: Convergence
+@page validation_proj_convergence All Mach: Convergence
 
 # All-Mach projection: convergence
 

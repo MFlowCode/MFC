@@ -1,4 +1,4 @@
-@page validation_proj_performance Low Mach: Solver Performance
+@page validation_proj_performance All Mach: Solver Performance
 
 # All-Mach projection: cost against the explicit solver
 

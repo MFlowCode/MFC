@@ -1,4 +1,4 @@
-@page validation_proj_buoyant_bubbles Low Mach: Buoyant Bubbles
+@page validation_proj_buoyant_bubbles All Mach: Buoyant Bubbles
 
 # All-Mach projection: buoyant bubbles and hydrostatic balance
 

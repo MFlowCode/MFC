@@ -1,4 +1,4 @@
-@page validation_proj_surface_tension Low Mach: Surface Tension
+@page validation_proj_surface_tension All Mach: Surface Tension
 
 # All-Mach projection: surface tension
 

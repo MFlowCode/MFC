@@ -1,4 +1,4 @@
-@page validation_proj_thermal_convection Low Mach: Thermal Convection
+@page validation_proj_thermal_convection All Mach: Thermal Convection
 
 # All-Mach projection: Rayleigh-Benard convection
 
