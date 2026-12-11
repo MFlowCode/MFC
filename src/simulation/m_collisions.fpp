@@ -138,10 +138,6 @@ contains
             @:ALLOCATE(wall_overlap_distances(num_local_ibs_max*27, 6))
             wall_overlap_distances = 0
             $:GPU_UPDATE(device='[wall_overlap_distances]')
-            ! each body and up to 26 periodic images
-            @:ALLOCATE(ib_store_pos(num_local_ibs_max*27, 3), ib_store_rad(num_local_ibs_max*27))
-            @:ALLOCATE(ib_store_idx(num_local_ibs_max*27), ib_store_enc(num_local_ibs_max*27))
-            @:ALLOCATE(ib_bin_next(num_local_ibs_max*27))
         end if
 
         collisions_active = .false.
@@ -555,6 +551,7 @@ contains
 
         num_considered_collisions = 0
         if (num_ibs == 0) return
+        call s_resize_ib_store(num_ibs)
 
         r_max = 0._wp
         $:GPU_PARALLEL_LOOP(private='[k]', reduction='[[r_max]]', reductionOp='[MAX]', copy='[r_max]')
@@ -670,6 +667,22 @@ contains
         num_considered_collisions = num_found
 
     end subroutine s_detect_ib_collisions
+
+    !> Make the IB store hold num_bodies bodies and up to 26 periodic images of each; it only grows.
+    subroutine s_resize_ib_store(num_bodies)
+
+        integer, intent(in) :: num_bodies
+        integer             :: capacity
+
+        if (allocated(ib_store_rad)) then
+            if (size(ib_store_rad) >= 27*num_bodies) return
+            @:DEALLOCATE(ib_store_pos, ib_store_rad, ib_store_idx, ib_store_enc, ib_bin_next)
+        end if
+        capacity = 27*(num_bodies + num_bodies/2)
+        @:ALLOCATE(ib_store_pos(capacity, 3), ib_store_rad(capacity), ib_store_idx(capacity), ib_store_enc(capacity))
+        @:ALLOCATE(ib_bin_next(capacity))
+
+    end subroutine s_resize_ib_store
 
     !> Make the IB cell list hold num_bins bins; it only grows.
     subroutine s_resize_ib_bins(num_bins)
@@ -828,6 +841,7 @@ contains
         type(t_bin_grid), intent(in)         :: grid
         integer, dimension(:), intent(inout) :: bin_head, bin_next
         real(wp), dimension(3)               :: pos
+        integer, dimension(3)                :: bin
         integer                              :: b, k, old_head, num_bins
 
         num_bins = grid%nb(1)*grid%nb(2)*grid%nb(3)
@@ -837,10 +851,11 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        $:GPU_PARALLEL_LOOP(private='[k, b, pos, old_head]', copyin='[grid, n]')
+        $:GPU_PARALLEL_LOOP(private='[k, b, bin, pos, old_head]', copyin='[grid, n]')
         do k = 1, n
             pos = centers(k,:)
-            b = f_bin_index(f_bin_coords(pos, grid), grid)
+            bin = f_bin_coords(pos, grid)
+            b = f_bin_index(bin, grid)
             $:GPU_ATOMIC(atomic='capture')
             old_head = bin_head(b)
             bin_head(b) = k
@@ -961,7 +976,9 @@ contains
         end if
         if (ib) then
             @:DEALLOCATE(wall_overlap_distances)
-            @:DEALLOCATE(ib_store_pos, ib_store_rad, ib_store_idx, ib_store_enc, ib_bin_next)
+            if (allocated(ib_store_rad)) then
+                @:DEALLOCATE(ib_store_pos, ib_store_rad, ib_store_idx, ib_store_enc, ib_bin_next)
+            end if
             if (allocated(ib_bin_head)) then
                 @:DEALLOCATE(ib_bin_head)
             end if
