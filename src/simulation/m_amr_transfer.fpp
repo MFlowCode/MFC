@@ -886,10 +886,12 @@ contains
     !! it persistent.
     impure subroutine s_amr_build_static_multilevel()
 
-        integer :: blk, par, lev, inset(3), ext(3)
+        integer :: blk, par, lev, inset(3), ext(3), d, nglb(3)
+        logical :: lo_rest
 
         if (amr_max_level < 2) return
         if (amr_num_blocks < 1) return
+        nglb = [m_glb, n_glb, p_glb]
         ! without pool room the static hierarchy would silently stop short of amr_max_level, so abort here (the level-1 block
         ! count is unknown at checker time). Replicated inputs: collective-safe.
         if (amr_num_blocks + amr_max_level - 1 > amr_max_blocks) call s_mpi_abort('amr static multi-level (amr_max_level > ' &
@@ -906,6 +908,17 @@ contains
                 amr_region_hi_all(2, blk) = amr_region_hi_all(2, blk) - inset(2)
                 amr_region_lo_all(2, blk) = 0
             end if
+            ! likewise a parent on a domain face a block may touch (amr_dom_bc) nests its child on that face
+            do d = 1, num_dims
+                lo_rest = amr_dom_bc(d, 1) /= 0 .and. amr_region_lo_all(d, par) == 0
+                if (lo_rest) then
+                    amr_region_lo_all(d, blk) = 0; amr_region_hi_all(d, blk) = amr_region_hi_all(d, blk) - inset(d)
+                end if
+                if (amr_dom_bc(d, 2) /= 0 .and. amr_region_hi_all(d, par) == nglb(d)) then
+                    amr_region_hi_all(d, blk) = nglb(d)
+                    if (.not. lo_rest) amr_region_lo_all(d, blk) = amr_region_lo_all(d, blk) + inset(d)
+                end if
+            end do
             ! Guard the fixed-inset box against configs this builder cannot represent: (a) a parent smaller than 2*inset inverts
             ! the box; (b) an L0 extent > amr_maxc_fit/amr_ref_ratio**(lev-1) overruns the fine coordinate arrays and the creg
             ! register (0:amr_maxc_fit-1) in the reflux capture into the parent. Replicated inputs: collective-safe.

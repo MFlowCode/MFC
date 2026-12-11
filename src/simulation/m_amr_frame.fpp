@@ -107,11 +107,28 @@ contains
         ! hypoelastic FD coefficients depend on grid spacing: recompute them for the fine grid
         if (hypoelasticity) call s_hypoelastic_update_fd_coeffs()
         if (amr_cyl) call s_amr_cyl_frame()
+        call s_amr_domain_frame()
         ! IGR: save the coarse sigma and seed the fine solve with its parent values (best initial guess, and the frozen Dirichlet
         ! ghost data for the block-local Jacobi solve)
         if (igr) call s_amr_igr_swap_sigma()
 
     end subroutine s_amr_swap_to_fine
+
+    !> The current block's faces resting on a domain face it may touch (amr_dom_bc), whose ghosts the fine advance fills from the
+    !! block's cells (s_populate_variables_buffers); 0 on every other face. Such a block advances alone (s_amr_form_batch).
+    impure subroutine s_amr_domain_frame()
+
+        integer :: d, nglb(3)
+
+        amr_frame_bc = 0
+        if (amr_bat_n > 1) return
+        nglb = [m_glb, n_glb, p_glb]
+        do d = 1, num_dims
+            if (amr_region_lo_all(d, amr_cur) == 0) amr_frame_bc(d, 1) = amr_dom_bc(d, 1)
+            if (amr_region_hi_all(d, amr_cur) == nglb(d)) amr_frame_bc(d, 2) = amr_dom_bc(d, 2)
+        end do
+
+    end subroutine s_amr_domain_frame
 
     !> Axisymmetric frame: bc_y%beg reads as the axis code on a block resting on the axis and as an interior face (this rank)
     !! elsewhere, so the solver's axis rows act exactly on the blocks that hold the axis; the radial WENO weights follow the block's
@@ -182,6 +199,7 @@ contains
         if (amr_swap_depth > 0) return
         m = sw_m; n = sw_n; p = sw_p
         idwint = sw_idwint; idwbuff = sw_idwbuff
+        amr_frame_bc = 0
         if (null_weights) call s_weno_fine_weights(.false.)
         ! restore full coarse coords
         #:for D, X, E in [(1, 'x', 'm'), (2, 'y', 'n'), (3, 'z', 'p')]

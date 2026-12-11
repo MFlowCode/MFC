@@ -103,19 +103,39 @@ contains
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         type(scalar_field), optional, intent(inout) :: q_T_sf
         type(int_bounds_info) :: bc_per            !< an AMR fine frame's whole-azimuth theta faces
+        type(int_bounds_info) :: bc_fr             !< an AMR fine frame's faces resting on a domain face
 
-        ! AMR fine block: ghosts pre-filled from the coarse level, except below the axis of an axisymmetric block resting on it,
-        ! which mirror the block's own rows (its frame reads bc_y%beg as the axis code), and, in 3D cylindrical coordinates, the
-        ! theta ghosts: every block spans the whole azimuth, so they are its own periodic images (after the axis rows, so the
-        ! corners below the axis wrap too)
+        ! AMR fine block: ghosts pre-filled from the coarse level, except at the faces the block shares with the domain: a
+        ! reflective or extrapolation face (amr_frame_bc) and the axis of an axisymmetric block resting on it (its frame reads
+        ! bc_y%beg as the axis code) take the solver's own fill from the block's cells, as on a uniform grid, in the solver's
+        ! direction order; in 3D cylindrical coordinates the theta ghosts follow: every block spans the whole azimuth, so they
+        ! are its own periodic images (after the axis rows, so the corners below the axis wrap too)
 
         if (amr_in_fine_advance) then
+            bc_fr%beg = amr_frame_bc(1, 1); bc_fr%end = amr_frame_bc(1, 2)
+            if (bc_fr%beg /= 0) call s_populate_bc_direction(1, -1, bc_fr, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf, &
+                & bc_fr%beg)
+            if (bc_fr%end /= 0) call s_populate_bc_direction(1, 1, bc_fr, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf, bc_fr%end)
             #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
+                if (n > 0) then
+                    bc_fr%beg = amr_frame_bc(2, 1); bc_fr%end = amr_frame_bc(2, 2)
+                    if (bc_fr%beg /= 0) call s_populate_bc_direction(2, -1, bc_fr, bc_type(2, 1), q_prim_vf, pb_in, mv_in, &
+                        & q_T_sf, bc_fr%beg)
+                    if (bc_fr%end /= 0) call s_populate_bc_direction(2, 1, bc_fr, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf, &
+                        & bc_fr%end)
+                end if
                 if (cyl_coord .and. n > 0 .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) then
                     call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, bc_y%beg)
                 end if
             #:endif
             #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
+                if (p > 0) then
+                    bc_fr%beg = amr_frame_bc(3, 1); bc_fr%end = amr_frame_bc(3, 2)
+                    if (bc_fr%beg /= 0) call s_populate_bc_direction(3, -1, bc_fr, bc_type(3, 1), q_prim_vf, pb_in, mv_in, &
+                        & q_T_sf, bc_fr%beg)
+                    if (bc_fr%end /= 0) call s_populate_bc_direction(3, 1, bc_fr, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, &
+                        & bc_fr%end)
+                end if
                 if (cyl_coord .and. p > 0) then
                     bc_per%beg = BC_PERIODIC; bc_per%end = BC_PERIODIC
                     call s_populate_bc_direction(3, -1, bc_per, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, BC_PERIODIC)

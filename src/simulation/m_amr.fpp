@@ -66,12 +66,14 @@ contains
         amr_mesh_epoch = amr_mesh_epoch + 1
 
         call s_amr_init_axis()
+        call s_amr_init_domain_faces()
         call s_amr_init_extents()
         call s_amr_init_report()
         call s_amr_scr_init()
         call s_amr_init_swap_buffers()
-        ! the fine-distribution owner rebuilds whole-block fine coordinates from these; an axis block's ghosts read mirrored rows
-        call s_amr_build_global_cb(merge(buff_size, 0, amr_cyl))
+        ! the fine-distribution owner rebuilds whole-block fine coordinates from these; the ghosts of a block on the axis or on a
+        ! domain face read the rows past it
+        call s_amr_build_global_cb(merge(buff_size, 0, amr_cyl .or. any(amr_dom_bc /= 0)))
         call s_amr_init_cyl_weights()
         call s_amr_init_coarse_patch()
         ! the coarse decomposition is a structured split computed O(1) per rank by s_amr_rank_decomp; validate it against this rank
@@ -99,6 +101,33 @@ contains
         $:GPU_UPDATE(device='[amr_cyl]')
 
     end subroutine s_amr_init_axis
+
+    !> The domain faces a block may rest on (amr_dom_bc): reflective and ghost-extrapolation faces. There the fine advance fills the
+    !! block's ghosts from its own cells as the solver does on a uniform grid, and s_amr_domain_ghost_cons fills the coarse
+    !! conserved ghosts a patch reaching past the face prolongs from; both fills are exact on the conserved state. Not the radial or
+    !! azimuthal faces of a cylindrical grid (the axis has its own path), nor physics whose ghost fill carries more than the
+    !! conserved state (stresses, moments, the colour function, temperatures, bodies, particles) or IGR's sigma.
+    impure subroutine s_amr_init_domain_faces()
+
+        integer :: d, k, code_loc(6), code_glb
+        logical :: ok
+
+        amr_dom_bc = 0
+        ok = .not. (igr .or. surface_tension .or. hypoelasticity .or. qbmm .or. bubbles_lagrange .or. ib .or. chemistry .or. mhd &
+                    & .or. relativity)
+        code_loc = 0
+        #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
+            if (bc_${X}$%beg < 0) code_loc(2*${D}$ - 1) = -bc_${X}$%beg
+            if (bc_${X}$%end < 0) code_loc(2*${D}$) = -bc_${X}$%end
+        #:endfor
+        do k = 1, 6
+            call s_mpi_allreduce_integer_max(code_loc(k), code_glb)
+            d = (k + 1)/2
+            if (.not. ok .or. d > num_dims .or. (amr_cyl .and. d >= 2)) cycle
+            if (-code_glb == BC_REFLECTIVE .or. -code_glb == BC_GHOST_EXTRAP) amr_dom_bc(d, 2 - mod(k, 2)) = -code_glb
+        end do
+
+    end subroutine s_amr_init_domain_faces
 
     !> amr_cyl_g(j) = y_cc/dy and amr_cyl_h(j) = dy of global level-0 row j over the rows a patch reaches: mirrored below the axis,
     !! extended at the uniform spacing past the other edges (only ghost children read those).
@@ -128,21 +157,34 @@ contains
     !> Block caps and preallocation extents. buff_size is unknown at checker time, so the geometric aborts live here.
     impure subroutine s_amr_init_extents()
 
-        integer :: d, bad_loc, bad_glb, fit_d
+        integer :: d, bad_loc, bad_glb, fit_d, nglb(3)
+        logical :: open_lo
 
         call s_amr_compute_isect(amr_block_beg, amr_block_end)
 
-        ! the fine ghost shell and reflux outside cells must stay inside the global domain; a block may rest on the axis, and a 3D
-        ! cylindrical block spans the whole (periodic) azimuth
+        ! the fine ghost shell and reflux outside cells must stay inside the global domain; a block may rest on the axis or on a
+        ! reflective or extrapolation face (amr_dom_bc), and a 3D cylindrical block spans the whole (periodic) azimuth
         if (amr_cyl3 .and. (amr_block_beg(3) /= 0 .or. amr_block_end(3) /= p_glb)) then
             call s_mpi_abort('amr with 3D cylindrical coordinates: the block must span the whole azimuth (amr_block_beg(3) = 0, ' &
                              & // 'amr_block_end(3) = p)')
         end if
-        if (amr_block_beg(1) < buff_size .or. amr_block_end(1) > m_glb - buff_size .or. (n_glb > 0 .and. ((amr_block_beg(2) &
-            & < buff_size .and. .not. (amr_axis_bc /= 0 .and. amr_block_beg(2) == 0)) .or. amr_block_end(2) > n_glb - buff_size)) &
-            & .or. (p_glb > 0 .and. .not. amr_cyl3 .and. (amr_block_beg(3) < buff_size .or. amr_block_end(3) > p_glb - buff_size)) &
-            & ) then
-            call s_mpi_abort('amr block must lie at least buff_size cells inside the domain boundaries')
+        nglb = [m_glb, n_glb, p_glb]
+        bad_loc = 0
+        do d = 1, num_dims
+            if (d == 3 .and. amr_cyl3) cycle
+            open_lo = amr_dom_bc(d, 1) /= 0 .or. (d == 2 .and. amr_axis_bc /= 0)
+            if (amr_block_beg(d) < buff_size .and. .not. (open_lo .and. amr_block_beg(d) == 0)) bad_loc = 1
+            if (amr_block_end(d) > nglb(d) - buff_size .and. .not. (amr_dom_bc(d, &
+                & 2) /= 0 .and. amr_block_end(d) == nglb(d))) bad_loc = 1
+        end do
+        if (bad_loc == 1) then
+            call s_mpi_abort('amr block must lie at least buff_size cells inside the domain boundaries, or rest on a ' &
+                             & // 'reflective (-2) or ghost-extrapolation (-3) boundary (block index 0 or m/n/p); see ' &
+                             & // 'docs/documentation/amr.md for the physics that excludes this')
+        end if
+        ! a block resting on a domain face reads the coarse ghost layers past it, which reach buff_size cells
+        if (any(amr_dom_bc /= 0) .and. f_amr_cpat_mar() > buff_size) then
+            call s_mpi_abort('amr: the coarse patch margin exceeds the ghost layers a block resting on a domain face reads')
         end if
 
         ! The fine advance reuses solver scratch sized to the local grid, so a static IB block (never tiled) must fit a rank's local

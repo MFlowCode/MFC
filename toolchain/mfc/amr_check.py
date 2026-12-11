@@ -109,13 +109,40 @@ def restrict(fine, blk, rr, r=None):
     return {var: {c: sum(w(c, o) * f[tuple(rr * i + k for i, k in zip(c, o))] for o in corners) / sum(w(c, o) for o in corners) for c in _cells(blk)} for var, f in fine.items()}
 
 
-def depth_errors(a, b, blk):
-    """Largest |a - b| / max|b| over the variables, per depth (cells from the nearest block edge)."""
+# physics whose ghost fill carries more than the conserved state: a block stays off the domain faces (m_amr's
+# s_amr_init_domain_faces)
+_CLOSED = ("igr", "surface_tension", "hypoelasticity", "qbmm", "bubbles_lagrange", "ib", "chemistry", "mhd", "relativity")
+
+
+def open_edges(params, blk):
+    """Per active dimension, whether the block's low and high edges rest on a reflective (-2) or ghost-extrapolation (-3)
+    domain face. There the block fills its ghosts from its own cells as the uniform grid does, so the edge is not a
+    coarse-fine interface and the depth ignores it."""
+    if any(params.get(k) == "T" for k in _CLOSED):
+        return [(False, False) for _ in blk]
+    out = []
+    for d, (lo, hi) in zip(_active(params), blk):
+        ok = d == 0 or params.get("cyl_coord") != "T"
+        xyz = "xyz"[d]
+        out.append(
+            (
+                ok and lo == 0 and params.get(f"bc_{xyz}%beg") in (-2, -3),
+                ok and hi == params[DIMS[d]] and params.get(f"bc_{xyz}%end") in (-2, -3),
+            )
+        )
+    return out
+
+
+def depth_errors(a, b, blk, edges=None):
+    """Largest |a - b| / max|b| over the variables, per depth (cells from the nearest block edge that is a coarse-fine
+    interface; edges marks those resting on a domain face, which do not count)."""
+    edges = edges or [(False, False) for _ in blk]
+    far = 1 << 30  # no coarse-fine edge in any direction
     worst = {}
     for var, ref in b.items():
         scale = max(map(abs, ref.values())) or 1.0
         for c in _cells(blk):
-            depth = min(min(i - lo, hi - i) for i, (lo, hi) in zip(c, blk))
+            depth = min([far] + [i - lo for i, (lo, _), (ol, _) in zip(c, blk, edges) if not ol] + [hi - i for i, (_, hi), (_, oh) in zip(c, blk, edges) if not oh])
             worst[depth] = max(worst.get(depth, 0.0), abs(a[var][c] - ref[c]) / scale)
     return worst
 
@@ -166,10 +193,14 @@ def amr_check():
         _run(os.path.join(work, name), params)
         saves[name] = [load_fields(os.path.join(work, name), t) for t in (0, params["t_step_stop"])]
     fine = [restrict(f, blk, ratio(case.params), r) for f in saves["fine"]]
-    initial, final = (depth_errors(a, f, blk) for a, f in zip(saves["amr"], fine))
-    active = depth_errors(fine[1], fine[0], blk)
+    edges = open_edges(case.params, blk)
+    initial, final = (depth_errors(a, f, blk, edges) for a, f in zip(saves["amr"], fine))
+    active = depth_errors(fine[1], fine[0], blk, edges)
     passed, reason = verdict(initial, final, active, far, tol, ARG("ic_on_blocks"))
-    cons.print(f"Block {blk}, {steps} step(s); core = cells at least {far} from every block edge.")
+    on_faces = [f"{'xyz'[d]} {side}" for d, oe in zip(_active(case.params), edges) for side, o in zip(("low", "high"), oe) if o]
+    cons.print(f"Block {blk}, {steps} step(s); core = cells at least {far} from every coarse-fine block edge.")
+    if on_faces:
+        cons.print(f"Edges resting on a domain face (not coarse-fine, so not counted): {', '.join(on_faces)}.")
     cons.print("  depth  |amr - fine|")
     for depth in sorted(d for d in final if d < far):
         cons.print(f"  {depth:5d}  {final[depth]:.1e}")

@@ -1227,6 +1227,25 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     def alter_bcs(dim_info):
         for bc in [-1, -2, -4, -5, -6, -7, -8, -9, -10, -11, -12, -3, -15, -16, -17]:
             cases.append(define_case_d(stack, f"bc={bc}", get_bc_mods(bc, dim_info)))
+        # a block resting on reflective / extrapolation faces (low x, high in the patches' layering axis): those faces take the
+        # solver's fill on the fine grid, and the coarse conserved ghosts past them feed the other faces' ghost fill
+        if len(dim_info[0]) >= 2:
+            ext = [dim_info[1][k] for k in ("m", "n", "p")][: len(dim_info[0])]
+            box = {}
+            for d, e in enumerate(ext, start=1):
+                half = (e + 1) // 2  # cells; a block's fine extent must fit the base grid
+                lo, hi = (0, half - 1) if d < len(ext) else (e + 1 - half, e)
+                box.update({f"amr_block_beg({d})": lo, f"amr_block_end({d})": hi})
+            blk = {"amr": "T", "amr_max_grid_size": 64, "amr_regrid_int": 0, **box}
+            for bc in [-2, -3]:
+                cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces"], {**get_bc_mods(bc, dim_info), **blk}))
+            if len(dim_info[0]) == 2:
+                # a smaller corner block: the static builder nests the level-2 block untiled, on the same faces
+                two = {**blk, "amr_max_level": 2, "amr_max_blocks": 4, "amr_block_beg(1)": 0, "amr_block_end(1)": 11}
+                two.update({"amr_block_beg(2)": ext[1] - 11, "amr_block_end(2)": ext[1]})
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(-2, dim_info), **two}))
+                regrid = {**blk, "amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid"], {**get_bc_mods(-2, dim_info), **regrid}))
 
     def alter_grcbc(dim_info):
         if len(dim_info[0]) == 1:

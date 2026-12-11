@@ -20,7 +20,7 @@ module m_amr_regrid
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max
     use m_amr_wave
     use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on, amr_mig_sq, amr_mig_rq, s_amr_size_int, &
-        & f_amr_level_pad
+        & f_amr_level_pad, amr_dom_bc
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
     use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
@@ -727,15 +727,21 @@ contains
         type(t_box), allocatable, intent(inout) :: boxes(:)
         integer, intent(inout)                  :: nboxes
         type(t_box), allocatable                :: tiled(:)
-        integer                                 :: lo(3), hi(3), k, kk, ntl, capt, pad, tc(3)
+        integer                                 :: lo(3), hi(3), k, kk, ntl, capt, pad, tc(3), d, nglb(3)
 
         pad = f_amr_level_pad(1)
+        nglb = [m_glb, n_glb, p_glb]
         k = 0
         do kk = 1, nboxes
             lo = merge(max(boxes(kk)%lo - pad, buff_size), 0, amr_dim)
             hi = merge(min(boxes(kk)%hi + pad, [m_glb, n_glb, p_glb] - buff_size), 0, amr_dim)
             ! axisymmetric: a box reaching the axis margin rests on the axis (its ghosts there mirror the block)
             if (amr_axis_bc /= 0 .and. boxes(kk)%lo(2) - pad < buff_size) lo(2) = 0
+            ! likewise a box reaching the margin of a domain face it may touch (amr_dom_bc) rests on it
+            do d = 1, num_dims
+                if (amr_dom_bc(d, 1) /= 0 .and. boxes(kk)%lo(d) - pad < buff_size) lo(d) = 0
+                if (amr_dom_bc(d, 2) /= 0 .and. boxes(kk)%hi(d) + pad > nglb(d) - buff_size) hi(d) = nglb(d)
+            end do
             ! 3D cylindrical: the whole azimuth
             if (amr_cyl3) then
                 lo(3) = 0; hi(3) = p_glb

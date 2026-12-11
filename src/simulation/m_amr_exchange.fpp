@@ -470,6 +470,102 @@ contains
 
     end subroutine s_amr_axis_mirror_patch
 
+    !> The coarse conserved ghost layers at the domain faces a block may rest on (amr_dom_bc) that this rank holds, filled as the
+    !! solver fills the primitive ones (s_symmetry, s_ghost_cell_extrapolation): a reflective face mirrors the rows inside it with
+    !! the normal momentum negated, an extrapolation face repeats its boundary row. Both are exact on the conserved variables. A
+    !! patch reaching past the face prolongs from these rows. One direction at a time over the whole transverse buffer, so the
+    !! corners compose as the solver's do.
+    impure subroutine s_amr_domain_ghost_cons(q)
+
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer                                               :: i, j, a, b, g, sr, iv, e
+        logical                                               :: refl
+        real(wp)                                              :: sg
+
+        #:for D, X, E, TA, TB, IG, IS in [(1, 'x', 'm', 2, 3, 'g, a, b', 'sr, a, b'), (2, 'y', 'n', 1, 3, 'a, g, b', 'a, sr, b'), &
+                                          & (3, 'z', 'p', 1, 2, 'a, b, g', 'a, b, sr')]
+            #:for SIDE, LOC in [(1, 'beg'), (2, 'end')]
+                if (amr_dom_bc(${D}$, ${SIDE}$) /= 0 .and. bc_${X}$%${LOC}$ < 0) then
+                    refl = amr_dom_bc(${D}$, ${SIDE}$) == BC_REFLECTIVE
+                    iv = eqn_idx%mom%beg + ${D}$ - 1; e = ${E}$
+                    $:GPU_PARALLEL_LOOP(collapse=4, private='[g, sr, sg]', firstprivate='[refl, iv, e]')
+                    do i = 1, amr_nst
+                        do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
+                            do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
+                                do j = 1, buff_size
+                                    #:if SIDE == 1
+                                        g = -j; sr = 0; if (refl) sr = j - 1
+                                    #:else
+                                        g = e + j; sr = e; if (refl) sr = e - (j - 1)
+                                    #:endif
+                                    sg = 1._wp; if (refl .and. i == iv) sg = -1._wp
+                                    q(i)%sf(${IG}$) = real(sg*real(q(i)%sf(${IS}$), wp), stp)
+                                end do
+                            end do
+                        end do
+                    end do
+                    $:END_GPU_PARALLEL_LOOP()
+                end if
+            #:endfor
+        #:endfor
+
+    end subroutine s_amr_domain_ghost_cons
+
+    !> A level>=2 block's parent patch past a domain face the parent rests on (amr_dom_bc), as s_amr_domain_ghost_cons fills level
+    !! 0: the parent's own ghost rows there are prolonged, not the solver's fill, so the child prolongs from the mirror (or the
+    !! repeated boundary row) of the parent's cells. Patch-local index g is parent-fine row amr_cpat_off + g in the parent's frame.
+    impure subroutine s_amr_domain_mirror_patch(pblk, w1, w2, w3)
+
+        integer, intent(in) :: pblk, w1, w2, w3
+        integer             :: i, g1, g2, g3, o, mp, rp, iv, lo, hi, sr
+        integer             :: b1, e1, b2, e2, b3, e3  !< the slab past the face, whole patch transversely
+        logical             :: refl
+        real(wp)            :: sg
+
+        rp = amr_ref_ratio**amr_block_level(pblk)
+        #:for D, W, NG, G, IS in [(1, 'w1', 'm_glb', 'g1', 'sr, g2, g3'), (2, 'w2', 'n_glb', 'g2', 'g1, sr, g3'), &
+                                  & (3, 'w3', 'p_glb', 'g3', 'g1, g2, sr')]
+            if (amr_dim(${D}$)) then
+                o = amr_cpat_off(${D}$); iv = eqn_idx%mom%beg + ${D}$ - 1
+                mp = rp*(amr_region_hi_all(${D}$, pblk) - amr_region_lo_all(${D}$, pblk) + 1) - 1  ! the parent's last row
+                #:for SIDE in [1, 2]
+                    b1 = 0; e1 = w1; b2 = 0; e2 = w2; b3 = 0; e3 = w3
+                    #:if SIDE == 1
+                        lo = 0; hi = -1 - o
+                        if (amr_dom_bc(${D}$, 1) == 0 .or. amr_region_lo_all(${D}$, pblk) /= 0) hi = -1
+                        refl = amr_dom_bc(${D}$, 1) == BC_REFLECTIVE
+                    #:else
+                        lo = mp + 1 - o; hi = ${W}$
+                        if (amr_dom_bc(${D}$, 2) == 0 .or. amr_region_hi_all(${D}$, pblk) /= ${NG}$) hi = lo - 1
+                        refl = amr_dom_bc(${D}$, 2) == BC_REFLECTIVE
+                    #:endif
+                    b${D}$ = lo; e${D}$ = hi
+                    if (hi >= lo) then
+                        $:GPU_PARALLEL_LOOP(collapse=4, private='[sr, sg]', &
+                                            & firstprivate='[o, mp, iv, refl, b1, e1, b2, e2, b3, e3]')
+                        do i = 1, amr_nst
+                            do g3 = b3, e3
+                                do g2 = b2, e2
+                                    do g1 = b1, e1
+                                        #:if SIDE == 1
+                                            sr = -o; if (refl) sr = -1 - ${G}$ - 2*o
+                                        #:else
+                                            sr = mp - o; if (refl) sr = 2*mp + 1 - ${G}$ - 2*o
+                                        #:endif
+                                        sg = 1._wp; if (refl .and. i == iv) sg = -1._wp
+                                        amr_cg(i)%sf(g1, g2, g3) = real(sg*real(amr_cg(i)%sf(${IS}$), wp), stp)
+                                    end do
+                                end do
+                            end do
+                        end do
+                        $:END_GPU_PARALLEL_LOOP()
+                    end if
+                #:endfor
+            end if
+        #:endfor
+
+    end subroutine s_amr_domain_mirror_patch
+
     !> Level-1 fill wave, exchange phase: each level-1 box's padded coarse patch (region +/- amr_cpat_mar) is assembled on its owner
     !! from the coarse owners, one message per peer; both sides derive the transfers from replicated metadata. Slices are
     !! ring-clipped to the hollow shell unless full (init, regrid). Consume with s_amr_l1_fill_consume per owned box ascending.
@@ -488,6 +584,7 @@ contains
         else if (amr_axis_rank) then
             call s_amr_axis_mirror_cons(q_cons_coarse)
         end if
+        if (any(amr_dom_bc /= 0)) call s_amr_domain_ghost_cons(q_cons_coarse)
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
         call s_amr_wave_open(amr_wave, amr_band_stage_fill)
 
@@ -1001,6 +1098,8 @@ contains
         end if
         ! axisymmetric: a parent on the axis holds no conserved rows below it (its advance mirrors only the primitives)
         if (amr_axis_bc /= 0 .and. amr_region_lo_all(2, pblk) == 0 .and. amr_cpat_off(2) < 0) call s_amr_axis_mirror_patch(w1, w3)
+        ! and past a domain face the parent rests on
+        if (any(amr_dom_bc /= 0)) call s_amr_domain_mirror_patch(pblk, w1, w2, w3)
         call s_phase_toc(PH_GATHER)
 
     end subroutine s_amr_parent_fill_consume

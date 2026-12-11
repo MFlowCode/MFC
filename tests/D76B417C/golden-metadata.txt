@@ -1,0 +1,157 @@
+This file was created on 2026-12-10 18:57:03.334893.
+
+mfc.sh:
+
+    Invocation: test --generate --no-gpu -o block on the domain faces -j 4 --no-build -- --binary mpirun
+    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        3b5455a2dca4d9f8f374f599eba62ceb6c0cbf4c on amr-domain-bc (dirty)
+
+simulation:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-amrbc/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/cray/pe/craype/2.7.35/bin/cc
+        CXX      : /opt/cray/pe/craype/2.7.35/bin/CC
+        FC       : /opt/cray/pe/craype/2.7.35/bin/ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-amrbc/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/cray/pe/craype/2.7.35/bin/cc
+        CXX      : /opt/cray/pe/craype/2.7.35/bin/CC
+        FC       : /opt/cray/pe/craype/2.7.35/bin/ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/cc)
+        Fortran : GNU v14.3.0 (/opt/cray/pe/craype/2.7.35/bin/ftn)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-amrbc/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/cray/pe/craype/2.7.35/bin/cc
+        CXX      : /opt/cray/pe/craype/2.7.35/bin/CC
+        FC       : /opt/cray/pe/craype/2.7.35/bin/ftn
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+CPU:
+
+    CPU Info:
+    From lscpu
+    Architecture:                            aarch64
+    CPU op-mode(s):                          64-bit
+    Byte Order:                              Little Endian
+    CPU(s):                                  144
+    On-line CPU(s) list:                     0-143
+    Vendor ID:                               ARM
+    Model name:                              Neoverse-V2
+    Model:                                   0
+    Thread(s) per core:                      1
+    Core(s) per socket:                      72
+    Socket(s):                               2
+    Stepping:                                r0p0
+    Frequency boost:                         disabled
+    CPU(s) scaling MHz:                      100%
+    CPU max MHz:                             3492.0000
+    CPU min MHz:                             81.0000
+    BogoMIPS:                                2000.00
+    Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svepmull svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 dgh bti
+    L1d cache:                               9 MiB (144 instances)
+    L1i cache:                               9 MiB (144 instances)
+    L2 cache:                                144 MiB (144 instances)
+    L3 cache:                                228 MiB (2 instances)
+    NUMA node(s):                            2
+    NUMA node0 CPU(s):                       0-71
+    NUMA node1 CPU(s):                       72-143
+    Vulnerability Gather data sampling:      Not affected
+    Vulnerability Indirect target selection: Not affected
+    Vulnerability Itlb multihit:             Not affected
+    Vulnerability L1tf:                      Not affected
+    Vulnerability Mds:                       Not affected
+    Vulnerability Meltdown:                  Not affected
+    Vulnerability Mmio stale data:           Not affected
+    Vulnerability Reg file data sampling:    Not affected
+    Vulnerability Retbleed:                  Not affected
+    Vulnerability Spec rstack overflow:      Not affected
+    Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+    Vulnerability Spectre v1:                Mitigation; __user pointer sanitization
+    Vulnerability Spectre v2:                Mitigation; CSV2, BHB
+    Vulnerability Srbds:                     Not affected
+    Vulnerability Tsa:                       Not affected
+    Vulnerability Tsx async abort:           Not affected
+    Vulnerability Vmscape:                   Not affected
+
