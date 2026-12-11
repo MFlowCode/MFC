@@ -349,7 +349,6 @@ contains
         real(wp), dimension(2, 2)                              :: Jac, InvJac
         real(wp), dimension(2)                                 :: R2D, R2D_try, DeltamP
         real(wp)                                               :: mCP, mCPD, mCVGP, mCVGP2, mQ
-        real(wp)                                               :: TS_try, mCP_try, mCPD_try, mCVGP_try, mCVGP2_try, mQ_try
         real(wp)                                               :: ml, ml_try, mT, pS_try, pmin, lambda, resnorm, resnorm_try
         real(wp)                                               :: dFdT, dTdm, dTdp, detJ
         integer                                                :: ns, ls
@@ -421,21 +420,14 @@ contains
             do ls = 1, ptg_ls_max
                 ml_try = min(max(ml + lambda*DeltamP(1), 0.0_wp), mT)
                 pS_try = max(pS + lambda*DeltamP(2), pmin)
-                call s_compute_ptg_residual(ml_try, mT, pS_try, j, k, l, q_cons_vf, rhoe, R2D_try, TS_try, mCP_try, mQ_try, &
-                                            & mCVGP_try, mCVGP2_try, mCPD_try)
+                call s_compute_ptg_residual(ml_try, mT, pS_try, j, k, l, q_cons_vf, rhoe, R2D_try, TS, mCP, mQ, mCVGP, mCVGP2, mCPD)
                 resnorm_try = sqrt(R2D_try(1)**2 + R2D_try(2)**2)
                 if ((resnorm_try < resnorm) .or. (ls == ptg_ls_max)) exit
                 lambda = 0.5_wp*lambda
             end do
 
-            ! Stop when no backtracking step reduces the residual (e.g. clamped at single-phase boundary
-            ! ml = 0 or ml = mT, at round-off, or NaN), preserving the last accepted state for pT fallback.
-            if (.not. (resnorm_try < resnorm)) exit
-
-            ! accept the trial state
+            ! accept the trial state (TS, mCP, mQ, mCVGP, mCVGP2, mCPD already set to it by the last call)
             ml = ml_try; pS = pS_try; R2D = R2D_try; resnorm = resnorm_try
-            TS = TS_try; mCP = mCP_try; mQ = mQ_try
-            mCVGP = mCVGP_try; mCVGP2 = mCVGP2_try; mCPD = mCPD_try
         end do
 
         ! commit the reacting masses (mT conserved) and set the common temperature
