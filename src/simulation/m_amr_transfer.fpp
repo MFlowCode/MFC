@@ -717,7 +717,8 @@ contains
     end subroutine s_interpolate_coarse_to_fine
 
     !> Sum-preserving volume-fraction prolongation (num_fluids > 1): fluids adv%beg..adv%end-1 are interpolated with minmod slopes
-    !! under a shared per-cell limiter switch and clamped to [0,1]; the last fluid closes alpha_n = 1 - sum(others). For >2 fluids
+    !! under a shared per-cell limiter switch and clamped to [0,1]; the last fluid takes its own fill plus what the clamps removed,
+    !! so the children keep the parent's sum and each fluid's children average to its parent when no clamp acts. For >2 fluids
     !! residual closure undershoot is handled by mpp_lim. Index mapping as s_prolong_one_var.
     impure subroutine s_prolong_alphas_closure(qc, loc)
 
@@ -767,7 +768,7 @@ contains
                         end if
                     end do
                     asum = 0._wp
-                    do i = advb, adve - 1
+                    do i = advb, adve
                         u0 = real(qc(i)%sf(ci, cj, ck), wp)
                         xm = u0; xp = u0
                         if (shx) then
@@ -781,11 +782,14 @@ contains
                         if (shz) then
                             zm = real(qc(i)%sf(ci, cj, ck - 1), wp); zp = real(qc(i)%sf(ci, cj, ck + 1), wp)
                         end if
-                        av = min(max(f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz), 0._wp), 1._wp)
-                        amr_cons_st(fi, fj, fk, i, loc) = av
-                        asum = asum + av
+                        av = f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz)
+                        if (i < adve) then
+                            amr_cons_st(fi, fj, fk, i, loc) = min(max(av, 0._wp), 1._wp)
+                            asum = asum + av - real(amr_cons_st(fi, fj, fk, i, loc), wp)
+                        else
+                            amr_cons_st(fi, fj, fk, adve, loc) = av + asum
+                        end if
                     end do
-                    amr_cons_st(fi, fj, fk, adve, loc) = 1._wp - asum
                 end do
             end do
         end do

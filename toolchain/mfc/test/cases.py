@@ -7184,6 +7184,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}, ppn=2, honor_io_keys=True))
         stack.pop()
 
+        # A uniform two-fluid flow entering a static block, with volume fractions summing to 1.01: the state must stay uniform.
+        # A ghost closure alpha_n = 1 - sum hid the coarse sum from the fine side, and the reflux of the interface fractions then
+        # drifted the coarse cell outside the inflow face (the 3D cylindrical droplet blew up this way).
+        sum_off = {**amr_1d_base, "num_fluids": 2, "mpp_lim": "T", "fluid_pp(2)%gamma": 1.5, "fluid_pp(2)%pi_inf": 0.0}
+        sum_off.update({"amr_regrid_int": 0, "t_step_stop": 50, "t_step_save": 50})
+        for i in (1, 2, 3):
+            sum_off.update({f"patch_icpp({i})%{k}": v for k, v in (("vel(1)", -0.5), ("pres", 1.0), ("alpha(1)", 0.3), ("alpha(2)", 0.71))})
+            sum_off.update({f"patch_icpp({i})%alpha_rho(1)": 0.3, f"patch_icpp({i})%alpha_rho(2)": 0.71})
+        stack.push("AMR -> 1D -> two fluids -> volume fractions summing to 1.01 -> inflow", sum_off)
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
         # body forces: accel is evaluated at the coarse stage time t_rhs on the fine blocks, as in the coarse RK3 stages
         stack.push(
             "AMR -> 1D -> bodyforces",

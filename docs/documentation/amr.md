@@ -46,8 +46,10 @@ AMR is implemented in `simulation` (`src/simulation/m_amr*.fpp`). post_process c
   differences share a sign, namely at a smooth local extremum and next to one. As a result, a smooth extremum keeps
   the quartic, a steep monotone front stays monotone and an overshoot next to a front is not amplified. In a new
   block, a parent cell whose linear children still include a non-positive density or internal energy gives all of them
-  its own state, which keeps the fill conservative. Volume fractions are renormalized to sum to one and species mass
-  fractions to `sum(Y) = 1, Y >= 0`. A block that survives a regrid keeps its own fine solution.
+  its own state, which keeps the fill conservative. Volume fractions are clamped to [0, 1] with the clamped amount moved
+  into the last fluid, so new cells and ghosts keep the parent's sum, and species mass fractions are renormalized to
+  `sum(Y) = 1, Y >= 0`. Renormalizing the volume fractions to one in the ghosts hid a coarse sum off one from the fine
+  side, and the reflux then grew it where flow entered a block. A block that survives a regrid keeps its own fine solution.
 - **Advance.** Lock-step (default): every level takes each step at `dt`. Thus, `dt` must satisfy the finest level's CFL
   limit. For a CFL-based time step (`cfl_adap_dt`, `cfl_const_dt`), each coarse cell takes the limit of the finest cell
   covering it, which makes `dt` decrease where blocks appear. The reported ICFL is also that of the finest level. For a
