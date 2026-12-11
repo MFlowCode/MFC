@@ -402,7 +402,7 @@ contains
         integer, intent(in)                                                                 :: id
         real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(in) :: qL_prim_rs_vf, qR_prim_rs_vf
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(3) :: alpha_L, alpha_R
         #:else
             real(wp), dimension(num_fluids) :: alpha_L, alpha_R
@@ -457,7 +457,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         real(wp)                                            :: rho, gamma, pi_inf, qv
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(3) :: alpha_rho, alpha
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, alpha
@@ -507,7 +507,7 @@ contains
 
         $:GPU_ROUTINE(function_name='f_six_eqn_modulus', parallelism='[seq]', cray_inline=True)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(3), intent(in) :: alpha_rho, alpha
         #:else
             real(wp), dimension(num_fluids), intent(in) :: alpha_rho, alpha
@@ -738,7 +738,7 @@ contains
         integer, intent(in)                                 :: stage
         real(wp)                                            :: rho, gamma, pi_inf, qv, rho_c2, div_u, vol, ps
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(3) :: alpha_rho, alpha
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, alpha
@@ -839,7 +839,7 @@ contains
         real(wp)                                               :: rho, gamma, pi_inf, qv, dyn_pres
         real(wp)                                               :: ps, kmix, k_ph, tdiv, p_ph, e_ph, e_tot, a1, r1
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(3) :: alpha_rho, alpha
         #:else
             real(wp), dimension(num_fluids) :: alpha_rho, alpha
