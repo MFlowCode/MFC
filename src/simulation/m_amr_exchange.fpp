@@ -13,9 +13,10 @@
 !! velocity) -u_m + 2 v_wall, its momentum the boundary density times that velocity and its energy the boundary energy with the
 !! kinetic energy exchanged (the primitives other than velocity are the boundary row's, so these are exact). Every other code
 !! repeats the boundary row, except Dirichlet: the face's conserved data DC at global level-0 transverse indices (KA, KB) and side
-!! SD, its velocity ramped as s_dirichlet ramps it. rho is the mixture density of s_compute_mixture_coefficients.
-#:def AMR_BC_GHOST(Q, IG, IM, IB, DC, KA, KB, SD)
-    if (code == BC_DIRICHLET) then
+!! SD, its velocity ramped as s_dirichlet ramps it. rho is the mixture density of s_compute_mixture_coefficients. FAM is the code's
+!! family (dir, wall, refl, copy), fixed per kernel: the caller launches one kernel per family (AMR_BC_FAM_COND).
+#:def AMR_BC_GHOST(FAM, Q, IG, IM, IB, DC, KA, KB, SD)
+    #:if FAM == 'dir'
         rhob = 0._wp
         if (bubbles_euler) then
             rhob = ${DC}$ (eqn_idx%cont%beg, ${KA}$, ${KB}$, ${SD}$)
@@ -37,7 +38,7 @@
             end if
         end do
         ${Q}$ (eqn_idx%E)%sf(${IG}$) = real(${DC}$ (eqn_idx%E, ${KA}$, ${KB}$, ${SD}$) + 0.5_wp*rhob*keg, stp)
-    else if (code == BC_SLIP_WALL .or. code == BC_NO_SLIP_WALL) then
+    #:elif FAM == 'wall'
         rhob = 0._wp; rhom = 0._wp
         if (bubbles_euler) then
             rhob = real(${Q}$ (eqn_idx%cont%beg)%sf(${IB}$), wp); rhom = real(${Q}$ (eqn_idx%cont%beg)%sf(${IM}$), wp)
@@ -58,14 +59,13 @@
         end do
         $:GPU_LOOP(parallelism='[seq]')
         do i = 1, amr_nst
-            if (i >= eqn_idx%mom%beg .and. i <= eqn_idx%mom%end) cycle
             if (i == eqn_idx%E) then
                 ${Q}$ (i)%sf(${IG}$) = real(real(${Q}$ (i)%sf(${IB}$), wp) + 0.5_wp*rhob*(keg - keb), stp)
-            else
+            else if (i < eqn_idx%mom%beg .or. i > eqn_idx%mom%end) then
                 ${Q}$ (i)%sf(${IG}$) = ${Q}$ (i)%sf(${IB}$)
             end if
         end do
-    else if (code == BC_REFLECTIVE) then
+    #:elif FAM == 'refl'
         $:GPU_LOOP(parallelism='[seq]')
         do i = 1, amr_nst
             if (i == eqn_idx%mom%beg + dd - 1) then
@@ -74,13 +74,18 @@
                 ${Q}$ (i)%sf(${IG}$) = ${Q}$ (i)%sf(${IM}$)
             end if
         end do
-    else
+    #:else
         $:GPU_LOOP(parallelism='[seq]')
         do i = 1, amr_nst
             ${Q}$ (i)%sf(${IG}$) = ${Q}$ (i)%sf(${IB}$)
         end do
-    end if
+    #:endif
 #:enddef
+#! The host test that selects each AMR_BC_GHOST family from a face's code: one kernel per family, so no kernel branches on the
+#! code (Cray ftn's optimizer failed on the branched body, "PDG node requires copy")
+#:set AMR_BC_FAM_COND = {'dir': 'code == BC_DIRICHLET', 'wall': 'code == BC_SLIP_WALL .or. code == BC_NO_SLIP_WALL', &
+    & 'refl': 'code == BC_REFLECTIVE', &
+    & 'copy': '.not. any(code == [BC_DIRICHLET, BC_SLIP_WALL, BC_NO_SLIP_WALL, BC_REFLECTIVE])'}
 
 !> @brief Parent/child data exchange: gather plans, pack/unpack and the fill waves.
 module m_amr_exchange
@@ -556,30 +561,35 @@ contains
         integer                                               :: ka, kb, oa, ob, na, nb  !< global transverse (Dirichlet)
         real(wp)                                              :: rhob, rhom, keb, keg, ub, ug, vw(3)
 
-        #:for D, X, E, TA, TB, IG, IS, I0, NA, NB in [(1, 'x', 'm', 2, 3, 'g, a, b', 'sr, a, b', 's0, a, b', 'n_glb', 'p_glb'), &
-                                                      & (2, 'y', 'n', 1, 3, 'a, g, b', 'a, sr, b', 'a, s0, b', 'm_glb', 'p_glb'), &
-                                                      & (3, 'z', 'p', 1, 2, 'a, b, g', 'a, b, sr', 'a, b, s0', 'm_glb', 'n_glb')]
+        #:set GLB = ['m_glb', 'n_glb', 'p_glb']
+        #:for D, X, E, TA, TB, IG, IS, I0 in [(1, 'x', 'm', 2, 3, 'g, a, b', 'sr, a, b', 's0, a, b'), &
+                                              & (2, 'y', 'n', 1, 3, 'a, g, b', 'a, sr, b', 'a, s0, b'), &
+                                              & (3, 'z', 'p', 1, 2, 'a, b, g', 'a, b, sr', 'a, b, s0')]
             #:for SIDE, LOC, VW in [(1, 'beg', 'vb'), (2, 'end', 've')]
                 if (amr_dom_bc(${D}$, ${SIDE}$) /= 0 .and. amr_rank_bc(${D}$, ${SIDE}$) < 0) then
                     code = amr_dom_bc(${D}$, ${SIDE}$); dd = ${D}$; e = ${E}$
                     vw = [bc_${X}$%${VW}$1, bc_${X}$%${VW}$2, bc_${X}$%${VW}$3]
-                    oa = amr_sidx(${TA}$); ob = amr_sidx(${TB}$); na = ${NA}$; nb = ${NB}$
-                    $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, g, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
-                                        & firstprivate='[code, dd, e, vw, oa, ob, na, nb]')
-                    do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
-                        do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
-                            do j = 1, buff_size
-                                #:if SIDE == 1
-                                    g = -j; sr = j - 1; s0 = 0
-                                #:else
-                                    g = e + j; sr = e - (j - 1); s0 = e
-                                #:endif
-                                ka = min(max(a + oa, 0), na); kb = min(max(b + ob, 0), nb)
-                                @:AMR_BC_GHOST(q, ${IG}$, ${IS}$, ${I0}$, amr_dc${X}$, ka, kb, ${SIDE}$)
+                    oa = amr_sidx(${TA}$); ob = amr_sidx(${TB}$); na = ${GLB[TA - 1]}$; nb = ${GLB[TB - 1]}$
+                    #:for FAM in ['dir', 'wall', 'refl', 'copy']
+                        if (${AMR_BC_FAM_COND[FAM]}$) then
+                            $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, g, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
+                                                & firstprivate='[code, dd, e, vw, oa, ob, na, nb]')
+                            do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
+                                do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
+                                    do j = 1, buff_size
+                                        #:if SIDE == 1
+                                            g = -j; sr = j - 1; s0 = 0
+                                        #:else
+                                            g = e + j; sr = e - (j - 1); s0 = e
+                                        #:endif
+                                        ka = min(max(a + oa, 0), na); kb = min(max(b + ob, 0), nb)
+                                        @:AMR_BC_GHOST(${FAM}$, q, ${IG}$, ${IS}$, ${I0}$, amr_dc${X}$, ka, kb, ${SIDE}$)
+                                    end do
+                                end do
                             end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:endfor
                 end if
             #:endfor
         #:endfor
@@ -598,16 +608,17 @@ contains
         real(wp)            :: rhob, rhom, keb, keg, ub, ug, vw(3)
 
         rp = amr_ref_ratio**amr_block_level(pblk)
-        #:for D, X, W, NG, G, IS, I0, TA, TB, GA, GB, NA, NB in [ &
-            & (1, 'x', 'w1', 'm_glb', 'g1', 'sr, g2, g3', 's0, g2, g3', 2, 3, 'g2', 'g3', 'n_glb', 'p_glb'), &
-            & (2, 'y', 'w2', 'n_glb', 'g2', 'g1, sr, g3', 'g1, s0, g3', 1, 3, 'g1', 'g3', 'm_glb', 'p_glb'), &
-            & (3, 'z', 'w3', 'p_glb', 'g3', 'g1, g2, sr', 'g1, g2, s0', 1, 2, 'g1', 'g2', 'm_glb', 'n_glb')]
+        #:set GLB = ['m_glb', 'n_glb', 'p_glb']
+        #:set GV = ['g1', 'g2', 'g3']
+        #:for D, X, W, IS, I0, TA, TB in [(1, 'x', 'w1', 'sr, g2, g3', 's0, g2, g3', 2, 3), &
+                                         & (2, 'y', 'w2', 'g1, sr, g3', 'g1, s0, g3', 1, 3), &
+                                         & (3, 'z', 'w3', 'g1, g2, sr', 'g1, g2, s0', 1, 2)]
             if (amr_dim(${D}$)) then
                 o = amr_cpat_off(${D}$); dd = ${D}$
                 ! a patch row's level-0 transverse index (Dirichlet): parent-fine row amr_cpat_off + g under parent cell /rp
                 oa = rp*amr_region_lo_all(${TA}$, pblk) + amr_cpat_off(${TA}$)
                 ob = rp*amr_region_lo_all(${TB}$, pblk) + amr_cpat_off(${TB}$)
-                na = ${NA}$; nb = ${NB}$
+                na = ${GLB[TA - 1]}$; nb = ${GLB[TB - 1]}$
                 mp = rp*(amr_region_hi_all(${D}$, pblk) - amr_region_lo_all(${D}$, pblk) + 1) - 1  ! the parent's last row
                 #:for SIDE, VW in [(1, 'vb'), (2, 've')]
                     b1 = 0; e1 = w1; b2 = 0; e2 = w2; b3 = 0; e3 = w3
@@ -618,27 +629,30 @@ contains
                         if (code == 0 .or. amr_region_lo_all(${D}$, pblk) /= 0) hi = -1
                     #:else
                         lo = mp + 1 - o; hi = ${W}$
-                        if (code == 0 .or. amr_region_hi_all(${D}$, pblk) /= ${NG}$) hi = lo - 1
+                        if (code == 0 .or. amr_region_hi_all(${D}$, pblk) /= ${GLB[D - 1]}$) hi = lo - 1
                     #:endif
                     b${D}$ = lo; e${D}$ = hi
-                    if (hi >= lo) then
-                        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
-                                            & firstprivate='[o, mp, code, dd, vw, b1, e1, b2, e2, b3, e3, oa, ob, na, nb, rp]')
-                        do g3 = b3, e3
-                            do g2 = b2, e2
-                                do g1 = b1, e1
-                                    #:if SIDE == 1
-                                        s0 = -o; sr = -1 - ${G}$ - 2*o
-                                    #:else
-                                        s0 = mp - o; sr = 2*mp + 1 - ${G}$ - 2*o
-                                    #:endif
-                                    ka = min(max(oa + ${GA}$, 0)/rp, na); kb = min(max(ob + ${GB}$, 0)/rp, nb)
-                                    @:AMR_BC_GHOST(amr_cg, ${'g1, g2, g3'}$, ${IS}$, ${I0}$, amr_dc${X}$, ka, kb, ${SIDE}$)
+                    #:for FAM in ['dir', 'wall', 'refl', 'copy']
+                        if (hi >= lo .and. (${AMR_BC_FAM_COND[FAM]}$)) then
+                            $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
+                                                & firstprivate='[o, mp, code, dd, vw, b1, e1, b2, e2, b3, e3, oa, ob, na, nb, rp]')
+                            do g3 = b3, e3
+                                do g2 = b2, e2
+                                    do g1 = b1, e1
+                                        #:if SIDE == 1
+                                            s0 = -o; sr = -1 - ${GV[D - 1]}$ - 2*o
+                                        #:else
+                                            s0 = mp - o; sr = 2*mp + 1 - ${GV[D - 1]}$ - 2*o
+                                        #:endif
+                                        ka = min(max(oa + ${GV[TA - 1]}$, 0)/rp, na); kb = min(max(ob + ${GV[TB - 1]}$, 0)/rp, nb)
+                                        @:AMR_BC_GHOST(${FAM}$, amr_cg, ${'g1, g2, g3'}$, ${IS}$, ${I0}$, amr_dc${X}$, ka, kb, &
+                                                       & ${SIDE}$)
+                                    end do
                                 end do
                             end do
-                        end do
-                        $:END_GPU_PARALLEL_LOOP()
-                    end if
+                            $:END_GPU_PARALLEL_LOOP()
+                        end if
+                    #:endfor
                 #:endfor
             end if
         #:endfor

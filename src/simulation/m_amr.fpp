@@ -159,10 +159,10 @@ contains
         type(scalar_field), allocatable, dimension(:) :: qp, qc
 
         nv = sys_size + merge(1, 0, chemistry .or. heat_conduction)
-        #:for D, X, TA, TB, KA, KB in [(1, 'x', 'n_glb', 'p_glb', 'k', 'l'), (2, 'y', 'm_glb', 'p_glb', 'k', 'l'), &
-                                       & (3, 'z', 'm_glb', 'n_glb', 'k', 'l')]
+        #:set GLB = ['m_glb', 'n_glb', 'p_glb']
+        #:for D, X, TA, TB in [(1, 'x', 2, 3), (2, 'y', 1, 3), (3, 'z', 1, 2)]
             if (any(amr_dom_bc(${D}$,:) == BC_DIRICHLET)) then
-                ta = ${TA}$; tb = ${TB}$
+                ta = ${GLB[TA - 1]}$; tb = ${GLB[TB - 1]}$
                 if (${D}$ == 1) then; j0 = amr_sidx(2); k0 = amr_sidx(3)
             else if (${D}$ == 2) then; j0 = amr_sidx(1); k0 = amr_sidx(3)
                 else; j0 = amr_sidx(1); k0 = amr_sidx(2); end if

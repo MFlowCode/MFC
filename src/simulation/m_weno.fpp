@@ -1150,16 +1150,9 @@ contains
                                         end do
                                         omega = alpha/sum(alpha)
                                         do q = 0, weno_num_stencils
-                                            if (d_cbL_${XYZ}$ (q, ${SV}$) > 0._wp .and. d_cbL_${XYZ}$ (q, ${SV}$) < 1._wp) then
-                                                alpha(q) = (d_cbL_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbL_${XYZ}$ (q, &
-                                                      & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q) &
-                                                      & /max(d_cbL_${XYZ}$ (q, &
-                                                      & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbL_${XYZ}$ (q, ${SV}$)), &
-                                                      & tiny(1._wp)))
-                                            else
-                                                ! d = 0 or 1 (null_weights): omega = d already; the map is 0/0 there
-                                                alpha(q) = omega(q)
-                                            end if
+                                            alpha(q) = (d_cbL_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbL_${XYZ}$ (q, &
+                                                  & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q)/(d_cbL_${XYZ}$ (q, &
+                                                  & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbL_${XYZ}$ (q, ${SV}$))))
                                         end do
                                     else if (wenoz) then
                                         ! Borges, et al. (2008)
@@ -1186,16 +1179,9 @@ contains
                                         end do
                                         omega = alpha/sum(alpha)
                                         do q = 0, weno_num_stencils
-                                            if (d_cbR_${XYZ}$ (q, ${SV}$) > 0._wp .and. d_cbR_${XYZ}$ (q, ${SV}$) < 1._wp) then
-                                                alpha(q) = (d_cbR_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbR_${XYZ}$ (q, &
-                                                      & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q) &
-                                                      & /max(d_cbR_${XYZ}$ (q, &
-                                                      & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbR_${XYZ}$ (q, ${SV}$)), &
-                                                      & tiny(1._wp)))
-                                            else
-                                                ! d = 0 or 1 (null_weights): omega = d already; the map is 0/0 there
-                                                alpha(q) = omega(q)
-                                            end if
+                                            alpha(q) = (d_cbR_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbR_${XYZ}$ (q, &
+                                                  & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q)/(d_cbR_${XYZ}$ (q, &
+                                                  & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbR_${XYZ}$ (q, ${SV}$))))
                                         end do
                                     else if (wenoz) then
                                         do q = 0, weno_num_stencils
@@ -1278,16 +1264,9 @@ contains
                                             end do
                                             omega(0:2) = alpha(0:2)/(alpha(0) + alpha(1) + alpha(2))
                                             do q = 0, 2
-                                                if (d_cbL_${XYZ}$ (q, ${SV}$) > 0._wp .and. d_cbL_${XYZ}$ (q, ${SV}$) < 1._wp) then
-                                                    alpha(q) = (d_cbL_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbL_${XYZ}$ (q, &
-                                                          & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q) &
-                                                          & /max(d_cbL_${XYZ}$ (q, &
-                                                          & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbL_${XYZ}$ (q, ${SV}$)), &
-                                                          & tiny(1._wp)))
-                                                else
-                                                    ! d = 0 or 1 (null_weights): omega = d already; the map is 0/0 there
-                                                    alpha(q) = omega(q)
-                                                end if
+                                                alpha(q) = (d_cbL_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbL_${XYZ}$ (q, &
+                                                      & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q)/(d_cbL_${XYZ}$ (q, &
+                                                      & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbL_${XYZ}$ (q, ${SV}$))))
                                             end do
                                         else if (wenoz) then
                                             ! Borges, et al. (2008)
@@ -1346,16 +1325,9 @@ contains
                                             end do
                                             omega(0:2) = alpha(0:2)/(alpha(0) + alpha(1) + alpha(2))
                                             do q = 0, 2
-                                                if (d_cbR_${XYZ}$ (q, ${SV}$) > 0._wp .and. d_cbR_${XYZ}$ (q, ${SV}$) < 1._wp) then
-                                                    alpha(q) = (d_cbR_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbR_${XYZ}$ (q, &
-                                                          & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q) &
-                                                          & /max(d_cbR_${XYZ}$ (q, &
-                                                          & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbR_${XYZ}$ (q, ${SV}$)), &
-                                                          & tiny(1._wp)))
-                                                else
-                                                    ! d = 0 or 1 (null_weights): omega = d already; the map is 0/0 there
-                                                    alpha(q) = omega(q)
-                                                end if
+                                                alpha(q) = (d_cbR_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbR_${XYZ}$ (q, &
+                                                      & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q)/(d_cbR_${XYZ}$ (q, &
+                                                      & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbR_${XYZ}$ (q, ${SV}$))))
                                             end do
                                         else if (wenoz) then
                                             $:GPU_LOOP(parallelism='[seq]')
@@ -1512,16 +1484,9 @@ contains
                                             end do
                                             omega = alpha/sum(alpha)
                                             do q = 0, weno_num_stencils
-                                                if (d_cbL_${XYZ}$ (q, ${SV}$) > 0._wp .and. d_cbL_${XYZ}$ (q, ${SV}$) < 1._wp) then
-                                                    alpha(q) = (d_cbL_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbL_${XYZ}$ (q, &
-                                                          & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q) &
-                                                          & /max(d_cbL_${XYZ}$ (q, &
-                                                          & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbL_${XYZ}$ (q, ${SV}$)), &
-                                                          & tiny(1._wp)))
-                                                else
-                                                    ! d = 0 or 1 (null_weights): omega = d already; the map is 0/0 there
-                                                    alpha(q) = omega(q)
-                                                end if
+                                                alpha(q) = (d_cbL_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbL_${XYZ}$ (q, &
+                                                      & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q)/(d_cbL_${XYZ}$ (q, &
+                                                      & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbL_${XYZ}$ (q, ${SV}$))))
                                             end do
                                         else if (wenoz) then
                                             ! Castro, et al. (2010) Don & Borges (2013) also helps
@@ -1594,16 +1559,9 @@ contains
                                             end do
                                             omega = alpha/sum(alpha)
                                             do q = 0, weno_num_stencils
-                                                if (d_cbR_${XYZ}$ (q, ${SV}$) > 0._wp .and. d_cbR_${XYZ}$ (q, ${SV}$) < 1._wp) then
-                                                    alpha(q) = (d_cbR_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbR_${XYZ}$ (q, &
-                                                          & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q) &
-                                                          & /max(d_cbR_${XYZ}$ (q, &
-                                                          & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbR_${XYZ}$ (q, ${SV}$)), &
-                                                          & tiny(1._wp)))
-                                                else
-                                                    ! d = 0 or 1 (null_weights): omega = d already; the map is 0/0 there
-                                                    alpha(q) = omega(q)
-                                                end if
+                                                alpha(q) = (d_cbR_${XYZ}$ (q, ${SV}$)*(1._wp + d_cbR_${XYZ}$ (q, &
+                                                      & ${SV}$) - 3._wp*omega(q)) + omega(q)**2._wp)*(omega(q)/(d_cbR_${XYZ}$ (q, &
+                                                      & ${SV}$)**2._wp + omega(q)*(1._wp - 2._wp*d_cbR_${XYZ}$ (q, ${SV}$))))
                                             end do
                                         else if (wenoz) then
                                             $:GPU_LOOP(parallelism='[seq]')

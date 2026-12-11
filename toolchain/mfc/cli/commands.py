@@ -921,7 +921,7 @@ AMR_CHECK_COMMAND = Command(
         Argument(name="tol", help="Largest relative difference allowed in the core.", type=float, default=1e-8),
         Argument(
             name="levels",
-            help="Static levels (amr_max_level): the uniform run is amr_ref_ratio**levels finer and the core is that of the "
+            help="Static levels (amr_max_level): the uniform run is amr_ref_ratio^levels finer and the core is that of the "
             "innermost block, at least the stencil reach of every level away from that level's coarse-fine edges.",
             type=int,
             default=1,
