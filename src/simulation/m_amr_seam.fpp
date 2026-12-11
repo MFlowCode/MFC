@@ -358,15 +358,15 @@ contains
 
     end subroutine s_amr_seam_round
 
-    !> Finish the seam rounds: the faces, then (surface tension: the capillary gradient's transverse part at a seam reads the
-    !! corners, which both tiles must hold alike) the corners from the face ghosts, twice in 3D since an edge strip reads another
-    !! seam's corners.
+    !> Finish the seam rounds: the faces, then (surface tension, viscosity: the capillary gradient's and the viscous stress's
+    !! transverse derivatives at a seam read the corners, which both tiles must hold alike) the corners from the face ghosts, twice
+    !! in 3D since an edge strip reads another seam's corners.
     impure subroutine s_amr_fine_fine_drain()
 
         integer :: idx, lo, hi, pass
 
         if (f_amr_wave_nreq(amr_wave_seam) == 0 .and. amr_sw_nsame == 0) return
-        do pass = 0, merge(merge(2, 1, p_glb > 0), 0, surface_tension)
+        do pass = 0, merge(merge(2, 1, p_glb > 0), 0, surface_tension .or. viscous)
             if (pass > 0) call s_amr_seam_round(buff_size)
             call s_amr_wave_wait(amr_wave_seam)
             do idx = 1, amr_wseam_rcv%nx

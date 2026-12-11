@@ -175,7 +175,7 @@ module m_amr_state
     integer :: amr_maxc_fit(3) = 1
 
     !> Swap contract (s_amr_swap_to_fine / s_amr_restore_coarse): the fine advance swaps these coarse globals to the block's values
-    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz) and, with amr_cyl, bc_y%beg;
+    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz) and the six face codes bc_x..bc_z;
     !! WENO/hypoelastic/IGR spacing coefficients are recomputed instead. Any new module-level state derived from
     !! m/n/p/idwint/idwbuff/coords that a kernel reads on the fine grid must be swapped here or refreshed per fine call, including
     !! its device copy (a stale device copy reads out of range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in
@@ -183,7 +183,7 @@ module m_amr_state
     !> Saved coarse-level global state for swap/restore
     integer               :: sw_m, sw_n, sw_p
     type(int_bounds_info) :: sw_idwint(3), sw_idwbuff(3)
-    integer               :: sw_bc_y_beg  !< axisymmetric frames re-read bc_y%beg per block (s_amr_cyl_frame)
+    integer               :: sw_bc(3, 2)  !< the rank's face codes: a fine frame installs its block's own (s_amr_domain_frame)
 
     !> IGR sigma-state bounce: the fine solve reuses jac/jac_old at fine indices, so the coarse contents (jac_old is the Jacobi warm
     !! start) are saved here across the fine advance.
@@ -221,6 +221,13 @@ module m_amr_state
     !> Domain faces a block may rest on: (d, 1) low, (d, 2) high hold the face's BC code (reflective or ghost extrapolation), 0
     !! where a block must stay buff_size inside (s_amr_init_domain_faces)
     integer :: amr_dom_bc(3, 2) = 0
+    !> A Dirichlet (bc = -17) face's coarse conserved ghost data over the whole face, (variable, transverse indices, side): the
+    !! conserved state of its boundary data at rest, with the velocity (not the momentum) in the momentum slots, so the ghost fill
+    !! applies the face's velocity ramp (AMR_BC_GHOST). Built by s_amr_init_dirichlet.
+    real(wp), allocatable, dimension(:,:,:,:) :: amr_dcx, amr_dcy, amr_dcz
+    $:GPU_DECLARE(create='[amr_dcx, amr_dcy, amr_dcz]')
+    !> This rank's own face codes (bc_x..bc_z at init), read where the coarse grid's faces matter whatever frame is installed
+    integer :: amr_rank_bc(3, 2) = 0
     integer :: amr_cpat_hi(3) = 0   !< amr_cg upper local bounds per dim (0 in collapsed dims)
     integer :: amr_cpat_off(3) = 0  !< global coarse index of amr_cg local cell 0 (region_lo - amr_cpat_mar)
     integer :: amr_wcur = 1         !< consume cursor into the open fill wave's receive transfers (box-major)
@@ -275,6 +282,19 @@ contains
                     & amr_dim)
 
     end subroutine s_amr_patch_box
+
+    !> A domain face of this code may hold a block resting on it (s_amr_init_domain_faces): the fine advance fills the block's
+    !! ghosts there with the solver's own fill, and AMR_BC_GHOST the coarse conserved ghosts past it.
+    pure logical function f_amr_open_code(code)
+
+        integer, intent(in) :: code
+
+        ! reflective, ghost extrapolation, Riemann extrapolation, slip and no-slip walls, Dirichlet, and the characteristic codes
+
+        f_amr_open_code = any(code == [BC_REFLECTIVE, BC_GHOST_EXTRAP, BC_RIEMANN_EXTRAP, BC_SLIP_WALL, BC_NO_SLIP_WALL, &
+                              & BC_DIRICHLET]) .or. (code <= BC_CHAR_SLIP_WALL .and. code >= BC_CHAR_SUP_OUTFLOW)
+
+    end function f_amr_open_code
 
     !> Block k rests on a domain face it may touch (amr_dom_bc): its ghosts there are filled from its own cells.
     pure logical function f_amr_on_open_face(k) result(on)

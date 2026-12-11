@@ -40,18 +40,19 @@ def ratio(params):
     return params.get("amr_ref_ratio") or 2
 
 
-def variants(params, steps):
-    """The case with one static block, and the same case on a uniform grid at the block's resolution."""
+def variants(params, steps, levels=1):
+    """The case with one static block (nesting `levels` static levels), and the same case on a uniform grid at the
+    innermost level's resolution."""
     if any(params.get(k) == "T" for k in ("cfl_dt", "cfl_adap_dt", "cfl_const_dt")):
         raise MFCException("amr_check needs a fixed dt: both runs must take the same time steps.")
     if params.get("t_step_start", 0) != 0:
         raise MFCException("amr_check starts both runs from the initial condition: set t_step_start = 0.")
     both = {**params, "t_step_stop": steps, "t_step_save": steps, "parallel_io": "F"}
-    amr = {**both, "amr": "T", "amr_regrid_int": 0}
+    amr = {**both, "amr": "T", "amr_regrid_int": 0, "amr_max_level": levels}
     for d, (lo, hi) in zip(_active(params), block(params)):
         amr.update({f"amr_block_beg({d + 1})": lo, f"amr_block_end({d + 1})": hi})
     fine = {k: v for k, v in both.items() if not k.startswith("amr")}
-    rr = ratio(params)
+    rr = ratio(params) ** levels
     fine.update({DIMS[d]: rr * (params[DIMS[d]] + 1) - 1 for d in _active(params)})
     # an acoustic kernel keeps its physical width: rr times as many fine cells as the block's level-0 cells
     for i in range(1, int(params.get("num_source", 1) or 1) + 1 if params.get("acoustic_source") == "T" else 1):
@@ -61,11 +62,12 @@ def variants(params, steps):
     return amr, fine
 
 
-def reach(params, steps):
-    """Coarse cells from a block edge that the edge can influence in `steps` steps: one stencil per Runge-Kutta stage."""
+def reach(params, steps, level=1):
+    """Level-0 cells from a level-`level` block edge that the edge can influence in `steps` steps: one stencil of that
+    level's cells per Runge-Kutta stage."""
     stencil = (2 if params.get("recon_type") in (2, "muscl") else params.get("weno_order", 5) // 2 + 1) + 1
     stages = params["time_stepper"] if isinstance(params.get("time_stepper"), int) else 3
-    rr = ratio(params)
+    rr = ratio(params) ** level
     return math.ceil(steps * stages * (rr if params.get("amr_subcycle") == "T" else 1) * stencil / rr) + 1
 
 
@@ -86,8 +88,8 @@ def _cells(blk):
     return itertools.product(*(range(lo, hi + 1) for lo, hi in blk))
 
 
-def radii(params):
-    """Fine-cell radius by y index for a cylindrical case (uniform annulus), else None."""
+def radii(params, rr=None):
+    """Fine-cell radius by y index for a cylindrical case (uniform annulus) at ratio rr, else None."""
     if params.get("cyl_coord") != "T":
         return None
     beg, end = params["y_domain%beg"], params["y_domain%end"]
@@ -95,7 +97,7 @@ def radii(params):
         raise MFCException(
             "amr_check with cyl_coord needs an annulus (y_domain%beg > 0) and a block clear of its inner wall: the half-width axis cell keeps the uniform fine grid from nesting the coarse cells."
         )
-    cells = ratio(params) * (params["n"] + 1)
+    cells = (rr or ratio(params)) * (params["n"] + 1)
     return [beg + (j + 0.5) * (end - beg) / cells for j in range(cells)]
 
 
@@ -111,13 +113,16 @@ def restrict(fine, blk, rr, r=None):
 
 # physics whose ghost fill carries more than the conserved state: a block stays off the domain faces (m_amr's
 # s_amr_init_domain_faces)
+# boundary codes a block may rest on (f_amr_open_code): reflective, ghost and Riemann extrapolation, the characteristic
+# codes, and slip and no-slip walls
+OPEN_CODES = (-2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -15, -16, -17)
 _CLOSED = ("igr", "surface_tension", "hypoelasticity", "qbmm", "bubbles_lagrange", "ib", "chemistry", "mhd", "relativity")
 
 
 def open_edges(params, blk):
-    """Per active dimension, whether the block's low and high edges rest on a reflective (-2) or ghost-extrapolation (-3)
-    domain face. There the block fills its ghosts from its own cells as the uniform grid does, so the edge is not a
-    coarse-fine interface and the depth ignores it."""
+    """Per active dimension, whether the block's low and high edges rest on a domain face whose code is in OPEN_CODES.
+    There the block fills its ghosts from its own cells as the uniform grid does, so the edge is not a coarse-fine
+    interface and the depth ignores it."""
     if any(params.get(k) == "T" for k in _CLOSED):
         return [(False, False) for _ in blk]
     out = []
@@ -126,22 +131,24 @@ def open_edges(params, blk):
         xyz = "xyz"[d]
         out.append(
             (
-                ok and lo == 0 and params.get(f"bc_{xyz}%beg") in (-2, -3),
-                ok and hi == params[DIMS[d]] and params.get(f"bc_{xyz}%end") in (-2, -3),
+                ok and lo == 0 and params.get(f"bc_{xyz}%beg") in OPEN_CODES,
+                ok and hi == params[DIMS[d]] and params.get(f"bc_{xyz}%end") in OPEN_CODES,
             )
         )
     return out
 
 
-def depth_errors(a, b, blk, edges=None):
+def depth_errors(a, b, blk, edges=None, keep=None):
     """Largest |a - b| / max|b| over the variables, per depth (cells from the nearest block edge that is a coarse-fine
-    interface; edges marks those resting on a domain face, which do not count)."""
+    interface; edges marks those resting on a domain face, which do not count), over the cells keep admits."""
     edges = edges or [(False, False) for _ in blk]
     far = 1 << 30  # no coarse-fine edge in any direction
     worst = {}
     for var, ref in b.items():
         scale = max(map(abs, ref.values())) or 1.0
         for c in _cells(blk):
+            if keep is not None and not keep(c):
+                continue
             depth = min([far] + [i - lo for i, (lo, _), (ol, _) in zip(c, blk, edges) if not ol] + [hi - i for i, (_, hi), (_, oh) in zip(c, blk, edges) if not oh])
             worst[depth] = max(worst.get(depth, 0.0), abs(a[var][c] - ref[c]) / scale)
     return worst
@@ -172,6 +179,19 @@ def write_case(dirpath, params):
     return case
 
 
+def static_blocks(log, blk):
+    """The static hierarchy as level-0 (lo, hi) per active dimension, level 1 first: blk, then each nested block the run
+    reports ('[amr] static block level L: lo .. hi ..')."""
+    chain = [blk]
+    with open(log) as f:
+        for line in f:
+            if "[amr] static block level" in line:
+                lo = list(map(int, line.split(" lo")[1].split(" hi")[0].split()))
+                hi = list(map(int, line.split(" hi")[1].split()))
+                chain.append([(lo[d], hi[d]) for d in range(len(blk))])
+    return chain
+
+
 def _run(dirpath, params):
     case = write_case(dirpath, params)
     log = os.path.join(dirpath, "out.txt")
@@ -184,21 +204,32 @@ def _run(dirpath, params):
 def amr_check():
     """Run the case with a block and on the uniform fine grid, then compare the block's interior."""
     case = run_input.load(ARG("input"), do_print=False)
-    steps, tol = ARG("steps"), ARG("tol")
-    blk, far, r = block(case.params), reach(case.params, steps), radii(case.params)
+    steps, tol, levels = ARG("steps"), ARG("tol"), ARG("levels")
+    rr = ratio(case.params) ** levels
+    blk, r = block(case.params), radii(case.params, rr)
     work = os.path.join(case.dirpath, "amr_check")
     saves = {}
-    for name, params in zip(("amr", "fine"), variants(absolute_paths(case.params, case.dirpath), steps)):
+    for name, params in zip(("amr", "fine"), variants(absolute_paths(case.params, case.dirpath), steps, levels)):
         cons.print(f"Running the {name} case in {os.path.join(work, name)}...")
         _run(os.path.join(work, name), params)
         saves[name] = [load_fields(os.path.join(work, name), t) for t in (0, params["t_step_stop"])]
-    fine = [restrict(f, blk, ratio(case.params), r) for f in saves["fine"]]
+    # the innermost block, its cells kept only where every outer level's coarse-fine edges are out of reach
+    chain = static_blocks(os.path.join(work, "amr", "out.txt"), blk)
+    if len(chain) != levels:
+        raise MFCException(f"amr_check: the run reports {len(chain)} static level(s), --levels asks for {levels}.")
+    outer = [(b, open_edges(case.params, b), reach(case.params, steps, lev)) for lev, b in enumerate(chain[:-1], 1)]
+
+    def keep(c):
+        return all(min([1 << 30] + [i - lo for i, (lo, _), (ol, _) in zip(c, b, e) if not ol] + [hi - i for i, (_, hi), (_, oh) in zip(c, b, e) if not oh]) >= f for b, e, f in outer)
+
+    blk, far = chain[-1], reach(case.params, steps, levels)
+    fine = [restrict(f, blk, rr, r) for f in saves["fine"]]
     edges = open_edges(case.params, blk)
-    initial, final = (depth_errors(a, f, blk, edges) for a, f in zip(saves["amr"], fine))
-    active = depth_errors(fine[1], fine[0], blk, edges)
+    initial, final = (depth_errors(a, f, blk, edges, keep) for a, f in zip(saves["amr"], fine))
+    active = depth_errors(fine[1], fine[0], blk, edges, keep)
     passed, reason = verdict(initial, final, active, far, tol, ARG("ic_on_blocks"))
     on_faces = [f"{'xyz'[d]} {side}" for d, oe in zip(_active(case.params), edges) for side, o in zip(("low", "high"), oe) if o]
-    cons.print(f"Block {blk}, {steps} step(s); core = cells at least {far} from every coarse-fine block edge.")
+    cons.print(f"Block {blk}{f' (level {levels})' if levels > 1 else ''}, {steps} step(s); core = cells at least {far} from every coarse-fine block edge.")
     if on_faces:
         cons.print(f"Edges resting on a domain face (not coarse-fine, so not counted): {', '.join(on_faces)}.")
     cons.print("  depth  |amr - fine|")

@@ -45,7 +45,8 @@ contains
         if (present(use_dirichlet_buffers)) dirichlet_from_buffers = use_dirichlet_buffers
         bc_wall_swirl_p = .false.
         if (present(primitive_ghosts)) bc_wall_swirl_p = primitive_ghosts .and. grid_geometry == 3
-        $:GPU_UPDATE(device='[dirichlet_from_buffers, bc_wall_swirl_p]')
+        ! the Dirichlet kernel tests amr_dfr_rl (AMR fine frames) on every call: a device copy made by declare create is undefined
+        $:GPU_UPDATE(device='[dirichlet_from_buffers, bc_wall_swirl_p, amr_dfr_lo, amr_dfr_rl]')
 
         @:ALLOCATE(bc_buffers(1:3, 1:2))
 
@@ -102,44 +103,30 @@ contains
         real(stp), optional, dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: pb_in, mv_in
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         type(scalar_field), optional, intent(inout) :: q_T_sf
-        type(int_bounds_info) :: bc_per            !< an AMR fine frame's whole-azimuth theta faces
-        type(int_bounds_info) :: bc_fr             !< an AMR fine frame's faces resting on a domain face
 
-        ! AMR fine block: ghosts pre-filled from the coarse level, except at the faces the block shares with the domain: a
-        ! reflective or extrapolation face (amr_frame_bc) and the axis of an axisymmetric block resting on it (its frame reads
-        ! bc_y%beg as the axis code) take the solver's own fill from the block's cells, as on a uniform grid, in the solver's
-        ! direction order; in 3D cylindrical coordinates the theta ghosts follow: every block spans the whole azimuth, so they
-        ! are its own periodic images (after the axis rows, so the corners below the axis wrap too)
+        ! AMR fine block: ghosts pre-filled from the coarse level, except at the faces the block shares with the domain, whose
+        ! codes its frame installs in bc_x..bc_z (s_amr_domain_frame; every other face reads as interior): there the solver's own
+        ! fill acts from the block's cells, as on a uniform grid, in the solver's direction order. This covers the axis of an
+        ! axisymmetric block resting on it, and the theta faces of a 3D cylindrical block, which spans the whole azimuth, so its
+        ! periodic images are its own (after the axis rows, so the corners below the axis wrap too)
 
         if (amr_in_fine_advance) then
-            bc_fr%beg = amr_frame_bc(1, 1); bc_fr%end = amr_frame_bc(1, 2)
-            if (bc_fr%beg /= 0) call s_populate_bc_direction(1, -1, bc_fr, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf, &
-                & bc_fr%beg)
-            if (bc_fr%end /= 0) call s_populate_bc_direction(1, 1, bc_fr, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf, bc_fr%end)
+            if (bc_x%beg < 0) call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf, bc_x%beg)
+            if (bc_x%end < 0) call s_populate_bc_direction(1, 1, bc_x, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf, bc_x%end)
             #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
                 if (n > 0) then
-                    bc_fr%beg = amr_frame_bc(2, 1); bc_fr%end = amr_frame_bc(2, 2)
-                    if (bc_fr%beg /= 0) call s_populate_bc_direction(2, -1, bc_fr, bc_type(2, 1), q_prim_vf, pb_in, mv_in, &
-                        & q_T_sf, bc_fr%beg)
-                    if (bc_fr%end /= 0) call s_populate_bc_direction(2, 1, bc_fr, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf, &
-                        & bc_fr%end)
-                end if
-                if (cyl_coord .and. n > 0 .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) then
-                    call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, bc_y%beg)
+                    if (bc_y%beg < 0) call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, &
+                        & bc_y%beg)
+                    if (bc_y%end < 0) call s_populate_bc_direction(2, 1, bc_y, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf, &
+                        & bc_y%end)
                 end if
             #:endif
             #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                 if (p > 0) then
-                    bc_fr%beg = amr_frame_bc(3, 1); bc_fr%end = amr_frame_bc(3, 2)
-                    if (bc_fr%beg /= 0) call s_populate_bc_direction(3, -1, bc_fr, bc_type(3, 1), q_prim_vf, pb_in, mv_in, &
-                        & q_T_sf, bc_fr%beg)
-                    if (bc_fr%end /= 0) call s_populate_bc_direction(3, 1, bc_fr, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, &
-                        & bc_fr%end)
-                end if
-                if (cyl_coord .and. p > 0) then
-                    bc_per%beg = BC_PERIODIC; bc_per%end = BC_PERIODIC
-                    call s_populate_bc_direction(3, -1, bc_per, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, BC_PERIODIC)
-                    call s_populate_bc_direction(3, 1, bc_per, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, BC_PERIODIC)
+                    if (bc_z%beg < 0) call s_populate_bc_direction(3, -1, bc_z, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, &
+                        & bc_z%beg)
+                    if (bc_z%end < 0) call s_populate_bc_direction(3, 1, bc_z, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, &
+                        & bc_z%end)
                 end if
             #:endif
             return
@@ -200,6 +187,18 @@ contains
             k_beg = -buff_size; k_end = m + buff_size; l_beg = 0; l_end = p
         else
             k_beg = -buff_size; k_end = m + buff_size; l_beg = -buff_size; l_end = n + buff_size
+        end if
+        ! AMR fine frame: the transverse ghost rows already hold their cells (a seam's neighbour tile, or the coarse fill) before
+        ! this face is filled, where the uniform grid's later transverse halo brings them with the face filled; fill the face over
+        ! them too, so a corner is this face's condition of its own row, as there (a transverse domain face, filled after, still
+        ! overwrites its corners)
+        if (amr_in_fine_advance) then
+            if (bc_dir <= 1 .and. n > 0) then
+                k_beg = -buff_size; k_end = n + buff_size
+            end if
+            if (bc_dir <= 2 .and. p > 0) then
+                l_beg = -buff_size; l_end = p + buff_size
+            end if
         end if
 
         bc_fix = 0

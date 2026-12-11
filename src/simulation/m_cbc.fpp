@@ -16,6 +16,7 @@ module m_cbc
     use m_compute_cbc
     use m_riemann_state, only: flux_rs_vf, flux_src_rs_vf
     use m_boundary_primitives, only: f_vel_ramp
+    use m_amr_state, only: amr_dom_bc
     use m_constants, only: riemann_solver_hll, model_eqns_gamma_law, model_eqns_6eq, recon_type_muscl
     use m_thermochem, only: gas_constant, get_mixture_molecular_weight, get_species_enthalpies_rt, molecular_weights, &
         & get_mole_fractions
@@ -58,9 +59,10 @@ module m_cbc
     real(wp), allocatable, dimension(:,:) :: fd_coef_z  !< Finite diff. coefficients, z-direction
     ! Bug with NVHPC when using nullified pointers in a declare create real(wp), pointer, dimension(:, :) :: fd_coef => null()
 
-    real(wp), allocatable, dimension(:,:,:) :: pi_coef_x  !< Polynomial interpolant coefficients in x-dir
-    real(wp), allocatable, dimension(:,:,:) :: pi_coef_y  !< Polynomial interpolant coefficients in y-dir
-    real(wp), allocatable, dimension(:,:,:) :: pi_coef_z  !< Polynomial interpolant coefficients in z-dir
+    logical                                 :: amr_cbc = .false.  !< amr with a characteristic domain face a block may rest on
+    real(wp), allocatable, dimension(:,:,:) :: pi_coef_x          !< Polynomial interpolant coefficients in x-dir
+    real(wp), allocatable, dimension(:,:,:) :: pi_coef_y          !< Polynomial interpolant coefficients in y-dir
+    real(wp), allocatable, dimension(:,:,:) :: pi_coef_z          !< Polynomial interpolant coefficients in z-dir
     $:GPU_DECLARE(create='[ds, fd_coef_x, fd_coef_y, fd_coef_z, pi_coef_x, pi_coef_y, pi_coef_z]')
 
     ! The first dimension of the array identifies the polynomial, the second dimension identifies the position of its coefficients
@@ -109,6 +111,10 @@ contains
         $:GPU_UPDATE(device='[flux_cbc_index]')
 
         call s_any_cbc_boundaries(is_cbc)
+        ! amr: a block may rest on a characteristic domain face (amr_dom_bc) whatever rank owns it, and its frame applies the CBC
+        ! there (s_cbc); the scratch is sized for the largest frame (m_alloc..p_alloc, which equal m..p without amr)
+        amr_cbc = any(amr_dom_bc <= BC_CHAR_SLIP_WALL .and. amr_dom_bc >= BC_CHAR_SUP_OUTFLOW)
+        is_cbc = is_cbc .or. amr_cbc
 
         if (is_cbc .eqv. .false.) return
 
@@ -118,14 +124,14 @@ contains
             is2%beg = -buff_size
         end if
 
-        is2%end = n - is2%beg
+        is2%end = n_alloc - is2%beg
 
         if (p == 0) then
             is3%beg = 0
         else
             is3%beg = -buff_size
         end if
-        is3%end = p - is3%beg
+        is3%end = p_alloc - is3%beg
 
         @:ALLOCATE(q_prim_rsx_vf(0:buff_size, is2%beg:is2%end, is3%beg:is3%end, 1:sys_size))
 
@@ -146,14 +152,14 @@ contains
                 is2%beg = -buff_size
             end if
 
-            is2%end = m - is2%beg
+            is2%end = m_alloc - is2%beg
 
             if (p == 0) then
                 is3%beg = 0
             else
                 is3%beg = -buff_size
             end if
-            is3%end = p - is3%beg
+            is3%end = p_alloc - is3%beg
 
             @:ALLOCATE(q_prim_rsy_vf(0:buff_size, is2%beg:is2%end, is3%beg:is3%end, 1:sys_size))
 
@@ -175,14 +181,14 @@ contains
                 is2%beg = -buff_size
             end if
 
-            is2%end = n - is2%beg
+            is2%end = n_alloc - is2%beg
 
             if (m == 0) then
                 is3%beg = 0
             else
                 is3%beg = -buff_size
             end if
-            is3%end = m - is3%beg
+            is3%end = m_alloc - is3%beg
 
             @:ALLOCATE(q_prim_rsz_vf(0:buff_size, is2%beg:is2%end, is3%beg:is3%end, 1:sys_size))
 
@@ -205,7 +211,7 @@ contains
         idx2%beg = 0
         idx2%end = cbc_order - 3
         ! Allocating/Computing CBC Coefficients in x-direction
-        if (all((/bc_x%beg, bc_x%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_x%beg, bc_x%end/) >= BC_NULL)) then
+        if (amr_cbc .or. (all((/bc_x%beg, bc_x%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_x%beg, bc_x%end/) >= BC_NULL))) then
             @:ALLOCATE(fd_coef_x(0:buff_size, -1:1))
 
             if (weno_order > 1 .or. muscl_order > 1) then
@@ -234,7 +240,7 @@ contains
 
         ! Allocating/Computing CBC Coefficients in y-direction
         if (n > 0) then
-            if (all((/bc_y%beg, bc_y%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_y%beg, bc_y%end/) >= BC_NULL)) then
+            if (amr_cbc .or. (all((/bc_y%beg, bc_y%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_y%beg, bc_y%end/) >= BC_NULL))) then
                 @:ALLOCATE(fd_coef_y(0:buff_size, -1:1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -264,7 +270,7 @@ contains
 
         ! Allocating/Computing CBC Coefficients in z-direction
         if (p > 0) then
-            if (all((/bc_z%beg, bc_z%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_z%beg, bc_z%end/) >= BC_NULL)) then
+            if (amr_cbc .or. (all((/bc_z%beg, bc_z%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_z%beg, bc_z%end/) >= BC_NULL))) then
                 @:ALLOCATE(fd_coef_z(0:buff_size, -1:1))
 
                 if (weno_order > 1 .or. muscl_order > 1) then
@@ -513,16 +519,26 @@ contains
         ! Reshaping of inputted data and association of the FD and PI coefficients, or CBC coefficients, respectively, hinging on
         ! selected CBC coordinate direction
 
-        ! An AMR fine frame's edges are coarse/fine faces (blocks stay buff_size cells inside the domain): its ghosts come from the
-        ! coarse level, and the coarse grid applies the CBC at the real boundary.
-        if (amr_in_fine_advance) return
-
         cbc_dir = cbc_dir_norm
         cbc_loc = cbc_loc_norm
 
         $:GPU_UPDATE(device='[cbc_dir, cbc_loc]')
 
         call s_initialize_cbc(q_prim_vf, ix, iy, iz)
+
+        ! amr: the grid installed may be a fine block's resting on this face (its frame's codes select the faces the CBC acts on,
+        ! s_amr_domain_frame), so the one-sided coefficients follow the installed spacing
+        if (amr_cbc) then
+            call s_compute_cbc_coefficients(cbc_dir, cbc_loc)
+            ! and the GRCBC relaxation lengths, the installed grid's largest cell (as at init)
+            #:for CBC_DIR, XYZ, MNP in [(1, 'x', 'm'), (2, 'y', 'n'), (3, 'z', 'p')]
+                if (cbc_dir == ${CBC_DIR}$) then
+                    Del_in(${CBC_DIR}$) = maxval(d${XYZ}$(-buff_size:${MNP}$ + buff_size))
+                    Del_out(${CBC_DIR}$) = Del_in(${CBC_DIR}$)
+                end if
+            #:endfor
+            $:GPU_UPDATE(device='[fd_coef_x, fd_coef_y, fd_coef_z, pi_coef_x, pi_coef_y, pi_coef_z, Del_in, Del_out]')
+        end if
 
         call s_associate_cbc_coefficients_pointers(cbc_dir, cbc_loc)
 
@@ -1374,7 +1390,7 @@ contains
 
         call s_any_cbc_boundaries(is_cbc)
 
-        if (is_cbc .eqv. .false.) return
+        if (.not. (is_cbc .or. amr_cbc)) return
 
         ! Deallocating the cell-average primitive variables
         @:DEALLOCATE(q_prim_rsx_vf)
@@ -1405,9 +1421,7 @@ contains
         @:DEALLOCATE(vel_in, vel_out, pres_in, pres_out, Del_in, Del_out, alpha_rho_in, alpha_in)
 
         ! Deallocating CBC Coefficients in x-direction
-        if (all((/bc_x%beg, bc_x%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_x%beg, &
-            & bc_x%end/) >= BC_NULL) .or. bc_x%beg <= BC_CHAR_SLIP_WALL .and. bc_x%beg >= BC_NULL &
-            & .or. bc_x%end <= BC_CHAR_SLIP_WALL .and. bc_x%end >= BC_NULL) then
+        if (allocated(fd_coef_x)) then
             @:DEALLOCATE(fd_coef_x)
             if (weno_order > 1 .or. muscl_order > 1) then
                 @:DEALLOCATE(pi_coef_x)
@@ -1416,9 +1430,7 @@ contains
 
         ! Deallocating CBC Coefficients in y-direction
         if (n > 0) then
-            if (all((/bc_y%beg, bc_y%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_y%beg, &
-                & bc_y%end/) >= BC_NULL) .or. bc_y%beg <= BC_CHAR_SLIP_WALL .and. bc_y%beg >= BC_NULL &
-                & .or. bc_y%end <= BC_CHAR_SLIP_WALL .and. bc_y%end >= BC_NULL) then
+            if (allocated(fd_coef_y)) then
                 @:DEALLOCATE(fd_coef_y)
                 if (weno_order > 1 .or. muscl_order > 1) then
                     @:DEALLOCATE(pi_coef_y)
@@ -1428,9 +1440,7 @@ contains
 
         ! Deallocating CBC Coefficients in z-direction
         if (p > 0) then
-            if (all((/bc_z%beg, bc_z%end/) <= BC_CHAR_SLIP_WALL) .and. all((/bc_z%beg, &
-                & bc_z%end/) >= BC_NULL) .or. bc_z%beg <= BC_CHAR_SLIP_WALL .and. bc_z%beg >= BC_NULL &
-                & .or. bc_z%end <= BC_CHAR_SLIP_WALL .and. bc_z%end >= BC_NULL) then
+            if (allocated(fd_coef_z)) then
                 @:DEALLOCATE(fd_coef_z)
                 if (weno_order > 1 .or. muscl_order > 1) then
                     @:DEALLOCATE(pi_coef_z)

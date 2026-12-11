@@ -931,6 +931,9 @@ contains
                 & // 'static multi-level does not tile nested blocks - use a smaller base amr block or the dynamic regrid ' &
                 & // 'path (amr_regrid_int > 0)')
             amr_block_level(blk) = lev
+            ! the nested regions, for tools that compare against them (amr_check --levels)
+            if (proc_rank == 0) print '(A,I0,A,3(1X,I0),A,3(1X,I0))', ' [amr] static block level ', lev, ': lo', &
+                & amr_region_lo_all(:,blk), ' hi', amr_region_hi_all(:,blk)
             amr_block_owner(blk) = amr_block_owner(par); amr_myblk_dirty = .true.
             amr_num_blocks = blk; amr_num_levels = lev
             call s_amr_reconcile_slots()

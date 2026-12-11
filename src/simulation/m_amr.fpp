@@ -20,7 +20,10 @@ module m_amr
     use m_global_parameters
     use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort
-    use m_mpi_common, only: s_mpi_allreduce_integer_min, s_mpi_allreduce_integer_max
+    use m_mpi_common, only: s_mpi_allreduce_integer_min, s_mpi_allreduce_integer_max, s_mpi_allreduce_vectors_sum
+    use m_boundary_common, only: bc_buffers
+    use m_boundary_primitives, only: amr_dpx, amr_dpy, amr_dpz, f_vel_ramp, bc_vel_ramp  ! the ramp also for m_amr_stage
+    use m_variables_conversion, only: s_convert_primitive_to_conservative_variables
     use m_ibm, only: s_ibm_alloc_fine
     use m_phase_timing, only: s_mem_note, s_mem_note_fields, MEM_STORE, MEM_SCRATCH, MEM_PATCH
     use m_amr_state
@@ -102,9 +105,9 @@ contains
 
     end subroutine s_amr_init_axis
 
-    !> The domain faces a block may rest on (amr_dom_bc): reflective and ghost-extrapolation faces. There the fine advance fills the
+    !> The domain faces a block may rest on (amr_dom_bc): those whose code f_amr_open_code accepts. There the fine advance fills the
     !! block's ghosts from its own cells as the solver does on a uniform grid, and s_amr_domain_ghost_cons fills the coarse
-    !! conserved ghosts a patch reaching past the face prolongs from; both fills are exact on the conserved state. Not the radial or
+    !! conserved ghosts a patch reaching past the face prolongs from, exactly as the solver's primitive fill. Not the radial or
     !! azimuthal faces of a cylindrical grid (the axis has its own path), nor physics whose ghost fill carries more than the
     !! conserved state (stresses, moments, the colour function, temperatures, bodies, particles) or IGR's sigma.
     impure subroutine s_amr_init_domain_faces()
@@ -113,8 +116,10 @@ contains
         logical :: ok
 
         amr_dom_bc = 0
+        ! per-cell boundary patches (num_bc_patches) give a face several codes, which one frame code cannot carry
         ok = .not. (igr .or. surface_tension .or. hypoelasticity .or. qbmm .or. bubbles_lagrange .or. ib .or. chemistry .or. mhd &
-                    & .or. relativity)
+                    & .or. relativity .or. num_bc_patches > 0)
+        amr_rank_bc = reshape([bc_x%beg, bc_y%beg, bc_z%beg, bc_x%end, bc_y%end, bc_z%end], [3, 2])
         code_loc = 0
         #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
             if (bc_${X}$%beg < 0) code_loc(2*${D}$ - 1) = -bc_${X}$%beg
@@ -124,10 +129,99 @@ contains
             call s_mpi_allreduce_integer_max(code_loc(k), code_glb)
             d = (k + 1)/2
             if (.not. ok .or. d > num_dims .or. (amr_cyl .and. d >= 2)) cycle
-            if (-code_glb == BC_REFLECTIVE .or. -code_glb == BC_GHOST_EXTRAP) amr_dom_bc(d, 2 - mod(k, 2)) = -code_glb
+            if (f_amr_open_code(-code_glb)) amr_dom_bc(d, 2 - mod(k, 2)) = -code_glb
         end do
+        if (any(amr_dom_bc == BC_DIRICHLET)) call s_amr_init_dirichlet()
+        ! the ghost and Dirichlet kernels name the tables of every direction: one cell where a direction has none
+        #:for X in ['x', 'y', 'z']
+            if (.not. allocated(amr_dc${X}$)) then
+                @:ALLOCATE(amr_dc${X}$(1:amr_nst, 0:0, 0:0, 1:2))
+                amr_dc${X}$ = 0._wp
+                $:GPU_UPDATE(device='[amr_dc' + X + ']')
+            end if
+            if (.not. allocated(amr_dp${X}$)) then
+                @:ALLOCATE(amr_dp${X}$(1:sys_size + 1, 0:0, 0:0, 1:2))
+                amr_dp${X}$ = 0._wp
+                $:GPU_UPDATE(device='[amr_dp' + X + ']')
+            end if
+        #:endfor
 
     end subroutine s_amr_init_domain_faces
+
+    !> Dirichlet (bc = -17) faces a block may rest on: gather each face's boundary data (bc_buffers, held by the ranks on the face)
+    !! over the whole face on every rank (amr_dpx..z, read by a fine frame's s_dirichlet_amr), and its conserved ghost state at rest
+    !! with the velocity apart (amr_dcx..z, read by AMR_BC_GHOST on the coarse grid and in a parent's patch). The conversion is the
+    !! solver's own, run on a one-row slab of the face.
+    impure subroutine s_amr_init_dirichlet()
+
+        integer                                       :: nv, ta, tb, i, s, ka, kb, sm, sn, sp, j0, k0
+        real(wp), allocatable                         :: w(:,:), w2(:,:)
+        type(scalar_field), allocatable, dimension(:) :: qp, qc
+
+        nv = sys_size + merge(1, 0, chemistry .or. heat_conduction)
+        #:for D, X, TA, TB, KA, KB in [(1, 'x', 'n_glb', 'p_glb', 'k', 'l'), (2, 'y', 'm_glb', 'p_glb', 'k', 'l'), &
+                                       & (3, 'z', 'm_glb', 'n_glb', 'k', 'l')]
+            if (any(amr_dom_bc(${D}$,:) == BC_DIRICHLET)) then
+                ta = ${TA}$; tb = ${TB}$
+                if (${D}$ == 1) then; j0 = amr_sidx(2); k0 = amr_sidx(3)
+            else if (${D}$ == 2) then; j0 = amr_sidx(1); k0 = amr_sidx(3)
+                else; j0 = amr_sidx(1); k0 = amr_sidx(2); end if
+                @:ALLOCATE(amr_dp${X}$(1:nv, 0:ta, 0:tb, 1:2))
+                @:ALLOCATE(amr_dc${X}$(1:amr_nst, 0:ta, 0:tb, 1:2))
+                amr_dp${X}$ = 0._wp; amr_dc${X}$ = 0._wp
+                do s = 1, 2
+                    if (amr_dom_bc(${D}$, s) /= BC_DIRICHLET .or. amr_rank_bc(${D}$, s) /= BC_DIRICHLET) cycle
+                    #:if D == 1
+                        do kb = 0, p; do ka = 0, n
+                            amr_dpx(:,ka + j0, kb + k0, s) = bc_buffers(1, s)%sf(1:nv,ka, kb)
+                        end do; end do
+                    #:elif D == 2
+                        do kb = 0, p; do ka = 0, m
+                            amr_dpy(:,ka + j0, kb + k0, s) = bc_buffers(2, s)%sf(ka,1:nv,kb)
+                        end do; end do
+                    #:else
+                        do kb = 0, n; do ka = 0, m
+                            amr_dpz(:,ka + j0, kb + k0, s) = bc_buffers(3, s)%sf(ka, kb,1:nv)
+                        end do; end do
+                    #:endif
+                end do
+                allocate (w(nv, (ta + 1)*(tb + 1)*2), w2(nv, (ta + 1)*(tb + 1)*2))
+                w = reshape(amr_dp${X}$, shape(w))
+                call s_mpi_allreduce_vectors_sum(w, w2, nv, size(w, 2))
+                amr_dp${X}$ = reshape(w2, shape(amr_dp${X}$))
+                deallocate (w, w2)
+                ! the conserved state at rest: the solver's conversion over a one-row slab (m, n, p set to the slab's extents)
+                allocate (qp(sys_size), qc(sys_size))
+                do i = 1, sys_size
+                    allocate (qp(i)%sf(0:0,0:ta,0:tb), qc(i)%sf(0:0,0:ta,0:tb))
+                end do
+                sm = m; sn = n; sp = p
+                m = 0; n = ta; p = tb
+                do s = 1, 2
+                    if (amr_dom_bc(${D}$, s) /= BC_DIRICHLET) cycle
+                    do i = 1, sys_size
+                        qp(i)%sf(0,:,:) = amr_dp${X}$(i,:,:,s)
+                        if (i >= eqn_idx%mom%beg .and. i <= eqn_idx%mom%end) qp(i)%sf = 0._wp
+                    end do
+                    call s_convert_primitive_to_conservative_variables(qp, qc)
+                    do i = 1, amr_nst
+                        if (i >= eqn_idx%mom%beg .and. i <= eqn_idx%mom%end) then
+                            amr_dc${X}$(i,:,:,s) = amr_dp${X}$(i,:,:,s)
+                        else
+                            amr_dc${X}$(i,:,:,s) = qc(i)%sf(0,:,:)
+                        end if
+                    end do
+                end do
+                m = sm; n = sn; p = sp
+                do i = 1, sys_size
+                    deallocate (qp(i)%sf, qc(i)%sf)
+                end do
+                deallocate (qp, qc)
+                $:GPU_UPDATE(device='[amr_dp' + X + ', amr_dc' + X + ']')
+            end if
+        #:endfor
+
+    end subroutine s_amr_init_dirichlet
 
     !> amr_cyl_g(j) = y_cc/dy and amr_cyl_h(j) = dy of global level-0 row j over the rows a patch reaches: mirrored below the axis,
     !! extended at the uniform spacing past the other edges (only ghost children read those).
@@ -179,8 +273,8 @@ contains
         end do
         if (bad_loc == 1) then
             call s_mpi_abort('amr block must lie at least buff_size cells inside the domain boundaries, or rest on a ' &
-                             & // 'reflective (-2) or ghost-extrapolation (-3) boundary (block index 0 or m/n/p); see ' &
-                             & // 'docs/documentation/amr.md for the physics that excludes this')
+                             & // 'boundary a block may touch (block index 0 or m/n/p; not periodic); see ' &
+                             & // 'docs/documentation/amr.md for the boundaries and physics this excludes')
         end if
         ! a block resting on a domain face reads the coarse ghost layers past it, which reach buff_size cells
         if (any(amr_dom_bc /= 0) .and. f_amr_cpat_mar() > buff_size) then

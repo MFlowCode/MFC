@@ -128,8 +128,14 @@ cell advances exactly as the same cell of a uniform fine grid. To test this, `./
 with one static block (the case's `amr_block_beg`/`amr_block_end`, else the central half of the domain) and on a uniform
 grid at the block's resolution. The command then averages the fine run onto the block's cells and prints the largest
 relative difference by distance from the block edge. The core is the cells farther from every edge than one
-reconstruction stencil per Runge-Kutta stage and step. The check passes when the core differs by less than `--tol`
-(default `1e-8`).
+reconstruction stencil per Runge-Kutta stage and step. Block edges resting on a domain face a block may touch are not
+coarse-fine edges and do not count, so the core reaches the cells next to such a face. The check passes when the core
+differs by less than `--tol` (default `1e-8`).
+
+With `--levels L` the case runs a static hierarchy of `L` levels and the uniform run is `amr_ref_ratio`\f$^L\f$ times
+finer. The core is that of the innermost block, at the stencil reach of its level, and outer levels exclude the cells
+within their own reach of their coarse-fine edges. The nested regions are taken from the run's
+`[amr] static block level` lines.
 
 The case needs a fixed `dt`, `t_step_start = 0`, and an initial condition that survives interpolation from the coarse
 grid. Piecewise-constant patches whose faces lie on coarse cell faces, with part of the flow inside the core, form such

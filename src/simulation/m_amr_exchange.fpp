@@ -7,6 +7,81 @@
 #:set MFC_OMP_PRESENT_ALLOCATABLE = True
 #:include 'macros.fpp'
 
+!> One coarse conserved ghost cell past a domain face a block may rest on, as the solver fills the primitive one from the cells
+!! inside: code is the face's code, dd its direction; IB is the boundary row (row 0 inside), IM the mirror row (row j-1 for ghost
+!! row j). Reflective: the mirror, normal momentum negated. Slip (no-slip) wall: the boundary row with the normal velocity (every
+!! velocity) -u_m + 2 v_wall, its momentum the boundary density times that velocity and its energy the boundary energy with the
+!! kinetic energy exchanged (the primitives other than velocity are the boundary row's, so these are exact). Every other code
+!! repeats the boundary row, except Dirichlet: the face's conserved data DC at global level-0 transverse indices (KA, KB) and side
+!! SD, its velocity ramped as s_dirichlet ramps it. rho is the mixture density of s_compute_mixture_coefficients.
+#:def AMR_BC_GHOST(Q, IG, IM, IB, DC, KA, KB, SD)
+    if (code == BC_DIRICHLET) then
+        rhob = 0._wp
+        if (bubbles_euler) then
+            rhob = ${DC}$ (eqn_idx%cont%beg, ${KA}$, ${KB}$, ${SD}$)
+        else
+            $:GPU_LOOP(parallelism='[seq]')
+            do c = eqn_idx%cont%beg, eqn_idx%cont%end
+                rhob = rhob + ${DC}$ (c, ${KA}$, ${KB}$, ${SD}$)
+            end do
+        end if
+        keg = 0._wp
+        $:GPU_LOOP(parallelism='[seq]')
+        do i = 1, amr_nst
+            if (i >= eqn_idx%mom%beg .and. i <= eqn_idx%mom%end) then
+                ug = ${DC}$ (i, ${KA}$, ${KB}$, ${SD}$)*bc_vel_ramp(dd)
+                keg = keg + ug*ug
+                ${Q}$ (i)%sf(${IG}$) = real(rhob*ug, stp)
+            else if (i /= eqn_idx%E) then
+                ${Q}$ (i)%sf(${IG}$) = real(${DC}$ (i, ${KA}$, ${KB}$, ${SD}$), stp)
+            end if
+        end do
+        ${Q}$ (eqn_idx%E)%sf(${IG}$) = real(${DC}$ (eqn_idx%E, ${KA}$, ${KB}$, ${SD}$) + 0.5_wp*rhob*keg, stp)
+    else if (code == BC_SLIP_WALL .or. code == BC_NO_SLIP_WALL) then
+        rhob = 0._wp; rhom = 0._wp
+        if (bubbles_euler) then
+            rhob = real(${Q}$ (eqn_idx%cont%beg)%sf(${IB}$), wp); rhom = real(${Q}$ (eqn_idx%cont%beg)%sf(${IM}$), wp)
+        else
+            $:GPU_LOOP(parallelism='[seq]')
+            do c = eqn_idx%cont%beg, eqn_idx%cont%end
+                rhob = rhob + real(${Q}$ (c)%sf(${IB}$), wp); rhom = rhom + real(${Q}$ (c)%sf(${IM}$), wp)
+            end do
+        end if
+        keb = 0._wp; keg = 0._wp
+        $:GPU_LOOP(parallelism='[seq]')
+        do c = 1, eqn_idx%mom%end - eqn_idx%mom%beg + 1
+            ub = real(${Q}$ (eqn_idx%mom%beg + c - 1)%sf(${IB}$), wp)/rhob
+            ug = ub
+            if (c == dd .or. code == BC_NO_SLIP_WALL) ug = -real(${Q}$ (eqn_idx%mom%beg + c - 1)%sf(${IM}$), wp)/rhom + 2._wp*vw(c)
+            keb = keb + ub*ub; keg = keg + ug*ug
+            ${Q}$ (eqn_idx%mom%beg + c - 1)%sf(${IG}$) = real(rhob*ug, stp)
+        end do
+        $:GPU_LOOP(parallelism='[seq]')
+        do i = 1, amr_nst
+            if (i >= eqn_idx%mom%beg .and. i <= eqn_idx%mom%end) cycle
+            if (i == eqn_idx%E) then
+                ${Q}$ (i)%sf(${IG}$) = real(real(${Q}$ (i)%sf(${IB}$), wp) + 0.5_wp*rhob*(keg - keb), stp)
+            else
+                ${Q}$ (i)%sf(${IG}$) = ${Q}$ (i)%sf(${IB}$)
+            end if
+        end do
+    else if (code == BC_REFLECTIVE) then
+        $:GPU_LOOP(parallelism='[seq]')
+        do i = 1, amr_nst
+            if (i == eqn_idx%mom%beg + dd - 1) then
+                ${Q}$ (i)%sf(${IG}$) = -${Q}$ (i)%sf(${IM}$)
+            else
+                ${Q}$ (i)%sf(${IG}$) = ${Q}$ (i)%sf(${IM}$)
+            end if
+        end do
+    else
+        $:GPU_LOOP(parallelism='[seq]')
+        do i = 1, amr_nst
+            ${Q}$ (i)%sf(${IG}$) = ${Q}$ (i)%sf(${IB}$)
+        end do
+    end if
+#:enddef
+
 !> @brief Parent/child data exchange: gather plans, pack/unpack and the fill waves.
 module m_amr_exchange
 
@@ -17,6 +92,7 @@ module m_amr_exchange
     use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_child_w
     use m_phase_timing
     use m_amr_state
+    use m_boundary_primitives, only: bc_vel_ramp
     use m_amr_wave
     use m_amr_distribution
     use m_amr_ghost
@@ -471,36 +547,35 @@ contains
     end subroutine s_amr_axis_mirror_patch
 
     !> The coarse conserved ghost layers at the domain faces a block may rest on (amr_dom_bc) that this rank holds, filled as the
-    !! solver fills the primitive ones (s_symmetry, s_ghost_cell_extrapolation): a reflective face mirrors the rows inside it with
-    !! the normal momentum negated, an extrapolation face repeats its boundary row. Both are exact on the conserved variables. A
-    !! patch reaching past the face prolongs from these rows. One direction at a time over the whole transverse buffer, so the
-    !! corners compose as the solver's do.
+    !! solver fills the primitive ones, one cell at a time (AMR_BC_GHOST). A patch reaching past the face prolongs from these rows.
+    !! One direction at a time over the whole transverse buffer, so the corners compose as the solver's do.
     impure subroutine s_amr_domain_ghost_cons(q)
 
         type(scalar_field), dimension(amr_nst), intent(inout) :: q
-        integer                                               :: i, j, a, b, g, sr, iv, e
-        logical                                               :: refl
-        real(wp)                                              :: sg
+        integer                                               :: i, j, a, b, c, g, sr, s0, e, code, dd
+        integer                                               :: ka, kb, oa, ob, na, nb  !< global transverse (Dirichlet)
+        real(wp)                                              :: rhob, rhom, keb, keg, ub, ug, vw(3)
 
-        #:for D, X, E, TA, TB, IG, IS in [(1, 'x', 'm', 2, 3, 'g, a, b', 'sr, a, b'), (2, 'y', 'n', 1, 3, 'a, g, b', 'a, sr, b'), &
-                                          & (3, 'z', 'p', 1, 2, 'a, b, g', 'a, b, sr')]
-            #:for SIDE, LOC in [(1, 'beg'), (2, 'end')]
-                if (amr_dom_bc(${D}$, ${SIDE}$) /= 0 .and. bc_${X}$%${LOC}$ < 0) then
-                    refl = amr_dom_bc(${D}$, ${SIDE}$) == BC_REFLECTIVE
-                    iv = eqn_idx%mom%beg + ${D}$ - 1; e = ${E}$
-                    $:GPU_PARALLEL_LOOP(collapse=4, private='[g, sr, sg]', firstprivate='[refl, iv, e]')
-                    do i = 1, amr_nst
-                        do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
-                            do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
-                                do j = 1, buff_size
-                                    #:if SIDE == 1
-                                        g = -j; sr = 0; if (refl) sr = j - 1
-                                    #:else
-                                        g = e + j; sr = e; if (refl) sr = e - (j - 1)
-                                    #:endif
-                                    sg = 1._wp; if (refl .and. i == iv) sg = -1._wp
-                                    q(i)%sf(${IG}$) = real(sg*real(q(i)%sf(${IS}$), wp), stp)
-                                end do
+        #:for D, X, E, TA, TB, IG, IS, I0, NA, NB in [(1, 'x', 'm', 2, 3, 'g, a, b', 'sr, a, b', 's0, a, b', 'n_glb', 'p_glb'), &
+                                                      & (2, 'y', 'n', 1, 3, 'a, g, b', 'a, sr, b', 'a, s0, b', 'm_glb', 'p_glb'), &
+                                                      & (3, 'z', 'p', 1, 2, 'a, b, g', 'a, b, sr', 'a, b, s0', 'm_glb', 'n_glb')]
+            #:for SIDE, LOC, VW in [(1, 'beg', 'vb'), (2, 'end', 've')]
+                if (amr_dom_bc(${D}$, ${SIDE}$) /= 0 .and. amr_rank_bc(${D}$, ${SIDE}$) < 0) then
+                    code = amr_dom_bc(${D}$, ${SIDE}$); dd = ${D}$; e = ${E}$
+                    vw = [bc_${X}$%${VW}$1, bc_${X}$%${VW}$2, bc_${X}$%${VW}$3]
+                    oa = amr_sidx(${TA}$); ob = amr_sidx(${TB}$); na = ${NA}$; nb = ${NB}$
+                    $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, g, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
+                                        & firstprivate='[code, dd, e, vw, oa, ob, na, nb]')
+                    do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
+                        do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
+                            do j = 1, buff_size
+                                #:if SIDE == 1
+                                    g = -j; sr = j - 1; s0 = 0
+                                #:else
+                                    g = e + j; sr = e - (j - 1); s0 = e
+                                #:endif
+                                ka = min(max(a + oa, 0), na); kb = min(max(b + ob, 0), nb)
+                                @:AMR_BC_GHOST(q, ${IG}$, ${IS}$, ${I0}$, amr_dc${X}$, ka, kb, ${SIDE}$)
                             end do
                         end do
                     end do
@@ -517,44 +592,48 @@ contains
     impure subroutine s_amr_domain_mirror_patch(pblk, w1, w2, w3)
 
         integer, intent(in) :: pblk, w1, w2, w3
-        integer             :: i, g1, g2, g3, o, mp, rp, iv, lo, hi, sr
+        integer             :: i, c, g1, g2, g3, o, mp, rp, lo, hi, sr, s0, code, dd
+        integer             :: ka, kb, oa, ob, na, nb  !< level-0 transverse (Dirichlet)
         integer             :: b1, e1, b2, e2, b3, e3  !< the slab past the face, whole patch transversely
-        logical             :: refl
-        real(wp)            :: sg
+        real(wp)            :: rhob, rhom, keb, keg, ub, ug, vw(3)
 
         rp = amr_ref_ratio**amr_block_level(pblk)
-        #:for D, W, NG, G, IS in [(1, 'w1', 'm_glb', 'g1', 'sr, g2, g3'), (2, 'w2', 'n_glb', 'g2', 'g1, sr, g3'), &
-                                  & (3, 'w3', 'p_glb', 'g3', 'g1, g2, sr')]
+        #:for D, X, W, NG, G, IS, I0, TA, TB, GA, GB, NA, NB in [ &
+            & (1, 'x', 'w1', 'm_glb', 'g1', 'sr, g2, g3', 's0, g2, g3', 2, 3, 'g2', 'g3', 'n_glb', 'p_glb'), &
+            & (2, 'y', 'w2', 'n_glb', 'g2', 'g1, sr, g3', 'g1, s0, g3', 1, 3, 'g1', 'g3', 'm_glb', 'p_glb'), &
+            & (3, 'z', 'w3', 'p_glb', 'g3', 'g1, g2, sr', 'g1, g2, s0', 1, 2, 'g1', 'g2', 'm_glb', 'n_glb')]
             if (amr_dim(${D}$)) then
-                o = amr_cpat_off(${D}$); iv = eqn_idx%mom%beg + ${D}$ - 1
+                o = amr_cpat_off(${D}$); dd = ${D}$
+                ! a patch row's level-0 transverse index (Dirichlet): parent-fine row amr_cpat_off + g under parent cell /rp
+                oa = rp*amr_region_lo_all(${TA}$, pblk) + amr_cpat_off(${TA}$)
+                ob = rp*amr_region_lo_all(${TB}$, pblk) + amr_cpat_off(${TB}$)
+                na = ${NA}$; nb = ${NB}$
                 mp = rp*(amr_region_hi_all(${D}$, pblk) - amr_region_lo_all(${D}$, pblk) + 1) - 1  ! the parent's last row
-                #:for SIDE in [1, 2]
+                #:for SIDE, VW in [(1, 'vb'), (2, 've')]
                     b1 = 0; e1 = w1; b2 = 0; e2 = w2; b3 = 0; e3 = w3
+                    code = amr_dom_bc(${D}$, ${SIDE}$)
+                    vw = [bc_${X}$%${VW}$1, bc_${X}$%${VW}$2, bc_${X}$%${VW}$3]
                     #:if SIDE == 1
                         lo = 0; hi = -1 - o
-                        if (amr_dom_bc(${D}$, 1) == 0 .or. amr_region_lo_all(${D}$, pblk) /= 0) hi = -1
-                        refl = amr_dom_bc(${D}$, 1) == BC_REFLECTIVE
+                        if (code == 0 .or. amr_region_lo_all(${D}$, pblk) /= 0) hi = -1
                     #:else
                         lo = mp + 1 - o; hi = ${W}$
-                        if (amr_dom_bc(${D}$, 2) == 0 .or. amr_region_hi_all(${D}$, pblk) /= ${NG}$) hi = lo - 1
-                        refl = amr_dom_bc(${D}$, 2) == BC_REFLECTIVE
+                        if (code == 0 .or. amr_region_hi_all(${D}$, pblk) /= ${NG}$) hi = lo - 1
                     #:endif
                     b${D}$ = lo; e${D}$ = hi
                     if (hi >= lo) then
-                        $:GPU_PARALLEL_LOOP(collapse=4, private='[sr, sg]', &
-                                            & firstprivate='[o, mp, iv, refl, b1, e1, b2, e2, b3, e3]')
-                        do i = 1, amr_nst
-                            do g3 = b3, e3
-                                do g2 = b2, e2
-                                    do g1 = b1, e1
-                                        #:if SIDE == 1
-                                            sr = -o; if (refl) sr = -1 - ${G}$ - 2*o
-                                        #:else
-                                            sr = mp - o; if (refl) sr = 2*mp + 1 - ${G}$ - 2*o
-                                        #:endif
-                                        sg = 1._wp; if (refl .and. i == iv) sg = -1._wp
-                                        amr_cg(i)%sf(g1, g2, g3) = real(sg*real(amr_cg(i)%sf(${IS}$), wp), stp)
-                                    end do
+                        $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
+                                            & firstprivate='[o, mp, code, dd, vw, b1, e1, b2, e2, b3, e3, oa, ob, na, nb, rp]')
+                        do g3 = b3, e3
+                            do g2 = b2, e2
+                                do g1 = b1, e1
+                                    #:if SIDE == 1
+                                        s0 = -o; sr = -1 - ${G}$ - 2*o
+                                    #:else
+                                        s0 = mp - o; sr = 2*mp + 1 - ${G}$ - 2*o
+                                    #:endif
+                                    ka = min(max(oa + ${GA}$, 0)/rp, na); kb = min(max(ob + ${GB}$, 0)/rp, nb)
+                                    @:AMR_BC_GHOST(amr_cg, ${'g1, g2, g3'}$, ${IS}$, ${I0}$, amr_dc${X}$, ka, kb, ${SIDE}$)
                                 end do
                             end do
                         end do
@@ -579,12 +658,14 @@ contains
 
         amr_wcur = 1
         if (amr_num_blocks <= 0) return
+        ! the domain faces first, then the axis and azimuth over their ghost columns: the solver's order (x, then r, then theta),
+        ! so a corner below the axis is the axis image of the x face's ghost (a moving wall's radial velocity changes sign)
+        if (any(amr_dom_bc /= 0)) call s_amr_domain_ghost_cons(q_cons_coarse)
         if (amr_cyl3) then
             call s_amr_cyl3_ghost_cons(q_cons_coarse)
         else if (amr_axis_rank) then
             call s_amr_axis_mirror_cons(q_cons_coarse)
         end if
-        if (any(amr_dom_bc /= 0)) call s_amr_domain_ghost_cons(q_cons_coarse)
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
         call s_amr_wave_open(amr_wave, amr_band_stage_fill)
 

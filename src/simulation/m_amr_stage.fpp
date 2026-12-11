@@ -183,6 +183,13 @@ contains
                 ! this substage's time: fraction th0 + dth*(k + c_s)/rr of the coarse step dtl*rr/dth
                 t_rhs = f_step_time(th0 + fs*dth*(real(k, wp) + amr_rk_c(s)), t_step, rr*dtl/dth)
                 $:GPU_UPDATE(device='[t_rhs]')
+                ! a Dirichlet inflow's ramp at the substage's own time, as the coarse stages set it (m_time_steppers)
+                if (any([bc_x%vel_in_ramp, bc_y%vel_in_ramp, bc_z%vel_in_ramp] > 0._wp)) then
+                    bc_vel_ramp = [f_vel_ramp(bc_x%vel_in_ramp, bc_x%vel_in_t0, bc_x%vel_in_frac0, t_rhs), &
+                                              & f_vel_ramp(bc_y%vel_in_ramp, bc_y%vel_in_t0, bc_y%vel_in_frac0, t_rhs), &
+                                              & f_vel_ramp(bc_z%vel_in_ramp, bc_z%vel_in_t0, bc_z%vel_in_frac0, t_rhs)]
+                    $:GPU_UPDATE(device='[bc_vel_ramp]')
+                end if
                 call s_amr_fill_sub(lev, q_new, fs*(real(k, wp) + amr_rk_c(s)), th0, dth)
                 call s_amr_ib_pose(th0 + fs*dth*(real(k, wp) + amr_rk_c(s)))
                 call s_amr_fine_stage_advance_batched(s, coefs(s,:), bc_type, q_T_sf, pb_in, rhs_pb, mv_in, rhs_mv, t_step)

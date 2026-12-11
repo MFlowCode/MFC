@@ -1237,15 +1237,28 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 lo, hi = (0, half - 1) if d < len(ext) else (e + 1 - half, e)
                 box.update({f"amr_block_beg({d})": lo, f"amr_block_end({d})": hi})
             blk = {"amr": "T", "amr_max_grid_size": 64, "amr_regrid_int": 0, **box}
-            for bc in [-2, -3]:
-                cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces"], {**get_bc_mods(bc, dim_info), **blk}))
+            # reflective, extrapolation, Riemann extrapolation, characteristic, walls (moving) and Dirichlet faces
+            face_bcs = [-2, -3, -4, -6, -8, -12, -15, -16, -17] if len(dim_info[0]) == 2 else [-2, -3, -8, -16, -17]
+            # walls and Dirichlet faces (with 2 levels, tiles and regridding below) also run a restart roundtrip against the same golden
+            for bc in face_bcs:
+                mods = {**get_bc_mods(bc, dim_info), **blk}
+                if bc in (-15, -16):
+                    mods.update({"bc_x%vb2": 0.1, "bc_y%ve1": -0.1})
+                cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces"], mods, restart_check=bc in (-16, -17)))
             if len(dim_info[0]) == 2:
+                # null_weights edits the WENO weights at the -4 face, in the fine frame as on the coarse grid
+                cases.append(define_case_d(stack, ["bc=-4", "AMR", "block on the domain faces", "null_weights"], {**get_bc_mods(-4, dim_info), **blk, "null_weights": "T"}))
+                # viscous, no-slip, the block tiled across two ranks: seam corners and the face fill over the seam ghosts
+                visc = {**get_bc_mods(-16, dim_info), **blk, "viscous": "T", "fluid_pp(1)%Re(1)": 1.0e3, "amr_max_grid_size": 8}
+                cases.append(define_case_d(stack, ["bc=-16", "AMR", "block on the domain faces", "viscous tiled"], visc, ppn=2, restart_check=True))
                 # a smaller corner block: the static builder nests the level-2 block untiled, on the same faces
                 two = {**blk, "amr_max_level": 2, "amr_max_blocks": 4, "amr_block_beg(1)": 0, "amr_block_end(1)": 11}
                 two.update({"amr_block_beg(2)": ext[1] - 11, "amr_block_end(2)": ext[1]})
                 cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(-2, dim_info), **two}))
+                for bc in (-16, -17):
+                    cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(bc, dim_info), **two}, restart_check=True))
                 regrid = {**blk, "amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}
-                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid"], {**get_bc_mods(-2, dim_info), **regrid}))
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid"], {**get_bc_mods(-2, dim_info), **regrid}, restart_check=True))
 
     def alter_grcbc(dim_info):
         if len(dim_info[0]) == 1:
