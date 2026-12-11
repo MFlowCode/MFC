@@ -32,13 +32,27 @@ module m_collisions
     !> true when any IB-IB or IB-wall contact was detected on this rank since the last adaptive-dt computation
     logical :: collisions_active
 
-    !> One bit per unordered pair (a < b) of this rank's IBs (local + neighborhood indices, a triangular index over
-    !! pair_bits_capacity): the ghost-point candidate pass claims each pair with an atomic OR, so only the first thread to find a
-    !! pair records it and duplicates are dropped on the GPU. Bits are cleared after the forces are applied, so the set is empty
-    !! between calls. Sized from num_ibs and regrown with it; memory is quadratic in the body count (1e4 bodies take 6 MB).
-    integer, allocatable, dimension(:) :: pair_bits
-    integer                            :: pair_bits_capacity  !< Number of IBs the bitset is indexed for
-    $:GPU_DECLARE(create='[pair_bits]')
+    !> Uniform bins over a bounding box for the contact search: bin b = 0..nb - 1 spans lo + [b, b + 1)*w in each direction
+    type t_bin_grid
+        real(wp), dimension(3) :: lo, w
+        integer, dimension(3)  :: nb
+    end type t_bin_grid
+
+    !> Most bins per stored body in a contact-search grid; sparser sets get wider bins
+    real(wp), parameter :: max_bins_per_body = 16._wp
+
+    !> EL contact cell list: el_bin_head(b) is the last particle pushed onto bin b (0 if empty), el_bin_next(k) the next one in k's
+    !! bin
+    integer, allocatable, dimension(:) :: el_bin_head, el_bin_next
+    $:GPU_DECLARE(create='[el_bin_head, el_bin_next]')
+
+    !> IB contact search store: this rank's IBs at 1..num_ibs, then periodic images of those near a periodic global boundary. Entry
+    !! k is a sphere at ib_store_pos(k,:) of radius ib_store_rad(k), the copy of patch_ib(ib_store_idx(k)) with encoded id
+    !! ib_store_enc(k) (which carries the image); ib_bin_head and ib_bin_next are its cell list.
+    real(wp), allocatable, dimension(:,:) :: ib_store_pos
+    real(wp), allocatable, dimension(:)   :: ib_store_rad
+    integer, allocatable, dimension(:)    :: ib_store_idx, ib_store_enc, ib_bin_head, ib_bin_next
+    $:GPU_DECLARE(create='[ib_store_pos, ib_store_rad, ib_store_idx, ib_store_enc, ib_bin_head, ib_bin_next]')
 
 contains
 
@@ -124,7 +138,6 @@ contains
             @:ALLOCATE(wall_overlap_distances(num_local_ibs_max*27, 6))
             wall_overlap_distances = 0
             $:GPU_UPDATE(device='[wall_overlap_distances]')
-            call s_resize_pair_bits(num_ibs)
         end if
 
         collisions_active = .false.
@@ -152,27 +165,8 @@ contains
 
     end subroutine s_resize_collision_lookup
 
-    !> Size the pair bitset for num_bodies IBs, doubled so a growing body count does not reallocate every step (empty on exit)
-    subroutine s_resize_pair_bits(num_bodies)
+    subroutine s_apply_IB_collisions(forces, torques)
 
-        integer, intent(in) :: num_bodies
-
-        if (allocated(pair_bits)) then
-            @:DEALLOCATE(pair_bits)
-        end if
-
-        pair_bits_capacity = min(max(2*num_bodies, 2), num_local_ibs_max)
-        @:ALLOCATE(pair_bits(f_pair_bit_index(pair_bits_capacity - 1, pair_bits_capacity, pair_bits_capacity)/32 + 1))
-        pair_bits = 0
-        $:GPU_UPDATE(device='[pair_bits]')
-
-    end subroutine s_resize_pair_bits
-
-    subroutine s_apply_IB_collisions(ghost_points, num_gps, ib_markers, forces, torques)
-
-        type(ghost_point), dimension(:), intent(in)    :: ghost_points
-        integer, intent(in)                            :: num_gps
-        type(integer_field), intent(in)                :: ib_markers
         real(wp), dimension(num_ibs, 3), intent(inout) :: forces, torques
         integer                                        :: num_considered_collisions, i, l, pid1, pid2, decoded_id
         integer, dimension(3)                          :: periodic_image_1, periodic_image_2
@@ -185,9 +179,6 @@ contains
         ! return if no collisions
 
         if (collision_model == 0) return
-
-        ! IBs migrating onto this rank can outgrow the bitset
-        if (num_ibs > pair_bits_capacity) call s_resize_pair_bits(num_ibs)
 
         ! iterating over particles, determine if they are colliding with the wall
         max_overlap = 0._wp
@@ -229,8 +220,8 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        ! performs a GCIBM-specific collision detection reduction step and populates into the collision lookup
-        call s_detect_ib_collisions(ghost_points, ib_markers, num_gps, num_considered_collisions)
+        ! cell-list search; every pair in the lookup overlaps
+        call s_detect_ib_collisions(num_considered_collisions)
 
         ! accumulate across RK stages; consumed (and reset) by s_compute_dt once per time step
         collisions_active = collisions_active .or. any_wall_collision .or. (num_considered_collisions > 0)
@@ -300,8 +291,6 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        call s_clear_pair_bits(num_considered_collisions)
-
     end subroutine s_apply_IB_collisions
 
     !> Add the wall and particle-particle contact accelerations of the num_particles owned EL particles to accelerations, dividing
@@ -348,7 +337,7 @@ contains
         $:END_GPU_PARALLEL_LOOP()
         any_wall_collision = max_overlap > 0._wp
 
-        ! naive all-to-all search; every pair in the lookup overlaps
+        ! cell-list search; every pair in the lookup overlaps
         call s_detect_el_collisions(num_particles, num_halo, positions, radii, num_considered_collisions)
         if (num_considered_collisions > size(collision_lookup, 1)) then
             ! more contacts than reserved (e.g. deep overlaps or unequal radii): grow to the count found and detect again
@@ -544,96 +533,132 @@ contains
 
     end subroutine s_soft_sphere_wall_force
 
-    !> Triangular index (0-based) of the unordered pair a < b, both in 1 to num_bodies
-    pure function f_pair_bit_index(a, b, num_bodies) result(idx)
+    !> Pair each IB on this rank with every overlapping IB or periodic image of one, from centroids and radii on a cell list (the
+    !! contact model treats IBs as spheres or circles, so a body without a positive radius never collides). An image is a body
+    !! shifted by one domain length along periodic directions, stored when its centroid is within 2 r_max of the domain. A pair is
+    !! recorded once, by its lower global id, with the other body's image in its encoded id.
+    subroutine s_detect_ib_collisions(num_considered_collisions)
 
-        $:GPU_ROUTINE(parallelism='[seq]')
-        integer, intent(in) :: a, b, num_bodies
-        integer(kind=8)     :: idx
+        integer, intent(out)   :: num_considered_collisions
+        type(t_bin_grid)       :: grid
+        real(wp), dimension(3) :: span, lo, hi, pos
+        real(wp)               :: r_max, margin, distance_squared
+        integer, dimension(3)  :: bin
+        integer                :: i, j, k, l, xp, yp, zp, xp_lower, xp_upper, yp_lower, yp_upper, zp_lower, zp_upper
+        integer                :: num_stored, slot, enc, gbl_i, num_found, max_pairs
+        integer                :: bx, by, bz, ix, iy, iz, nbx, nby, nbz
+        logical                :: near_domain
 
-        idx = int(a - 1, 8)*int(2*num_bodies - a, 8)/2 + int(b - a - 1, 8)
+        num_considered_collisions = 0
+        if (num_ibs == 0) return
+        call s_resize_ib_store(num_ibs)
 
-    end function f_pair_bit_index
+        r_max = 0._wp
+        $:GPU_PARALLEL_LOOP(private='[k]', reduction='[[r_max]]', reductionOp='[MAX]', copy='[r_max]')
+        do k = 1, num_ibs
+            r_max = max(r_max, patch_ib(k)%radius)
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (r_max <= 0._wp) return
 
-    !> Uses ghost-point information to find IB pairs that may be colliding, effectively an optimized nearest-neighbor search: every
-    !! ghost point with another patch's marker within 2 cells gives a candidate pair. Both patches record it: the rank that owns the
-    !! contact point may hold interior ghost points of only one of them, so one-sided detection can leave that rank blind to a
-    !! contact within a cell of its boundary. The many duplicate candidates are dropped on the GPU: each candidate is mapped to its
-    !! sorted neighborhood pair (a, b) and claims that pair's bit in pair_bits with an atomic OR, and only the thread that flips the
-    !! bit appends the pair. Bits are cleared by s_clear_pair_bits after the forces. A pair's periodic image is taken from the
-    !! claiming candidate; two different images of one pair would need a domain about two particles across.
-    subroutine s_detect_ib_collisions(gps, ib_markers, num_gps, num_considered_collisions)
+        margin = 2._wp*r_max
+        lo = 0._wp; hi = 0._wp; span = 0._wp
+        do l = 1, num_dims
+            lo(l) = glb_bounds(l)%beg; hi(l) = glb_bounds(l)%end; span(l) = hi(l) - lo(l)
+        end do
+        call s_get_periodicities(xp_lower, xp_upper, yp_lower, yp_upper, zp_lower, zp_upper)
 
-        type(ghost_point), dimension(num_gps), intent(in) :: gps
-        type(integer_field), intent(in)                   :: ib_markers
-        integer, intent(in)                               :: num_gps
-        integer, intent(out)                              :: num_considered_collisions
-        integer                                           :: i, j, k, ii, jj, kk, z_bound, gp_idx, gp_patch_id, neighbor_patch_id
-        integer                                           :: a, b, gbl_a, gbl_b, enc_a, enc_b, xp, yp, zp, bit, mask, old_word, slot
-        integer                                           :: num_found, max_pairs, num_bodies
-        integer(kind=8)                                   :: idx, word
+        $:GPU_PARALLEL_LOOP(private='[k]')
+        do k = 1, num_ibs
+            ib_store_pos(k, 1) = patch_ib(k)%x_centroid
+            ib_store_pos(k, 2) = patch_ib(k)%y_centroid
+            ib_store_pos(k, 3) = 0._wp
+            if (num_dims == 3) ib_store_pos(k, 3) = patch_ib(k)%z_centroid
+            ib_store_rad(k) = patch_ib(k)%radius
+            ib_store_idx(k) = k
+            ib_store_enc(k) = patch_ib(k)%gbl_patch_id
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        ! images after the bodies; at most 26 per body, which the store holds
+        num_stored = num_ibs
+        $:GPU_PARALLEL_LOOP(private='[k, l, xp, yp, zp, pos, near_domain, slot, enc]', copy='[num_stored]', copyin='[span, lo, &
+                            & hi, margin, xp_lower, xp_upper, yp_lower, yp_upper, zp_lower, zp_upper]')
+        do k = 1, num_ibs
+            if (patch_ib(k)%radius > 0._wp) then
+                do xp = xp_lower, xp_upper
+                    do yp = yp_lower, yp_upper
+                        do zp = zp_lower, zp_upper
+                            if (xp /= 0 .or. yp /= 0 .or. zp /= 0) then
+                                pos(1) = patch_ib(k)%x_centroid + real(xp, wp)*span(1)
+                                pos(2) = patch_ib(k)%y_centroid + real(yp, wp)*span(2)
+                                pos(3) = 0._wp
+                                if (num_dims == 3) pos(3) = patch_ib(k)%z_centroid + real(zp, wp)*span(3)
+                                near_domain = .true.
+                                do l = 1, num_dims
+                                    if (pos(l) < lo(l) - margin .or. pos(l) > hi(l) + margin) near_domain = .false.
+                                end do
+                                if (near_domain) then
+                                    $:GPU_ATOMIC(atomic='capture')
+                                    num_stored = num_stored + 1
+                                    slot = num_stored
+                                    $:END_GPU_ATOMIC_CAPTURE()
+                                    call s_encode_patch_periodicity(patch_ib(k)%gbl_patch_id, xp, yp, zp, enc)
+                                    ib_store_pos(slot,:) = pos
+                                    ib_store_rad(slot) = patch_ib(k)%radius
+                                    ib_store_idx(slot) = k
+                                    ib_store_enc(slot) = enc
+                                end if
+                            end if
+                        end do
+                    end do
+                end do
+            end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        call s_bin_grid_from_bbox(ib_store_pos, ib_store_rad, num_stored, grid)
+        call s_resize_ib_bins(grid%nb(1)*grid%nb(2)*grid%nb(3))
+        call s_fill_cell_list(ib_store_pos, num_stored, grid, ib_bin_head, ib_bin_next)
 
         num_found = 0
         max_pairs = size(collision_lookup, 1)
-        num_bodies = pair_bits_capacity
-        z_bound = 0; if (num_dims == 3) z_bound = 2
-
-        $:GPU_PARALLEL_LOOP(private='[gp_idx, i, j, k, ii, jj, kk, gp_patch_id, neighbor_patch_id, a, b, gbl_a, gbl_b, enc_a, &
-                            & enc_b, xp, yp, zp, idx, word, bit, mask, old_word, slot]', copy='[num_found]', copyin='[z_bound, &
-                            & max_pairs, num_bodies]')
-        do gp_idx = 1, num_gps
-            i = gps(gp_idx)%loc(1)
-            j = gps(gp_idx)%loc(2)
-            k = 0; if (num_dims == 3) k = gps(gp_idx)%loc(3)
-            gp_patch_id = ib_markers%sf(i, j, k)
-
-            ! first marker of another patch in the cube around the ghost point
-            neighbor_patch_id = 0
-            neighbor_search: do ii = i - 2, i + 2
-                do jj = j - 2, j + 2
-                    do kk = k - z_bound, k + z_bound
-                        if (ib_markers%sf(ii, jj, kk) /= 0 .and. ib_markers%sf(ii, jj, kk) /= gp_patch_id) then
-                            neighbor_patch_id = ib_markers%sf(ii, jj, kk)
-                            exit neighbor_search
-                        end if
+        nbx = grid%nb(1); nby = grid%nb(2); nbz = grid%nb(3)
+        $:GPU_PARALLEL_LOOP(private='[i, j, gbl_i, pos, bin, bx, by, bz, ix, iy, iz, distance_squared, slot]', &
+                            & copy='[num_found]', copyin='[grid, nbx, nby, nbz, max_pairs]')
+        do i = 1, num_ibs
+            if (ib_store_rad(i) > 0._wp) then
+                gbl_i = patch_ib(i)%gbl_patch_id
+                pos = ib_store_pos(i,:)
+                bin = f_bin_coords(pos, grid)
+                bx = bin(1); by = bin(2); bz = bin(3)
+                do iz = max(bz - 1, 0), min(bz + 1, nbz - 1)
+                    do iy = max(by - 1, 0), min(by + 1, nby - 1)
+                        do ix = max(bx - 1, 0), min(bx + 1, nbx - 1)
+                            j = ib_bin_head(1 + ix + nbx*(iy + nby*iz))  ! f_bin_index
+                            do while (j > 0)
+                                if (ib_store_rad(j) > 0._wp .and. patch_ib(ib_store_idx(j))%gbl_patch_id > gbl_i) then
+                                    distance_squared = (ib_store_pos(j, 1) - ib_store_pos(i, 1))**2 + (ib_store_pos(j, &
+                                                        & 2) - ib_store_pos(i, 2))**2 + (ib_store_pos(j, 3) - ib_store_pos(i, 3))**2
+                                    if (distance_squared < (ib_store_rad(i) + ib_store_rad(j))**2) then
+                                        $:GPU_ATOMIC(atomic='capture')
+                                        num_found = num_found + 1
+                                        slot = num_found
+                                        $:END_GPU_ATOMIC_CAPTURE()
+                                        if (slot <= max_pairs) then
+                                            collision_lookup(slot, 1) = i
+                                            collision_lookup(slot, 2) = ib_store_idx(j)
+                                            collision_lookup(slot, 3) = gbl_i
+                                            collision_lookup(slot, 4) = ib_store_enc(j)
+                                        end if
+                                    end if
+                                end if
+                                j = ib_bin_next(j)
+                            end do
+                        end do
                     end do
                 end do
-            end do neighbor_search
-            if (neighbor_patch_id == 0) cycle
-
-            ! sorted neighborhood indices, the encoded ids (which carry the periodic image) following their patch
-            call s_decode_patch_periodicity(gp_patch_id, gbl_a, xp, yp, zp)
-            call s_get_neighborhood_idx(gbl_a, a)
-            call s_decode_patch_periodicity(neighbor_patch_id, gbl_b, xp, yp, zp)
-            call s_get_neighborhood_idx(gbl_b, b)
-            if (a <= 0 .or. b <= 0 .or. a == b) cycle
-            enc_a = gp_patch_id
-            enc_b = neighbor_patch_id
-            if (b < a) then
-                slot = a; a = b; b = slot
-                slot = enc_a; enc_a = enc_b; enc_b = slot
             end if
-
-            ! claim the pair: the thread whose OR flips the bit is the first to find it
-            idx = f_pair_bit_index(a, b, num_bodies)
-            word = idx/32 + 1
-            bit = int(mod(idx, 32_8))
-            mask = ishft(1, bit)
-            $:GPU_ATOMIC(atomic='capture')
-            old_word = pair_bits(word)
-            pair_bits(word) = ior(pair_bits(word), mask)
-            $:END_GPU_ATOMIC_CAPTURE()
-            if (iand(old_word, mask) /= 0) cycle
-
-            $:GPU_ATOMIC(atomic='capture')
-            num_found = num_found + 1
-            slot = num_found
-            $:END_GPU_ATOMIC_CAPTURE()
-            if (slot > max_pairs) cycle
-            collision_lookup(slot, 1) = a
-            collision_lookup(slot, 2) = b
-            collision_lookup(slot, 3) = enc_a
-            collision_lookup(slot, 4) = enc_b
         end do
         $:END_GPU_PARALLEL_LOOP()
 
@@ -643,56 +668,95 @@ contains
 
     end subroutine s_detect_ib_collisions
 
-    !> Clear the bits the last s_detect_ib_collisions set (every set bit belongs to a recorded pair, so whole words can be zeroed)
-    subroutine s_clear_pair_bits(num_considered_collisions)
+    !> Make the IB store hold num_bodies bodies and up to 26 periodic images of each; it only grows.
+    subroutine s_resize_ib_store(num_bodies)
 
-        integer, intent(in) :: num_considered_collisions
-        integer             :: n, num_bodies
+        integer, intent(in) :: num_bodies
+        integer             :: capacity
 
-        num_bodies = pair_bits_capacity
-        $:GPU_PARALLEL_LOOP(private='[n]', copyin='[num_bodies]')
-        do n = 1, num_considered_collisions
-            pair_bits(f_pair_bit_index(collision_lookup(n, 1), collision_lookup(n, 2), num_bodies)/32 + 1) = 0
-        end do
-        $:END_GPU_PARALLEL_LOOP()
+        if (allocated(ib_store_rad)) then
+            if (size(ib_store_rad) >= 27*num_bodies) return
+            @:DEALLOCATE(ib_store_pos, ib_store_rad, ib_store_idx, ib_store_enc, ib_bin_next)
+        end if
+        capacity = 27*(num_bodies + num_bodies/2)
+        @:ALLOCATE(ib_store_pos(capacity, 3), ib_store_rad(capacity), ib_store_idx(capacity), ib_store_enc(capacity))
+        @:ALLOCATE(ib_bin_next(capacity))
 
-    end subroutine s_clear_pair_bits
+    end subroutine s_resize_ib_store
 
-    !> Naive O(N^2) search pairing each owned EL particle i with every later owned particle or halo copy j; appends every
-    !! overlapping pair to collision_lookup. Returns the full count, which exceeds the lookup size when pairs were dropped.
+    !> Make the IB cell list hold num_bins bins; it only grows.
+    subroutine s_resize_ib_bins(num_bins)
+
+        integer, intent(in) :: num_bins
+
+        if (allocated(ib_bin_head)) then
+            if (size(ib_bin_head) >= num_bins) return
+            @:DEALLOCATE(ib_bin_head)
+        end if
+        @:ALLOCATE(ib_bin_head(num_bins + num_bins/2))
+
+    end subroutine s_resize_ib_bins
+
+    !> Pair each owned EL particle i with every later owned particle or halo copy j that overlaps it, walking the cell list of its
+    !! own and the adjacent bins. Appends every overlapping pair to collision_lookup and returns the full count, which exceeds the
+    !! lookup size when pairs were dropped.
     subroutine s_detect_el_collisions(num_particles, num_halo, positions, radii, num_considered_collisions)
 
         integer, intent(in)                    :: num_particles, num_halo
         real(wp), dimension(:,:,:), intent(in) :: positions  !< (particle, component, RK level); level 2 is current
         real(wp), dimension(:), intent(in)     :: radii
         integer, intent(out)                   :: num_considered_collisions
+        type(t_bin_grid)                       :: grid
         real(wp)                               :: distance_squared
-        integer                                :: i, j, pair_idx, num_found, max_pairs, num_stored
+        real(wp), dimension(3)                 :: pos
+        integer, dimension(3)                  :: bin
+        integer                                :: i, j, ix, iy, iz, pair_idx, num_found, max_pairs, num_stored
+        integer                                :: bx, by, bz, nbx, nby, nbz
 
         num_found = 0
+        num_considered_collisions = 0
         max_pairs = size(collision_lookup, 1)
         num_stored = num_particles + num_halo
+        if (num_particles == 0) return
 
-        ! one thread per (i, j) so the GPU is filled; a per-i thread walking all j used under 1% of an A100
-        $:GPU_PARALLEL_LOOP(private='[i, j, distance_squared, pair_idx]', copy='[num_found]', copyin='[max_pairs, num_stored]', &
-                            & collapse=2)
+        call s_bin_grid_from_bbox(positions(:,:,2), radii, num_stored, grid)
+        call s_resize_el_bins(grid%nb(1)*grid%nb(2)*grid%nb(3), num_stored)
+        call s_fill_cell_list(positions(:,:,2), num_stored, grid, el_bin_head, el_bin_next)
+
+        ! scalars in the walk: private arrays there spill to slow scratch memory on AMD GPUs
+        nbx = grid%nb(1); nby = grid%nb(2); nbz = grid%nb(3)
+        $:GPU_PARALLEL_LOOP(private='[i, j, pos, bin, bx, by, bz, ix, iy, iz, distance_squared, pair_idx]', copy='[num_found]', &
+                            & copyin='[grid, nbx, nby, nbz, max_pairs]')
         do i = 1, num_particles
-            do j = 1, num_stored
-                if (j <= i) cycle
-
-                ! squared distances avoid norm2; d < r_i + r_j is the overlap test
-                distance_squared = (positions(j, 1, 2) - positions(i, 1, 2))**2 + (positions(j, 2, 2) - positions(i, 2, 2))**2
-                if (num_dims == 3) distance_squared = distance_squared + (positions(j, 3, 2) - positions(i, 3, 2))**2
-                if (distance_squared >= (radii(i) + radii(j))**2) cycle
-
-                $:GPU_ATOMIC(atomic='capture')
-                num_found = num_found + 1
-                pair_idx = num_found
-                $:END_GPU_ATOMIC_CAPTURE()
-
-                if (pair_idx > max_pairs) cycle
-                collision_lookup(pair_idx, 1) = i
-                collision_lookup(pair_idx, 2) = j
+            pos = positions(i,:,2)
+            bin = f_bin_coords(pos, grid)
+            bx = bin(1); by = bin(2); bz = bin(3)
+            do iz = max(bz - 1, 0), min(bz + 1, nbz - 1)
+                do iy = max(by - 1, 0), min(by + 1, nby - 1)
+                    do ix = max(bx - 1, 0), min(bx + 1, nbx - 1)
+                        j = el_bin_head(1 + ix + nbx*(iy + nby*iz))  ! f_bin_index
+                        do while (j > 0)
+                            if (j > i) then
+                                ! squared distances avoid norm2; d < r_i + r_j is the overlap test
+                                distance_squared = (positions(j, 1, 2) - positions(i, 1, 2))**2 + (positions(j, 2, &
+                                                    & 2) - positions(i, 2, 2))**2
+                                if (num_dims == 3) distance_squared = distance_squared + (positions(j, 3, 2) - positions(i, 3, &
+                                    & 2))**2
+                                if (distance_squared < (radii(i) + radii(j))**2) then
+                                    $:GPU_ATOMIC(atomic='capture')
+                                    num_found = num_found + 1
+                                    pair_idx = num_found
+                                    $:END_GPU_ATOMIC_CAPTURE()
+                                    if (pair_idx <= max_pairs) then
+                                        collision_lookup(pair_idx, 1) = i
+                                        collision_lookup(pair_idx, 2) = j
+                                    end if
+                                end if
+                            end if
+                            j = el_bin_next(j)
+                        end do
+                    end do
+                end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
@@ -700,6 +764,135 @@ contains
         num_considered_collisions = num_found
 
     end subroutine s_detect_el_collisions
+
+    !> Make the EL cell list hold num_bins bins and num_stored particles; it only grows.
+    subroutine s_resize_el_bins(num_bins, num_stored)
+
+        integer, intent(in) :: num_bins, num_stored
+
+        if (allocated(el_bin_head)) then
+            if (size(el_bin_head) < num_bins) then
+                @:DEALLOCATE(el_bin_head)
+            end if
+        end if
+        if (.not. allocated(el_bin_head)) then
+            @:ALLOCATE(el_bin_head(num_bins + num_bins/2))
+        end if
+        if (allocated(el_bin_next)) then
+            if (size(el_bin_next) < num_stored) then
+                @:DEALLOCATE(el_bin_next)
+            end if
+        end if
+        if (.not. allocated(el_bin_next)) then
+            @:ALLOCATE(el_bin_next(num_stored + num_stored/2))
+        end if
+
+    end subroutine s_resize_el_bins
+
+    !> Uniform bins over the bounding box of n spheres (centers(1:n, 1:3), radii(1:n)), at least twice the largest radius wide so
+    !! that two spheres in contact are in the same or adjacent bins.
+    subroutine s_bin_grid_from_bbox(centers, radii, n, grid)
+
+        real(wp), dimension(:,:), intent(in) :: centers
+        real(wp), dimension(:), intent(in)   :: radii
+        integer, intent(in)                  :: n
+        type(t_bin_grid), intent(out)        :: grid
+        real(wp)                             :: r_max, x_lo, y_lo, z_lo, x_hi, y_hi, z_hi
+        real(wp), dimension(3)               :: hi
+        integer                              :: k, l
+
+        r_max = 0._wp
+        x_lo = huge(1._wp); y_lo = huge(1._wp); z_lo = huge(1._wp)
+        x_hi = -huge(1._wp); y_hi = -huge(1._wp); z_hi = -huge(1._wp)
+        $:GPU_PARALLEL_LOOP(private='[k]', reduction='[[x_lo, y_lo, z_lo], [x_hi, y_hi, z_hi, r_max]]', reductionOp='[MIN, MAX]', &
+                            & copy='[x_lo, y_lo, z_lo, x_hi, y_hi, z_hi, r_max]')
+        do k = 1, n
+            x_lo = min(x_lo, centers(k, 1)); x_hi = max(x_hi, centers(k, 1))
+            y_lo = min(y_lo, centers(k, 2)); y_hi = max(y_hi, centers(k, 2))
+            z_lo = min(z_lo, centers(k, 3)); z_hi = max(z_hi, centers(k, 3))
+            r_max = max(r_max, radii(k))
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        grid%lo = [x_lo, y_lo, z_lo]
+        hi = [x_hi, y_hi, z_hi]
+        grid%nb = 1
+        grid%w = 1._wp
+        do l = 1, num_dims
+            grid%nb(l) = max(1, int(min((hi(l) - grid%lo(l))/(2._wp*r_max), 1.e9_wp)))
+        end do
+        ! wider bins find the same contacts: halve the most divided direction until the grid is within the bin budget
+        do while (real(grid%nb(1), wp)*real(grid%nb(2), wp)*real(grid%nb(3), wp) > max(max_bins_per_body*real(n, wp), 1._wp))
+            l = maxloc(grid%nb, 1)
+            grid%nb(l) = max(1, grid%nb(l)/2)
+        end do
+        do l = 1, num_dims
+            grid%w(l) = max((hi(l) - grid%lo(l))/real(grid%nb(l), wp), 2._wp*r_max)
+        end do
+
+    end subroutine s_bin_grid_from_bbox
+
+    !> Push each of the n spheres onto the list of its bin: bin_head(b) is the last one pushed onto bin b (0 if empty) and
+    !! bin_next(k) the next one in k's bin. bin_head and bin_next must hold the grid's bins and n entries.
+    subroutine s_fill_cell_list(centers, n, grid, bin_head, bin_next)
+
+        real(wp), dimension(:,:), intent(in) :: centers
+        integer, intent(in)                  :: n
+        type(t_bin_grid), intent(in)         :: grid
+        integer, dimension(:), intent(inout) :: bin_head, bin_next
+        real(wp), dimension(3)               :: pos
+        integer, dimension(3)                :: bin
+        integer                              :: b, k, old_head, num_bins
+
+        num_bins = grid%nb(1)*grid%nb(2)*grid%nb(3)
+        $:GPU_PARALLEL_LOOP(private='[b]', copyin='[num_bins]')
+        do b = 1, num_bins
+            bin_head(b) = 0
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        $:GPU_PARALLEL_LOOP(private='[k, b, bin, pos, old_head]', copyin='[grid, n]')
+        do k = 1, n
+            pos = centers(k,:)
+            bin = f_bin_coords(pos, grid)
+            b = f_bin_index(bin, grid)
+            $:GPU_ATOMIC(atomic='capture')
+            old_head = bin_head(b)
+            bin_head(b) = k
+            $:END_GPU_ATOMIC_CAPTURE()
+            bin_next(k) = old_head
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_fill_cell_list
+
+    !> Bin (0-based, per direction) holding point x, clamped to the grid
+    function f_bin_coords(x, grid) result(bin)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), dimension(3), intent(in) :: x
+        type(t_bin_grid), intent(in)       :: grid
+        integer, dimension(3)              :: bin
+        integer                            :: l
+
+        bin = 0
+        do l = 1, num_dims
+            bin(l) = min(int((x(l) - grid%lo(l))/grid%w(l)), grid%nb(l) - 1)
+        end do
+
+    end function f_bin_coords
+
+    !> Index in a cell list of the bin with per-direction coordinates bin
+    function f_bin_index(bin, grid) result(b)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+        integer, dimension(3), intent(in) :: bin
+        type(t_bin_grid), intent(in)      :: grid
+        integer                           :: b
+
+        b = 1 + bin(1) + grid%nb(1)*(bin(2) + grid%nb(2)*bin(3))
+
+    end function f_bin_index
 
     !> Distance a sphere or circle extends past each slip or no-slip domain wall, and each reflective face when reflective_walls
     !! (1/2: x beg/end, 3/4: y, 5/6: z); 0 if none. ib_bc_* are the global faces, so interior rank faces are never walls.
@@ -772,12 +965,23 @@ contains
 
     subroutine s_finalize_collisions_module()
 
+        if (allocated(el_bin_head)) then
+            @:DEALLOCATE(el_bin_head)
+        end if
+        if (allocated(el_bin_next)) then
+            @:DEALLOCATE(el_bin_next)
+        end if
         if (allocated(collision_lookup)) then
             @:DEALLOCATE(collision_lookup)
         end if
         if (ib) then
-            @:DEALLOCATE(pair_bits)
             @:DEALLOCATE(wall_overlap_distances)
+            if (allocated(ib_store_rad)) then
+                @:DEALLOCATE(ib_store_pos, ib_store_rad, ib_store_idx, ib_store_enc, ib_bin_next)
+            end if
+            if (allocated(ib_bin_head)) then
+                @:DEALLOCATE(ib_bin_head)
+            end if
         end if
 
     end subroutine s_finalize_collisions_module
