@@ -11,6 +11,7 @@ from .case import (
     LAG_CLOUD_BLOCK,
     LAG_CLOUD_COUNT,
     PARTICLE_COLLISION_TEST_COUNT,
+    PARTICLE_LATTICE_TEST_COUNT,
     PARTICLE_TEST_COUNT,
     PARTICLE_WALL_TEST_COUNT,
     CaseGeneratorStack,
@@ -4066,6 +4067,21 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             }
             cases.append(define_case_d(stack, "Four-way Coupling", four_way))
             cases.append(define_case_d(stack, ["Four-way Coupling", "2 MPI Ranks"], four_way, ppn=2))
+        if ndims == 3:
+            # Two jittered FCC blocks at rest in still gas with periodic boundaries, up to 12 contacts per particle: on 2 ranks one
+            # block crosses the rank face and the other the periodic corner, and their spread makes the bin cap bind
+            lattice = {
+                "particle_params%coupling": "four_way",
+                "particle_params%nparticles_glb": PARTICLE_LATTICE_TEST_COUNT,
+                "particle_pp%rho0ref_particle": 1.0e4,
+                "collision_model": 1,
+                "coefficient_of_restitution": 0.8,
+                "collision_time": 0.01,
+                **{f"bc_{d}%{e}": -1 for d in "xyz" for e in ("beg", "end")},
+                **{f"patch_icpp({i})%{v}": 1.0 for i in (2, 3) for v in ("pres", "alpha_rho(1)")},
+            }
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Dense Lattice"], lattice))
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Dense Lattice", "2 MPI Ranks"], {**lattice, **mpi_grid}, ppn=2))
 
         stack.pop()
 
