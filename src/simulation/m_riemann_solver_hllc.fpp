@@ -393,10 +393,7 @@ contains
                                     end do
 
                                     ! Advection velocity source: interface velocity for volume fraction transport
-                                    vel_src_rs_vf(${SF('')}$, &
-                                                  & dir_idx(1)) = xi_M*(vel_L(dir_idx(1)) + (s_S*(xi_MP*xi_L_m1 + 1) &
-                                                  & - vel_L(dir_idx(1)))) + xi_P*(vel_R(dir_idx(1)) + (s_S*(xi_PP*xi_R_m1 + 1) &
-                                                  & - vel_R(dir_idx(1))))
+                                    vel_src_rs_vf(${SF('')}$, dir_idx(1)) = s_S
                                     $:VISC_TAN_VEL_SRC()
 
                                     ! INTERNAL ENERGIES ADVECTION FLUX. K-th pressure and velocity in preparation for the internal
