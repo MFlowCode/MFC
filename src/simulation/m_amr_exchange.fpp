@@ -570,7 +570,27 @@ contains
                     code = amr_dom_bc(${D}$, ${SIDE}$); dd = ${D}$; e = ${E}$
                     vw = [bc_${X}$%${VW}$1, bc_${X}$%${VW}$2, bc_${X}$%${VW}$3]
                     oa = amr_sidx(${TA}$); ob = amr_sidx(${TB}$); na = ${GLB[TA - 1]}$; nb = ${GLB[TB - 1]}$
-                    #:for FAM in ['dir', 'wall', 'refl', 'copy']
+                    ! the repeated boundary row as one kernel over (i, b, a, j): nvfortran 26.11's OpenMP offload miscompiled it as
+                    ! a (b, a, j) kernel with the per-variable loop inside (wrong ghost values; OpenACC was exact)
+                    if (${AMR_BC_FAM_COND['copy']}$) then
+                        $:GPU_PARALLEL_LOOP(collapse=4, private='[g, s0]', firstprivate='[e]')
+                        do i = 1, amr_nst
+                            do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
+                                do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
+                                    do j = 1, buff_size
+                                        #:if SIDE == 1
+                                            g = -j; s0 = 0
+                                        #:else
+                                            g = e + j; s0 = e
+                                        #:endif
+                                        q(i)%sf(${IG}$) = q(i)%sf(${I0}$)
+                                    end do
+                                end do
+                            end do
+                        end do
+                        $:END_GPU_PARALLEL_LOOP()
+                    end if
+                    #:for FAM in ['dir', 'wall', 'refl']
                         if (${AMR_BC_FAM_COND[FAM]}$) then
                             $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, g, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
                                                 & firstprivate='[code, dd, e, vw, oa, ob, na, nb]')
@@ -632,7 +652,26 @@ contains
                         if (code == 0 .or. amr_region_hi_all(${D}$, pblk) /= ${GLB[D - 1]}$) hi = lo - 1
                     #:endif
                     b${D}$ = lo; e${D}$ = hi
-                    #:for FAM in ['dir', 'wall', 'refl', 'copy']
+                    ! the repeated boundary row as one kernel over (i, g3, g2, g1): see s_amr_domain_ghost_cons
+                    if (hi >= lo .and. (${AMR_BC_FAM_COND['copy']}$)) then
+                        $:GPU_PARALLEL_LOOP(collapse=4, private='[s0]', firstprivate='[o, mp, b1, e1, b2, e2, b3, e3]')
+                        do i = 1, amr_nst
+                            do g3 = b3, e3
+                                do g2 = b2, e2
+                                    do g1 = b1, e1
+                                        #:if SIDE == 1
+                                            s0 = -o
+                                        #:else
+                                            s0 = mp - o
+                                        #:endif
+                                        amr_cg(i)%sf(g1, g2, g3) = amr_cg(i)%sf(${I0}$)
+                                    end do
+                                end do
+                            end do
+                        end do
+                        $:END_GPU_PARALLEL_LOOP()
+                    end if
+                    #:for FAM in ['dir', 'wall', 'refl']
                         if (hi >= lo .and. (${AMR_BC_FAM_COND[FAM]}$)) then
                             $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
                                                 & firstprivate='[o, mp, code, dd, vw, b1, e1, b2, e2, b3, e3, oa, ob, na, nb, rp]')
