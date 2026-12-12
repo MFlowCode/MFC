@@ -1,0 +1,93 @@
+% Weak scaling of MFC on El Capitan, Frontier, Alps and Aurora (README and docs figure).
+% Adapted from the SC '25 Gordon Bell paper (arXiv:2505.07392, figures/weakScaling/weakScaling.tex).
+% Light and dark variants (transparent SVGs) for pages that switch on prefers-color-scheme.
+% weakscaling-dark.tex defines \weakscalingdark and \input's this file.
+%
+% Build (XeLaTeX via tectonic, or xelatex/lualatex from TeX Live), then convert:
+%   tectonic -X compile weakscaling.tex      && pdftocairo -svg weakscaling.pdf      weakscaling.svg
+%   tectonic -X compile weakscaling-dark.tex && pdftocairo -svg weakscaling-dark.pdf weakscaling-dark.svg
+%
+% Wall time per time step is normalized by the first (8-node) point of each system.
+\documentclass[class=amsart,9pt,tikz,border=1pt]{standalone}
+\usepackage{unicode-math}
+\setmainfont{LinLibertine_R.otf}[BoldFont=LinLibertine_RB.otf,ItalicFont=LinLibertine_RI.otf]
+\setmathfont{LibertinusMath-Regular.otf}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\usetikzlibrary{backgrounds}
+
+\ifdefined\weakscalingdark % mid-tone markers keep >=3.6:1 contrast on #0d1117
+    \colorlet{fg}{white}      % text, axes, full-system line
+    \colorlet{ideal}{white!70!black}
+    \def\bandopacity{0.12}
+    \definecolor{elcap}{HTML}{2F8C88}
+    \definecolor{frontier}{HTML}{C4501A}
+    \definecolor{alps}{HTML}{7B52D9}
+    \definecolor{aurora}{HTML}{1F7FD1}
+\else
+    \colorlet{fg}{black}
+    \colorlet{ideal}{black!70}
+    \def\bandopacity{0.1}
+    \definecolor{elcap}{HTML}{2E6B69}
+    \definecolor{frontier}{HTML}{B8420F}
+    \definecolor{alps}{RGB}{68,14,156}
+    \definecolor{aurora}{HTML}{0071C5}
+\fi
+
+\pgfplotsset{
+    compat=1.18,
+    scale only axis,
+    enlarge x limits=0.0,
+    enlarge y limits=0.0,
+    max space between ticks=40,
+    every axis/.append style={font=\small},
+    every node/.append style={font=\small},
+    axis line style={fg},
+    every tick/.append style={fg},
+}
+
+% #1 full-system device count, #2 color, #3 coordinates, #4 label
+\newcommand{\panel}[4]{%
+    \begin{scope}[on background layer]
+        \fill[fg, fill opacity=\bandopacity] (axis cs:#1,0) rectangle (axis cs:1e5,1.5);
+    \end{scope}
+    \addplot[ideal, dashed, very thick, domain=24:#1, forget plot] {1.0};
+    \addplot[#2, mark=*, mark size=2.5, only marks] coordinates {#3};
+    \draw[fg, thick] (axis cs:#1,0) -- (axis cs:#1,1.5);
+    \node at (axis cs:30,0) [above right] {#4};
+}
+
+\begin{document}\thispagestyle{empty}
+\begin{tikzpicture}[color=fg]
+    \begin{groupplot}[group style={group size=1 by 4, vertical sep=1.5em},
+        xmode=log, width=3in, height=0.625in, xmin=30, xmax=1e5, ymin=0, ymax=1.5]
+
+    \nextgroupplot[xticklabel=\empty,
+        legend style={legend cell align=left, at={(0.5,1.0)}, anchor=south, draw=none, fill=none,
+            inner sep=5pt, legend columns=3, /tikz/every even column/.append style={column sep=0.3cm}}]
+        \addlegendimage{ideal, dashed, very thick}
+        \addlegendimage{fg, only marks, mark=*, mark size=2.5}
+        \addlegendimage{area legend, draw=none, legend image code/.code={
+            \path[fill=fg, fill opacity=\bandopacity] (0cm,-0.1cm) rectangle (0.6cm,0.15cm);
+            \draw[very thick, fg] (0cm,-0.1cm) -- (0cm,0.15cm);}}
+        \legend{Ideal, Measured, Full System}
+        \panel{44544}{elcap}{(64,1.0) (192,0.9975) (512,1.00071) (1536,0.9979) (4096,0.9975) (12294,1.02233) (43000,1.03107)}
+            {(a) El Capitan (MI300A)}
+
+    \nextgroupplot[xticklabel=\empty]
+        \panel{37888}{frontier}{(64,1.0) (192,0.998) (512,1.0129) (1536,0.997) (4096,1.0000) (12288,0.998) (37632,0.998)}
+            {(b) Frontier (Trento+MI250X)}
+
+    \nextgroupplot[xticklabel=\empty, ylabel={Normalized Wall Time},
+        ylabel style={at={(ticklabel cs:1)}, anchor=near ticklabel, yshift=0.75em}]
+        \panel{10752}{alps}{(64,1.0) (192,1.00064) (512,1.00319) (1536,1.00206) (4096,1.00142) (9200,1.00013)}
+            {(c) Alps (GH200)}
+
+    % Aurora: 6 GPUs per node, 10,624 nodes; base is 8 nodes (48 GPUs), the mean of two runs
+    \nextgroupplot[xlabel={Number of Devices}]
+        \panel{63744}{aurora}{(48,1.0) (96,1.0087) (384,1.0387) (1536,1.0448) (3072,1.0514) (6144,1.0447) (12288,1.0489) (24576,1.0522)}
+            {(d) Aurora (Intel GPU Max 1550)}
+
+    \end{groupplot}
+\end{tikzpicture}
+\end{document}
