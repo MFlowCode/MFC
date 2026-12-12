@@ -427,7 +427,7 @@ module m_derived_types
         !    3 = lumped solid: Twall evolves with the body's heat balance
         integer  :: thermal_bc
         real(wp) :: Twall
-        real(wp) :: thermal_layer        !< Initial conductive-layer thickness around a thermal_bc = 1 or 3 IB [m]; 0 = none
+        real(wp) :: thermal_layer        !< Initial conductive-layer thickness around a thermal_bc = 1, 2 or 3 IB [m]; 0 = none
         real(wp) :: rho_solid, cp_solid  !< Solid density [kg/m^3] and heat capacity [J/kg/K] (thermal_bc = 3)
         real(wp) :: emissivity, T_rad    !< Surface emissivity and radiative surroundings temperature [K] (thermal_bc = 2 or 3)
         real(wp) :: heat_power           !< Heat supplied to the body, e.g. Joule heating [W; W/m per unit depth in 2D]

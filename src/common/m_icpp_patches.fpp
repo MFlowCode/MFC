@@ -168,7 +168,7 @@ contains
 
     end subroutine s_apply_icpp_patches
 
-    !> Start the gas around each prescribed-temperature circle/sphere IB in the conduction solution for a wall impulsively brought
+    !> Start the gas around each circle/sphere IB with a positive thermal layer in the conduction solution for a wall impulsively brought
     !! to Twall a time t0 ago, T = T_inf + (Twall - T_inf)*(R/r)^((d-1)/2)*erfc((r - R)/delta), delta = 2*sqrt(alpha*t0). Exact for
     !! a sphere and the leading-order term for a cylinder (Carslaw & Jaeger). Pressure and composition are kept, so density scales
     !! as T_inf/T. Where layers overlap, the IB with the largest temperature change sets the cell. On the cells of frame g; span is

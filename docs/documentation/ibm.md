@@ -45,7 +45,7 @@ Examples: `examples/2D_ibm_burning_grain`, `examples/2D_ibm_flameholder`, `examp
 
 ## Heat transfer and chemistry
 
-`thermal_bc` selects the wall condition: zero-gradient (0), prescribed `Twall` (1), reacting-surface energy balance with optional radiation (2), lumped solid with an evolving temperature (3).
+`thermal_bc` selects the wall condition: zero-gradient (0), prescribed `Twall` (1), reacting-surface energy balance with optional radiation (2), lumped solid with an evolving temperature (3). With chemistry, `thermal_layer` initializes the gas around a circle or sphere for modes 1–3. In mode 2, `Twall` sets the initial gas profile when `thermal_layer > 0`, and the surface energy balance determines the surface temperature during integration.
 `wall_column` adds a sub-grid conduction column to a fixed isothermal circle or sphere, and `ib_flux_wall` sets the face fluxes of a reacting wall from its surface solve.
 Examples: `examples/2D_ibm_lumped_wall`, `examples/2D_ibm_wall_mass_budget`, `examples/2D_ibm_conduction_annulus`.
 

@@ -1203,16 +1203,25 @@ class CaseValidator:
                     f"patch_ib({i})%T_rad**4 must fit in single precision",
                 )
 
-            # The initial conductive layer is the analytic solution around a circle or sphere at Twall (prescribed, or the initial value of a lumped body).
+            # The initial conductive layer uses Twall as the profile reference.
             thermal_layer = self.get(f"patch_ib({i})%thermal_layer", 0.0) or 0.0
             self.prohibit(thermal_layer < 0, f"patch_ib({i})%thermal_layer must be >= 0")
             if thermal_layer > 0:
-                self.prohibit(thermal_bc not in (1, 3), f"patch_ib({i})%thermal_layer > 0 requires thermal_bc = 1 or 3")
+                self.prohibit(thermal_bc not in (1, 2, 3), f"patch_ib({i})%thermal_layer > 0 requires thermal_bc = 1, 2 or 3")
                 self.prohibit(not chemistry, f"patch_ib({i})%thermal_layer > 0 requires chemistry = T")
                 self.prohibit(
                     self.get(f"patch_ib({i})%geometry", 0) not in (2, 8),
                     f"patch_ib({i})%thermal_layer > 0 requires a circle (geometry 2) or sphere (geometry 8)",
                 )
+                if thermal_bc == 2:
+                    surface_window = get_fortran_real_constants()
+                    t_min = surface_window.get("T_surface_min", 200.0)
+                    t_max = surface_window.get("T_surface_max", 5000.0)
+                    twall = self.get(f"patch_ib({i})%Twall")
+                    self.prohibit(
+                        not (self._is_numeric(twall) and t_min <= twall <= t_max),
+                        f"patch_ib({i})%Twall must be finite and within [{t_min:g}, {t_max:g}] K when thermal_bc = 2 and thermal_layer > 0",
+                    )
 
             # Sub-grid wall column: a radial conduction model on a fixed inert isothermal circle or sphere, whose flux reaches the gas
             # through the mixture-averaged conduction flux. A step start's column flux sets the time step (wall_column_dt_frac).
