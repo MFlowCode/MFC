@@ -46,6 +46,9 @@ module m_collisions
         integer, dimension(3)  :: nb
     end type t_bin_grid
 
+    !> Most bins per stored body in a contact-search grid; sparser sets get wider bins
+    real(wp), parameter :: max_bins_per_body = 16._wp
+
     !> EL contact cell list: el_bin_head(b) is the last particle pushed onto bin b (0 if empty), el_bin_next(k) the next one in k's
     !! bin
     integer, allocatable, dimension(:) :: el_bin_head, el_bin_next
@@ -791,7 +794,14 @@ contains
         grid%nb = 1
         grid%w = 1._wp
         do l = 1, num_dims
-            grid%nb(l) = max(1, int((hi(l) - grid%lo(l))/(2._wp*r_max)))
+            grid%nb(l) = max(1, int(min((hi(l) - grid%lo(l))/(2._wp*r_max), 1.e9_wp)))
+        end do
+        ! wider bins find the same contacts: halve the most divided direction until the grid is within the bin budget
+        do while (real(grid%nb(1), wp)*real(grid%nb(2), wp)*real(grid%nb(3), wp) > max(max_bins_per_body*real(n, wp), 1._wp))
+            l = maxloc(grid%nb, 1)
+            grid%nb(l) = max(1, grid%nb(l)/2)
+        end do
+        do l = 1, num_dims
             grid%w(l) = max((hi(l) - grid%lo(l))/real(grid%nb(l), wp), 2._wp*r_max)
         end do
 
