@@ -1259,6 +1259,11 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                     cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(bc, dim_info), **two}, restart_check=True))
                 regrid = {**blk, "amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}
                 cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid"], {**get_bc_mods(-2, dim_info), **regrid}, restart_check=True))
+                # quartic prolongation with WENO3: the coarse patch reaches past the buff_size (3) ghost layers, so blocks, the initial
+                # one included, stay buff_size cells off the faces instead of resting on them (this used to abort at startup)
+                off = {"amr_block_beg(1)": 3, "amr_block_end(1)": ext[0] // 2, "amr_block_beg(2)": ext[1] // 2, "amr_block_end(2)": ext[1] - 3}
+                quart = {**get_bc_mods(-2, dim_info), **regrid, **off, "amr_prolong": 2, "weno_order": 3}
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid", "quartic"], quart))
 
     def alter_grcbc(dim_info):
         if len(dim_info[0]) == 1:

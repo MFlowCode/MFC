@@ -119,6 +119,9 @@ contains
         ! per-cell boundary patches (num_bc_patches) give a face several codes, which one frame code cannot carry
         ok = .not. (igr .or. surface_tension .or. hypoelasticity .or. qbmm .or. bubbles_lagrange .or. ib .or. chemistry .or. mhd &
                     & .or. relativity .or. num_bc_patches > 0)
+        ! a block resting on a face reads the coarse ghost layers past it (buff_size deep) out to the patch margin: where the margin
+        ! is deeper (amr_prolong = 2 with weno_order = 3), blocks stay buff_size cells off the faces
+        ok = ok .and. f_amr_cpat_mar() <= buff_size
         amr_rank_bc = reshape([bc_x%beg, bc_y%beg, bc_z%beg, bc_x%end, bc_y%end, bc_z%end], [3, 2])
         code_loc = 0
         #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
@@ -275,10 +278,6 @@ contains
             call s_mpi_abort('amr block must lie at least buff_size cells inside the domain boundaries, or rest on a ' &
                              & // 'boundary a block may touch (block index 0 or m/n/p; not periodic); see ' &
                              & // 'docs/documentation/amr.md for the boundaries and physics this excludes')
-        end if
-        ! a block resting on a domain face reads the coarse ghost layers past it, which reach buff_size cells
-        if (any(amr_dom_bc /= 0) .and. f_amr_cpat_mar() > buff_size) then
-            call s_mpi_abort('amr: the coarse patch margin exceeds the ghost layers a block resting on a domain face reads')
         end if
 
         ! The fine advance reuses solver scratch sized to the local grid, so a static IB block (never tiled) must fit a rank's local
