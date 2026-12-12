@@ -493,15 +493,16 @@ contains
     !> 3D cylindrical: the (r, theta) momentum pair of the fine interior is a vector. s_prolong_one_var interpolated its two
     !! components as any other variable; this corrects each along the theta line through the parent. Restriction maps the children
     !! to the parent's basis (f_amr_cyl3_turn), and the corrections of a parent's children then average to zero.
-    impure subroutine s_prolong_cyl3_pair(qc, loc)
+    impure subroutine s_prolong_cyl3_pair(qr, qt, loc)
 
-        type(scalar_field), dimension(amr_nst), intent(in) :: qc
-        integer, intent(in) :: loc  !< flat-store slot of the fine target
+        type(scalar_field), intent(in) :: qr, qt  !< r and theta momentum of the gathered patch amr_cg
+        integer, intent(in) :: loc                !< flat-store slot of the fine target
         integer :: fi, fj, fk, ci, cj, ck, ox, oy, oz, rrat, mm, nn, pp, il1, il2, il3, kz, iq, ivr, ivt, jcy, lcy
         real(wp) :: xiz, dthc, cr, ct, br, bt, sl, q5(-2:2), pl(-2:2), ln(-2:2)
         logical :: quart
 
-        ! qc is the gathered patch amr_cg, indexed as in s_prolong_one_var
+        ! qr and qt are indexed as qc in s_prolong_one_var. Two scalar_field arguments, not the amr_cg array: NVHPC 25.7 and
+        ! 26.3 (OpenMP offload, -march=znver4 or graniterapids) crash in fort2 (signal 11) on this kernel indexing amr_cg(:).
 
         ox = amr_cpat_off(1); oy = amr_cpat_off(2); oz = amr_cpat_off(3)
         rrat = amr_slots(amr_cur)%amr_ref_ratio
@@ -526,8 +527,8 @@ contains
                         ! rest is interpolated.
                         do iq = 1, 2
                             do kz = -2, 2
-                                ln(kz) = f_amr_cyl3_turn(real(qc(ivr)%sf(ci, cj, ck + kz), wp), real(qc(ivt)%sf(ci, cj, ck + kz), &
-                                   & wp), real(kz, wp)*dthc, iq == 2)
+                                ln(kz) = f_amr_cyl3_turn(real(qr%sf(ci, cj, ck + kz), wp), real(qt%sf(ci, cj, ck + kz), wp), &
+                                   & real(kz, wp)*dthc, iq == 2)
                             end do
                             sl = (ln(1) - ln(-1))/(2._wp*tan(0.5_wp*dthc))
                             do kz = -2, 2
@@ -537,7 +538,7 @@ contains
                             if (iq == 2) ct = f_amr_quartic_child(ln, xiz) + tan(0.5_wp*xiz*dthc)*sl
                         end do
                         do kz = -2, 2
-                            q5(kz) = real(qc(ivr)%sf(ci, cj, ck + kz), wp); pl(kz) = real(qc(ivt)%sf(ci, cj, ck + kz), wp)
+                            q5(kz) = real(qr%sf(ci, cj, ck + kz), wp); pl(kz) = real(qt%sf(ci, cj, ck + kz), wp)
                         end do
                         br = f_amr_quartic_child(q5, xiz); bt = f_amr_quartic_child(pl, xiz)
                         amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + f_amr_cyl3_unturn(cr, &
@@ -546,14 +547,12 @@ contains
                                     & ct, xiz*dthc, .true.) - bt
                     else
                         ! limited linear: f_amr_cyl3_lin_fix
-                        cr = f_amr_cyl3_lin_fix(real(qc(ivr)%sf(ci, cj, ck - 1), wp), real(qc(ivr)%sf(ci, cj, ck), wp), &
-                                                & real(qc(ivr)%sf(ci, cj, ck + 1), wp), real(qc(ivt)%sf(ci, cj, ck - 1), wp), &
-                                                & real(qc(ivt)%sf(ci, cj, ck), wp), real(qc(ivt)%sf(ci, cj, ck + 1), wp), xiz, &
-                                                & dthc, .false.)
-                        ct = f_amr_cyl3_lin_fix(real(qc(ivr)%sf(ci, cj, ck - 1), wp), real(qc(ivr)%sf(ci, cj, ck), wp), &
-                                                & real(qc(ivr)%sf(ci, cj, ck + 1), wp), real(qc(ivt)%sf(ci, cj, ck - 1), wp), &
-                                                & real(qc(ivt)%sf(ci, cj, ck), wp), real(qc(ivt)%sf(ci, cj, ck + 1), wp), xiz, &
-                                                & dthc, .true.)
+                        cr = f_amr_cyl3_lin_fix(real(qr%sf(ci, cj, ck - 1), wp), real(qr%sf(ci, cj, ck), wp), real(qr%sf(ci, cj, &
+                                                & ck + 1), wp), real(qt%sf(ci, cj, ck - 1), wp), real(qt%sf(ci, cj, ck), wp), &
+                                                & real(qt%sf(ci, cj, ck + 1), wp), xiz, dthc, .false.)
+                        ct = f_amr_cyl3_lin_fix(real(qr%sf(ci, cj, ck - 1), wp), real(qr%sf(ci, cj, ck), wp), real(qr%sf(ci, cj, &
+                                                & ck + 1), wp), real(qt%sf(ci, cj, ck - 1), wp), real(qt%sf(ci, cj, ck), wp), &
+                                                & real(qt%sf(ci, cj, ck + 1), wp), xiz, dthc, .true.)
                         amr_cons_st(fi, fj, fk, ivr, loc) = real(amr_cons_st(fi, fj, fk, ivr, loc), wp) + cr
                         amr_cons_st(fi, fj, fk, ivt, loc) = real(amr_cons_st(fi, fj, fk, ivt, loc), wp) + ct
                     end if
@@ -707,7 +706,7 @@ contains
             call s_prolong_one_var(amr_cg(i), loc_cur, i)
         end do
         loc_cur = amr_loc_of(amr_cur)
-        if (amr_cyl3) call s_prolong_cyl3_pair(amr_cg, loc_cur)
+        if (amr_cyl3) call s_prolong_cyl3_pair(amr_cg(eqn_idx%mom%beg + 1), amr_cg(eqn_idx%mom%end), loc_cur)
         loc_cur = amr_loc_of(amr_cur)
         if (num_fluids > 1 .and. (.not. bubbles_lagrange)) call s_prolong_alphas_closure(amr_cg, loc_cur)
         loc_cur = amr_loc_of(amr_cur)
