@@ -816,6 +816,7 @@ contains
         type(t_bin_grid), intent(in)         :: grid
         integer, dimension(:), intent(inout) :: bin_head, bin_next
         real(wp), dimension(3)               :: pos
+        integer, dimension(3)                :: bin
         integer                              :: b, k, old_head, num_bins
 
         num_bins = grid%nb(1)*grid%nb(2)*grid%nb(3)
@@ -825,10 +826,11 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        $:GPU_PARALLEL_LOOP(private='[k, b, pos, old_head]', copyin='[grid, n]')
+        $:GPU_PARALLEL_LOOP(private='[k, b, bin, pos, old_head]', copyin='[grid, n]')
         do k = 1, n
             pos = centers(k,:)
-            b = f_bin_index(f_bin_coords(pos, grid), grid)
+            bin = f_bin_coords(pos, grid)
+            b = f_bin_index(bin, grid)
             $:GPU_ATOMIC(atomic='capture')
             old_head = bin_head(b)
             bin_head(b) = k
