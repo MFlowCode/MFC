@@ -920,6 +920,13 @@ AMR_CHECK_COMMAND = Command(
         Argument(name="steps", help="Time steps to run.", type=int, default=1),
         Argument(name="tol", help="Largest relative difference allowed in the core.", type=float, default=1e-8),
         Argument(
+            name="levels",
+            help="Static levels (amr_max_level): the uniform run is amr_ref_ratio^levels finer and the core is that of the "
+            "innermost block, at least the stencil reach of every level away from that level's coarse-fine edges.",
+            type=int,
+            default=1,
+        ),
+        Argument(
             name="ic-on-blocks",
             help="The blocks evaluate the initial condition on their own cells (e.g. patch_ib thermal_layer), so the saved level-0 "
             "start is not a restriction of the fine one: skip that comparison.",
@@ -930,6 +937,7 @@ AMR_CHECK_COMMAND = Command(
     examples=[
         Example("./mfc.sh amr_check case.py", "One step, default block (central half of the domain)"),
         Example("./mfc.sh amr_check case.py --steps 2 -- --gpu mp -n 2", "Two steps, forwarding options to run"),
+        Example("./mfc.sh amr_check case.py --levels 2", "A two-level static hierarchy against a uniform run 4x finer"),
     ],
 )
 

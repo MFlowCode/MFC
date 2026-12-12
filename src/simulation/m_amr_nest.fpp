@@ -20,7 +20,8 @@ module m_amr_nest
     use m_variables_conversion, only: s_convert_species_to_mixture_variables_kernel, s_compute_pressure, f_elastic_energy
     use m_thermochem, only: num_species
     use m_amr, only: amr_slots, amr_cons_st, amr_loc_of, amr_my_blk, amr_n_my, s_amr_refresh_my_blocks, amr_maxc_fit, &
-        & amr_cpat_mar, s_amr_body_bbox, s_amr_expand_box_over_bodies, s_amr_tile_box, f_amr_boxes_overlap, f_amr_level_pad
+        & amr_cpat_mar, amr_dom_bc, s_amr_body_bbox, s_amr_expand_box_over_bodies, s_amr_tile_box, f_amr_boxes_overlap, &
+        & f_amr_level_pad
 
     implicit none
 
@@ -42,11 +43,12 @@ contains
         type(t_box), allocatable, intent(inout) :: boxes(:)
         integer, intent(inout)                  :: nboxes, box_level(:)
         type(t_box), allocatable                :: grown(:), cboxes(:)
-        integer                                 :: lev, plo, phi, newlo, nct, ncb, kc, clo(3), chi(3)
+        integer                                 :: lev, plo, phi, newlo, nct, ncb, kc, clo(3), chi(3), d, nglb(3)
         integer, allocatable                    :: ctags(:,:)
         logical, allocatable                    :: mine(:), covered(:)
         logical                                 :: ok
 
+        nglb = [m_glb, n_glb, p_glb]
         box_level(1:nboxes) = 1
         if (amr_max_level < 2) return
         amr_child_dropped = .false.
@@ -71,6 +73,11 @@ contains
                 chi = merge(min(cboxes(kc)%hi + f_amr_level_pad(lev), [m_glb, n_glb, p_glb]), 0, amr_dim)
                 ! axisymmetric: a child within buff_size of the axis rests on it; the fit undoes it if uncovered
                 if (amr_axis_bc /= 0 .and. clo(2) < buff_size) clo(2) = 0
+                ! and likewise on a domain face it may touch (amr_dom_bc)
+                do d = 1, num_dims
+                    if (amr_dom_bc(d, 1) /= 0 .and. clo(d) < buff_size) clo(d) = 0
+                    if (amr_dom_bc(d, 2) /= 0 .and. chi(d) > nglb(d) - buff_size) chi(d) = nglb(d)
+                end do
                 if (ib) call s_amr_expand_box_over_bodies(clo, chi)
                 call s_amr_nest_fit(boxes, plo, phi, clo, chi, ok)
                 if (ok) call s_amr_nest_cut(boxes, plo, phi, clo, chi, lev, nboxes, box_level)
@@ -236,7 +243,8 @@ contains
     end subroutine s_amr_nest_near
 
     !> Cells of [lo:hi] grown by amr_cpat_mar that the disjoint boxes pl(1:np) do not cover (cells outside the domain count).
-    !! Axisymmetric: rows below the axis mirror rows 0 and up (s_amr_axis_mirror_patch), so they are not counted.
+    !! Axisymmetric: rows below the axis mirror rows 0 and up (s_amr_axis_mirror_patch), so they are not counted; nor are those past
+    !! a domain face a block may touch (s_amr_domain_mirror_patch).
     pure integer(8) function f_amr_nest_uncov(boxes, pl, np, lo, hi) result(v)
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: pl(:), np, lo(3), hi(3)
@@ -245,6 +253,9 @@ contains
         m = merge(amr_cpat_mar, 0, amr_dim)
         glo = lo - m; ghi = hi + m
         if (amr_axis_bc /= 0) glo(2) = max(glo(2), 0)
+        ! likewise past a domain face a block may touch (s_amr_domain_mirror_patch)
+        glo = merge(max(glo, 0), glo, amr_dom_bc(:,1) /= 0)
+        ghi = merge(min(ghi, [m_glb, n_glb, p_glb]), ghi, amr_dom_bc(:,2) /= 0)
         v = product(int(ghi - glo + 1, 8))
         do i = 1, np
             e = min(ghi, boxes(pl(i))%hi) - max(glo, boxes(pl(i))%lo) + 1

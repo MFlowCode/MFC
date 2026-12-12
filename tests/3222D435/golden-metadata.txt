@@ -1,0 +1,191 @@
+This file was created on 2026-12-10 21:07:40.661186.
+
+mfc.sh:
+
+    Invocation: test --no-gpu --no-build -j 48 --generate --only 3222D435 DA1808EE 01253871 EB2CB988 5132C609 49758304 38B00787 D4D9E2C3 E08B9EE4 6E1D6701 7D565B3F A8F047D0 955C346C DACC49F8 -- -c deltaai
+    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        25539c8c469e9c0d4a6ace07f1499a810f7730e3 on amr-domain-bc (dirty)
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v3.30.2 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc)
+        Fortran : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-amrbc/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc
+        CXX      : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc++
+        FC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.30.2 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc)
+        Fortran : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-amrbc/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc
+        CXX      : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc++
+        FC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+simulation:
+
+    CMake Configuration:
+    
+        CMake v3.30.2 on gh-login01.delta.ncsa.illinois.edu
+    
+        C       : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc)
+        Fortran : NVHPC v25.5.0 (/opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /work/nvme/bdiy/bryngel/MFC-amrbc/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc
+        CXX      : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvc++
+        FC       : /opt/nvidia/hpc_sdk/Linux_aarch64/25.5/compilers/bin/nvfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+CPU:
+
+    CPU Info:
+    From lscpu
+    Architecture:                            aarch64
+    CPU op-mode(s):                          64-bit
+    Byte Order:                              Little Endian
+    CPU(s):                                  288
+    On-line CPU(s) list:                     0-287
+    Vendor ID:                               ARM
+    Model name:                              Neoverse-V2
+    Model:                                   0
+    Thread(s) per core:                      1
+    Core(s) per socket:                      72
+    Socket(s):                               4
+    Stepping:                                r0p0
+    Frequency boost:                         disabled
+    CPU(s) scaling MHz:                      100%
+    CPU max MHz:                             3438.0000
+    CPU min MHz:                             81.0000
+    BogoMIPS:                                2000.00
+    Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svepmull svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 dgh bti
+    L1d cache:                               18 MiB (288 instances)
+    L1i cache:                               18 MiB (288 instances)
+    L2 cache:                                288 MiB (288 instances)
+    L3 cache:                                456 MiB (4 instances)
+    NUMA node(s):                            36
+    NUMA node0 CPU(s):                       0-71
+    NUMA node1 CPU(s):                       72-143
+    NUMA node2 CPU(s):                       144-215
+    NUMA node3 CPU(s):                       216-287
+    NUMA node4 CPU(s):                       
+    NUMA node5 CPU(s):                       
+    NUMA node6 CPU(s):                       
+    NUMA node7 CPU(s):                       
+    NUMA node8 CPU(s):                       
+    NUMA node9 CPU(s):                       
+    NUMA node10 CPU(s):                      
+    NUMA node11 CPU(s):                      
+    NUMA node12 CPU(s):                      
+    NUMA node13 CPU(s):                      
+    NUMA node14 CPU(s):                      
+    NUMA node15 CPU(s):                      
+    NUMA node16 CPU(s):                      
+    NUMA node17 CPU(s):                      
+    NUMA node18 CPU(s):                      
+    NUMA node19 CPU(s):                      
+    NUMA node20 CPU(s):                      
+    NUMA node21 CPU(s):                      
+    NUMA node22 CPU(s):                      
+    NUMA node23 CPU(s):                      
+    NUMA node24 CPU(s):                      
+    NUMA node25 CPU(s):                      
+    NUMA node26 CPU(s):                      
+    NUMA node27 CPU(s):                      
+    NUMA node28 CPU(s):                      
+    NUMA node29 CPU(s):                      
+    NUMA node30 CPU(s):                      
+    NUMA node31 CPU(s):                      
+    NUMA node32 CPU(s):                      
+    NUMA node33 CPU(s):                      
+    NUMA node34 CPU(s):                      
+    NUMA node35 CPU(s):                      
+    Vulnerability Gather data sampling:      Not affected
+    Vulnerability Indirect target selection: Not affected
+    Vulnerability Itlb multihit:             Not affected
+    Vulnerability L1tf:                      Not affected
+    Vulnerability Mds:                       Not affected
+    Vulnerability Meltdown:                  Not affected
+    Vulnerability Mmio stale data:           Not affected
+    Vulnerability Reg file data sampling:    Not affected
+    Vulnerability Retbleed:                  Not affected
+    Vulnerability Spec rstack overflow:      Not affected
+    Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+    Vulnerability Spectre v1:                Mitigation; __user pointer sanitization
+    Vulnerability Spectre v2:                Mitigation; CSV2, BHB
+    Vulnerability Srbds:                     Not affected
+    Vulnerability Tsa:                       Not affected
+    Vulnerability Tsx async abort:           Not affected
+    Vulnerability Vmscape:                   Not affected
+

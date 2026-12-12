@@ -1,3 +1,4 @@
+import itertools
 import json
 
 import pytest
@@ -80,6 +81,18 @@ def test_depth_errors_compare_each_block_cell_with_the_mean_of_its_fine_cells():
     off = {1: {**coarse[1], (2, 4): coarse[1][(2, 4)] + 1.0, (3, 3): coarse[1][(3, 3)] + 0.5}}
     scale = max(abs(v) for v in coarse[1].values())
     assert amr_check.depth_errors(off, coarse, block) == pytest.approx({0: 1.0 / scale, 1: 0.5 / scale})
+
+
+def test_depth_ignores_block_edges_on_reflective_and_extrapolation_faces():
+    params = {"m": 15, "n": 15, "bc_x%beg": -2, "bc_x%end": -1, "bc_y%beg": -3, "bc_y%end": -3}
+    block = [(0, 7), (8, 15)]
+    assert amr_check.open_edges(params, block) == [(True, False), (False, True)]
+    # the corner cell at the two domain faces is as deep as the two coarse-fine edges allow
+    zero = {1: {c: 0.0 for c in itertools.product(range(0, 8), range(8, 16))}}
+    off = {1: {**zero[1], (0, 15): 1.0}}
+    assert max(amr_check.depth_errors(off, zero, block, amr_check.open_edges(params, block)), key=lambda d: d) == 7
+    assert amr_check.open_edges({**params, "ib": "T"}, block) == [(False, False), (False, False)]
+    assert amr_check.open_edges({**params, "cyl_coord": "T"}, block) == [(True, False), (False, False)]
 
 
 def test_verdict_needs_matching_initial_data_an_active_core_and_an_exact_core():
