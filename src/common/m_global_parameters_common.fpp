@@ -89,6 +89,9 @@ module m_global_parameters_common
 
     !> Set only by the AMR fine-level advance; declared here so m_boundary_common can read it.
     logical :: amr_in_fine_advance = .false.
+    !> AMR fine frame: the boundary code of each face of the block being advanced that rests on a domain face the fine advance fills
+    !! from the block's own cells ((d, 1) low, (d, 2) high; 0 on every other face). Set by the simulation's fine-frame swap.
+    integer :: amr_frame_bc(3, 2) = 0
 
     !> @name Processor coordinates and parallel-IO addressing (identical declaration across all three targets)
     !> @{

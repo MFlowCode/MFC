@@ -1874,6 +1874,12 @@ class CaseValidator:
         self.prohibit(teno and teno_CT is not None and teno_CT <= 0, "teno_CT must be positive. A typical value is 1e-6")
 
         self.prohibit(weno_order == 1 and mapped_weno, "mapped_weno is not compatible with weno_order = 1")
+        # null_weights sets the ideal weights to 0 and 1 beside a bc = -4 face, where the mapping is 0/0
+        bc_m4 = any(self.get(f"bc_{d}%{s}") == -4 for d in "xyz" for s in ("beg", "end"))
+        self.prohibit(
+            mapped_weno and self.get("null_weights", "F") == "T" and bc_m4,
+            "mapped_weno is not compatible with null_weights at a bc = -4 face (the mapping is 0/0 where null_weights sets an ideal weight to 0 or 1)",
+        )
         self.prohibit(weno_order == 1 and wenoz, "wenoz is not compatible with weno_order = 1")
         self.prohibit(weno_order in [1, 3] and teno, "teno requires weno_order = 5 or 7")
         self.prohibit(weno_order != 5 and mp_weno, "mp_weno requires weno_order = 5")

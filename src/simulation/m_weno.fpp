@@ -18,7 +18,7 @@ module m_weno
     use m_nvtx
 
     private; public :: s_initialize_weno_module, s_finalize_weno_module, s_weno, s_pack_weno_input_arr, s_weno_fine_weights, &
-        & s_weno_update_coefficients_y
+        & s_weno_update_coefficients_y, s_weno_frame_null_weights
 
     !> @name The cell-average variables that will be WENO-reconstructed unpacked into an array for performance
     !> @{
@@ -933,6 +933,71 @@ contains
         #:endfor
 
     end subroutine s_weno_fine_weights
+
+    !> amr: the null_weights edit on an installed fine frame (bc codes and extents its block's): on a face resting on a bc = -4
+    !! domain face (s_amr_domain_frame), the frame's first or last columns take the edit s_compute_weno_coefficients makes at the
+    !! domain boundary, applied to the uniform-grid weights (the tables' last column, which s_weno_fine_weights also installs);
+    !! .not. on puts the uniform weights back. on is called after the frame is installed, .not. on before it is restored.
+    impure subroutine s_weno_frame_null_weights(on)
+
+        logical, intent(in) :: on
+        integer             :: u, e
+
+        if (.not. null_weights) return
+        if (weno_order /= 3 .and. weno_order /= 5) return
+        #:for XYZ, E in [('x', 'm'), ('y', 'n'), ('z', 'p')]
+            e = ${E}$
+            if (e > 0 .and. any([bc_${XYZ}$%beg, bc_${XYZ}$%end] == BC_RIEMANN_EXTRAP)) then
+                u = ubound(d_cbL_${XYZ}$, 2)
+                if (bc_${XYZ}$%beg == BC_RIEMANN_EXTRAP) then
+                    d_cbL_${XYZ}$ (:,0:1) = spread(d_cbL_${XYZ}$ (:,u), 2, 2); d_cbR_${XYZ}$ (:,0:1) = spread(d_cbR_${XYZ}$ (:, &
+                                   & u), 2, 2)
+                    if (on) then
+                        call s_null_edit_beg(d_cbL_${XYZ}$ (:,0:1)); call s_null_edit_beg(d_cbR_${XYZ}$ (:,0:1))
+                    end if
+                end if
+                if (bc_${XYZ}$%end == BC_RIEMANN_EXTRAP) then
+                    d_cbL_${XYZ}$ (:,e - 1:e) = spread(d_cbL_${XYZ}$ (:,u), 2, 2)
+                    d_cbR_${XYZ}$ (:,e - 1:e) = spread(d_cbR_${XYZ}$ (:,u), 2, 2)
+                    if (on) then
+                        call s_null_edit_end(d_cbL_${XYZ}$ (:,e - 1:e)); call s_null_edit_end(d_cbR_${XYZ}$ (:,e - 1:e))
+                    end if
+                end if
+                $:GPU_UPDATE(device='[d_cbL_' + XYZ + ', d_cbR_' + XYZ + ']')
+            end if
+        #:endfor
+
+    contains
+
+        !> columns 0 and 1 of a table: as s_compute_weno_coefficients edits them at a bc = -4 beginning
+        subroutine s_null_edit_beg(d)
+
+            real(wp), intent(inout) :: d(0:,0:)
+
+            if (weno_order == 3) then
+                d(1, 0) = 0._wp; d(0, 0) = 1._wp
+            else
+                d(1:2,0) = 0._wp; d(0, 0) = 1._wp
+                d(2, 1) = 0._wp; d(:,1) = d(:,1)/sum(d(:,1))
+            end if
+
+        end subroutine s_null_edit_beg
+
+        !> columns e - 1 and e (here 0 and 1) of a table: as s_compute_weno_coefficients edits them at a bc = -4 end
+        subroutine s_null_edit_end(d)
+
+            real(wp), intent(inout) :: d(0:,0:)
+
+            if (weno_order == 3) then
+                d(0, 1) = 0._wp; d(1, 1) = 1._wp
+            else
+                d(0, 0) = 0._wp; d(:,0) = d(:,0)/sum(d(:,0))
+                d(0:1,1) = 0._wp; d(2, 1) = 1._wp
+            end if
+
+        end subroutine s_null_edit_end
+
+    end subroutine s_weno_frame_null_weights
 
     subroutine s_pack_weno_input_arr(v_vf)
 

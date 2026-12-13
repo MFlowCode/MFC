@@ -209,6 +209,8 @@ if (MFC_SIMULATION)
     #   m_phase_change, m_mpi_common, m_start_up, m_particles_EL: bring_routine_resident SIGSEGV
     #     (IPA reads every *.acc.o in the build directory, including ones another job is writing)
     #   m_amr_regrid: kernel routines inlined into flattened host loops drop stores (garbage regrid indices)
+    #   m_cbc: wrong results whenever s_cbc's leading amr_in_fine_advance test changes form, though it never fires without
+    #     AMR (the volume fraction of a single-fluid CBC case drifted 2e-2 from 1)
     # GPU builds: apply -Oipa0 per-file to the files above. Whole-target
     # -Oipa0 is not safe for GPU builds — it breaks cross-file !$acc routine /
     # !DIR$ INLINEALWAYS device-call registration, causing runtime aborts.
@@ -224,6 +226,7 @@ if (MFC_SIMULATION)
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_start_up.fpp.f90"
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_amr_regrid.fpp.f90"
                 "${CMAKE_BINARY_DIR}/fypp/simulation/m_particles_EL.fpp.f90"
+                "${CMAKE_BINARY_DIR}/fypp/simulation/m_cbc.fpp.f90"
                 PROPERTIES COMPILE_OPTIONS "-Oipa0"
             )
         else()

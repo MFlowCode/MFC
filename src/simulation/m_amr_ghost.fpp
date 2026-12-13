@@ -251,7 +251,12 @@ contains
                 end if
             end if
             if (multi) then
-                ! volume fractions: shared limiter switch over all fluids, interpolate + clamp advb..adve-1, alpha_n = 1 - sum
+                ! volume fractions: shared limiter switch over all fluids, so the fluids' linear fills sum to the fill of the
+                ! parents' sum. Fluids advb..adve-1 are clamped to [0, 1] and the last takes its own fill plus what the clamps
+                ! removed: the ghost keeps the parents' sum. With alpha_n = 1 - sum instead, a coarse sum off 1 is hidden from the
+                ! fine side, the reflux then sets the fine interface fractions (summing to 1) on the outside coarse cell, and its
+                ! transport term
+                ! -u d(sum)/dr grows the departure where the flow enters the block (3D cylindrical droplet, dump 3708).
                 shx = .true.; shy = d2; shz = d3
                 $:GPU_LOOP(parallelism='[seq]')
                 do i = advb, adve
@@ -269,7 +274,7 @@ contains
                 end do
                 asum = 0._wp
                 $:GPU_LOOP(parallelism='[seq]')
-                do i = advb, adve - 1
+                do i = advb, adve
                     u0 = real(q_coarse(i)%sf(ci, cj, ck), wp)
                     xm = u0; xp = u0
                     if (shx) then
@@ -283,11 +288,14 @@ contains
                     if (shz) then
                         zm = real(q_coarse(i)%sf(ci, cj, ck - 1), wp); zp = real(q_coarse(i)%sf(ci, cj, ck + 1), wp)
                     end if
-                    av = min(max(f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz), 0._wp), 1._wp)
-                    amr_cons_st(fi, fj, fk, i, loc) = av
-                    asum = asum + av
+                    av = f_amr_lin(u0, xm, xp, ym, yp, zm, zp, xix, xiy, xiz)
+                    if (i < adve) then
+                        amr_cons_st(fi, fj, fk, i, loc) = min(max(av, 0._wp), 1._wp)
+                        asum = asum + av - real(amr_cons_st(fi, fj, fk, i, loc), wp)
+                    else
+                        amr_cons_st(fi, fj, fk, adve, loc) = av + asum
+                    end if
                 end do
-                amr_cons_st(fi, fj, fk, adve, loc) = 1._wp - asum
             end if
         end do
         $:END_GPU_PARALLEL_LOOP()

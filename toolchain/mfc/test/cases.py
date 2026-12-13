@@ -1227,6 +1227,43 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     def alter_bcs(dim_info):
         for bc in [-1, -2, -4, -5, -6, -7, -8, -9, -10, -11, -12, -3, -15, -16, -17]:
             cases.append(define_case_d(stack, f"bc={bc}", get_bc_mods(bc, dim_info)))
+        # a block resting on reflective / extrapolation faces (low x, high in the patches' layering axis): those faces take the
+        # solver's fill on the fine grid, and the coarse conserved ghosts past them feed the other faces' ghost fill
+        if len(dim_info[0]) >= 2:
+            ext = [dim_info[1][k] for k in ("m", "n", "p")][: len(dim_info[0])]
+            box = {}
+            for d, e in enumerate(ext, start=1):
+                half = (e + 1) // 2  # cells; a block's fine extent must fit the base grid
+                lo, hi = (0, half - 1) if d < len(ext) else (e + 1 - half, e)
+                box.update({f"amr_block_beg({d})": lo, f"amr_block_end({d})": hi})
+            blk = {"amr": "T", "amr_max_grid_size": 64, "amr_regrid_int": 0, **box}
+            # reflective, extrapolation, Riemann extrapolation, characteristic, walls (moving) and Dirichlet faces
+            face_bcs = [-2, -3, -4, -6, -8, -12, -15, -16, -17] if len(dim_info[0]) == 2 else [-2, -3, -8, -16, -17]
+            # walls and Dirichlet faces (with 2 levels, tiles and regridding below) also run a restart roundtrip against the same golden
+            for bc in face_bcs:
+                mods = {**get_bc_mods(bc, dim_info), **blk}
+                if bc in (-15, -16):
+                    mods.update({"bc_x%vb2": 0.1, "bc_y%ve1": -0.1})
+                cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces"], mods, restart_check=bc in (-16, -17)))
+            if len(dim_info[0]) == 2:
+                # null_weights edits the WENO weights at the -4 face, in the fine frame as on the coarse grid
+                cases.append(define_case_d(stack, ["bc=-4", "AMR", "block on the domain faces", "null_weights"], {**get_bc_mods(-4, dim_info), **blk, "null_weights": "T"}))
+                # viscous, no-slip, the block tiled across two ranks: seam corners and the face fill over the seam ghosts
+                visc = {**get_bc_mods(-16, dim_info), **blk, "viscous": "T", "fluid_pp(1)%Re(1)": 1.0e3, "amr_max_grid_size": 8}
+                cases.append(define_case_d(stack, ["bc=-16", "AMR", "block on the domain faces", "viscous tiled"], visc, ppn=2, restart_check=True))
+                # a smaller corner block: the static builder nests the level-2 block untiled, on the same faces
+                two = {**blk, "amr_max_level": 2, "amr_max_blocks": 4, "amr_block_beg(1)": 0, "amr_block_end(1)": 11}
+                two.update({"amr_block_beg(2)": ext[1] - 11, "amr_block_end(2)": ext[1]})
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(-2, dim_info), **two}))
+                for bc in (-16, -17):
+                    cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(bc, dim_info), **two}, restart_check=True))
+                regrid = {**blk, "amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid"], {**get_bc_mods(-2, dim_info), **regrid}, restart_check=True))
+                # quartic prolongation with WENO3: the coarse patch reaches past the buff_size (3) ghost layers, so blocks, the initial
+                # one included, stay buff_size cells off the faces instead of resting on them (this used to abort at startup)
+                off = {"amr_block_beg(1)": 3, "amr_block_end(1)": ext[0] // 2, "amr_block_beg(2)": ext[1] // 2, "amr_block_end(2)": ext[1] - 3}
+                quart = {**get_bc_mods(-2, dim_info), **regrid, **off, "amr_prolong": 2, "weno_order": 3}
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid", "quartic"], quart))
 
     def alter_grcbc(dim_info):
         if len(dim_info[0]) == 1:
@@ -7150,6 +7187,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             {**amr_1d_base, "amr_regrid_int": 0, "amr_max_grid_size": 64, "parallel_io": "F"},
         )
         cases.append(define_case_d(stack, "", {}, ppn=2, honor_io_keys=True))
+        stack.pop()
+
+        # A uniform two-fluid flow entering a static block, with volume fractions summing to 1.01: the state must stay uniform.
+        # A ghost closure alpha_n = 1 - sum hid the coarse sum from the fine side, and the reflux of the interface fractions then
+        # drifted the coarse cell outside the inflow face (the 3D cylindrical droplet blew up this way).
+        sum_off = {**amr_1d_base, "num_fluids": 2, "mpp_lim": "T", "fluid_pp(2)%gamma": 1.5, "fluid_pp(2)%pi_inf": 0.0}
+        sum_off.update({"amr_regrid_int": 0, "t_step_stop": 50, "t_step_save": 50})
+        for i in (1, 2, 3):
+            sum_off.update({f"patch_icpp({i})%{k}": v for k, v in (("vel(1)", -0.5), ("pres", 1.0), ("alpha(1)", 0.3), ("alpha(2)", 0.71))})
+            sum_off.update({f"patch_icpp({i})%alpha_rho(1)": 0.3, f"patch_icpp({i})%alpha_rho(2)": 0.71})
+        stack.push("AMR -> 1D -> two fluids -> volume fractions summing to 1.01 -> inflow", sum_off)
+        cases.append(define_case_d(stack, "", {}))
         stack.pop()
 
         # body forces: accel is evaluated at the coarse stage time t_rhs on the fine blocks, as in the coarse RK3 stages
