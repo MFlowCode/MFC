@@ -451,6 +451,10 @@ contains
 
         integer :: j, k, l
 
+        ! Prevent recursive inlining that CCE fails to handle
+
+        $:CRAY_DIR('NOINLINE s_mg_cycle')
+
         call nvtxStartRange("PROJ-VCYCLE")
         call s_mg_zero(1, mg_lev(1)%corr)
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')

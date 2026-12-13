@@ -26,8 +26,9 @@ module m_multigrid_exchange
     $:GPU_DECLARE(create='[mg_send_buf, mg_recv_buf]')
     !> Each side's action (mg_side_none, mg_side_pack or mg_side_self) and its offset in mg_send_buf and mg_recv_buf by level;
     !! message i goes to rank mg_msg_rank(i), from mg_send_beg + 1 for mg_send_len values, and arrives at mg_recv_beg + 1 for
-    !! mg_recv_len
+    !! mg_recv_len. mg_buf_len is what a level's messages fill of either buffer
     integer                          :: mg_num_msg
+    integer, dimension(mg_maxlev)    :: mg_buf_len
     integer, dimension(6)            :: mg_side_mode, mg_msg_rank
     integer, dimension(6, mg_maxlev) :: mg_send_off, mg_recv_off
     integer, dimension(6, mg_maxlev) :: mg_send_beg, mg_send_len, mg_recv_beg, mg_recv_len
@@ -75,6 +76,7 @@ contains
                 end do
                 mg_recv_len(i, lv) = tot - mg_recv_beg(i, lv)
             end do
+            mg_buf_len(lv) = tot
         end do
         $:GPU_UPDATE(device='[mg_side_mode, mg_send_off, mg_recv_off]')
 
@@ -88,9 +90,6 @@ contains
 
         real(wp), dimension(-mg_ghost_x:mg_nx(lv) - 1 + mg_ghost_x,-mg_ghost_y:mg_ny(lv) - 1 + mg_ghost_y, &
              & -mg_ghost_z:mg_nz(lv) - 1 + mg_ghost_z), intent(inout) :: v
-#ifdef MFC_MPI
-        integer :: nt
-#endif
 
         call nvtxStartRange("PROJ-MG-EXCHANGE")
         call s_mg_sides(lv, v, unpack=.false.)
@@ -102,11 +101,9 @@ contains
                     call s_mg_sendrecv(lv, mg_send_buf, mg_recv_buf)
                 #:endcall GPU_HOST_DATA
             else
-                nt = mg_send_beg(mg_num_msg, lv) + mg_send_len(mg_num_msg, lv)
-                $:GPU_UPDATE(host='[mg_send_buf(1:nt)]')
+                $:GPU_UPDATE(host='[mg_send_buf(1:mg_buf_len(lv))]')
                 call s_mg_sendrecv(lv, mg_send_buf, mg_recv_buf)
-                nt = mg_recv_beg(mg_num_msg, lv) + mg_recv_len(mg_num_msg, lv)
-                $:GPU_UPDATE(device='[mg_recv_buf(1:nt)]')
+                $:GPU_UPDATE(device='[mg_recv_buf(1:mg_buf_len(lv))]')
             end if
 #endif
             call s_mg_sides(lv, v, unpack=.true.)
