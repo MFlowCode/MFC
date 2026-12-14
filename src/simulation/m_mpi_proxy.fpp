@@ -480,6 +480,7 @@ contains
                     if (f_within_cell_of_face(pos(k, dir), dir, 1)) near_face(dir) = 1
                 end if
             end do
+            if (all(near_face == 0)) cycle
 
             ! a neighbor shares the near faces when each of its offsets is zero or points toward a near face
             do l = 1, n_neighbors
