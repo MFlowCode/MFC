@@ -858,7 +858,7 @@ contains
 
         call nvtxStartRange("LAG-BC")
         call nvtxStartRange("LAG-BC-DEV2HOST")
-        $:GPU_UPDATE(host='[' + PARTICLE_STATE_LIST + ']')
+        call s_copy_particle_state_to_host(n_el_particles_loc)
         call nvtxEndRange
 
         ! Handle MPI transfer of particles going to another processor's local domain
@@ -905,7 +905,7 @@ contains
         end if
 
         call nvtxStartRange("LAG-BC-HOST2DEV")
-        $:GPU_UPDATE(device='[' + PARTICLE_STATE_LIST + ']')
+        call s_copy_particle_state_to_device(n_el_particles_loc + n_halo_particles)
         call nvtxEndRange
 
         call s_smear_field_contributions(bc_type, part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, .true.)
@@ -913,6 +913,43 @@ contains
         call nvtxEndRange  ! LAG-BC
 
     end subroutine s_enforce_EL_particles_boundary_conditions
+
+    !> Copy the state of the first n_stored particles from the device to the host, one contiguous column at a time.
+    impure subroutine s_copy_particle_state_to_host(n_stored)
+
+        integer, intent(in) :: n_stored
+
+        if (n_stored > 0) then
+            #:for NAME, T, DIMS in PARTICLE_STATE
+                #:for I in range(1, int(DIMS[0][2:]) + 1) if len(DIMS) > 0 else [0]
+                    #:for J in range(1, int(DIMS[1][2:]) + 1) if len(DIMS) > 1 else [0]
+                        #:set COLUMN = NAME + '(1:n_stored' + (', ' + str(I) if I else '') + (', ' + str(J) if J else '') + ')'
+                        $:GPU_UPDATE(host='[' + COLUMN + ']')
+                    #:endfor
+                #:endfor
+            #:endfor
+        end if
+
+    end subroutine s_copy_particle_state_to_host
+
+    !> Copy the owned particle count and the state of the first n_stored particles from the host to the device.
+    impure subroutine s_copy_particle_state_to_device(n_stored)
+
+        integer, intent(in) :: n_stored
+
+        $:GPU_UPDATE(device='[n_el_particles_loc]')
+        if (n_stored > 0) then
+            #:for NAME, T, DIMS in PARTICLE_STATE
+                #:for I in range(1, int(DIMS[0][2:]) + 1) if len(DIMS) > 0 else [0]
+                    #:for J in range(1, int(DIMS[1][2:]) + 1) if len(DIMS) > 1 else [0]
+                        #:set COLUMN = NAME + '(1:n_stored' + (', ' + str(I) if I else '') + (', ' + str(J) if J else '') + ')'
+                        $:GPU_UPDATE(device='[' + COLUMN + ']')
+                    #:endfor
+                #:endfor
+            #:endfor
+        end if
+
+    end subroutine s_copy_particle_state_to_device
 
     !> Copy time level src into dest (1: committed u^n, 2: stage value)
     impure subroutine s_copy_particle_time_level(dest, src)
