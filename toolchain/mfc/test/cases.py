@@ -3093,6 +3093,44 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 )
             )
 
+            # length/min_dist = 9.09: pairs across a periodic face must still be checked when the ratio is not an integer (#1884)
+            if num_fluids == 1:
+                cases.append(
+                    define_case_d(
+                        stack,
+                        "IBM -> Particle Cloud -> Box -> Periodic",
+                        {
+                            "ib": "T",
+                            "num_ibs": 0,
+                            "num_particle_clouds": 1,
+                            "fd_order": 2,
+                            "ib_state_wrt": "T",
+                            "ib_force_wrt": "T",
+                            "n": 49,
+                            "bc_x%beg": -1,
+                            "bc_x%end": -1,
+                            "bc_y%beg": -1,
+                            "bc_y%end": -1,
+                            "particle_cloud(1)%cloud_geometry": 1,
+                            "particle_cloud(1)%packing_method": 1,
+                            "particle_cloud(1)%periodic": 1,
+                            "particle_cloud(1)%x_centroid": 0.5,
+                            "particle_cloud(1)%y_centroid": 0.5,
+                            "particle_cloud(1)%length_x": 1.0,
+                            "particle_cloud(1)%length_y": 1.0,
+                            "particle_cloud(1)%num_particles": 40,
+                            "particle_cloud(1)%radius": 0.04,
+                            "particle_cloud(1)%mass": 1.0,
+                            "particle_cloud(1)%min_spacing": 0.03,
+                            "particle_cloud(1)%moving_ibm": 0,
+                            "particle_cloud(1)%seed": 12345,
+                            "patch_icpp(1)%vel(1)": 0.001,
+                            "patch_icpp(2)%vel(1)": 0.001,
+                            "patch_icpp(3)%vel(1)": 0.001,
+                        },
+                    )
+                )
+
             # Restart roundtrip regression: particle-cloud beds must survive a restart, not just namelist patch_ib patches -
             # pre_process now generates them once and simulation reads that layout back on every start (fresh or restart).
             cases.append(
