@@ -41,6 +41,9 @@ jobs:
         cmake -S . -B build -G Ninja --install-prefix="$(pwd)/build/install" -D MFC_DOCUMENTATION=ON
         ninja -C build install
 
+    - name: Check rendered documentation
+      run: python3 toolchain/mfc/lint_docs.py --html build/documentation --warnings build/documentation-doxygen-warnings.log
+
     - name: Verify essential site files
       run: |
         for f in index.html 404.html robots.txt; do

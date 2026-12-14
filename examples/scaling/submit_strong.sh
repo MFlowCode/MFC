@@ -65,7 +65,7 @@ for N in "${NODES[@]}"; do
 set -e
 set -x
 
-. ./mfc.sh load -c f -m g
+. ./mfc.sh load -c fcce -m g
 
 cd "\$SLURM_SUBMIT_DIR"
 

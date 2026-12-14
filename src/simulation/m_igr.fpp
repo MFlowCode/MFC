@@ -23,15 +23,16 @@ module m_igr
 
     !> @cond
 #ifdef __NVCOMPILER_GPU_UNIFIED_MEM
-    integer, dimension(3)                                   :: nv_uvm_temp_on_gpu
-    real(wp), pointer, contiguous, dimension(:,:,:)         :: jac, jac_rhs, jac_old
-    real(wp), allocatable, dimension(:,:,:), pinned, target :: jac_host
-    real(wp), allocatable, dimension(:,:,:), pinned, target :: jac_rhs_host
-    real(wp), allocatable, dimension(:,:,:), pinned, target :: jac_old_host
+    integer, dimension(3)                                    :: nv_uvm_temp_on_gpu
+    real(stp), pointer, contiguous, dimension(:,:,:)         :: jac
+    real(wp), pointer, contiguous, dimension(:,:,:)          :: jac_rhs, jac_old
+    real(stp), allocatable, dimension(:,:,:), pinned, target :: jac_host
+    real(wp), allocatable, dimension(:,:,:), pinned, target  :: jac_rhs_host
+    real(wp), allocatable, dimension(:,:,:), pinned, target  :: jac_old_host
 #else
     !> @endcond
-    real(wp), allocatable, target, dimension(:,:,:) :: jac
-    real(wp), allocatable, dimension(:,:,:)         :: jac_rhs, jac_old
+    real(stp), allocatable, target, dimension(:,:,:) :: jac
+    real(wp), allocatable, dimension(:,:,:)          :: jac_rhs, jac_old
     $:GPU_DECLARE(create='[jac, jac_rhs, jac_old]')
     !> @cond
 #endif
@@ -331,7 +332,7 @@ contains
 
             ! AMR fine advance: the jac ghost shell holds frozen Dirichlet data from the coarse sigma (s_amr_igr_swap_sigma); a
             ! BC/halo populate would write coarse-indexed data on the swapped block grid
-            if (.not. amr_in_fine_advance) call s_populate_F_igr_buffers(bc_type, jac_sf)
+            if (.not. amr_in_fine_advance) call s_populate_scalar_buffers(bc_type, jac_sf)
 
             if (igr_iter_solver == 1) then  ! Jacobi iteration
                 $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)

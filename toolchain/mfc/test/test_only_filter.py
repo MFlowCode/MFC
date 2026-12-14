@@ -23,7 +23,8 @@ way, two hours into a Frontier job.
 
 import types
 
-from mfc.test.test import case_filter_labels
+from mfc import state
+from mfc.test.test import _filter_only, case_filter_labels
 
 
 class _FakeCase:
@@ -60,6 +61,13 @@ def test_a_chemistry_case_is_labeled_chemistry_without_saying_so_in_its_trace():
     assert "Chemistry" in case_filter_labels(case, include_chemistry=True)
 
 
+def test_a_chemistry_case_is_labeled_with_its_mechanism_file():
+    """CI builds each mechanism's binary in its own process with -o Chemistry <file>."""
+    case = _FakeCase("2D -> Example -> ibm_reacting_surface", {"chemistry": "T", "cantera_file": "/x/carbon_gasphase_reduced_gri11.yaml"})
+
+    assert {"Chemistry", "carbon_gasphase_reduced_gri11.yaml"} <= case_filter_labels(case, include_chemistry=True)
+
+
 def test_a_non_chemistry_case_is_not_labeled_chemistry():
     case = _FakeCase("2D -> Example -> rayleigh_taylor")
 
@@ -84,3 +92,15 @@ def test_the_case_is_not_built_when_chemistry_was_not_asked_for():
     case_filter_labels(case)
 
     assert case.to_case_calls == 0
+
+
+def test_a_bang_label_excludes_the_cases_that_carry_it(monkeypatch):
+    """Frontier AMD builds -o Chemistry h2o2.yaml and -o Chemistry '!h2o2.yaml' side by side: every mechanism, once."""
+    h2o2 = _FakeCase("1D -> Chemistry", {"chemistry": "T", "cantera_file": "h2o2.yaml"}, "00000001")
+    carbon = _FakeCase("2D -> Example", {"chemistry": "T", "cantera_file": "/x/carbon_gasphase_reduced_gri11.yaml"}, "00000002")
+    inert = _FakeCase("2D -> Example", {}, "00000003")
+    monkeypatch.setitem(state.gARG, "only", ["Chemistry", "!h2o2.yaml"])
+
+    kept, skipped = _filter_only([h2o2, carbon, inert], [])
+
+    assert kept == [carbon] and skipped == [h2o2, inert]

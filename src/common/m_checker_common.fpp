@@ -5,7 +5,7 @@
 #:include 'case.fpp'
 #:include 'macros.fpp'
 
-!> @brief Shared input validation checks for grid dimensions and AMD GPU compiler limits
+!> @brief Shared input validation checks for grid dimensions and the fixed-bound limits (amdflang, Intel GPUs)
 module m_checker_common
 
     use m_global_parameters
@@ -26,8 +26,8 @@ contains
         integer(kind=8), intent(in) :: n_global
 
         if (check_total_cells) call s_check_total_cells(n_global)
-        #:if USING_AMD
-            call s_check_amd
+        #:if FIXED_BOUNDS
+            call s_check_fixed_bounds
         #:endif
 
     end subroutine s_check_inputs_common
@@ -48,17 +48,17 @@ contains
 
     end subroutine s_check_total_cells
 
-    !> Check that simulation parameters stay within AMD GPU compiler limits when case optimization is disabled.
-    impure subroutine s_check_amd
+    !> Check that parameters fit the fixed array bounds (FIXED_BOUNDS: amdflang, Intel GPU) when case optimization is disabled.
+    impure subroutine s_check_fixed_bounds
 
         #:if not MFC_CASE_OPTIMIZATION
-            @:PROHIBIT(num_fluids > 3, "num_fluids <= 3 for AMDFLang when Case optimization is off")
-            @:PROHIBIT((bubbles_euler .or. bubbles_lagrange) .and. nb > 3, "nb <= 3 for AMDFLang when Case optimization is off")
+            @:PROHIBIT(num_fluids > 3, "num_fluids <= 3 on this compiler when Case optimization is off")
+            @:PROHIBIT((bubbles_euler .or. bubbles_lagrange) .and. nb > 3, "nb <= 3 on this compiler when Case optimization is off")
             ! HLLC's star states and the CBC L vectors have no other bound.
             @:PROHIBIT(sys_size > ${AMD_SYS_SIZE_MAX}$, &
-                       & "sys_size <= ${AMD_SYS_SIZE_MAX}$ for AMDFLang when Case optimization is off")
+                       & "sys_size <= ${AMD_SYS_SIZE_MAX}$ on this compiler when Case optimization is off")
         #:endif
 
-    end subroutine s_check_amd
+    end subroutine s_check_fixed_bounds
 
 end module m_checker_common

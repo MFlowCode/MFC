@@ -18,14 +18,15 @@ module m_rhs
     use m_eos
     use m_weno
     use m_constants, only: riemann_solver_hll, riemann_solver_hlld, model_eqns_6eq, int_comp_mthinc, recon_type_weno, &
-        & recon_type_muscl, coupling_two_way
+        & recon_type_muscl, coupling_one_way, coupling_two_way
     use m_muscl
     use m_riemann_solvers
-    use m_riemann_state, only: flux_rsx_vf, flux_src_rsx_vf, flux_gsrc_rsx_vf
+    use m_riemann_state, only: flux_rs_vf, flux_src_rs_vf, flux_gsrc_rs_vf, flux_axis_vf, axis_face_split, s_split_axis_flux
     use m_cbc
     use m_bubbles_EE
     use m_bubbles_EL
     use m_particles_EL
+    use m_euler_lagrange, only: f_lag_frame_on
     use m_qbmm
     use m_hypoelastic
     use m_acoustic_src
@@ -58,8 +59,10 @@ module m_rhs
     $:GPU_DECLARE(create='[cons_copy_idx]')
     !> Set once at init. True when a q_cons_qp reader is on: qbmm, acoustic_source, bubbles_euler (incl. mpp_lim), euler_lagrange
     !! (bubbles or particles), chemistry, reactive_burn, cont_damage. Each call site below is marked "needs cons_copy_all".
-    logical            :: cons_copy_all
-    type(vector_field) :: q_prim_qp  !< Primitive variables at cell-interior quadrature points
+    logical :: cons_copy_all
+    !> The current frame's body markers: ib_markers, or ib_markers_fine during the AMR fine advance (set by s_compute_rhs)
+    type(integer_field), pointer :: rhs_marks => null()
+    type(vector_field)           :: q_prim_qp  !< Primitive variables at cell-interior quadrature points
     $:GPU_DECLARE(create='[q_prim_qp]')
 
     !> @name The first-order spatial derivatives of the primitive variables at cell- interior Gaussian quadrature points. These are
@@ -136,11 +139,11 @@ module m_rhs
     $:GPU_DECLARE(create='[alf_sum]')
 
     real(wp), allocatable, dimension(:,:,:)   :: blkmod1, blkmod2, alpha1, alpha2, Kterm
-    real(wp), allocatable, dimension(:,:,:,:) :: qL_rsx_vf, qR_rsx_vf
-    real(wp), allocatable, dimension(:,:,:,:) :: dqL_rsx_vf, dqR_rsx_vf
+    real(wp), allocatable, dimension(:,:,:,:) :: qL_rs_vf, qR_rs_vf
+    real(wp), allocatable, dimension(:,:,:,:) :: dqL_rs_vf, dqR_rs_vf
     $:GPU_DECLARE(create='[blkmod1, blkmod2, alpha1, alpha2, Kterm]')
-    $:GPU_DECLARE(create='[qL_rsx_vf, qR_rsx_vf]')
-    $:GPU_DECLARE(create='[dqL_rsx_vf, dqR_rsx_vf]')
+    $:GPU_DECLARE(create='[qL_rs_vf, qR_rs_vf]')
+    $:GPU_DECLARE(create='[dqL_rs_vf, dqR_rs_vf]')
 
     integer :: iglob
     $:GPU_DECLARE(create='[iglob]')
@@ -338,14 +341,17 @@ contains
                                    & idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
                         @:ALLOCATE(qR_prim(i)%vf(l)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, &
                                    & idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
+                        ! Zeroed: the gradient's outer ghost cells read faces the reconstruction never writes
+                        qL_prim(i)%vf(l)%sf = 0._wp
+                        qR_prim(i)%vf(l)%sf = 0._wp
                     end do
                 end if
                 @:ACC_SETUP_VFs(qL_prim(i), qR_prim(i))
             end do
 
-            @:ALLOCATE(qL_rsx_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+            @:ALLOCATE(qL_rs_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, 1:sys_size))
-            @:ALLOCATE(qR_rsx_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+            @:ALLOCATE(qR_rs_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, 1:sys_size))
 
             if (.not. viscous) then
@@ -453,9 +459,9 @@ contains
                 end do
 
                 if (weno_Re_flux) then
-                    @:ALLOCATE(dqL_rsx_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                    @:ALLOCATE(dqL_rs_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                                & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, eqn_idx%mom%beg:eqn_idx%mom%end))
-                    @:ALLOCATE(dqR_rsx_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                    @:ALLOCATE(dqR_rs_vf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                                & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, eqn_idx%mom%beg:eqn_idx%mom%end))
                 end if
             else
@@ -611,7 +617,7 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout)                                     :: rhs_vf
         real(stp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: pb_in
 
-        ! TODO :: I think these other two variables need to be stp as well, but it doesn't compile like that right now
+        ! rhs_pb and rhs_mv are kept as wp: declaring them stp (like pb_in/mv_in) currently fails to compile
         real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: rhs_pb
         real(stp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: mv_in
         real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: rhs_mv
@@ -630,6 +636,8 @@ contains
 
         call nvtxStartRange("COMPUTE-RHS")
 
+        rhs_marks => ib_markers
+        if (amr_in_fine_advance) rhs_marks => ib_markers_fine
         cv_int = idwint
         if (amr_cons_ghosts_valid) then  ! the cons halo fills only the rank-boundary faces
             #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
@@ -669,11 +677,14 @@ contains
                             do i = eqn_idx%adv%beg, eqn_idx%adv%end - 1
                                 alf_sum%sf(j, k, l) = alf_sum%sf(j, k, l) + q_cons_qp%vf(i)%sf(j, k, l)
                             end do
-                            $:GPU_LOOP(parallelism='[seq]')
-                            do i = eqn_idx%adv%beg, eqn_idx%adv%end - 1
-                                q_cons_qp%vf(i)%sf(j, k, l) = q_cons_qp%vf(i)%sf(j, k, &
-                                             & l)*(1._wp - q_cons_qp%vf(eqn_idx%alf)%sf(j, k, l))/alf_sum%sf(j, k, l)
-                            end do
+                            ! Zero only in ghost cells not yet filled before the first step; they are refilled below
+                            if (alf_sum%sf(j, k, l) > 0._wp) then
+                                $:GPU_LOOP(parallelism='[seq]')
+                                do i = eqn_idx%adv%beg, eqn_idx%adv%end - 1
+                                    q_cons_qp%vf(i)%sf(j, k, l) = q_cons_qp%vf(i)%sf(j, k, &
+                                                 & l)*(1._wp - q_cons_qp%vf(eqn_idx%alf)%sf(j, k, l))/alf_sum%sf(j, k, l)
+                                end do
+                            end if
                         end do
                     end do
                 end do
@@ -694,7 +705,7 @@ contains
                 call s_convert_conservative_to_primitive_variables(q_cons_vf, q_T_sf, q_prim_qp%vf, cv_int)
             end if
             call nvtxEndRange
-            if (ib .and. chemistry .and. chem_params%diffusion) call s_ibm_set_conduction_temperature(q_T_sf)
+            if (ib .and. chemistry .and. chem_params%diffusion) call s_ibm_conduction_temperature(q_T_sf, .true.)
 
             call nvtxStartRange("RHS-COMMUNICATION")
             call s_populate_variables_buffers(bc_type, q_prim_qp%vf, pb_in, mv_in, q_T_sf, skip_mpi=amr_cons_ghosts_valid)
@@ -714,7 +725,7 @@ contains
 
         if ((viscous .and. .not. igr)) then
             call nvtxStartRange("RHS-VISCOUS")
-            call s_get_viscous(qL_rsx_vf, dqL_prim_dx_n, dqL_prim_dy_n, dqL_prim_dz_n, qL_prim, qR_rsx_vf, dqR_prim_dx_n, &
+            call s_get_viscous(qL_rs_vf, dqL_prim_dx_n, dqL_prim_dy_n, dqL_prim_dz_n, qL_prim, qR_rs_vf, dqR_prim_dx_n, &
                                & dqR_prim_dy_n, dqR_prim_dz_n, qR_prim, q_prim_qp, dq_prim_dx_qp, dq_prim_dy_qp, dq_prim_dz_qp, &
                                & idwbuff(1), idwbuff(2), idwbuff(3))
             call nvtxEndRange
@@ -775,13 +786,15 @@ contains
                         call nvtxEndRange
                     end if
 
-                    ! RHS for chemistry species diffusion (face fluxes into flux_src_rsx_vf); runs before the AMR capture so
+                    ! RHS for chemistry species diffusion (face fluxes into flux_src_rs_vf); runs before the AMR capture so
                     ! refluxing sees the total advection+diffusion flux
                     if (chemistry .and. chem_params%diffusion) then
                         call nvtxStartRange("RHS-CHEM-DIFFUSION")
-                        call s_compute_chemistry_diffusion_flux(id, q_prim_qp%vf, flux_src_rsx_vf, irx, iry, irz, q_T_sf, &
-                                                                & ib_markers, ib_wall_src(ibw_a), merge(merge(2, 1, &
-                                                                & ib_flux_wall), 0, ib))
+                        if (id == 2 .and. viscous) call s_split_axis_flux(-1._wp)
+                        call s_compute_chemistry_diffusion_flux(id, q_prim_qp%vf, flux_src_rs_vf, irx, iry, irz, q_T_sf, &
+                                                                & rhs_marks, ib_wall_src(ibw_a), merge(merge(2, 1, ib_flux_wall), &
+                                                                & 0, ib))
+                        if (id == 2 .and. viscous) call s_split_axis_flux(1._wp)
                         call nvtxEndRange
                     end if
 
@@ -793,7 +806,7 @@ contains
                     end if
 
                     ! AMR refluxing: record the c/f boundary-face fluxes as assembled above (after s_cbc and all flux_src
-                    ! contributions), before the next direction's sweep overwrites the shared flux_rsx_vf
+                    ! contributions), before the next direction's sweep overwrites the shared flux_rs_vf
                     if (amr) call s_amr_capture_boundary_flux(id, stage)
 
                     ! Viscous stress contribution to RHS
@@ -806,11 +819,9 @@ contains
 
                     ! Momentum (IB forces) and energy/mass (thermal_bc = 3, ib_heat_wrt) the fluid exchanges with each IB through
                     ! this direction's faces, on every AMR level with that level's markers.
-                    if (amr_in_fine_advance) then
-                        call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, ib_markers_fine)
-                    else
-                        call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, ib_markers)
-                    end if
+                    call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, rhs_marks)
+                    ! inj_tau: the injection ports' mass flow through this direction's faces
+                    if (inj_ctl) call s_accumulate_inj_port_flow(id, stage)
 
                     ! Bubble dynamics source terms
                     if (bubbles_euler) then
@@ -863,12 +874,8 @@ contains
                 call nvtxStartRange("RHS-ADVECTION-SRC")
                 call s_compute_advection_source_term(id, rhs_hatR_vf, q_cons_qp, q_prim_qp, .false.)
                 call nvtxEndRange
-                ! flux_rsx_vf holds the hat_L set and flux_hatR_rsx_vf the hat_R set, each the RHS's at its own faces
-                if (amr_in_fine_advance) then
-                    call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, ib_markers_fine)
-                else
-                    call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, ib_markers)
-                end if
+                ! flux_rs_vf holds the hat_L set and flux_hatR_rs_vf the hat_R set, each the RHS's at its own faces
+                call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, rhs_marks)
             end do
 
             $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=4)
@@ -892,20 +899,16 @@ contains
         end if
         ! END: Dimensional Splitting Loop
 
+        if (viscous .and. bodyForces .and. .not. igr) call s_remove_mts_dissipation(q_prim_qp%vf, q_T_sf, rhs_vf, &
+            & dq_prim_dx_qp(1)%vf, dq_prim_dy_qp(1)%vf, dq_prim_dz_qp(1)%vf, rhs_marks)
+
         ! RHS additions for hypoelasticity (interface-consistent path, after all sweeps)
         if (hypo_nc_mode == hypo_nc_mode_interface) then
             call nvtxStartRange("RHS-HYPOELASTICITY-IFACE")
             call s_compute_hypoelastic_rhs_iface(q_prim_qp%vf, rhs_vf, nc_iface_vel_n)
             call nvtxEndRange
         end if
-        if (ib) then
-            ! a fine block (or batched slab) uses its own markers ib_markers_fine (m_ibm), not the coarse ib_markers
-            if (amr_in_fine_advance) then
-                call s_zero_rhs_at_body(ib_markers_fine, rhs_vf)
-            else
-                call s_zero_rhs_at_body(ib_markers, rhs_vf)
-            end if
-        end if
+        if (ib) call s_zero_rhs_at_body(rhs_marks, rhs_vf)
 
         ! Additional Physics and Source Terms Additions for acoustic_source
         if (acoustic_source) then
@@ -925,15 +928,15 @@ contains
 
         ! ptil is a probe-output diagnostic only, so evaluate it only when probes are on.
         ! This sits outside the source-term branch above so that the qbmm and adap_dt
-        ! paths, which skip that branch, still get a filled ptil.
-        if (bubbles_euler .and. probe_wrt) then
+        ! paths, which skip that branch, still get a filled ptil. The probes read level 0's ptil.
+        if (bubbles_euler .and. probe_wrt .and. .not. amr_in_fine_advance) then
             ! needs cons_copy_all
             call s_compute_ptilde(q_cons_qp%vf(1:sys_size), q_prim_qp%vf(1:sys_size))
         end if
 
-        ! Lagrangian bubbles couple on the coarse grid only: skip the EL hooks during the fine advance (positions would map to wrong
-        ! cells on the swapped block grid)
-        if (bubbles_lagrange .and. .not. amr_in_fine_advance) then
+        ! Lagrangian bubbles: each frame (level 0, or a block whose footprint the cloud reaches) advances the bubbles it owns
+        if (bubbles_lagrange .and. f_lag_frame_on()) then
+            call s_bubbles_EL_rhs_frame(.true.)
             if (.not. adap_dt) then
                 call nvtxStartRange("RHS-EL-BUBBLES-DYN")
                 call s_compute_bubble_EL_dynamics(q_prim_qp%vf(1:sys_size), bc_type)
@@ -946,23 +949,27 @@ contains
                 call s_compute_bubbles_EL_source(q_cons_qp%vf(1:sys_size), q_prim_qp%vf(1:sys_size), rhs_vf)
                 call nvtxEndRange
             end if
+            call s_bubbles_EL_rhs_frame(.false.)
         end if
 
         ! The face fluxes are formed: the ghosts' own temperatures back for the reaction source and the split chemistry (the set
         ! call is inside the .not. igr conversion above, and ib is not supported with igr)
-        if (ib .and. chemistry .and. chem_params%diffusion .and. .not. igr) call s_ibm_restore_conduction_temperature(q_T_sf)
+        if (ib .and. chemistry .and. chem_params%diffusion .and. .not. igr) call s_ibm_conduction_temperature(q_T_sf, .false.)
 
-        if (particles_lagrange) then
+        ! Lagrangian particles: as the bubbles
+        if (particles_lagrange .and. f_lag_frame_on()) then
+            call s_particles_EL_rhs_frame(.true.)
             call nvtxStartRange("RHS-EL-PARTICLES-DYN")
             call s_compute_particles_EL_dynamics(q_prim_qp%vf(1:sys_size), bc_type, stage)
             call nvtxEndRange
 
-            if (particle_params%coupling == coupling_two_way) then
+            if (particle_params%coupling /= coupling_one_way) then  ! two-way or four-way
                 call nvtxStartRange("RHS-EL-PARTICLES-SRC")
                 ! needs cons_copy_all
                 call s_compute_particles_EL_source(q_cons_qp%vf(1:sys_size), q_prim_qp%vf(1:sys_size), rhs_vf)
                 call nvtxEndRange
             end if
+            call s_particles_EL_rhs_frame(.false.)
         end if
 
         ! When reaction_substeps > 0 the reaction source is integrated by operator splitting
@@ -1024,16 +1031,19 @@ contains
 
         call nvtxStartRange("RHS-RECONSTRUCTION")
 
-        if (.not. surface_tension) then
+        ! The capillary stress model reconstructs the pressure at first order. The balanced-force model needs it at the order of
+        ! the colour function: its flux takes p - sigma*kappa_f*c, uniform at a drop's equilibrium only if p and c are
+        ! reconstructed alike.
+        if (.not. surface_tension .or. surface_tension_model == surface_tension_model_csf) then
             if ((.not. weno_Re_flux) .or. int_comp > 0) then
                 ! Reconstruct densitiess
                 iv%beg = 1; iv%end = sys_size
                 ! q_prim_qp is unchanged across sweeps, so sweeps 2-3 reuse the packed input; WENO viscous fluxes repack it
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(1:sys_size), qL_rsx_vf, qR_rsx_vf, id, &
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(1:sys_size), qL_rs_vf, qR_rs_vf, id, &
                                                         & packed=id > 1 .and. .not. weno_Re_flux)
             else
                 iv%beg = 1; iv%end = eqn_idx%cont%end
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
 
                 iv%beg = eqn_idx%mom%beg; iv%end = eqn_idx%mom%end; iglob = id
                 $:GPU_UPDATE(device='[iv, iglob]')
@@ -1043,8 +1053,8 @@ contains
                     do l = idwbuff(3)%beg, idwbuff(3)%end
                         do k = idwbuff(2)%beg, idwbuff(2)%end
                             do j = idwbuff(1)%beg, idwbuff(1)%end
-                                qL_rsx_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
-                                qR_rsx_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
+                                qL_rs_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
+                                qR_rs_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
                             end do
                         end do
                     end do
@@ -1052,28 +1062,28 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
 
                 iv%beg = eqn_idx%E; iv%end = sys_size
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
             end if
         else
             if (int_comp > 0) then
                 ! THINC reads cont and adv from v_rs_ws; must reconstruct full sys_size range to populate both
                 iv%beg = 1; iv%end = sys_size
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(1:sys_size), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(1:sys_size), qL_rs_vf, qR_rs_vf, id)
                 ! Surface tension requires first-order energy; overwrite the higher-order result from the full pass above
                 iv%beg = eqn_idx%E; iv%end = eqn_idx%E
-                call s_reconstruct_cell_boundary_values_first_order(q_prim_qp%vf(eqn_idx%E), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values_first_order(q_prim_qp%vf(eqn_idx%E), qL_rs_vf, qR_rs_vf, id)
             else if ((.not. weno_Re_flux)) then
                 iv%beg = 1; iv%end = eqn_idx%E - 1
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
 
                 iv%beg = eqn_idx%E; iv%end = eqn_idx%E
-                call s_reconstruct_cell_boundary_values_first_order(q_prim_qp%vf(eqn_idx%E), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values_first_order(q_prim_qp%vf(eqn_idx%E), qL_rs_vf, qR_rs_vf, id)
 
                 iv%beg = eqn_idx%E + 1; iv%end = sys_size
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
             else
                 iv%beg = 1; iv%end = eqn_idx%cont%end
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
 
                 iv%beg = eqn_idx%mom%beg; iv%end = eqn_idx%mom%end; iglob = id
                 $:GPU_UPDATE(device='[iv, iglob]')
@@ -1083,8 +1093,8 @@ contains
                     do l = idwbuff(3)%beg, idwbuff(3)%end
                         do k = idwbuff(2)%beg, idwbuff(2)%end
                             do j = idwbuff(1)%beg, idwbuff(1)%end
-                                qL_rsx_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
-                                qR_rsx_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
+                                qL_rs_vf(j, k, l, i) = qL_prim(iglob)%vf(i)%sf(j, k, l)
+                                qR_rs_vf(j, k, l, i) = qR_prim(iglob)%vf(i)%sf(j, k, l)
                             end do
                         end do
                     end do
@@ -1092,41 +1102,80 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
 
                 iv%beg = eqn_idx%E; iv%end = eqn_idx%E
-                call s_reconstruct_cell_boundary_values_first_order(q_prim_qp%vf(eqn_idx%E), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values_first_order(q_prim_qp%vf(eqn_idx%E), qL_rs_vf, qR_rs_vf, id)
 
                 iv%beg = eqn_idx%E + 1; iv%end = sys_size
-                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rsx_vf, qR_rsx_vf, id)
+                call s_reconstruct_cell_boundary_values(q_prim_qp%vf(iv%beg:iv%end), qL_rs_vf, qR_rs_vf, id)
             end if
         end if
 
-        if (chemistry) call s_bound_species_faces(q_prim_qp%vf, qL_rsx_vf, qR_rsx_vf, id)
-        if (face_bound == 1) call s_bound_face_states(q_prim_qp%vf, qL_rsx_vf, qR_rsx_vf, id)
+        if (amr_in_fine_advance .and. amr_bat_n > 1) call s_amr_flatten_seam_faces(q_prim_qp%vf, qL_rs_vf, qR_rs_vf, id)
+        if (chemistry) call s_bound_species_faces(q_prim_qp%vf, qL_rs_vf, qR_rs_vf, id)
+        if (face_bound == 1) call s_bound_face_states(q_prim_qp%vf, qL_rs_vf, qR_rs_vf, id)
+        if (face_bound == 2) call s_bound_face_states_zs(q_prim_qp%vf, qL_rs_vf, qR_rs_vf, id)
 
         ! Reconstruct viscous derivatives for viscosity
         if (weno_Re_flux) then
             iv%beg = eqn_idx%mom%beg; iv%end = eqn_idx%mom%end
-            call s_reconstruct_cell_boundary_values_visc_deriv(dq_prim_dx_qp(1)%vf(iv%beg:iv%end), dqL_rsx_vf, dqR_rsx_vf, id, &
+            call s_reconstruct_cell_boundary_values_visc_deriv(dq_prim_dx_qp(1)%vf(iv%beg:iv%end), dqL_rs_vf, dqR_rs_vf, id, &
                 & dqL_prim_dx_n(id)%vf(iv%beg:iv%end), dqR_prim_dx_n(id)%vf(iv%beg:iv%end), idwbuff(1), idwbuff(2), idwbuff(3))
             if (n > 0) then
-                call s_reconstruct_cell_boundary_values_visc_deriv(dq_prim_dy_qp(1)%vf(iv%beg:iv%end), dqL_rsx_vf, dqR_rsx_vf, &
-                    & id, dqL_prim_dy_n(id)%vf(iv%beg:iv%end), dqR_prim_dy_n(id)%vf(iv%beg:iv%end), idwbuff(1), idwbuff(2), &
-                    & idwbuff(3))
+                call s_reconstruct_cell_boundary_values_visc_deriv(dq_prim_dy_qp(1)%vf(iv%beg:iv%end), dqL_rs_vf, dqR_rs_vf, id, &
+                    & dqL_prim_dy_n(id)%vf(iv%beg:iv%end), dqR_prim_dy_n(id)%vf(iv%beg:iv%end), idwbuff(1), idwbuff(2), idwbuff(3))
                 if (p > 0) then
-                    call s_reconstruct_cell_boundary_values_visc_deriv(dq_prim_dz_qp(1)%vf(iv%beg:iv%end), dqL_rsx_vf, &
-                        & dqR_rsx_vf, id, dqL_prim_dz_n(id)%vf(iv%beg:iv%end), dqR_prim_dz_n(id)%vf(iv%beg:iv%end), idwbuff(1), &
-                        & idwbuff(2), idwbuff(3))
+                    call s_reconstruct_cell_boundary_values_visc_deriv(dq_prim_dz_qp(1)%vf(iv%beg:iv%end), dqL_rs_vf, dqR_rs_vf, &
+                        & id, dqL_prim_dz_n(id)%vf(iv%beg:iv%end), dqR_prim_dz_n(id)%vf(iv%beg:iv%end), idwbuff(1), idwbuff(2), &
+                        & idwbuff(3))
                 end if
             end if
-            if (ib_visc_compact) call s_compact_ib_viscous_gradients(q_prim_qp%vf, ib_markers, id, &
+            if (weno_Re_flux_compact) call s_compact_normal_viscous_gradients(q_prim_qp%vf, id, &
+                & dqL_prim_dx_n(id)%vf(iv%beg:iv%end), dqR_prim_dx_n(id)%vf(iv%beg:iv%end), dqL_prim_dy_n(id)%vf(iv%beg:iv%end), &
+                & dqR_prim_dy_n(id)%vf(iv%beg:iv%end), dqL_prim_dz_n(id)%vf(iv%beg:iv%end), dqR_prim_dz_n(id)%vf(iv%beg:iv%end))
+            if (ib_visc_compact) call s_compact_ib_viscous_gradients(q_prim_qp%vf, rhs_marks, id, &
                 & dqL_prim_dx_n(id)%vf(iv%beg:iv%end), dqR_prim_dx_n(id)%vf(iv%beg:iv%end), dqL_prim_dy_n(id)%vf(iv%beg:iv%end), &
                 & dqR_prim_dy_n(id)%vf(iv%beg:iv%end), dqL_prim_dz_n(id)%vf(iv%beg:iv%end), dqR_prim_dz_n(id)%vf(iv%beg:iv%end))
         end if
 
-        if (particles_lagrange) call s_compute_particle_gradients(qL_rsx_vf, qR_rsx_vf, id)
+        if (particles_lagrange .and. f_lag_frame_on()) call s_compute_particle_gradients(qL_rs_vf, qR_rs_vf, id)
 
         call nvtxEndRange
 
     end subroutine s_reconstruct_riemann_states
+
+    !> Batched fine advance: in the ghost band between two stacked members, stencils along the stacked dim span both members' ghosts
+    !! and sweeps across it run on ghost rows, which can give unphysical faces (negative pressure). No member's interior reads those
+    !! faces, so they take the cell state instead: the whole band for a transverse sweep id, all but each member's first ghost on
+    !! either side for the stacked one.
+    subroutine s_amr_flatten_seam_faces(q_prim_vf, vL, vR, id)
+
+        type(scalar_field), dimension(sys_size), intent(in)                                    :: q_prim_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: vL, vR
+        integer, intent(in)                                                                    :: id
+        type(int_bounds_info), dimension(3)                                                    :: b
+        integer                                                                                :: i, j, k, l, r, w, lo, hi, sd
+
+        sd = amr_bat_sd; w = amr_bat_w; b = idwbuff
+        lo = amr_bat_ext(sd) + 1; hi = w - 1  ! the band, as offsets in the slab stride
+        if (id == sd) then
+            lo = lo + 1; hi = hi - 1
+        end if
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[i, j, k, l, r]', copyin='[b, w, lo, hi, sd]')
+        do i = 1, sys_size
+            do l = b(3)%beg, b(3)%end
+                do k = b(2)%beg, b(2)%end
+                    do j = b(1)%beg, b(1)%end
+                        r = modulo(merge(j, merge(k, l, sd == 2), sd == 1), w)
+                        if (r >= lo .and. r <= hi) then
+                            vL(j, k, l, i) = q_prim_vf(i)%sf(j, k, l)
+                            vR(j, k, l, i) = q_prim_vf(i)%sf(j, k, l)
+                        end if
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_flatten_seam_faces
 
     !> Computes one sweep direction's contribution to the RHS: the Riemann solve on the reconstructed cell-boundary states followed
     !! by the advection source term. For dual-pass HLLD the fused solve computes BOTH anchored flux sets in one call; this routine
@@ -1149,17 +1198,19 @@ contains
         end if
         irx%end = m; iry%end = n; irz%end = p
 
+        if (ib) call s_body_faces_take_cell_states(rhs_marks, id)
+
         ! Computing Riemann Solver Flux and Source Flux
         call nvtxStartRange("RHS-RIEMANN-SOLVER")
         if (hypo_nc_mode == hypo_nc_mode_dual_pass) then
             ! Fused dual-pass: one call fills flux_n (hat_L) and flux_hatR_rs* (hat_R, finalized by s_finalize_riemann_solver_hatR)
-            call s_hypo_hlld_riemann_solver(qR_rsx_vf, dqR_prim_dx_n(id)%vf, dqR_prim_dy_n(id)%vf, dqR_prim_dz_n(id)%vf, &
-                                            & qR_prim(id)%vf, qL_rsx_vf, dqL_prim_dx_n(id)%vf, dqL_prim_dy_n(id)%vf, &
+            call s_hypo_hlld_riemann_solver(qR_rs_vf, dqR_prim_dx_n(id)%vf, dqR_prim_dy_n(id)%vf, dqR_prim_dz_n(id)%vf, &
+                                            & qR_prim(id)%vf, qL_rs_vf, dqL_prim_dx_n(id)%vf, dqL_prim_dy_n(id)%vf, &
                                             & dqL_prim_dz_n(id)%vf, qL_prim(id)%vf, q_prim_qp%vf, flux_n(id)%vf, &
                                             & flux_src_n(id)%vf, flux_gsrc_n(id)%vf, id, irx, iry, irz)
         else
-            call s_riemann_solver(qR_rsx_vf, dqR_prim_dx_n(id)%vf, dqR_prim_dy_n(id)%vf, dqR_prim_dz_n(id)%vf, qR_prim(id)%vf, &
-                                  & qL_rsx_vf, dqL_prim_dx_n(id)%vf, dqL_prim_dy_n(id)%vf, dqL_prim_dz_n(id)%vf, qL_prim(id)%vf, &
+            call s_riemann_solver(qR_rs_vf, dqR_prim_dx_n(id)%vf, dqR_prim_dy_n(id)%vf, dqR_prim_dz_n(id)%vf, qR_prim(id)%vf, &
+                                  & qL_rs_vf, dqL_prim_dx_n(id)%vf, dqL_prim_dy_n(id)%vf, dqL_prim_dz_n(id)%vf, qL_prim(id)%vf, &
                                   & q_prim_qp%vf, id, irx, iry, irz)
         end if
         call nvtxEndRange
@@ -1256,13 +1307,13 @@ contains
                             inv_ds = 1._wp/dx(k_loop)
                             $:GPU_LOOP(parallelism='[seq]')
                             do j = 1, sys_size
-                                flux_face1 = flux_rsx_vf(k_loop - 1, l_loop, q_loop, j)
-                                flux_face2 = flux_rsx_vf(k_loop, l_loop, q_loop, j)
+                                flux_face1 = flux_rs_vf(k_loop - 1, l_loop, q_loop, j)
+                                flux_face2 = flux_rs_vf(k_loop, l_loop, q_loop, j)
                                 rhs_val = inv_ds*(flux_face1 - flux_face2)
                                 if (j >= fadv_lo .and. j <= fadv_hi) then
-                                    rhs_val = rhs_val + inv_ds*q_cons_vf%vf(j)%sf(k_loop, l_loop, &
-                                                                            & q_loop)*(flux_src_rsx_vf(k_loop, l_loop, q_loop, &
-                                                                            & fadv_lo) - flux_src_rsx_vf(k_loop - 1, l_loop, &
+                                    rhs_val = rhs_val + inv_ds*q_cons_vf%vf(j)%sf(k_loop, l_loop, q_loop)*(flux_src_rs_vf(k_loop, &
+                                                                            & l_loop, q_loop, &
+                                                                            & fadv_lo) - flux_src_rs_vf(k_loop - 1, l_loop, &
                                                                             & q_loop, fadv_lo))
                                 end if
                                 rhs_vf(j)%sf(k_loop, l_loop, q_loop) = rhs_val
@@ -1311,8 +1362,8 @@ contains
                                 inv_ds = 1._wp/dx(k_loop)
                                 advected_qty_val = q_cons_vf%vf(i_fluid_loop + eqn_idx%adv%beg - 1)%sf(k_loop, l_loop, q_loop)
                                 pressure_val = q_prim_vf%vf(eqn_idx%E)%sf(k_loop, l_loop, q_loop)
-                                flux_face1 = flux_src_rsx_vf(k_loop, l_loop, q_loop, eqn_idx%adv%beg)
-                                flux_face2 = flux_src_rsx_vf(k_loop - 1, l_loop, q_loop, eqn_idx%adv%beg)
+                                flux_face1 = flux_src_rs_vf(k_loop, l_loop, q_loop, eqn_idx%adv%beg)
+                                flux_face2 = flux_src_rs_vf(k_loop - 1, l_loop, q_loop, eqn_idx%adv%beg)
                                 rhs_vf(i_fluid_loop + eqn_idx%int_en%beg - 1)%sf(k_loop, l_loop, &
                                        & q_loop) = rhs_vf(i_fluid_loop + eqn_idx%int_en%beg - 1)%sf(k_loop, l_loop, &
                                        & q_loop) - inv_ds*advected_qty_val*pressure_val*(flux_face1 - flux_face2)
@@ -1340,12 +1391,12 @@ contains
                             inv_ds = 1._wp/dy(k)
                             $:GPU_LOOP(parallelism='[seq]')
                             do j = 1, sys_size
-                                flux_face1 = flux_rsx_vf(q, k - 1, l, j)
-                                flux_face2 = flux_rsx_vf(q, k, l, j)
+                                flux_face1 = flux_rs_vf(q, k - 1, l, j)
+                                flux_face2 = flux_rs_vf(q, k, l, j)
                                 rhs_val = rhs_vf(j)%sf(q, k, l) + inv_ds*(flux_face1 - flux_face2)
                                 if (j >= fadv_lo .and. j <= fadv_hi) then
-                                    rhs_val = rhs_val + inv_ds*q_cons_vf%vf(j)%sf(q, k, l)*(flux_src_rsx_vf(q, k, l, &
-                                                                            & fadv_lo) - flux_src_rsx_vf(q, k - 1, l, fadv_lo))
+                                    rhs_val = rhs_val + inv_ds*q_cons_vf%vf(j)%sf(q, k, l)*(flux_src_rs_vf(q, k, l, &
+                                                                            & fadv_lo) - flux_src_rs_vf(q, k - 1, l, fadv_lo))
                                 end if
                                 rhs_vf(j)%sf(q, k, l) = rhs_val
                             end do
@@ -1393,8 +1444,8 @@ contains
                                 inv_ds = 1._wp/dy(k)
                                 advected_qty_val = q_cons_vf%vf(i_fluid_loop + eqn_idx%adv%beg - 1)%sf(q, k, l)
                                 pressure_val = q_prim_vf%vf(eqn_idx%E)%sf(q, k, l)
-                                flux_face1 = flux_src_rsx_vf(q, k, l, eqn_idx%adv%beg)
-                                flux_face2 = flux_src_rsx_vf(q, k - 1, l, eqn_idx%adv%beg)
+                                flux_face1 = flux_src_rs_vf(q, k, l, eqn_idx%adv%beg)
+                                flux_face2 = flux_src_rs_vf(q, k - 1, l, eqn_idx%adv%beg)
                                 rhs_vf(i_fluid_loop + eqn_idx%int_en%beg - 1)%sf(q, k, &
                                        & l) = rhs_vf(i_fluid_loop + eqn_idx%int_en%beg - 1)%sf(q, k, &
                                        & l) - inv_ds*advected_qty_val*pressure_val*(flux_face1 - flux_face2)
@@ -1450,8 +1501,8 @@ contains
                         do l = 0, p
                             do k = 0, n
                                 do q = 0, m
-                                    flux_face1 = flux_gsrc_rsx_vf(q, k - 1, l, j)
-                                    flux_face2 = flux_gsrc_rsx_vf(q, k, l, j)
+                                    flux_face1 = flux_gsrc_rs_vf(q, k - 1, l, j)
+                                    flux_face2 = flux_gsrc_rs_vf(q, k, l, j)
                                     rhs_vf(j)%sf(q, k, l) = rhs_vf(j)%sf(q, k, l) - 5.e-1_wp/y_cc(k)*(flux_face1 + flux_face2)
                                 end do
                             end do
@@ -1477,8 +1528,8 @@ contains
                         do q = 0, n
                             do l = 0, m
                                 inv_ds = 1._wp/(dz(k)*y_cc(q))
-                                flux_face1 = flux_rsx_vf(l, q, k - 1, j)
-                                flux_face2 = flux_rsx_vf(l, q, k, j)
+                                flux_face1 = flux_rs_vf(l, q, k - 1, j)
+                                flux_face2 = flux_rs_vf(l, q, k, j)
                                 rhs_vf(j)%sf(l, q, k) = rhs_vf(j)%sf(l, q, k) + inv_ds*(flux_face1 - flux_face2)
                             end do
                         end do
@@ -1490,8 +1541,8 @@ contains
                     do k = 0, p
                         do q = 0, n
                             do l = 0, m
-                                flux_face1 = flux_gsrc_rsx_vf(l, q, k - 1, j)
-                                flux_face2 = flux_gsrc_rsx_vf(l, q, k, j)
+                                flux_face1 = flux_gsrc_rs_vf(l, q, k - 1, j)
+                                flux_face2 = flux_gsrc_rs_vf(l, q, k, j)
                                 rhs_vf(j)%sf(l, q, k) = rhs_vf(j)%sf(l, q, k) - 5.e-1_wp/y_cc(q)*(flux_face1 + flux_face2)
                             end do
                         end do
@@ -1507,12 +1558,12 @@ contains
                                 inv_ds = 1._wp/dz(k)
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do j = 1, sys_size
-                                    flux_face1 = flux_rsx_vf(l, q, k - 1, j)
-                                    flux_face2 = flux_rsx_vf(l, q, k, j)
+                                    flux_face1 = flux_rs_vf(l, q, k - 1, j)
+                                    flux_face2 = flux_rs_vf(l, q, k, j)
                                     rhs_val = rhs_vf(j)%sf(l, q, k) + inv_ds*(flux_face1 - flux_face2)
                                     if (j >= fadv_lo .and. j <= fadv_hi) then
-                                        rhs_val = rhs_val + inv_ds*q_cons_vf%vf(j)%sf(l, q, k)*(flux_src_rsx_vf(l, q, k, &
-                                                                                & fadv_lo) - flux_src_rsx_vf(l, q, k - 1, fadv_lo))
+                                        rhs_val = rhs_val + inv_ds*q_cons_vf%vf(j)%sf(l, q, k)*(flux_src_rs_vf(l, q, k, &
+                                                                                & fadv_lo) - flux_src_rs_vf(l, q, k - 1, fadv_lo))
                                     end if
                                     rhs_vf(j)%sf(l, q, k) = rhs_val
                                 end do
@@ -1561,8 +1612,8 @@ contains
                                 inv_ds = 1._wp/dz(k)
                                 advected_qty_val = q_cons_vf%vf(i_fluid_loop + eqn_idx%adv%beg - 1)%sf(l, q, k)
                                 pressure_val = q_prim_vf%vf(eqn_idx%E)%sf(l, q, k)
-                                flux_face1 = flux_src_rsx_vf(l, q, k, eqn_idx%adv%beg)
-                                flux_face2 = flux_src_rsx_vf(l, q, k - 1, eqn_idx%adv%beg)
+                                flux_face1 = flux_src_rs_vf(l, q, k, eqn_idx%adv%beg)
+                                flux_face2 = flux_src_rs_vf(l, q, k - 1, eqn_idx%adv%beg)
                                 rhs_vf(i_fluid_loop + eqn_idx%int_en%beg - 1)%sf(l, q, &
                                        & k) = rhs_vf(i_fluid_loop + eqn_idx%int_en%beg - 1)%sf(l, q, &
                                        & k) - inv_ds*advected_qty_val*pressure_val*(flux_face1 - flux_face2)
@@ -1610,8 +1661,8 @@ contains
                                 do k_idx = 0, m  ! x_extent
                                     local_inv_ds = 1._wp/dx(k_idx)
                                     local_term_coeff = q_prim_vf_arg%vf(eqn_idx%cont%end + current_idir)%sf(k_idx, l_idx, q_idx)
-                                    local_flux1 = flux_src_rsx_vf(k_idx - 1, l_idx, q_idx, j_adv)
-                                    local_flux2 = flux_src_rsx_vf(k_idx, l_idx, q_idx, j_adv)
+                                    local_flux1 = flux_src_rs_vf(k_idx - 1, l_idx, q_idx, j_adv)
+                                    local_flux2 = flux_src_rs_vf(k_idx, l_idx, q_idx, j_adv)
                                     rhs_vf_arg(j_adv)%sf(k_idx, l_idx, q_idx) = rhs_vf_arg(j_adv)%sf(k_idx, l_idx, &
                                                & q_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                                 end do
@@ -1643,8 +1694,8 @@ contains
                             do q_idx = 0, p; do l_idx = 0, n; do k_idx = 0, m
                                 local_inv_ds = 1._wp/dx(k_idx)
                                 local_term_coeff = q_cons_vf_arg%vf(j_adv)%sf(k_idx, l_idx, q_idx)
-                                local_flux1 = flux_src_rsx_vf(k_idx, l_idx, q_idx, eqn_idx%adv%beg)
-                                local_flux2 = flux_src_rsx_vf(k_idx - 1, l_idx, q_idx, eqn_idx%adv%beg)
+                                local_flux1 = flux_src_rs_vf(k_idx, l_idx, q_idx, eqn_idx%adv%beg)
+                                local_flux2 = flux_src_rs_vf(k_idx - 1, l_idx, q_idx, eqn_idx%adv%beg)
                                 rhs_vf_arg(j_adv)%sf(k_idx, l_idx, q_idx) = rhs_vf_arg(j_adv)%sf(k_idx, l_idx, &
                                            & q_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                             end do; end do; end do
@@ -1657,8 +1708,8 @@ contains
                         do q_idx = 0, p; do l_idx = 0, n; do k_idx = 0, m
                             local_inv_ds = 1._wp/dx(k_idx)
                             local_k_term_val = Kterm_arg(k_idx, l_idx, q_idx)
-                            local_flux1 = flux_src_rsx_vf(k_idx, l_idx, q_idx, eqn_idx%adv%beg)
-                            local_flux2 = flux_src_rsx_vf(k_idx - 1, l_idx, q_idx, eqn_idx%adv%beg)
+                            local_flux1 = flux_src_rs_vf(k_idx, l_idx, q_idx, eqn_idx%adv%beg)
+                            local_flux2 = flux_src_rs_vf(k_idx - 1, l_idx, q_idx, eqn_idx%adv%beg)
                             rhs_vf_arg(eqn_idx%adv%beg)%sf(k_idx, l_idx, q_idx) = rhs_vf_arg(eqn_idx%adv%beg)%sf(k_idx, l_idx, &
                                        & q_idx) + local_k_term_val*local_inv_ds*(local_flux1 - local_flux2)
                             rhs_vf_arg(eqn_idx%adv%end)%sf(k_idx, l_idx, q_idx) = rhs_vf_arg(eqn_idx%adv%end)%sf(k_idx, l_idx, &
@@ -1678,8 +1729,8 @@ contains
                                 do q_idx = 0, m  ! x_extent
                                     local_inv_ds = 1._wp/dy(k_idx)
                                     local_term_coeff = q_prim_vf_arg%vf(eqn_idx%cont%end + current_idir)%sf(q_idx, k_idx, l_idx)
-                                    local_flux1 = flux_src_rsx_vf(q_idx, k_idx - 1, l_idx, j_adv)
-                                    local_flux2 = flux_src_rsx_vf(q_idx, k_idx, l_idx, j_adv)
+                                    local_flux1 = flux_src_rs_vf(q_idx, k_idx - 1, l_idx, j_adv)
+                                    local_flux2 = flux_src_rs_vf(q_idx, k_idx, l_idx, j_adv)
                                     rhs_vf_arg(j_adv)%sf(q_idx, k_idx, l_idx) = rhs_vf_arg(j_adv)%sf(q_idx, k_idx, &
                                                & l_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                                 end do
@@ -1724,8 +1775,8 @@ contains
                             do l_idx = 0, p; do k_idx = 0, n; do q_idx = 0, m
                                 local_inv_ds = 1._wp/dy(k_idx)
                                 local_term_coeff = q_cons_vf_arg%vf(j_adv)%sf(q_idx, k_idx, l_idx)
-                                local_flux1 = flux_src_rsx_vf(q_idx, k_idx, l_idx, eqn_idx%adv%beg)
-                                local_flux2 = flux_src_rsx_vf(q_idx, k_idx - 1, l_idx, eqn_idx%adv%beg)
+                                local_flux1 = flux_src_rs_vf(q_idx, k_idx, l_idx, eqn_idx%adv%beg)
+                                local_flux2 = flux_src_rs_vf(q_idx, k_idx - 1, l_idx, eqn_idx%adv%beg)
                                 rhs_vf_arg(j_adv)%sf(q_idx, k_idx, l_idx) = rhs_vf_arg(j_adv)%sf(q_idx, k_idx, &
                                            & l_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                             end do; end do; end do
@@ -1738,8 +1789,8 @@ contains
                         do l_idx = 0, p; do k_idx = 0, n; do q_idx = 0, m
                             local_inv_ds = 1._wp/dy(k_idx)
                             local_k_term_val = Kterm_arg(q_idx, k_idx, l_idx)
-                            local_flux1 = flux_src_rsx_vf(q_idx, k_idx, l_idx, eqn_idx%adv%beg)
-                            local_flux2 = flux_src_rsx_vf(q_idx, k_idx - 1, l_idx, eqn_idx%adv%beg)
+                            local_flux1 = flux_src_rs_vf(q_idx, k_idx, l_idx, eqn_idx%adv%beg)
+                            local_flux2 = flux_src_rs_vf(q_idx, k_idx - 1, l_idx, eqn_idx%adv%beg)
                             rhs_vf_arg(eqn_idx%adv%beg)%sf(q_idx, k_idx, l_idx) = rhs_vf_arg(eqn_idx%adv%beg)%sf(q_idx, k_idx, &
                                        & l_idx) + local_k_term_val*local_inv_ds*(local_flux1 - local_flux2)
                             rhs_vf_arg(eqn_idx%adv%end)%sf(q_idx, k_idx, l_idx) = rhs_vf_arg(eqn_idx%adv%end)%sf(q_idx, k_idx, &
@@ -1751,8 +1802,8 @@ contains
                                                 & private='[k_idx, l_idx, q_idx, local_k_term_val, local_flux1, local_flux2]')
                             do l_idx = 0, p; do k_idx = 0, n; do q_idx = 0, m
                                 local_k_term_val = Kterm_arg(q_idx, k_idx, l_idx)
-                                local_flux1 = flux_src_rsx_vf(q_idx, k_idx, l_idx, eqn_idx%adv%beg)
-                                local_flux2 = flux_src_rsx_vf(q_idx, k_idx - 1, l_idx, eqn_idx%adv%beg)
+                                local_flux1 = flux_src_rs_vf(q_idx, k_idx, l_idx, eqn_idx%adv%beg)
+                                local_flux2 = flux_src_rs_vf(q_idx, k_idx - 1, l_idx, eqn_idx%adv%beg)
                                 rhs_vf_arg(eqn_idx%adv%beg)%sf(q_idx, k_idx, l_idx) = rhs_vf_arg(eqn_idx%adv%beg)%sf(q_idx, &
                                            & k_idx, l_idx) + (local_k_term_val/(2._wp*y_cc(k_idx)))*(local_flux1 + local_flux2)
                                 rhs_vf_arg(eqn_idx%adv%end)%sf(q_idx, k_idx, l_idx) = rhs_vf_arg(eqn_idx%adv%end)%sf(q_idx, &
@@ -1773,8 +1824,8 @@ contains
                                     do l_idx = 0, m  ! x_extent
                                         local_inv_ds = 1._wp/(dz(k_idx)*y_cc(q_idx))
                                         local_term_coeff = q_prim_vf_arg%vf(eqn_idx%cont%end + current_idir)%sf(l_idx, q_idx, k_idx)
-                                        local_flux1 = flux_src_rsx_vf(l_idx, q_idx, k_idx - 1, j_adv)
-                                        local_flux2 = flux_src_rsx_vf(l_idx, q_idx, k_idx, j_adv)
+                                        local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, j_adv)
+                                        local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx, j_adv)
                                         rhs_vf_arg(j_adv)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(j_adv)%sf(l_idx, q_idx, &
                                                    & k_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                                     end do
@@ -1805,8 +1856,8 @@ contains
                             do k_idx = 0, p; do q_idx = 0, n; do l_idx = 0, m
                                 local_inv_ds = 1._wp/(dz(k_idx)*y_cc(q_idx))
                                 local_term_coeff = q_cons_vf_arg%vf(j_adv)%sf(l_idx, q_idx, k_idx)
-                                local_flux1 = flux_src_rsx_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
-                                local_flux2 = flux_src_rsx_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
+                                local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
+                                local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
                                 rhs_vf_arg(j_adv)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(j_adv)%sf(l_idx, q_idx, &
                                            & k_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                             end do; end do; end do
@@ -1818,8 +1869,8 @@ contains
                             do k_idx = 0, p; do q_idx = 0, n; do l_idx = 0, m
                                 local_inv_ds = 1._wp/(dz(k_idx)*y_cc(q_idx))
                                 local_k_term_val = Kterm_arg(l_idx, q_idx, k_idx)
-                                local_flux1 = flux_src_rsx_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
-                                local_flux2 = flux_src_rsx_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
+                                local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
+                                local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
                                 rhs_vf_arg(eqn_idx%adv%beg)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(eqn_idx%adv%beg)%sf(l_idx, &
                                            & q_idx, k_idx) + local_k_term_val*local_inv_ds*(local_flux1 - local_flux2)
                                 rhs_vf_arg(eqn_idx%adv%end)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(eqn_idx%adv%end)%sf(l_idx, &
@@ -1839,8 +1890,8 @@ contains
                                     do l_idx = 0, m  ! x_extent
                                         local_inv_ds = 1._wp/dz(k_idx)
                                         local_term_coeff = q_prim_vf_arg%vf(eqn_idx%cont%end + current_idir)%sf(l_idx, q_idx, k_idx)
-                                        local_flux1 = flux_src_rsx_vf(l_idx, q_idx, k_idx - 1, j_adv)
-                                        local_flux2 = flux_src_rsx_vf(l_idx, q_idx, k_idx, j_adv)
+                                        local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, j_adv)
+                                        local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx, j_adv)
                                         rhs_vf_arg(j_adv)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(j_adv)%sf(l_idx, q_idx, &
                                                    & k_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                                     end do
@@ -1872,8 +1923,8 @@ contains
                                 do k_idx = 0, p; do q_idx = 0, n; do l_idx = 0, m
                                     local_inv_ds = 1._wp/dz(k_idx)
                                     local_term_coeff = q_cons_vf_arg%vf(j_adv)%sf(l_idx, q_idx, k_idx)
-                                    local_flux1 = flux_src_rsx_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
-                                    local_flux2 = flux_src_rsx_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
+                                    local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
+                                    local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
                                     rhs_vf_arg(j_adv)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(j_adv)%sf(l_idx, q_idx, &
                                                & k_idx) + local_inv_ds*local_term_coeff*(local_flux1 - local_flux2)
                                 end do; end do; end do
@@ -1886,8 +1937,8 @@ contains
                             do k_idx = 0, p; do q_idx = 0, n; do l_idx = 0, m
                                 local_inv_ds = 1._wp/dz(k_idx)
                                 local_k_term_val = Kterm_arg(l_idx, q_idx, k_idx)
-                                local_flux1 = flux_src_rsx_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
-                                local_flux2 = flux_src_rsx_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
+                                local_flux1 = flux_src_rs_vf(l_idx, q_idx, k_idx, eqn_idx%adv%beg)
+                                local_flux2 = flux_src_rs_vf(l_idx, q_idx, k_idx - 1, eqn_idx%adv%beg)
                                 rhs_vf_arg(eqn_idx%adv%beg)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(eqn_idx%adv%beg)%sf(l_idx, &
                                            & q_idx, k_idx) + local_k_term_val*local_inv_ds*(local_flux1 - local_flux2)
                                 rhs_vf_arg(eqn_idx%adv%end)%sf(l_idx, q_idx, k_idx) = rhs_vf_arg(eqn_idx%adv%end)%sf(l_idx, &
@@ -1911,6 +1962,7 @@ contains
         type(scalar_field), intent(in)                         :: q_T_sf
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
         type(scalar_field), dimension(sys_size), intent(in)    :: dq_prim_dx_vf, dq_prim_dy_vf, dq_prim_dz_vf
+        real(wp)                                               :: inv_ds
         integer                                                :: i, j, k, l
 
         if (idir == 1) then  ! x-direction
@@ -1920,8 +1972,8 @@ contains
                     do k = 0, n
                         do j = 0, m
                             rhs_vf(eqn_idx%c)%sf(j, k, l) = rhs_vf(eqn_idx%c)%sf(j, k, &
-                                   & l) + 1._wp/dx(j)*q_prim_vf(eqn_idx%c)%sf(j, k, l)*(flux_src_rsx_vf(j, k, l, &
-                                   & eqn_idx%adv%beg) - flux_src_rsx_vf(j - 1, k, l, eqn_idx%adv%beg))
+                                   & l) + 1._wp/dx(j)*q_prim_vf(eqn_idx%c)%sf(j, k, l)*(flux_src_rs_vf(j, k, l, &
+                                   & eqn_idx%adv%beg) - flux_src_rs_vf(j - 1, k, l, eqn_idx%adv%beg))
                         end do
                     end do
                 end do
@@ -1936,21 +1988,21 @@ contains
                             if (surface_tension .or. viscous .or. heat_conduction) then
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%mom%beg, eqn_idx%E
-                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dx(j)*(flux_src_rsx_vf(j - 1, k, l, &
-                                           & i) - flux_src_rsx_vf(j, k, l, i))
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dx(j)*(flux_src_rs_vf(j - 1, k, l, &
+                                           & i) - flux_src_rs_vf(j, k, l, i))
                                 end do
                             end if
 
                             if (chem_params%diffusion) then
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%species%beg, eqn_idx%species%end
-                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dx(j)*(flux_src_rsx_vf(j - 1, k, l, &
-                                           & i) - flux_src_rsx_vf(j, k, l, i))
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dx(j)*(flux_src_rs_vf(j - 1, k, l, &
+                                           & i) - flux_src_rs_vf(j, k, l, i))
                                 end do
 
-                                if (.not. viscous) then
+                                if (.not. (viscous .or. surface_tension .or. heat_conduction)) then
                                     rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, &
-                                           & l) + 1._wp/dx(j)*(flux_src_rsx_vf(j - 1, k, l, eqn_idx%E) - flux_src_rsx_vf(j, k, l, &
+                                           & l) + 1._wp/dx(j)*(flux_src_rs_vf(j - 1, k, l, eqn_idx%E) - flux_src_rs_vf(j, k, l, &
                                            & eqn_idx%E))
                                 end if
                             end if
@@ -1966,16 +2018,17 @@ contains
                     do k = 0, n
                         do j = 0, m
                             rhs_vf(eqn_idx%c)%sf(j, k, l) = rhs_vf(eqn_idx%c)%sf(j, k, &
-                                   & l) + 1._wp/dy(k)*q_prim_vf(eqn_idx%c)%sf(j, k, l)*(flux_src_rsx_vf(j, k, l, &
-                                   & eqn_idx%adv%beg) - flux_src_rsx_vf(j, k - 1, l, eqn_idx%adv%beg))
+                                   & l) + 1._wp/dy(k)*q_prim_vf(eqn_idx%c)%sf(j, k, l)*(flux_src_rs_vf(j, k, l, &
+                                   & eqn_idx%adv%beg) - flux_src_rs_vf(j, k - 1, l, eqn_idx%adv%beg))
                         end do
                     end do
                 end do
                 $:END_GPU_PARALLEL_LOOP()
             end if
 
-            ! the axis-singularity stress treatment belongs to the physical axis only; bc_y is not swapped by the AMR fine advance
-            if (cyl_coord .and. (.not. amr_in_fine_advance) .and. ((bc_y%beg == -2) .or. (bc_y%beg == -14))) then
+            ! the axis-singularity stress treatment belongs to the physical axis only (an AMR frame sets bc_y%beg to the axis code
+            ! only on a block resting on the axis)
+            if (cyl_coord .and. ((bc_y%beg == -2) .or. (bc_y%beg == -14))) then
                 if (viscous) then
                     call s_compute_viscous_stress_cylindrical_boundary(q_prim_vf, dq_prim_dx_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
                         & dq_prim_dy_vf(eqn_idx%mom%beg:eqn_idx%mom%end), dq_prim_dz_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
@@ -1985,6 +2038,9 @@ contains
                 if (heat_conduction) then
                     call s_compute_conduction_axis_source(q_prim_vf, q_T_sf, tau_Re_vf, idwbuff(1), idwbuff(2), idwbuff(3))
                 end if
+
+                if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
+                    & call s_compute_capillary_axis_source(q_prim_vf, rhs_vf)
 
                 if (viscous .or. heat_conduction) then
                     $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=2)
@@ -2000,19 +2056,60 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                 end if
 
+                ! Face form of the split-off axis flux, divergence and geometric term (the r = 0 face has no area)
+                if (axis_face_split) then
+                    $:GPU_PARALLEL_LOOP(private='[i, j, l]', collapse=2)
+                    do l = 0, p
+                        do j = 0, m
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do i = eqn_idx%mom%beg, eqn_idx%E
+                                rhs_vf(i)%sf(j, 0, l) = rhs_vf(i)%sf(j, 0, l) - (1._wp/dy(0) + 5.e-1_wp/y_cc(0))*flux_axis_vf(j, &
+                                       & l, i)
+                                flux_axis_vf(j, l, i) = 0._wp
+                            end do
+                        end do
+                    end do
+                    $:END_GPU_PARALLEL_LOOP()
+                end if
+
                 $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=3)
                 do l = 0, p
                     do k = 1, n
                         do j = 0, m
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = eqn_idx%mom%beg, eqn_idx%E
-                                rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dy(k)*(flux_src_rsx_vf(j, k - 1, l, &
-                                       & i) - flux_src_rsx_vf(j, k, l, i))
+                                rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dy(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                       & i) - flux_src_rs_vf(j, k, l, i))
                             end do
                         end do
                     end do
                 end do
                 $:END_GPU_PARALLEL_LOOP()
+
+                ! Species diffusion uses the face form down to the axis cell: its r = 0 face flux cancels against the geometric
+                ! source below. Without viscosity the axis cell's energy row takes the same form; with viscosity its diffusive
+                ! energy flux comes through flux_axis_vf above.
+                if (chem_params%diffusion) then
+                    $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=3)
+                    do l = 0, p
+                        do k = 0, n
+                            do j = 0, m
+                                $:GPU_LOOP(parallelism='[seq]')
+                                do i = eqn_idx%species%beg, eqn_idx%species%end
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dy(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                           & i) - flux_src_rs_vf(j, k, l, i))
+                                end do
+                                if (k == 0 .and. .not. (viscous .or. heat_conduction)) then
+                                    rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, &
+                                           & l) + 1._wp/dy(k)*(flux_src_rs_vf(j, k - 1, l, eqn_idx%E) - flux_src_rs_vf(j, k, l, &
+                                           & eqn_idx%E)) - 5.e-1_wp/y_cc(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                           & eqn_idx%E) + flux_src_rs_vf(j, k, l, eqn_idx%E))
+                                end if
+                            end do
+                        end do
+                    end do
+                    $:END_GPU_PARALLEL_LOOP()
+                end if
             else
                 if ((surface_tension .or. viscous) .or. chem_params%diffusion .or. heat_conduction) then
                     $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=3)
@@ -2022,21 +2119,21 @@ contains
                                 if (surface_tension .or. viscous .or. heat_conduction) then
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = eqn_idx%mom%beg, eqn_idx%E
-                                        rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dy(k)*(flux_src_rsx_vf(j, k - 1, l, &
-                                               & i) - flux_src_rsx_vf(j, k, l, i))
+                                        rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dy(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                               & i) - flux_src_rs_vf(j, k, l, i))
                                     end do
                                 end if
 
                                 if (chem_params%diffusion) then
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = eqn_idx%species%beg, eqn_idx%species%end
-                                        rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dy(k)*(flux_src_rsx_vf(j, k - 1, l, &
-                                               & i) - flux_src_rsx_vf(j, k, l, i))
+                                        rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dy(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                               & i) - flux_src_rs_vf(j, k, l, i))
                                     end do
-                                    if (.not. viscous) then
+                                    if (.not. (viscous .or. surface_tension .or. heat_conduction)) then
                                         rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, &
-                                               & l) + 1._wp/dy(k)*(flux_src_rsx_vf(j, k - 1, l, eqn_idx%E) - flux_src_rsx_vf(j, &
-                                               & k, l, eqn_idx%E))
+                                               & l) + 1._wp/dy(k)*(flux_src_rs_vf(j, k - 1, l, eqn_idx%E) - flux_src_rs_vf(j, k, &
+                                               & l, eqn_idx%E))
                                     end if
                                 end if
                             end do
@@ -2048,6 +2145,11 @@ contains
 
             ! Applying the geometrical viscous Riemann source fluxes calculated as average of values at cell boundaries
             if (cyl_coord) then
+                if (viscous .and. grid_geometry == 2) then
+                    call s_compute_axisym_viscous_hoop(q_prim_vf, dq_prim_dx_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
+                                                       & dq_prim_dy_vf(eqn_idx%mom%beg:eqn_idx%mom%end), &
+                                                       & dq_prim_dz_vf(eqn_idx%mom%beg:eqn_idx%mom%end), rhs_vf)
+                end if
                 if ((bc_y%beg == -2) .or. (bc_y%beg == -14)) then
                     $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=3)
                     do l = 0, p
@@ -2055,8 +2157,8 @@ contains
                             do j = 0, m
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%mom%beg, eqn_idx%E
-                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) - 5.e-1_wp/y_cc(k)*(flux_src_rsx_vf(j, k - 1, &
-                                           & l, i) + flux_src_rsx_vf(j, k, l, i))
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) - 5.e-1_wp/y_cc(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                           & i) + flux_src_rs_vf(j, k, l, i))
                                 end do
                             end do
                         end do
@@ -2082,8 +2184,24 @@ contains
                             do j = 0, m
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%mom%beg, eqn_idx%E
-                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) - 5.e-1_wp/y_cc(k)*(flux_src_rsx_vf(j, k - 1, &
-                                           & l, i) + flux_src_rsx_vf(j, k, l, i))
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) - 5.e-1_wp/y_cc(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                           & i) + flux_src_rs_vf(j, k, l, i))
+                                end do
+                            end do
+                        end do
+                    end do
+                    $:END_GPU_PARALLEL_LOOP()
+                end if
+
+                if (chem_params%diffusion) then
+                    $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=3)
+                    do l = 0, p
+                        do k = 0, n
+                            do j = 0, m
+                                $:GPU_LOOP(parallelism='[seq]')
+                                do i = eqn_idx%species%beg, eqn_idx%species%end
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) - 5.e-1_wp/y_cc(k)*(flux_src_rs_vf(j, k - 1, l, &
+                                           & i) + flux_src_rs_vf(j, k, l, i))
                                 end do
                             end do
                         end do
@@ -2091,15 +2209,20 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                 end if
             end if
+
+            if (surface_tension .and. grid_geometry == 2 .and. surface_tension_model == surface_tension_model_stress) &
+                & call s_compute_capillary_hoop_source(q_prim_vf, rhs_vf)
         else if (idir == 3) then  ! z-direction
+            ! In 3D cylindrical z is theta (dz in radians): the divergence is (1/r) dF/dtheta, as in the advection path
             if (surface_tension) then
-                $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
+                $:GPU_PARALLEL_LOOP(private='[j, k, l, inv_ds]', collapse=3)
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
-                            rhs_vf(eqn_idx%c)%sf(j, k, l) = rhs_vf(eqn_idx%c)%sf(j, k, &
-                                   & l) + 1._wp/dz(l)*q_prim_vf(eqn_idx%c)%sf(j, k, l)*(flux_src_rsx_vf(j, k, l, &
-                                   & eqn_idx%adv%beg) - flux_src_rsx_vf(j, k, l - 1, eqn_idx%adv%beg))
+                            inv_ds = 1._wp/dz(l)
+                            if (grid_geometry == 3) inv_ds = inv_ds/y_cc(k)
+                            rhs_vf(eqn_idx%c)%sf(j, k, l) = rhs_vf(eqn_idx%c)%sf(j, k, l) + inv_ds*q_prim_vf(eqn_idx%c)%sf(j, k, &
+                                   & l)*(flux_src_rs_vf(j, k, l, eqn_idx%adv%beg) - flux_src_rs_vf(j, k, l - 1, eqn_idx%adv%beg))
                         end do
                     end do
                 end do
@@ -2107,28 +2230,29 @@ contains
             end if
 
             if ((surface_tension .or. viscous) .or. chem_params%diffusion .or. heat_conduction) then
-                $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=3)
+                $:GPU_PARALLEL_LOOP(private='[i, j, k, l, inv_ds]', collapse=3)
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
+                            inv_ds = 1._wp/dz(l)
+                            if (grid_geometry == 3) inv_ds = inv_ds/y_cc(k)
                             if (surface_tension .or. viscous .or. heat_conduction) then
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%mom%beg, eqn_idx%E
-                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dz(l)*(flux_src_rsx_vf(j, k, l - 1, &
-                                           & i) - flux_src_rsx_vf(j, k, l, i))
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + inv_ds*(flux_src_rs_vf(j, k, l - 1, &
+                                           & i) - flux_src_rs_vf(j, k, l, i))
                                 end do
                             end if
 
                             if (chem_params%diffusion) then
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%species%beg, eqn_idx%species%end
-                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + 1._wp/dz(l)*(flux_src_rsx_vf(j, k, l - 1, &
-                                           & i) - flux_src_rsx_vf(j, k, l, i))
+                                    rhs_vf(i)%sf(j, k, l) = rhs_vf(i)%sf(j, k, l) + inv_ds*(flux_src_rs_vf(j, k, l - 1, &
+                                           & i) - flux_src_rs_vf(j, k, l, i))
                                 end do
-                                if (.not. viscous) then
-                                    rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, &
-                                           & l) + 1._wp/dz(l)*(flux_src_rsx_vf(j, k, l - 1, eqn_idx%E) - flux_src_rsx_vf(j, k, l, &
-                                           & eqn_idx%E))
+                                if (.not. (viscous .or. surface_tension .or. heat_conduction)) then
+                                    rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, l) + inv_ds*(flux_src_rs_vf(j, k, &
+                                           & l - 1, eqn_idx%E) - flux_src_rs_vf(j, k, l, eqn_idx%E))
                                 end if
                             end if
                         end do
@@ -2137,18 +2261,19 @@ contains
                 $:END_GPU_PARALLEL_LOOP()
             end if
 
+            ! Hoop stresses from the theta-face fluxes (-tau_theta_theta/r on u_r, +tau_r_theta/r on u_theta)
             if (grid_geometry == 3) then
                 $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
                             rhs_vf(eqn_idx%mom%beg + 1)%sf(j, k, l) = rhs_vf(eqn_idx%mom%beg + 1)%sf(j, k, &
-                                   & l) + 5.e-1_wp*(flux_src_rsx_vf(j, k, l - 1, eqn_idx%mom%end) + flux_src_rsx_vf(j, k, l, &
-                                   & eqn_idx%mom%end))
+                                   & l) + 5.e-1_wp/y_cc(k)*(flux_src_rs_vf(j, k, l - 1, eqn_idx%mom%end) + flux_src_rs_vf(j, k, &
+                                   & l, eqn_idx%mom%end))
 
                             rhs_vf(eqn_idx%mom%end)%sf(j, k, l) = rhs_vf(eqn_idx%mom%end)%sf(j, k, &
-                                   & l) - 5.e-1_wp*(flux_src_rsx_vf(j, k, l - 1, eqn_idx%mom%beg + 1) + flux_src_rsx_vf(j, k, l, &
-                                   & eqn_idx%mom%beg + 1))
+                                   & l) - 5.e-1_wp/y_cc(k)*(flux_src_rs_vf(j, k, l - 1, eqn_idx%mom%beg + 1) + flux_src_rs_vf(j, &
+                                   & k, l, eqn_idx%mom%beg + 1))
                         end do
                     end do
                 end do
@@ -2156,9 +2281,18 @@ contains
             end if
         end if
 
+        if (surface_tension) then
+            if (surface_tension_model == surface_tension_model_csf) then
+                call s_compute_csf_source(idir, q_prim_vf, rhs_vf)
+            else
+                call s_compute_capillary_work(idir, q_prim_vf, rhs_vf)
+            end if
+        end if
+
     end subroutine s_compute_additional_physics_rhs
 
-    !> Reconstruct left and right cell-boundary values from cell-averaged variables
+    !> Reconstruct left and right cell-boundary values from cell-averaged variables. The direction setup is shared with
+    !! s_reconstruct_cell_boundary_values_first_order; keep the two in sync.
     subroutine s_reconstruct_cell_boundary_values(v_vf, vL_x, vR_x, norm_dir, packed)
 
         type(scalar_field), dimension(iv%beg:iv%end), intent(in) :: v_vf
@@ -2207,7 +2341,8 @@ contains
 
     end subroutine s_reconstruct_cell_boundary_values
 
-    !> Perform first-order (piecewise constant) reconstruction of left and right cell-boundary values
+    !> Perform first-order (piecewise constant) reconstruction of left and right cell-boundary values. The direction setup is shared
+    !! with s_reconstruct_cell_boundary_values; keep the two in sync.
     subroutine s_reconstruct_cell_boundary_values_first_order(v_vf, vL_x, vR_x, norm_dir)
 
         type(scalar_field), dimension(iv%beg:iv%end), intent(in) :: v_vf
@@ -2313,7 +2448,7 @@ contains
         end if
 
         if (.not. igr) then
-            @:DEALLOCATE(qL_rsx_vf, qR_rsx_vf)
+            @:DEALLOCATE(qL_rs_vf, qR_rs_vf)
 
             if (viscous) then
                 do l = eqn_idx%mom%beg, eqn_idx%mom%end
@@ -2365,7 +2500,7 @@ contains
                 end do
 
                 if (weno_Re_flux) then
-                    @:DEALLOCATE(dqL_rsx_vf, dqR_rsx_vf)
+                    @:DEALLOCATE(dqL_rs_vf, dqR_rs_vf)
                 end if
             end if
 
@@ -2405,8 +2540,13 @@ contains
                         end do
                     end if
 
-                    if (chemistry .and. chem_params%diffusion .and. .not. (viscous .or. surface_tension .or. heat_conduction)) then
-                        @:DEALLOCATE(flux_src_n(i)%vf(eqn_idx%E)%sf)
+                    if (chemistry) then
+                        do l = eqn_idx%species%beg, eqn_idx%species%end
+                            @:DEALLOCATE(flux_src_n(i)%vf(l)%sf)
+                        end do
+                        if (chem_params%diffusion .and. .not. (viscous .or. surface_tension .or. heat_conduction)) then
+                            @:DEALLOCATE(flux_src_n(i)%vf(eqn_idx%E)%sf)
+                        end if
                     end if
 
                     if (adv_src_mode == adv_src_mode_alpha_iface .or. adv_src_mode == adv_src_mode_none) then
@@ -2493,6 +2633,35 @@ contains
     end subroutine s_finalize_rhs_module
 
     !> Zero the RHS at the body cells of the installed grid frame (marker /= 0).
+    !> A face between two body cells takes its cells' own states. Only body cells see it, and s_zero_rhs_at_body discards their RHS,
+    !! but a reconstruction across a thin body can give unphysical states there (a negative WENO density, #2510).
+    subroutine s_body_faces_take_cell_states(mk, id)
+
+        type(integer_field), intent(in) :: mk
+        integer, intent(in)             :: id
+        integer                         :: i, j, k, l, dj, dk, dl
+
+        dj = merge(1, 0, id == 1); dk = merge(1, 0, id == 2); dl = merge(1, 0, id == 3)
+
+        ! The face between cells c and c + e_id: the solver's left state is qR_rs_vf(c), its right state qL_rs_vf(c + e_id)
+        $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=3, copyin='[dj, dk, dl]')
+        do l = 0, p - dl
+            do k = 0, n - dk
+                do j = 0, m - dj
+                    if (mk%sf(j, k, l) /= 0 .and. mk%sf(j + dj, k + dk, l + dl) /= 0) then
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do i = 1, sys_size
+                            qR_rs_vf(j, k, l, i) = q_prim_qp%vf(i)%sf(j, k, l)
+                            qL_rs_vf(j + dj, k + dk, l + dl, i) = q_prim_qp%vf(i)%sf(j + dj, k + dk, l + dl)
+                        end do
+                    end if
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_body_faces_take_cell_states
+
     subroutine s_zero_rhs_at_body(mk, rhs_vf)
 
         type(integer_field), intent(in)                        :: mk

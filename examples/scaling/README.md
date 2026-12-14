@@ -8,22 +8,21 @@ scaling on OLCF Frontier.
 
 ## Weak Scaling
 
-Pass `--scaling weak`. The `--memory` option controls (approximately) how much
-memory each rank should use, in Gigabytes. The number of cells in each dimension
-is then adjusted according to the number of requested ranks and an approximation
-for the relation between cell count and memory usage. The problem size increases
-linearly with the number of ranks.
+Pass `--scaling weak`. The `--memory` option controls (approximately) how many Gigabytes
+of memory each rank should use. The number of cells in each dimension is then adjusted
+according to the number of requested ranks and an approximation for the relation between
+cell count and memory usage. The problem size increases linearly with the number of ranks.
 
 ## Strong Scaling
 
-Pass `--scaling strong`. The `--memory` option controls (approximately) how much
-memory should be used in total during simulation, across all ranks, in Gigabytes.
-The problem size remains constant as the number of ranks increases.
+Pass `--scaling strong`. The `--memory` option controls (approximately) how many Gigabytes
+of memory should be used in total during simulation across all ranks. The problem size
+remains constant as the number of ranks increases.
 
 ## Example
 
-For example, to run a weak-scaling test that uses ~4GB of GPU memory per rank
-on 8 2-rank nodes with case optimization, one could:
+For example, run the following for a weak-scaling test that uses ~4GB of GPU memory per
+rank on 8 2-rank nodes with case optimization:
 
 ```shell
 ./mfc.sh run examples/scaling/benchmark.py -t pre_process simulation                    \

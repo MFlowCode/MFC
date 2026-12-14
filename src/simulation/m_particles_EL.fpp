@@ -24,7 +24,6 @@
                         & ('pres_at_particle', 'real(wp)', []), ('force_status', 'integer', []), &
                         & ('force_re_mach', 'real(wp)', ['1:2'])]
 #:set PARTICLE_STATE_LIST = ', '.join(v[0] for v in PARTICLE_STATE) + ', n_el_particles_loc'
-
 !> @brief Euler-Lagrange solid particle solver with two-way coupling.
 !!
 !! Tracks non-deformable solid particles in compressible flow using Gaussian volume-averaging (Maeda & Colonius, J. Computational
@@ -42,7 +41,8 @@ module m_particles_EL
     use m_boundary_common
     use m_helper_basic          !< Functions to compare floating point numbers
     use m_sim_helpers
-    use m_constants, only: coupling_one_way, coupling_two_way
+    use m_constants, only: coupling_one_way, coupling_two_way, coupling_four_way
+    use m_collisions, only: s_apply_EL_collisions
     use m_helper
     use m_mpi_common
     use m_chemistry
@@ -54,7 +54,9 @@ module m_particles_EL
     public :: s_initialize_particles_EL_module, s_finalize_particles_EL_module, s_compute_particles_EL_dynamics, &
         & s_compute_particle_gradients, s_compute_particles_EL_source, s_update_lagrange_particles_tdv_rk, &
         & s_sync_particles_for_save, q_particles, lag_part_id, particle_pos, particle_posPrev, particle_vel, particle_rad, &
-        & particle_mass, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle
+        & particle_mass, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle, s_lag_particle_bbox_local, &
+        & s_particles_EL_rhs_frame, s_particles_EL_frame_smear, s_particles_EL_resmear, s_particles_EL_ship_guests, &
+        & s_particles_EL_return_guests
 
     integer                              :: particle_cap  !< Allocated length of the per-particle arrays
     integer, allocatable, dimension(:,:) :: lag_part_id   !< Global and local IDs
@@ -118,6 +120,9 @@ module m_particles_EL
     real(wp), allocatable, dimension(:,:) :: force_re_mach  !< Particle Reynolds and Mach numbers, reported with force_status
     $:GPU_DECLARE(create='[force_status, force_re_mach]')
 
+    !> Four-way coupling halo: neighbor-rank copies within one cell of this rank's faces, stored after the owned particles
+    integer :: n_halo_particles = 0
+
 contains
 
     !> Allocate the particle and projected-field arrays, load this rank's n_loc particles from rows (input file, with global IDs
@@ -130,7 +135,8 @@ contains
         integer, intent(in)                                        :: n_loc
         integer                                                    :: i, j, k, l, npts
 
-        if (particle_params%coupling /= coupling_one_way .and. particle_params%coupling /= coupling_two_way) then
+        if (particle_params%coupling /= coupling_one_way .and. particle_params%coupling /= coupling_two_way &
+            & .and. particle_params%coupling /= coupling_four_way) then
             call s_mpi_abort('Please check the particle_params%coupling input')
         end if
 
@@ -142,18 +148,18 @@ contains
         @:ALLOCATE(q_particles(1:part_q_idx%num))
         @:ALLOCATE(kahan_comp_particles(1:part_q_idx%num))
         do i = 1, part_q_idx%num
-            @:ALLOCATE(q_particles(i)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, &
-                       & idwbuff(3)%beg:idwbuff(3)%end))
+            @:ALLOCATE(q_particles(i)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                       & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(q_particles(i))
-            @:ALLOCATE(kahan_comp_particles(i)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, &
-                       & idwbuff(3)%beg:idwbuff(3)%end))
+            @:ALLOCATE(kahan_comp_particles(i)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, &
+                       & idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(kahan_comp_particles(i))
         end do
 
         @:ALLOCATE(field_vars(1:max(1, part_field_idx%num)))
         do i = 1, part_field_idx%num
-            @:ALLOCATE(field_vars(i)%sf(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, &
-                       & idwbuff(3)%beg:idwbuff(3)%end))
+            @:ALLOCATE(field_vars(i)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
+                       & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
             @:ACC_SETUP_SFs(field_vars(i))
         end do
 
@@ -168,19 +174,19 @@ contains
 
         @:ALLOCATE(weights_x_interp(1:nWeights_interp))
         do i = 1, nWeights_interp
-            @:ALLOCATE(weights_x_interp(i)%sf(idwbuff(1)%beg:idwbuff(1)%end,1:1,1:1))
+            @:ALLOCATE(weights_x_interp(i)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end,1:1,1:1))
             @:ACC_SETUP_SFs(weights_x_interp(i))
         end do
 
         @:ALLOCATE(weights_y_interp(1:nWeights_interp))
         do i = 1, nWeights_interp
-            @:ALLOCATE(weights_y_interp(i)%sf(idwbuff(2)%beg:idwbuff(2)%end,1:1,1:1))
+            @:ALLOCATE(weights_y_interp(i)%sf(idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end,1:1,1:1))
             @:ACC_SETUP_SFs(weights_y_interp(i))
         end do
 
         @:ALLOCATE(weights_z_interp(1:nWeights_interp))
         do i = 1, nWeights_interp
-            @:ALLOCATE(weights_z_interp(i)%sf(idwbuff(3)%beg:idwbuff(3)%end,1:1,1:1))
+            @:ALLOCATE(weights_z_interp(i)%sf(idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end,1:1,1:1))
             @:ACC_SETUP_SFs(weights_z_interp(i))
         end do
 
@@ -188,6 +194,15 @@ contains
         if (num_procs > 1) call s_initialize_lag_entity_mpi(8 + 12*2, 1, particle_params%nparticles_glb)
 
         call s_load_particles(rows, ids, n_loc)
+
+        n_halo_particles = 0
+        if (particle_params%coupling == coupling_four_way) then
+            call s_check_halo_width()
+            ! the stage level was copied on the device only
+            $:GPU_UPDATE(host='[' + PARTICLE_STATE_LIST + ']')
+            call s_build_halo_particles()
+            $:GPU_UPDATE(device='[' + PARTICLE_STATE_LIST + ']')
+        end if
 
         call s_smear_field_contributions(bc_type, part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, .true.)
 
@@ -331,10 +346,10 @@ contains
         real(wp)                                                   :: qv, pi_inf, gamma, vel_sum, c, pres, rho
         real(wp), dimension(2)                                     :: Re
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: vel        !< Cell-avg. velocity
-            real(wp), dimension(3) :: alpha      !< Cell-avg. volume fraction
-            real(wp), dimension(3) :: alpha_rho  !< Cell-avg. partial density
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
+            real(wp), dimension(num_dims_max)       :: vel        !< Cell-avg. velocity
+            real(wp), dimension(amd_num_fluids_max) :: alpha      !< Cell-avg. volume fraction
+            real(wp), dimension(amd_num_fluids_max) :: alpha_rho  !< Cell-avg. partial density
         #:else
             real(wp), dimension(num_vels)   :: vel        !< Cell-avg. velocity
             real(wp), dimension(num_fluids) :: alpha      !< Cell-avg. volume fraction
@@ -346,18 +361,19 @@ contains
         integer                :: k, l, i, i_c, j_c, k_c
         integer                :: my_status, max_status
         real(wp)               :: my_re_p, my_mach_p
-        !> Host copies; amdflang reads Re_size stale cross-TU
-        integer :: Re_size_loc1, Re_size_loc2
 
         call nvtxStartRange("LAGRANGE-PARTICLE-DYNAMICS")
 
         ! Compute Fluid-Particle Forces (drag/pressure/added mass) and convert to particle acceleration
-        Re_size_loc1 = Re_size(1); Re_size_loc2 = Re_size(2)
         $:GPU_PARALLEL_LOOP(private='[i, k, l, cell, s_cell, myMass, myR, myPos, myVel, mySeed, my_fqs_fluct, new_fqs_fluct, &
                             & force_vec, rmass_add, new_seed, myFluidVel, myFluidRho, myPres, qv, pi_inf, gamma, myGamma, &
                             & vel_sum, vel, alpha, alpha_rho, Re, my_mu, pres, rho, i_c, j_c, k_c, c, my_status, my_re_p, &
-                            & my_mach_p]', copyin='[stage]', firstprivate='[Re_size_loc1, Re_size_loc2]')
-        do k = 1, n_el_particles_loc
+                            & my_mach_p]', copyin='[stage]')
+        do k = 1, n_el_particles_loc + n_lag_guest
+            if (lag_own(k) /= lag_frame) then
+                force_status(k) = 0  ! another frame's particle: checked there
+                cycle
+            end if
             f_p(k,:) = 0._wp
 
             s_cell = particle_s(k,1:3,2)
@@ -385,8 +401,7 @@ contains
 
             ! Mixture properties of the host cell (scalar indices: device routine with a seq loop)
             i_c = cell(1); j_c = cell(2); k_c = cell(3)
-            call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, vel_sum, qv, i_c, j_c, k_c, &
-                                      & Re_size_loc1, Re_size_loc2)
+            call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, vel_sum, qv, i_c, j_c, k_c)
 
             ! Compute mixture sound speed
             call s_compute_speed_of_sound(myPres, myFluidRho, gamma, pi_inf, alpha, c)
@@ -431,13 +446,19 @@ contains
         ! Abort on any non-finite particle force instead of letting it propagate
         max_status = 0
         $:GPU_PARALLEL_LOOP(private='[k]', reduction='[[max_status]]', reductionOp='[MAX]', copy='[max_status]')
-        do k = 1, n_el_particles_loc
+        do k = 1, n_el_particles_loc + n_lag_guest
             max_status = max(max_status, force_status(k))
         end do
         $:END_GPU_PARALLEL_LOOP()
         if (max_status > 0) call s_abort_nonfinite_force()
 
-        if (particle_params%coupling == coupling_two_way) then
+        ! contact forces act on the particles only; they are not projected onto the fluid
+        if (particle_params%coupling == coupling_four_way) then
+            call s_apply_EL_collisions(n_el_particles_loc, n_halo_particles, particle_pos, particle_vel, particle_rad, &
+                                       & particle_mass, p_AM, particle_dveldt)
+        end if
+
+        if (particle_params%coupling /= coupling_one_way) then  ! two-way or four-way
             call s_smear_field_contributions(bc_type, part_q_idx%Sm%beg, part_q_idx%SE, .false.)
         end if
 
@@ -529,11 +550,11 @@ contains
                 do l = 1, num_fluids
                     cv_mix = cv_mix + alpha(l)*cvs(l)/gammas(l)  ! R = cv*(gamma - 1), with gammas = 1/(gamma - 1)
                 end do
-                fluid_temp = (fluid_pres + pi_inf_mix)/(fluid_rho*cv_mix)
                 do l = 1, num_fluids
-                    ! Constant viscosity unless a Sutherland constant is given
+                    ! Constant viscosity unless a Sutherland constant is given; only then is the temperature needed, and cv set
                     mu_f = particle_params%mu_ref(l)
                     if (particle_params%suth(l) > 0._wp) then
+                        fluid_temp = (fluid_pres + pi_inf_mix)/(fluid_rho*cv_mix)
                         mu_f = mu_f*sqrt(fluid_temp/tref)*(1._wp + particle_params%suth(l)/tref)/(1._wp + particle_params%suth(l) &
                                          & /fluid_temp)
                     end if
@@ -544,26 +565,70 @@ contains
 
     end subroutine s_get_drag_viscosity
 
-    !> Project the particle quantities ind_start:ind_end onto the grid with the Gaussian kernel (Maeda and Colonius, 2018), exchange
-    !! them across rank boundaries, and turn the projected particle volume fraction into the fluid volume fraction. recompute_gSum
-    !! relocates the particles and recomputes the kernel normalization.
+    !> Project the particle quantities ind_start:ind_end of the current frame's own particles onto the grid with the Gaussian kernel
+    !! (Maeda and Colonius, 2018) and turn the projected particle volume fraction into the fluid volume fraction. recompute_gSum
+    !! relocates the particles and recomputes the kernel normalization. Level 0 first folds in the blocks' particles
+    !! (lag_smear_hook) and exchanges the rank halos; a block frame folds the sources it deposits past its interior into its
+    !! footprint and adds the footprint's level-0 injection.
     subroutine s_smear_field_contributions(bc_type, ind_start, ind_end, recompute_gSum)
 
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         integer, intent(in)                                        :: ind_start, ind_end
         logical, intent(in)                                        :: recompute_gSum
-        integer                                                    :: i, j, k, l, nVar
-        real(wp)                                                   :: myR, func_sum
-        real(wp), dimension(3)                                     :: myVel, myPos, s_cell, myForce
-        integer, dimension(3)                                      :: cell
+        integer                                                    :: i, nVar
         integer, dimension(:), allocatable                         :: vars_send
+
+        if (recompute_gSum .and. lag_frame == 0 .and. associated(lag_smear_hook)) call lag_smear_hook()
+        call s_deposit_particles(ind_start, ind_end, recompute_gSum)
+
+        if (lag_frame > 0) then
+            call s_lag_fp_fold(q_particles, ind_start, ind_end, lag_fp_of(lag_frame), .true., part_q_idx%alphaf)
+            call s_lag_fp_inject(q_particles, ind_start, ind_end, lag_fp_of(lag_frame))
+            return
+        end if
+        if (lag_fp_n > 0 .and. recompute_gSum) call s_lag_fp_add(q_particles, ind_start, ind_end, 0)
 
         nVar = ind_end - ind_start + 1
         allocate (vars_send(nVar))
-
         do i = 1, nVar
             vars_send(i) = ind_start + (i - 1)
         end do
+        call nvtxStartRange("PARTICLES-LAGRANGE-BETA-COMM")
+        call s_populate_beta_buffers(q_particles, kahan_comp_particles, bc_type, nVar, vars_send)
+        call nvtxEndRange
+
+        if (lag_fp_n > 0) call s_lag_fp_fill(q_particles, ind_start, ind_end, recompute_gSum)
+        if (part_q_idx%alphaf >= ind_start .and. part_q_idx%alphaf <= ind_end) call s_alpha_p_to_alphaf()
+
+    end subroutine s_smear_field_contributions
+
+    !> Block frame lag_frame: project the volume-fraction fields of its own particles, then fold them into its footprint (fold) or
+    !! add the footprint's level-0 injection (the RHS frame).
+    impure subroutine s_particles_EL_frame_smear(fold)
+
+        logical, intent(in) :: fold
+        integer             :: ifp
+
+        call s_deposit_particles(part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, .true.)
+        ifp = lag_fp_of(lag_frame)
+        if (fold) then
+            call s_lag_fp_fold(q_particles, part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, ifp, .false., 0)
+            return
+        end if
+        call s_lag_fp_inject(q_particles, part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, ifp)
+        call s_alpha_p_to_alphaf()
+
+    end subroutine s_particles_EL_frame_smear
+
+    !> Zero the projected fields ind_start:ind_end over the frame and add the frame's own particles to them.
+    subroutine s_deposit_particles(ind_start, ind_end, recompute_gSum)
+
+        integer, intent(in)    :: ind_start, ind_end
+        logical, intent(in)    :: recompute_gSum
+        integer                :: i, j, k, l
+        real(wp)               :: myR, func_sum
+        real(wp), dimension(3) :: myVel, myPos, s_cell, myForce
+        integer, dimension(3)  :: cell
 
         $:GPU_PARALLEL_LOOP(private='[i, j, k, l]', collapse=4)
         do i = ind_start, ind_end
@@ -581,7 +646,8 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
         $:GPU_PARALLEL_LOOP(private='[i, k, cell, s_cell, myR, myPos, myVel, myForce, func_sum]')
-        do k = 1, n_el_particles_loc
+        do k = 1, n_el_particles_loc + n_lag_guest
+            if (lag_own(k) /= lag_frame) cycle
             myR = particle_rad(k)
             myPos = particle_pos(k,1:3,2)
             myVel = particle_vel(k,1:3,2)
@@ -606,27 +672,49 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        call nvtxStartRange("PARTICLES-LAGRANGE-BETA-COMM")
-        call s_populate_beta_buffers(q_particles, kahan_comp_particles, bc_type, nVar, vars_send)
-        call nvtxEndRange
+    end subroutine s_deposit_particles
 
-        if (part_q_idx%alphaf >= ind_start .and. part_q_idx%alphaf <= ind_end) then
-            ! Convert the deposited particle volume fraction to the fluid volume fraction
-            $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
-            do l = idwbuff(3)%beg, idwbuff(3)%end
-                do k = idwbuff(2)%beg, idwbuff(2)%end
-                    do j = idwbuff(1)%beg, idwbuff(1)%end
-                        q_particles(part_q_idx%alphaf)%sf(j, k, l) = 1._wp - q_particles(part_q_idx%alphaf)%sf(j, k, l)
-                        ! Limiting void fraction given max value
-                        q_particles(part_q_idx%alphaf)%sf(j, k, l) = max(q_particles(part_q_idx%alphaf)%sf(j, k, l), &
-                                    & 1._wp - particle_params%valmaxvoid)
-                    end do
+    !> Turn the projected particle volume fraction into the fluid volume fraction, limited by the maximum void fraction.
+    subroutine s_alpha_p_to_alphaf()
+
+        integer :: j, k, l
+
+        $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
+        do l = idwbuff(3)%beg, idwbuff(3)%end
+            do k = idwbuff(2)%beg, idwbuff(2)%end
+                do j = idwbuff(1)%beg, idwbuff(1)%end
+                    q_particles(part_q_idx%alphaf)%sf(j, k, l) = 1._wp - q_particles(part_q_idx%alphaf)%sf(j, k, l)
+                    ! Limiting void fraction given max value
+                    q_particles(part_q_idx%alphaf)%sf(j, k, l) = max(q_particles(part_q_idx%alphaf)%sf(j, k, l), &
+                                & 1._wp - particle_params%valmaxvoid)
                 end do
             end do
-            $:END_GPU_PARALLEL_LOOP()
-        end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
 
-    end subroutine s_smear_field_contributions
+    end subroutine s_alpha_p_to_alphaf
+
+    !> RHS hooks on the current frame: refresh the frame's interpolation weights, and on a block frame project its particles' volume
+    !! fractions with the footprint's injection (begin) or put the RHS bounds back (end).
+    impure subroutine s_particles_EL_rhs_frame(begin)
+
+        logical, intent(in) :: begin
+        logical             :: changed
+
+        call s_lag_rhs_frame(begin, changed)
+        if (changed) call s_compute_barycentric_weights((nWeights_interp - 1)/2)
+        if (begin .and. lag_frame > 0) call s_particles_EL_frame_smear(.false.)
+
+    end subroutine s_particles_EL_rhs_frame
+
+    !> Project the particle volume fractions again (the blocks changed).
+    impure subroutine s_particles_EL_resmear(bc_type)
+
+        type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
+
+        call s_smear_field_contributions(bc_type, part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, .true.)
+
+    end subroutine s_particles_EL_resmear
 
     !> Add the two-way coupling source terms to the fluid RHS: volume-fraction terms and the projected particle forces (Maeda and
     !! Colonius, 2018).
@@ -650,7 +738,7 @@ contains
         ! the full particle force deposited, a cloud at rest in uniform pressure stays at rest
         do l = 1, num_dims
             call s_lag_gradient_dir(q_prim_vf(eqn_idx%E)%sf, field_vars(part_field_idx%dsrc_tmp)%sf, l)
-            call s_add_pressure_source(rhs_vf(eqn_idx%mom%beg + l - 1)%sf)
+            call s_add_pressure_source(rhs_vf(eqn_idx%mom%beg + l - 1))
 
             $:GPU_PARALLEL_LOOP(private='[i, j, k]', collapse=3)
             do k = idwbuff(3)%beg, idwbuff(3)%end
@@ -663,7 +751,7 @@ contains
             end do
             $:END_GPU_PARALLEL_LOOP()
             call s_lag_gradient_dir(field_vars(part_field_idx%src_tmp)%sf, field_vars(part_field_idx%dsrc_tmp)%sf, l)
-            call s_add_pressure_source(rhs_vf(eqn_idx%E)%sf)
+            call s_add_pressure_source(rhs_vf(eqn_idx%E))
         end do
 
         ! Apply particle sources to the Eulerian RHS
@@ -711,17 +799,17 @@ contains
     !> rhs -= (alpha_p/alpha_f)*field_vars(part_field_idx%dsrc_tmp).
     subroutine s_add_pressure_source(rhs)
 
-        real(stp), dimension(idwint(1)%beg:,idwint(2)%beg:,idwint(3)%beg:), intent(inout) :: rhs
-        integer                                                                           :: i, j, k
-        real(wp)                                                                          :: alpha_f
+        type(scalar_field), intent(inout) :: rhs
+        integer                           :: i, j, k
+        real(wp)                          :: alpha_f
 
         $:GPU_PARALLEL_LOOP(private='[i, j, k, alpha_f]', collapse=3)
         do k = idwint(3)%beg, idwint(3)%end
             do j = idwint(2)%beg, idwint(2)%end
                 do i = idwint(1)%beg, idwint(1)%end
                     alpha_f = q_particles(part_q_idx%alphaf)%sf(i, j, k)
-                    rhs(i, j, k) = rhs(i, j, k) - real((1._wp - alpha_f)/alpha_f*field_vars(part_field_idx%dsrc_tmp)%sf(i, j, k), &
-                        & kind=stp)
+                    rhs%sf(i, j, k) = rhs%sf(i, j, k) - real((1._wp - alpha_f)/alpha_f*field_vars(part_field_idx%dsrc_tmp)%sf(i, &
+                           & j, k), kind=stp)
                 end do
             end do
         end do
@@ -765,7 +853,8 @@ contains
     impure subroutine s_enforce_EL_particles_boundary_conditions(bc_type)
 
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
-        integer                                                    :: k, dir, wrap_loc, keep, n_kept
+        integer                                                    :: k, dir, wrap_loc, keep, n_kept, n_recv
+        real(wp)                                                   :: shift, wall_offset
 
         call nvtxStartRange("LAG-BC")
         call nvtxStartRange("LAG-BC-DEV2HOST")
@@ -779,7 +868,8 @@ contains
             call nvtxEndRange
 
             call nvtxStartRange("LAG-BC-SENDRECV")
-            call s_mpi_sendrecv_lag_particles()
+            call s_mpi_sendrecv_lag_particles(n_el_particles_loc, n_recv)
+            n_el_particles_loc = n_el_particles_loc + n_recv
             call nvtxEndRange
         end if
 
@@ -787,10 +877,19 @@ contains
         n_kept = 0
         do k = 1, n_el_particles_loc
             keep = 1
-            ! Periodic boundaries are not yet supported for particles, so wrap_loc stays 0
+            ! with contacts the mirror force pushes the particle back, which needs overlap, so only mirror a crossed center
+            wall_offset = merge(0._wp, particle_rad(k), particle_params%coupling == coupling_four_way)
             do dir = 1, num_dims
-                call s_apply_lag_entity_domain_bc(dir, particle_pos(k, dir, 2), particle_posPrev(k, dir, 2), particle_rad(k), &
-                                                  & keep, wrap_loc)
+                if (particle_params%coupling == coupling_four_way) call s_reflect_lag_entity_at_wall(dir, particle_pos(k, dir, &
+                    & 2), particle_vel(k, dir, 2))
+                call s_apply_lag_entity_domain_bc(dir, particle_pos(k, dir, 2), particle_posPrev(k, dir, 2), wall_offset, keep, &
+                                                  & wrap_loc)
+                ! a periodic face this rank spans alone: move the particle to the opposite side on both time levels
+                if (wrap_loc /= 0) then
+                    shift = real(wrap_loc, wp)*(glb_bounds(dir)%end - glb_bounds(dir)%beg)
+                    particle_pos(k, dir,1:2) = particle_pos(k, dir,1:2) - shift
+                    particle_posPrev(k, dir,1:2) = particle_posPrev(k, dir,1:2) - shift
+                end if
             end do
             if (keep == 1) then
                 n_kept = n_kept + 1
@@ -798,6 +897,12 @@ contains
             end if
         end do
         n_el_particles_loc = n_kept
+
+        if (particle_params%coupling == coupling_four_way) then
+            call nvtxStartRange("LAG-BC-HALO")
+            call s_build_halo_particles()
+            call nvtxEndRange
+        end if
 
         call nvtxStartRange("LAG-BC-HOST2DEV")
         $:GPU_UPDATE(device='[' + PARTICLE_STATE_LIST + ']')
@@ -828,6 +933,27 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_copy_particle_time_level
+
+    !> Rank-local bounding box of the committed particle positions; pmin > pmax when the rank holds none.
+    impure subroutine s_lag_particle_bbox_local(pmin, pmax)
+
+        real(wp), dimension(3), intent(out) :: pmin, pmax
+        real(wp)                            :: x1n, x2n, x3n, x1x, x2x, x3x
+        integer                             :: k
+
+        x1n = huge(1._wp); x2n = huge(1._wp); x3n = huge(1._wp)
+        x1x = -huge(1._wp); x2x = -huge(1._wp); x3x = -huge(1._wp)
+        $:GPU_PARALLEL_LOOP(private='[k]', reduction='[[x1n, x2n, x3n], [x1x, x2x, x3x]]', reductionOp='[MIN, MAX]', copy='[x1n, &
+                            & x2n, x3n, x1x, x2x, x3x]')
+        do k = 1, n_el_particles_loc
+            x1n = min(x1n, particle_pos(k, 1, 1)); x1x = max(x1x, particle_pos(k, 1, 1))
+            x2n = min(x2n, particle_pos(k, 2, 1)); x2x = max(x2x, particle_pos(k, 2, 1))
+            x3n = min(x3n, particle_pos(k, 3, 1)); x3x = max(x3x, particle_pos(k, 3, 1))
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        pmin = [x1n, x2n, x3n]; pmax = [x1x, x2x, x3x]
+
+    end subroutine s_lag_particle_bbox_local
 
     !> Store the particle field gradients along dir (pressure, velocity, and density with added mass) from this sweep's
     !! reconstructed face states. Called inside the RHS direction loop, so the face states need no extra copy.
@@ -959,26 +1085,108 @@ contains
 
     end subroutine s_sync_particles_for_save
 
-    !> Send the particles on the transfer list to their new ranks and append the particles received from the neighbors (host data).
-    impure subroutine s_mpi_sendrecv_lag_particles()
+    !> Send the particles on the send list to the neighbor ranks and store the n_recv particles received from them after the first
+    !! n_stored (host data).
+    impure subroutine s_mpi_sendrecv_lag_particles(n_stored, n_recv)
 
-        integer :: q, n_send, n_recv
+        integer, intent(in)  :: n_stored
+        integer, intent(out) :: n_recv
+        integer              :: q, n_send
 
         call s_begin_lag_entity_exchange(n_send, n_recv)
         do q = 1, n_send
             call s_pack_lag_particle(lag_send_ids(q), q)
         end do
         call s_exchange_lag_entities()
-        if (n_el_particles_loc + n_recv > particle_cap) call s_grow_particle_arrays(n_el_particles_loc + n_recv)
+        if (n_stored + n_recv > particle_cap) call s_grow_particle_arrays(n_stored + n_recv)
         do q = 1, n_recv
-            n_el_particles_loc = n_el_particles_loc + 1
-            call s_unpack_lag_particle(n_el_particles_loc, q)
-            lag_part_id(n_el_particles_loc, 2) = n_el_particles_loc
+            call s_unpack_lag_particle(n_stored + q, q)
+            lag_part_id(n_stored + q, 2) = n_stored + q
         end do
 
-        if (any(periodic_bc)) call s_wrap_lag_entity_positions(particle_pos, particle_posPrev, n_el_particles_loc, 2)
+        if (any(periodic_bc)) call s_wrap_lag_entity_positions(particle_pos, particle_posPrev, n_stored + n_recv, 2)
 
     end subroutine s_mpi_sendrecv_lag_particles
+
+    !> Four-way coupling: store copies of the particles within one cell of this rank's faces after the owned particles (host data).
+    !! Neighbor ranks send theirs the same way as particles changing rank; across a periodic direction this rank spans alone, the
+    !! copies are shifted by the domain length, and at a reflective boundary they are mirrored about it.
+    impure subroutine s_build_halo_particles()
+
+        integer                :: dir, k, side, n_sources, n_recv
+        integer, dimension(2)  :: bc_faces
+        real(wp), dimension(2) :: face_coords
+        real(wp)               :: length
+
+        n_halo_particles = 0
+        if (num_procs > 1) then
+            call s_add_lag_entities_to_halo_list(n_el_particles_loc, particle_pos(:,:,2))
+            call s_mpi_sendrecv_lag_particles(n_el_particles_loc, n_recv)
+            n_halo_particles = n_recv
+        end if
+
+        ! after decomposition, bc stays periodic only when this rank spans the direction, and reflective only on the boundary rank
+        do dir = 1, num_dims
+            bc_faces = [bc_x%beg, bc_x%end]
+            if (dir == 2) bc_faces = [bc_y%beg, bc_y%end]
+            if (dir == 3) bc_faces = [bc_z%beg, bc_z%end]
+            face_coords = [pcomm_coords(dir)%beg, pcomm_coords(dir)%end]
+            length = glb_bounds(dir)%end - glb_bounds(dir)%beg
+
+            ! sources include images made along earlier directions, which fills the edges and corners
+            n_sources = n_el_particles_loc + n_halo_particles
+            if (n_sources*2 > particle_cap) call s_grow_particle_arrays(n_sources*2)
+            do k = 1, n_sources
+                do side = 1, 2
+                    if (.not. f_within_cell_of_face(particle_pos(k, dir, 2), dir, 2*side - 3)) cycle
+                    if (bc_faces(side) == BC_PERIODIC) then
+                        call s_append_halo_image(k, dir, 1._wp, real(3 - 2*side, wp)*length)
+                    else if (bc_faces(side) == BC_REFLECTIVE) then
+                        call s_append_halo_image(k, dir, -1._wp, 2._wp*face_coords(side))
+                    end if
+                end do
+            end do
+        end do
+
+    end subroutine s_build_halo_particles
+
+    !> Append a halo copy of particle k whose position along dir is flip*x + offset and velocity along dir is flip*u: a periodic
+    !! image for flip = 1, a mirror image about the plane at offset/2 for flip = -1
+    impure subroutine s_append_halo_image(k, dir, flip, offset)
+
+        integer, intent(in)  :: k, dir
+        real(wp), intent(in) :: flip, offset
+        integer              :: image
+
+        ! a source near both faces of a direction gets two images, past the 2*n_sources reserved by the caller
+
+        image = n_el_particles_loc + n_halo_particles + 1
+        if (image > particle_cap) call s_grow_particle_arrays(2*image)
+        n_halo_particles = n_halo_particles + 1
+        call s_copy_lag_particle(image, k)
+        particle_pos(image, dir,1:2) = flip*particle_pos(image, dir,1:2) + offset
+        particle_posPrev(image, dir,1:2) = flip*particle_posPrev(image, dir,1:2) + offset
+        particle_vel(image, dir,1:2) = flip*particle_vel(image, dir,1:2)
+
+    end subroutine s_append_halo_image
+
+    !> Abort if a contact could reach past the one-cell halo: the largest particle diameter must fit in every cell at a rank face
+    impure subroutine s_check_halo_width()
+
+        real(wp) :: max_radius_loc, max_radius, min_face_cell
+
+        max_radius_loc = 0._wp
+        if (n_el_particles_loc > 0) max_radius_loc = maxval(particle_rad(1:n_el_particles_loc))
+        max_radius = max_radius_loc
+        if (num_procs > 1) call s_mpi_allreduce_max(max_radius_loc, max_radius)
+
+        ! the first and last cells and the neighbor's cells across each face
+        min_face_cell = minval([dx(-1), dx(0), dx(m), dx(m + 1), dy(-1), dy(0), dy(n), dy(n + 1)])
+        if (num_dims == 3) min_face_cell = min(min_face_cell, dz(-1), dz(0), dz(p), dz(p + 1))
+        @:PROHIBIT(2._wp*max_radius > min_face_cell, &
+                   & "Four-way coupling needs particle diameters no larger than the cells at rank faces")
+
+    end subroutine s_check_halo_width
 
     !> Pack particle k into MPI send slot q, in the field order of s_unpack_lag_particle
     impure subroutine s_pack_lag_particle(k, q)
@@ -1020,6 +1228,79 @@ contains
 
     end subroutine s_unpack_lag_particle
 
+    !> AMR, several ranks: copy each particle that a block on another rank owns to that rank, a guest there for the stage.
+    impure subroutine s_particles_EL_ship_guests()
+
+        integer              :: q, ns, nr
+        integer, allocatable :: idx(:), dest(:), tag(:,:), src(:), tin(:,:)
+
+        n_lag_guest = 0
+        if (num_procs == 1) return
+        $:GPU_UPDATE(host='[' + PARTICLE_STATE_LIST + ']')
+        call s_lag_guest_sends(n_el_particles_loc, ns, idx, dest, tag)
+        call s_lag_reserve_send(ns)
+        do q = 1, ns
+            call s_pack_lag_particle(idx(q), q)
+        end do
+        call s_lag_entity_alltoall(ns, dest, tag, nr, src, tin)
+        if (n_el_particles_loc + nr > particle_cap) call s_grow_particle_arrays(n_el_particles_loc + nr)
+        do q = 1, nr
+            call s_unpack_lag_particle(n_el_particles_loc + q, q)
+        end do
+        call s_lag_guest_keep(n_el_particles_loc, nr, src, tin)
+        $:GPU_UPDATE(device='[' + PARTICLE_STATE_LIST + ']')
+
+    end subroutine s_particles_EL_ship_guests
+
+    !> AMR, several ranks: return the guests' stage results to the ranks holding them.
+    impure subroutine s_particles_EL_return_guests()
+
+        integer              :: g, k, nr, pos, offset, ierr
+        integer, allocatable :: dest(:), tag(:,:), src(:), tin(:,:)
+
+        if (num_procs == 1) return
+        $:GPU_UPDATE(host='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, fluid_vel_at_particle, density_at_particle]')
+        call s_lag_reserve_send(n_lag_guest)
+        allocate (dest(max(n_lag_guest, 1)), tag(2, max(n_lag_guest, 1)))
+#ifdef MFC_MPI
+        do g = 1, n_lag_guest
+            k = n_el_particles_loc + g
+            dest(g) = lag_guest_src(g); tag(:,g) = [lag_guest_home(g), 0]
+            offset = (g - 1)*p_var_size; pos = 0
+            call MPI_Pack(particle_seed(k), 1, MPI_INTEGER8, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(particle_dposdt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(particle_dveldt(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(f_p(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(fqs_fluct(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(fluid_vel_at_particle(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            call MPI_Pack(density_at_particle(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            ! tracers: the committed velocity is the fluid's (a guest's own committed state is stale on a step's last stage)
+            if (particle_params%vel_model == 1) call MPI_Pack(particle_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, &
+                & pos, MPI_COMM_WORLD, ierr)
+        end do
+#endif
+        call s_lag_entity_alltoall(n_lag_guest, dest, tag, nr, src, tin)
+#ifdef MFC_MPI
+        do g = 1, nr
+            k = tin(1, g)
+            offset = (g - 1)*p_var_size; pos = 0
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_seed(k), 1, MPI_INTEGER8, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_dposdt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_dveldt(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, f_p(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, fqs_fluct(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, fluid_vel_at_particle(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
+            call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, density_at_particle(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            if (particle_params%vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_vel(k,1:3,1), 3, &
+                & mpi_p, MPI_COMM_WORLD, ierr)
+        end do
+#endif
+        n_lag_guest = 0
+        $:GPU_UPDATE(device='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, &
+                     & fluid_vel_at_particle, density_at_particle]')
+
+    end subroutine s_particles_EL_return_guests
+
     !> Copy particle src's state into slot dest, to compact the particle arrays after removals.
     impure subroutine s_copy_lag_particle(dest, src)
 
@@ -1050,6 +1331,7 @@ contains
         #:for NAME, T, DIMS in PARTICLE_STATE + PARTICLE_SCRATCH
             @:ALLOCATE(${NAME}$(1:particle_cap${''.join(', ' + d for d in DIMS)}$))
         #:endfor
+        call s_lag_own_alloc(particle_cap)
 
     end subroutine s_allocate_particle_arrays
 
@@ -1062,7 +1344,7 @@ contains
 
     end subroutine s_deallocate_particle_arrays
 
-    !> Reallocate the per-particle arrays with room for n particles, keeping the state of the first n_el_particles_loc. Host data:
+    !> Reallocate the per-particle arrays with room for n particles, keeping the state of the owned and halo particles. Host data:
     !! the caller updates the device.
     impure subroutine s_grow_particle_arrays(n)
 
@@ -1073,7 +1355,7 @@ contains
             ${T}$, allocatable, dimension(${', '.join([':']*(len(DIMS) + 1))}$) :: ${NAME}$_old
         #:endfor
 
-        n_keep = n_el_particles_loc
+        n_keep = n_el_particles_loc + n_halo_particles + n_lag_guest
         #:for NAME, T, DIMS in PARTICLE_STATE
             ${NAME}$_old = ${NAME}$(1:n_keep${', :'*len(DIMS)}$)
         #:endfor

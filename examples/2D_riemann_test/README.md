@@ -1,4 +1,4 @@
-# 2D Riemann Test (2D)
+# Riemann Test (2D)
 
 Reference: 
 > Chamarthi, A., & Hoffmann, N., & Nishikawa, H., & Frankel S. (2023). Implicit gradients based conservative numerical scheme for compressible flows. arXiv:2110.05461 

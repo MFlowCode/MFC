@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 
@@ -61,16 +62,20 @@ def _extract_surname(author: str) -> str:
 
     Handles:
       - "G. Allaire" -> "Allaire"
-      - "O. {Le M\\'etayer}" -> "Le Métayer"
+      - "O. {Le M\\'etayer}" -> "Le Metayer"
       - "{Lord Rayleigh}" -> "Lord Rayleigh"
       - "B. {van Leer}" -> "van Leer"
       - "M. {Rodriguez Jr.}" -> "Rodriguez Jr."
     """
+    # "Last, First" order
+    if "," in author and not author.startswith("{"):
+        return _clean_latex(author.split(",", 1)[0])
+
     # If the whole name is braced, return it (e.g., {Lord Rayleigh})
     if author.startswith("{") and author.endswith("}"):
         return _clean_latex(author[1:-1])
 
-    # Check for braced surname at the end: "O. {Le Métayer}"
+    # Check for braced surname at the end: "O. {Le Metayer}"
     brace_match = re.search(r"\{([^}]+)\}\s*$", author)
     if brace_match:
         return _clean_latex(brace_match.group(1))
@@ -89,6 +94,22 @@ def _clean_latex(s: str) -> str:
     s = s.replace("\\", "")
     s = s.replace("{", "").replace("}", "")
     return s.strip()
+
+
+def _fold(s: str) -> str:
+    """Lowercase and strip accents, so an accented spelling in the text matches the bib's plain "Toth"."""
+    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c)).lower()
+
+
+def _named_before(html_before: str, surname: str, second_surname: str | None) -> bool:
+    """True if the visible text just before a citation already names its author.
+
+    Catches "Keller-Miksis [n]", "Rayleigh's [n]", "Martinez Ferrer et al. [n]" and
+    "Billig's correlation [n]", where prepending the author would repeat the name.
+    """
+    visible = _fold(re.sub(r"<[^>]*>", "", html_before))[-80:]
+    names = [surname.split()[-1]] + ([second_surname.split()[-1]] if second_surname else [])
+    return any(re.search(rf"\b{re.escape(_fold(n))}\b", visible) for n in names)
 
 
 # Pattern matching Doxygen citation links
@@ -124,10 +145,8 @@ def process_html(html_path: Path, authors: dict) -> bool:
         else:
             prefix = f"{surname} et al."
 
-        # Dedup: only skip if this exact prefix was already inserted
-        # (prevents double-insertion on re-runs of the script)
-        preceding = text[max(0, match.start() - len(prefix) - 5):match.start()]
-        if preceding.rstrip().endswith(prefix):
+        # Skip when the sentence already names the author (this also makes re-runs idempotent)
+        if _named_before(text[max(0, match.start() - 400) : match.start()], surname, second_surname):
             return full_link
 
         return f"{prefix} {full_link}"
@@ -152,18 +171,13 @@ def check_bare_citations(html_dir: Path, authors: dict) -> list[str]:
         for m in CITE_RE.finditer(text):
             key = m.group(1)
             if key not in authors:
-                bare.append(f"  {html_file.name}: [{m.group(2)}] (CITEREF_{key}) — no bib entry")
+                bare.append(f"  {html_file.name}: [{m.group(2)}] (CITEREF_{key}) - no bib entry")
                 continue
             # Check if an author name precedes the link
-            before = text[max(0, m.start() - 60):m.start()].rstrip()
             surname, _count, second_surname = authors[key]
-            has_prefix = (
-                before.endswith(surname) or
-                "et al." in before[-20:] or
-                (second_surname and before.endswith(second_surname))
-            )
-            if not has_prefix:
-                bare.append(f"  {html_file.name}: [{m.group(2)}] (CITEREF_{key}) — missing author prefix")
+            before = text[max(0, m.start() - 400) : m.start()]
+            if not _named_before(before, surname, second_surname) and "et al." not in before[-20:]:
+                bare.append(f"  {html_file.name}: [{m.group(2)}] (CITEREF_{key}) - missing author prefix")
     return bare
 
 

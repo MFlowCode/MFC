@@ -38,8 +38,9 @@ if engine == 'batch':
         fi
 
         % if engine == 'interactive':
-            # On Flux systems, srun is a wrapper that submits a batch job outside an allocation.
-            if [ "$binary" == "srun" ] && command -v flux > /dev/null; then
+            # On Flux systems, srun is a wrapper that submits a batch job outside an allocation. A flux binary alone is not
+            # enough: Slurm machines can ship one with no Flux instance (Frontier), so also require a reachable instance.
+            if [ "$binary" == "srun" ] && command -v flux > /dev/null && flux uptime > /dev/null 2>&1; then
                 ${helpers.require_flux_allocation()}
             fi
         % endif

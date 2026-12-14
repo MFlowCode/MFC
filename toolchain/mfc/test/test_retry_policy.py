@@ -60,3 +60,8 @@ def test_failures_are_classified_into_the_categories_the_policy_cares_about():
     assert classify_error(Exception("NaN or Inf detected in the case.")) == "NaN detected"
     assert classify_error(Exception("Test case exceeded 1 hour timeout")) == "timeout"
     assert classify_error(Exception("something else entirely")) == ""
+
+
+def test_tolerance_mismatches_are_never_retried_but_execution_failures_are():
+    assert not should_retry(1, 3, False, Exception("Variable n5282 is not within tolerance"))
+    assert should_retry(1, 3, False, Exception("Test X: Failed to execute MFC."))

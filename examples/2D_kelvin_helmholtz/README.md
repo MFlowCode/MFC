@@ -8,3 +8,5 @@ Reference: See Example 4.8.
 
 ### Evolved State  
 <img src="figure1.png" height="MAX_HEIGHT"/>
+
+This case runs without `mpp_lim`, which breaks pressure equilibrium at material interfaces (see `mpp_lim` in @ref case).

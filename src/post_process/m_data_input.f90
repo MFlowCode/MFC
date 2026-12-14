@@ -89,11 +89,11 @@ contains
 
 #ifdef MFC_MPI
     !> Helper subroutine to setup MPI data I/O parameters
-    impure subroutine s_setup_mpi_io_params(data_size, m_MOK, n_MOK, p_MOK, WP_MOK, MOK, str_MOK, NVARS_MOK)
+    impure subroutine s_setup_mpi_io_params(data_size, m_MOK, n_MOK, p_MOK, STP_MOK, MOK, str_MOK, NVARS_MOK)
 
         integer, intent(out)                       :: data_size
         integer(KIND=MPI_OFFSET_KIND), intent(out) :: m_MOK, n_MOK, p_MOK
-        integer(KIND=MPI_OFFSET_KIND), intent(out) :: WP_MOK, MOK, str_MOK, NVARS_MOK
+        integer(KIND=MPI_OFFSET_KIND), intent(out) :: STP_MOK, MOK, str_MOK, NVARS_MOK
 
         if (ib) then
             call s_initialize_mpi_data(q_cons_vf, ib_markers=ib_markers, ib_mpi_data=MPI_IO_IB_DATA)
@@ -106,7 +106,7 @@ contains
         m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
         n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
         p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-        WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+        STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
         MOK = int(1._wp, MPI_OFFSET_KIND)
         str_MOK = int(name_len, MPI_OFFSET_KIND)
         NVARS_MOK = int(sys_size, MPI_OFFSET_KIND)
@@ -151,7 +151,7 @@ contains
 #ifdef MFC_MPI
         integer, dimension(MPI_STATUS_SIZE) :: status
         integer(KIND=MPI_OFFSET_KIND)       :: disp
-        integer(KIND=MPI_OFFSET_KIND)       :: m_MOK, n_MOK, p_MOK, MOK, WP_MOK, var_MOK
+        integer(KIND=MPI_OFFSET_KIND)       :: m_MOK, n_MOK, p_MOK, MOK, STP_MOK, var_MOK
         integer                             :: save_index
 #endif
 
@@ -189,7 +189,7 @@ contains
                 n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
                 p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
                 MOK = int(1._wp, MPI_OFFSET_KIND)
-                WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+                STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
                 save_index = f_save_index(t_step, cfl_dt, t_step_save)
 
                 data_size = (m + 1)*(n + 1)*(p + 1)
@@ -197,7 +197,7 @@ contains
                 if (t_step == 0) then
                     disp = 0
                 else
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1 + int(save_index, MPI_OFFSET_KIND))
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1 + int(save_index, MPI_OFFSET_KIND))
                 end if
 
                 call MPI_FILE_SET_VIEW(ifile, disp, MPI_INTEGER, MPI_IO_IB_DATA%view, 'native', mpi_info_int, ierr)
@@ -310,7 +310,7 @@ contains
         integer, dimension(MPI_STATUS_SIZE)  :: status
         integer(KIND=MPI_OFFSET_KIND)        :: disp
         integer(KIND=MPI_OFFSET_KIND)        :: m_MOK, n_MOK, p_MOK
-        integer(KIND=MPI_OFFSET_KIND)        :: WP_MOK, var_MOK, str_MOK
+        integer(KIND=MPI_OFFSET_KIND)        :: STP_MOK, var_MOK, str_MOK
         integer(KIND=MPI_OFFSET_KIND)        :: NVARS_MOK
         integer(KIND=MPI_OFFSET_KIND)        :: MOK
         integer(kind=MPI_OFFSET_KIND)        :: offset
@@ -420,7 +420,7 @@ contains
             end if
         end if
 
-        call s_read_parallel_conservative_data(t_step, m_MOK, n_MOK, p_MOK, WP_MOK, MOK, str_MOK, NVARS_MOK)
+        call s_read_parallel_conservative_data(t_step, m_MOK, n_MOK, p_MOK, STP_MOK, MOK, str_MOK, NVARS_MOK)
 
         deallocate (x_cb_glb, y_cb_glb, z_cb_glb)
 
@@ -435,11 +435,11 @@ contains
 
 #ifdef MFC_MPI
     !> Helper subroutine to read parallel conservative variable data
-    impure subroutine s_read_parallel_conservative_data(t_step, m_MOK, n_MOK, p_MOK, WP_MOK, MOK, str_MOK, NVARS_MOK)
+    impure subroutine s_read_parallel_conservative_data(t_step, m_MOK, n_MOK, p_MOK, STP_MOK, MOK, str_MOK, NVARS_MOK)
 
         integer, intent(in)                          :: t_step
         integer(KIND=MPI_OFFSET_KIND), intent(inout) :: m_MOK, n_MOK, p_MOK
-        integer(KIND=MPI_OFFSET_KIND), intent(inout) :: WP_MOK, MOK, str_MOK, NVARS_MOK
+        integer(KIND=MPI_OFFSET_KIND), intent(inout) :: STP_MOK, MOK, str_MOK, NVARS_MOK
         integer                                      :: ifile, ierr, data_size
         integer, dimension(MPI_STATUS_SIZE)          :: status
         integer(KIND=MPI_OFFSET_KIND)                :: disp, var_MOK
@@ -477,22 +477,15 @@ contains
                 m_MOK = int(m_glb + 1, MPI_OFFSET_KIND)
                 n_MOK = int(n_glb + 1, MPI_OFFSET_KIND)
                 p_MOK = int(p_glb + 1, MPI_OFFSET_KIND)
-                WP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
+                STP_MOK = int(storage_size(0._stp)/8, MPI_OFFSET_KIND)
                 MOK = int(1._wp, MPI_OFFSET_KIND)
                 str_MOK = int(name_len, MPI_OFFSET_KIND)
                 NVARS_MOK = int(sys_size, MPI_OFFSET_KIND)
 
-                if (bubbles_euler .or. hypoelasticity .or. mhd) then
-                    do i = 1, sys_size
-                        var_MOK = int(i, MPI_OFFSET_KIND)
-                        call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
-                    end do
-                else
-                    do i = 1, sys_size
-                        var_MOK = int(i, MPI_OFFSET_KIND)
-                        call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
-                    end do
-                end if
+                do i = 1, sys_size
+                    var_MOK = int(i, MPI_OFFSET_KIND)
+                    call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
+                end do
 
                 call s_mpi_barrier()
                 call MPI_FILE_CLOSE(ifile, ierr)
@@ -516,14 +509,14 @@ contains
                 call MPI_FILE_OPEN(MPI_COMM_WORLD, file_loc, MPI_MODE_RDONLY, mpi_info_int, ifile, ierr)
                 call s_check_mpi_file_open(ierr, file_loc)
 
-                call s_setup_mpi_io_params(data_size, m_MOK, n_MOK, p_MOK, WP_MOK, MOK, str_MOK, NVARS_MOK)
+                call s_setup_mpi_io_params(data_size, m_MOK, n_MOK, p_MOK, STP_MOK, MOK, str_MOK, NVARS_MOK)
 
                 do i = 1, sys_size
                     var_MOK = int(i, MPI_OFFSET_KIND)
 
-                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*WP_MOK*(var_MOK - 1)
+                    disp = m_MOK*max(MOK, n_MOK)*max(MOK, p_MOK)*STP_MOK*(var_MOK - 1)
 
-                    call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
+                    call MPI_FILE_SET_VIEW(ifile, disp, mpi_io_p, MPI_IO_DATA%view(i), 'native', mpi_info_int, ierr)
                     call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA%var(i)%sf(:,:,:), data_size*mpi_io_type, mpi_io_p, status, ierr)
                 end do
 
@@ -730,7 +723,7 @@ contains
         logical                              :: file_exist, owns
         integer                              :: k, i, nblk, ghdr(amr_restart_ghdr_ints), reg(6), lvl, rm, rn, rp
         integer                              :: sidx(3), ext(3), isect_lo(3), isect_hi(3), foff(3), fcnt(3), rr
-        integer                              :: have_loc, have_glb, ncoarse, ncoarse_glb
+        integer                              :: have_loc, have_glb, ncoarse, ncoarse_glb, nvf
         real(stp), allocatable               :: sbuf(:,:,:,:)
 
 #ifdef MFC_MPI
@@ -745,6 +738,8 @@ contains
         if (.not. amr) return
 
         call s_amr_local_domain(sidx, ext)
+        ! the file's fields per block: non-polytropic QBMM appends pb/mv, which the overlay skips
+        nvf = sys_size_io + merge(2*nb*nnode, 0, qbmm .and. .not. polytropic)
 
         file_loc = f_amr_restart_path(t_step)
         inquire (FILE=trim(file_loc), EXIST=file_exist)
@@ -762,7 +757,7 @@ contains
         if (.not. parallel_io) then
             open (2, FILE=trim(file_loc), form='unformatted', ACTION='read', STATUS='old')
             read (2) ghdr
-            call s_amr_restart_check_header(ghdr, sys_size_io, 'amr post', nblk)
+            call s_amr_restart_check_header(ghdr, nvf, 'amr post', nblk)
             allocate (amr_fine(nblk))
             amr_num_fine = 0
             ncoarse = 0
@@ -776,8 +771,8 @@ contains
                     cycle
                 end if
                 rr = f_amr_block_ratio(reg, lvl, rm)
-                allocate (sbuf(0:rm,0:rn,0:rp,1:sys_size_io))
-                do i = 1, sys_size_io
+                allocate (sbuf(0:rm,0:rn,0:rp,1:nvf))
+                do i = 1, nvf
                     read (2) sbuf(0:rm,0:rn,0:rp,i)
                 end do
                 if (owns) then
@@ -802,10 +797,10 @@ contains
 #ifdef MFC_MPI
             call MPI_FILE_OPEN(MPI_COMM_WORLD, file_loc, MPI_MODE_RDONLY, mpi_info_int, ifile, ierr)
             call MPI_FILE_READ_AT_ALL(ifile, int(0, MPI_OFFSET_KIND), ghdr, amr_restart_ghdr_ints, MPI_INTEGER, status, ierr)
-            call s_amr_restart_check_header(ghdr, sys_size_io, 'amr post', nblk)
+            call s_amr_restart_check_header(ghdr, nvf, 'amr post', nblk)
             allocate (amr_fine(nblk))
             amr_num_fine = 0
-            call s_amr_restart_read_catalog(ifile, nblk, sys_size_io, cat)
+            call s_amr_restart_read_catalog(ifile, nblk, nvf, cat)
             do k = 1, nblk
                 reg = cat%reg(:,k); lvl = cat%lvl(k)
                 call s_amr_block_isect(reg, sidx, ext, isect_lo, isect_hi, owns)
@@ -813,7 +808,7 @@ contains
                 rr = 1
                 if (owns) rr = f_amr_block_ratio(reg, lvl, cat%own(2, k))
                 cnt8 = 0
-                if (owns) cnt8 = int(sys_size_io, 8)*(cat%own(2, k) + 1)*(cat%own(3, k) + 1)*(cat%own(4, k) + 1)
+                if (owns) cnt8 = int(nvf, 8)*(cat%own(2, k) + 1)*(cat%own(3, k) + 1)*(cat%own(4, k) + 1)
                 if (cnt8 > huge(cnt)) call s_mpi_abort('amr post: a fine block exceeds the MPI read count limit')
                 cnt = int(cnt8)
                 allocate (buf(max(cnt, 1)))

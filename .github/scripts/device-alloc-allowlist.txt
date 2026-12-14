@@ -1,0 +1,3 @@
+# GPU kernels allowed to reach a device heap allocator, checked by check-device-allocs.py on the Frontier AMD lane.
+# One per line: module::routine (as the check prints it, without the line number), then the reason.
+# Example: m_foo::s_bar  one launch at startup; the temporary is a 3-element norm2 argument

@@ -31,6 +31,11 @@ def test_subcycling_halves_the_fine_run_time_step():
     assert (fine["dt"], fine["t_step_stop"], fine["t_step_save"]) == (5e-4, 4, 4)
 
 
+def test_ratio_4_scales_the_fine_grid_and_the_subcycled_time_step():
+    _, fine = amr_check.variants({**BASE, "amr_ref_ratio": 4, "amr_subcycle": "T"}, steps=2)
+    assert (fine["m"], fine["n"], fine["dt"], fine["t_step_stop"]) == (199, 159, 2.5e-4, 8)
+
+
 def test_an_adaptive_time_step_is_rejected():
     with pytest.raises(MFCException, match="fixed dt"):
         amr_check.variants({**BASE, "cfl_adap_dt": "T"}, steps=1)
@@ -57,6 +62,7 @@ def test_reach_counts_the_stencil_of_every_stage_in_coarse_cells():
     assert amr_check.reach(BASE, steps=1) == 7  # 3 stages x 4 fine cells = 12 fine = 6 coarse, plus one
     assert amr_check.reach({**BASE, "amr_subcycle": "T"}, steps=1) == 13
     assert amr_check.reach({**BASE, "weno_order": 3, "time_stepper": 1}, steps=2) == 4
+    assert amr_check.reach({**BASE, "amr_ref_ratio": 4}, steps=1) == 4  # 12 fine = 3 coarse, plus one
 
 
 def _fine(value):
@@ -66,9 +72,11 @@ def _fine(value):
 def test_depth_errors_compare_each_block_cell_with_the_mean_of_its_fine_cells():
     fine = _fine(lambda i, j: float(i + 10 * j))
     block = [(2, 5), (2, 5)]
-    coarse = amr_check.restrict(fine, block)
+    coarse = amr_check.restrict(fine, block, 2)
     assert coarse[1][(2, 3)] == pytest.approx(0.25 * sum(fine[1][(4 + a, 6 + b)] for a in (0, 1) for b in (0, 1)))
     assert amr_check.depth_errors(coarse, coarse, block) == {0: 0.0, 1: 0.0}
+    quarter = amr_check.restrict(_fine(lambda i, j: float(i + 10 * j)), [(1, 2), (1, 2)], 4)
+    assert quarter[1][(1, 2)] == pytest.approx(sum(4 + a + 10 * (8 + b) for a in range(4) for b in range(4)) / 16)
     off = {1: {**coarse[1], (2, 4): coarse[1][(2, 4)] + 1.0, (3, 3): coarse[1][(3, 3)] + 0.5}}
     scale = max(abs(v) for v in coarse[1].values())
     assert amr_check.depth_errors(off, coarse, block) == pytest.approx({0: 1.0 / scale, 1: 0.5 / scale})

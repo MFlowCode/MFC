@@ -27,16 +27,16 @@ module m_amr_seam
 
 contains
 
-    !> Exchange coarse conservative ghost layers at internal rank boundaries (beg then end per direction); the solver fills only
-    !! prim ghosts. Collective.
+    !> Exchange coarse conservative ghost layers (with non-polytropic QBMM's pb/mv) at internal rank boundaries (beg then end per
+    !! direction); the solver fills only prim ghosts. Collective.
     impure subroutine s_amr_exchange_coarse_cons_halo(q_cons)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons
 
         #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
             if (amr_dim(${D}$)) then
-                if (bc_${X}$%beg >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, -1, sys_size)
-                if (bc_${X}$%end >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, 1, sys_size)
+                if (bc_${X}$%beg >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, -1, amr_nst)
+                if (bc_${X}$%end >= 0) call s_mpi_sendrecv_variables_buffers(q_cons, ${D}$, 1, amr_nst)
             end if
         #:endfor
 
@@ -58,64 +58,59 @@ contains
     end function f_amr_seam
 
     !> Same-rank seam exchange, both directions in one kernel: xb high interior -> yb low ghost and yb low interior -> xb high
-    !! ghost. The four slabs are disjoint, so fusing is safe. Threads span the max pair extent and are masked.
-    impure subroutine s_amr_fine_seam_exchange(npair, plx, ply, pd, pxhi, pfm, ndep)
+    !! ghost. The four slabs are disjoint, so fusing is safe. Threads span the max pair extent and are masked. With gw > 0 only the
+    !! slabs' transverse ghost strips (gw wide) are copied: the corners, from the face ghosts a plain pass (or the fill) set.
+    impure subroutine s_amr_fine_seam_exchange(npair, plx, ply, pd, pxhi, pfm, ndep, gw)
 
         integer, intent(in) :: npair
         integer, intent(in) :: plx(:), ply(:), pd(:), pxhi(:), pfm(:,:)  !< per-pair: slots, seam dim, high extent, fine extents
-        integer, intent(in) :: ndep
-        integer             :: i, a, b, t, na, nb, pr, g, gmax, lx, ly, d, xhi, cnt
-        integer             :: ix1, ix2, ix3, iy1, iy2, iy3
+        integer, intent(in) :: ndep, gw
+        integer             :: i, a, b, t, na, nb, pr, g, gmax, lx, ly, d, xhi, cnt, ga, gb
+        integer             :: ix1, ix2, ix3, iy1, iy2, iy3, fmp(3)
 
         ! max thread extent over the pairs on this rank (transverse product x seam depth)
 
         gmax = 0
         do pr = 1, npair
-            select case (pd(pr))
-            case (1); na = pfm(2, pr) + 1; nb = pfm(3, pr) + 1
-            case (2); na = pfm(1, pr) + 1; nb = pfm(3, pr) + 1
-            case default; na = pfm(1, pr) + 1; nb = pfm(2, pr) + 1
-            end select
-            gmax = max(gmax, na*nb*ndep)
+            fmp = pfm(1:3,pr)
+            call s_seam_transverse(pd(pr), fmp, gw, na, nb, ga, gb)
+            gmax = max(gmax, (na + 2*ga)*(nb + 2*gb)*ndep)
         end do
 
-        $:GPU_PARALLEL_LOOP(collapse=3, copyin='[plx, ply, pd, pxhi, pfm]', private='[lx, ly, d, xhi, na, nb, cnt, a, b, t, ix1, &
-                            & ix2, ix3, iy1, iy2, iy3]')
+        $:GPU_PARALLEL_LOOP(collapse=3, copyin='[plx, ply, pd, pxhi, pfm]', private='[lx, ly, d, xhi, na, nb, ga, gb, cnt, a, b, &
+                            & t, ix1, ix2, ix3, iy1, iy2, iy3, fmp]')
         do pr = 1, npair
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g = 0, gmax - 1
                     d = pd(pr)
-                    if (d == 1) then
-                        na = pfm(2, pr) + 1; nb = pfm(3, pr) + 1
-                    else if (d == 2) then
-                        na = pfm(1, pr) + 1; nb = pfm(3, pr) + 1
-                    else
-                        na = pfm(1, pr) + 1; nb = pfm(2, pr) + 1
-                    end if
-                    cnt = na*nb*ndep
+                    fmp(1) = pfm(1, pr); fmp(2) = pfm(2, pr); fmp(3) = pfm(3, pr)
+                    call s_seam_transverse(d, fmp, gw, na, nb, ga, gb)
+                    cnt = (na + 2*ga)*(nb + 2*gb)*ndep
                     if (g < cnt) then
                         lx = plx(pr); ly = ply(pr); xhi = pxhi(pr)
-                        a = mod(g, na); b = mod(g/na, nb); t = g/(na*nb)
-                        ! (a, b) transverse, t depth into the seam, placed per the pair's seam dim
-                        if (d == 1) then
-                            ix1 = xhi - ndep + 1 + t; ix2 = a; ix3 = b
-                            iy1 = -ndep + t; iy2 = a; iy3 = b
-                        else if (d == 2) then
-                            ix1 = a; ix2 = xhi - ndep + 1 + t; ix3 = b
-                            iy1 = a; iy2 = -ndep + t; iy3 = b
-                        else
-                            ix1 = a; ix2 = b; ix3 = xhi - ndep + 1 + t
-                            iy1 = a; iy2 = b; iy3 = -ndep + t
+                        a = mod(g, na + 2*ga) - ga; b = mod(g/(na + 2*ga), nb + 2*gb) - gb; t = g/((na + 2*ga)*(nb + 2*gb))
+                        ! (a, b) transverse, t depth into the seam, placed per the pair's seam dim; a corner pass skips the face
+                        if (gw == 0 .or. a < 0 .or. a >= na .or. b < 0 .or. b >= nb) then
+                            if (d == 1) then
+                                ix1 = xhi - ndep + 1 + t; ix2 = a; ix3 = b
+                                iy1 = -ndep + t; iy2 = a; iy3 = b
+                            else if (d == 2) then
+                                ix1 = a; ix2 = xhi - ndep + 1 + t; ix3 = b
+                                iy1 = a; iy2 = -ndep + t; iy3 = b
+                            else
+                                ix1 = a; ix2 = b; ix3 = xhi - ndep + 1 + t
+                                iy1 = a; iy2 = b; iy3 = -ndep + t
+                            end if
+                            amr_cons_st(iy1, iy2, iy3, i, ly) = amr_cons_st(ix1, ix2, ix3, i, lx)
+                            if (d == 1) then
+                                ix1 = xhi + 1 + t; iy1 = t
+                            else if (d == 2) then
+                                ix2 = xhi + 1 + t; iy2 = t
+                            else
+                                ix3 = xhi + 1 + t; iy3 = t
+                            end if
+                            amr_cons_st(ix1, ix2, ix3, i, lx) = amr_cons_st(iy1, iy2, iy3, i, ly)
                         end if
-                        amr_cons_st(iy1, iy2, iy3, i, ly) = amr_cons_st(ix1, ix2, ix3, i, lx)
-                        if (d == 1) then
-                            ix1 = xhi + 1 + t; iy1 = t
-                        else if (d == 2) then
-                            ix2 = xhi + 1 + t; iy2 = t
-                        else
-                            ix3 = xhi + 1 + t; iy3 = t
-                        end if
-                        amr_cons_st(ix1, ix2, ix3, i, lx) = amr_cons_st(iy1, iy2, iy3, i, ly)
                     end if
                 end do
             end do
@@ -123,6 +118,26 @@ contains
         $:END_GPU_PARALLEL_LOOP()
 
     end subroutine s_amr_fine_seam_exchange
+
+    !> Transverse extents (na, nb) of a seam in dim d of a block with fine extents fm, and their ghost widths (gw on active dims).
+    pure subroutine s_seam_transverse(d, fm, gw, na, nb, ga, gb)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+        integer, intent(in)  :: d, fm(3), gw
+        integer, intent(out) :: na, nb, ga, gb
+
+        if (d == 1) then
+            na = fm(2) + 1; nb = fm(3) + 1
+            ga = merge(gw, 0, fm(2) > 0); gb = merge(gw, 0, fm(3) > 0)
+        else if (d == 2) then
+            na = fm(1) + 1; nb = fm(3) + 1
+            ga = gw; gb = merge(gw, 0, fm(3) > 0)
+        else
+            na = fm(1) + 1; nb = fm(2) + 1
+            ga = gw; gb = gw
+        end if
+
+    end subroutine s_seam_transverse
 
     !> Seam dim of the ordered pair (xb, yb): the d in which yb is xb's same-level high-face neighbour, else 0 (adjacent in at most
     !! one dim).
@@ -263,20 +278,34 @@ contains
     end subroutine s_amr_build_seam_pairs
 
     !> Fine-fine halo between tiled sub-blocks: overwrite seam ghosts with the neighbour's stage-entry interior (cross-rank via the
-    !! seam wave, same-rank by local copy). Wire is wp, cast to stp on unpack.
-    impure subroutine s_amr_fine_fine_post()
+    !! seam wave, same-rank by local copy). Wire is wp, cast to stp on unpack. With lev, only that level's seams.
+    impure subroutine s_amr_fine_fine_post(lev)
 
-        integer :: xb, yb, d, rX, rY, cnt, xm(3), tsz, fmul, idx, lo, hi
-        integer :: r, sblk, sdlo, sdhi, ublk, udlo, udhi, eblk, edlo, edhi
+        integer, intent(in), optional :: lev
 
         amr_sw_nsame = 0
         if (.not. amr) return
         if (amr_num_blocks < 2) return
+        amr_sw_lev = 0
+        if (present(lev)) amr_sw_lev = lev
+        call s_amr_seam_round(0)
 
-        if (amr_seam_pairs_dirty .or. amr_seam_pairs_nblk /= amr_num_blocks) call s_amr_build_seam_pairs()
-        if (allocated(amr_sw_plx)) deallocate (amr_sw_plx, amr_sw_ply, amr_sw_pd, amr_sw_pxhi, amr_sw_pfm)
-        allocate (amr_sw_plx(amr_num_seam_pairs), amr_sw_ply(amr_num_seam_pairs), amr_sw_pd(amr_num_seam_pairs), &
-                  & amr_sw_pxhi(amr_num_seam_pairs), amr_sw_pfm(3, amr_num_seam_pairs))
+    end subroutine s_amr_fine_fine_post
+
+    !> Post one seam round: the slabs widened by gw transversely (gw > 0: cross-rank pairs only, the same-rank list is kept).
+    impure subroutine s_amr_seam_round(gw)
+
+        integer, intent(in) :: gw
+        integer             :: xb, yb, d, rX, rY, cnt, xm(3), tsz, fmul, idx, lo, hi
+        integer             :: r, sblk, sdlo, sdhi, ublk, udlo, udhi, eblk, edlo, edhi
+
+        amr_sw_gw = gw
+        if (gw == 0) then
+            if (amr_seam_pairs_dirty .or. amr_seam_pairs_nblk /= amr_num_blocks) call s_amr_build_seam_pairs()
+            if (allocated(amr_sw_plx)) deallocate (amr_sw_plx, amr_sw_ply, amr_sw_pd, amr_sw_pxhi, amr_sw_pfm)
+            allocate (amr_sw_plx(amr_num_seam_pairs), amr_sw_ply(amr_num_seam_pairs), amr_sw_pd(amr_num_seam_pairs), &
+                      & amr_sw_pxhi(amr_num_seam_pairs), amr_sw_pfm(3, amr_num_seam_pairs))
+        end if
         ! Seam wave: one aggregated message per peer and direction; both owners walk the same replicated pair list, so the
         ! layout agrees. The wave stays open across the fill waves (own handle and sides).
         call s_amr_wave_open(amr_wave_seam, amr_band_seam)
@@ -284,6 +313,9 @@ contains
         call s_amr_wave_reset(amr_wseam_snd); call s_amr_wave_reset(amr_wseam_rcv)
         do idx = 1, amr_num_seam_pairs
             xb = amr_seam_pairs(1, idx); yb = amr_seam_pairs(2, idx); d = amr_seam_pairs(3, idx)
+            if (amr_sw_lev > 0) then
+                if (amr_block_level(xb) /= amr_sw_lev) cycle
+            end if
             rX = amr_block_owner(xb); rY = amr_block_owner(yb)
             if (proc_rank /= rX .and. proc_rank /= rY) cycle
             fmul = amr_ref_ratio**amr_block_level(xb)
@@ -291,11 +323,12 @@ contains
             xm(2) = merge(fmul*(amr_region_hi_all(2, xb) - amr_region_lo_all(2, xb) + 1) - 1, 0, n_glb > 0)
             xm(3) = merge(fmul*(amr_region_hi_all(3, xb) - amr_region_lo_all(3, xb) + 1) - 1, 0, p_glb > 0)
             tsz = 1
-            if (d /= 1) tsz = tsz*(xm(1) + 1)
-            if (d /= 2 .and. n_glb > 0) tsz = tsz*(xm(2) + 1)
-            if (d /= 3 .and. p_glb > 0) tsz = tsz*(xm(3) + 1)
-            cnt = sys_size*buff_size*tsz
+            if (d /= 1) tsz = tsz*(xm(1) + 1 + 2*gw)
+            if (d /= 2 .and. n_glb > 0) tsz = tsz*(xm(2) + 1 + 2*gw)
+            if (d /= 3 .and. p_glb > 0) tsz = tsz*(xm(3) + 1 + 2*gw)
+            cnt = amr_nst*buff_size*tsz
             if (rX == rY) then  ! same rank owns both: deferred to the batched kernel at drain
+                if (gw > 0) cycle
                 amr_sw_nsame = amr_sw_nsame + 1
                 amr_sw_plx(amr_sw_nsame) = amr_loc_of(xb); amr_sw_ply(amr_sw_nsame) = amr_loc_of(yb)
                 amr_sw_pd(amr_sw_nsame) = d; amr_sw_pxhi(amr_sw_nsame) = xm(d); amr_sw_pfm(:,amr_sw_nsame) = xm
@@ -319,25 +352,33 @@ contains
         do idx = 1, amr_wseam_snd%nx
             call s_amr_wave_slice(amr_wseam_snd, idx, lo, hi)
             call s_amr_fine_slice(amr_wseam_snd%blk(idx), amr_wseam_snd%bl(1, idx), amr_wseam_snd%bl(2, idx), amr_wseam_snd%bl(3, &
-                                  & idx), amr_sw_sq(lo:hi), 1)
+                                  & idx), amr_sw_sq(lo:hi), 1, gw)
         end do
         call s_amr_wave_send(amr_wave_seam, amr_wseam_snd, amr_sw_sq, .false.)
 
-    end subroutine s_amr_fine_fine_post
+    end subroutine s_amr_seam_round
 
+    !> Finish the seam rounds: the faces, then (surface tension: the capillary gradient's transverse part at a seam reads the
+    !! corners, which both tiles must hold alike) the corners from the face ghosts, twice in 3D since an edge strip reads another
+    !! seam's corners.
     impure subroutine s_amr_fine_fine_drain()
 
-        integer :: idx, lo, hi
+        integer :: idx, lo, hi, pass
 
         if (f_amr_wave_nreq(amr_wave_seam) == 0 .and. amr_sw_nsame == 0) return
-        call s_amr_wave_wait(amr_wave_seam)
-        do idx = 1, amr_wseam_rcv%nx
-            call s_amr_wave_slice(amr_wseam_rcv, idx, lo, hi)
-            call s_amr_fine_slice(amr_wseam_rcv%blk(idx), amr_wseam_rcv%bl(1, idx), amr_wseam_rcv%bl(2, idx), amr_wseam_rcv%bl(3, &
-                                  & idx), amr_sw_rq(lo:hi), -1)
+        do pass = 0, merge(merge(2, 1, p_glb > 0), 0, surface_tension)
+            if (pass > 0) call s_amr_seam_round(buff_size)
+            call s_amr_wave_wait(amr_wave_seam)
+            do idx = 1, amr_wseam_rcv%nx
+                call s_amr_wave_slice(amr_wseam_rcv, idx, lo, hi)
+                call s_amr_fine_slice(amr_wseam_rcv%blk(idx), amr_wseam_rcv%bl(1, idx), amr_wseam_rcv%bl(2, idx), &
+                                      & amr_wseam_rcv%bl(3, idx), amr_sw_rq(lo:hi), -1, amr_sw_gw)
+            end do
+            if (amr_sw_nsame > 0) call s_amr_fine_seam_exchange(amr_sw_nsame, amr_sw_plx(1:amr_sw_nsame), &
+                & amr_sw_ply(1:amr_sw_nsame), amr_sw_pd(1:amr_sw_nsame), amr_sw_pxhi(1:amr_sw_nsame), amr_sw_pfm(:, &
+                & 1:amr_sw_nsame), buff_size, amr_sw_gw)
         end do
-        if (amr_sw_nsame > 0) call s_amr_fine_seam_exchange(amr_sw_nsame, amr_sw_plx(1:amr_sw_nsame), amr_sw_ply(1:amr_sw_nsame), &
-            & amr_sw_pd(1:amr_sw_nsame), amr_sw_pxhi(1:amr_sw_nsame), amr_sw_pfm(:,1:amr_sw_nsame), buff_size)
+        amr_sw_gw = 0
         call s_amr_select_slot(1)
 
     end subroutine s_amr_fine_fine_drain

@@ -19,12 +19,12 @@ module m_boundary_common
     implicit none
 
     private; public :: s_initialize_boundary_common_module, s_populate_variables_buffers, s_populate_capillary_buffers, &
-        & s_populate_F_igr_buffers, s_populate_grid_variables_buffers, s_finalize_boundary_common_module, s_populate_beta_buffers
+        & s_populate_scalar_buffers, s_populate_grid_variables_buffers, s_finalize_boundary_common_module, s_populate_beta_buffers
 
     public :: bc_buffers
 
 #ifdef MFC_MPI
-    public :: MPI_BC_TYPE_TYPE, MPI_BC_BUFFER_TYPE
+    public :: mpi_bc_type_dtype, mpi_bc_buffer_dtype
 #endif
 
     !> Lagrangian-bubble beta (void-fraction) buffer bounds (#1290)
@@ -34,15 +34,18 @@ module m_boundary_common
 contains
 
     !> Allocate and set up boundary condition buffer arrays for all coordinate directions.
-    impure subroutine s_initialize_boundary_common_module(use_dirichlet_buffers, nvar_io)
+    impure subroutine s_initialize_boundary_common_module(use_dirichlet_buffers, nvar_io, primitive_ghosts)
 
         integer                       :: i, j, sys_size_alloc
         logical, intent(in), optional :: use_dirichlet_buffers
-        integer, intent(in), optional :: nvar_io  !< variables per BC-file record (default sys_size)
+        integer, intent(in), optional :: nvar_io           !< variables per BC-file record (default sys_size)
+        logical, intent(in), optional :: primitive_ghosts  !< the ghost fill acts on primitive variables
 
         dirichlet_from_buffers = .false.
         if (present(use_dirichlet_buffers)) dirichlet_from_buffers = use_dirichlet_buffers
-        $:GPU_UPDATE(device='[dirichlet_from_buffers]')
+        bc_wall_swirl_p = .false.
+        if (present(primitive_ghosts)) bc_wall_swirl_p = primitive_ghosts .and. grid_geometry == 3
+        $:GPU_UPDATE(device='[dirichlet_from_buffers, bc_wall_swirl_p]')
 
         @:ALLOCATE(bc_buffers(1:3, 1:2))
 
@@ -99,42 +102,68 @@ contains
         real(stp), optional, dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: pb_in, mv_in
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         type(scalar_field), optional, intent(inout) :: q_T_sf
+        type(int_bounds_info) :: bc_per            !< an AMR fine frame's whole-azimuth theta faces
 
-        if (amr_in_fine_advance) return  ! AMR fine block: ghosts pre-filled from the coarse level
+        ! AMR fine block: ghosts pre-filled from the coarse level, except below the axis of an axisymmetric block resting on it,
+        ! which mirror the block's own rows (its frame reads bc_y%beg as the axis code), and, in 3D cylindrical coordinates, the
+        ! theta ghosts: every block spans the whole azimuth, so they are its own periodic images (after the axis rows, so the
+        ! corners below the axis wrap too)
+
+        if (amr_in_fine_advance) then
+            #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
+                if (cyl_coord .and. n > 0 .and. (bc_y%beg == BC_REFLECTIVE .or. bc_y%beg == BC_AXIS)) then
+                    call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, bc_y%beg)
+                end if
+            #:endif
+            #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
+                if (cyl_coord .and. p > 0) then
+                    bc_per%beg = BC_PERIODIC; bc_per%end = BC_PERIODIC
+                    call s_populate_bc_direction(3, -1, bc_per, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, BC_PERIODIC)
+                    call s_populate_bc_direction(3, 1, bc_per, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, BC_PERIODIC)
+                end if
+            #:endif
+            return
+        end if
 
         skip = .false.; if (present(skip_mpi)) skip = skip_mpi
-        call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-        call s_populate_bc_direction(1, 1, bc_x, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+        call s_populate_bc_direction(1, -1, bc_x, bc_type(1, 1), q_prim_vf, pb_in, mv_in, q_T_sf)
+        if (.not. skip .and. max(bc_x%beg, bc_x%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 1, 0, sys_size, &
+            & pb_in, mv_in, q_T_sf)
+        call s_populate_bc_direction(1, 1, bc_x, bc_type(1, 2), q_prim_vf, pb_in, mv_in, q_T_sf)
 
         if (n == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-            call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-            call s_populate_bc_direction(2, 1, bc_y, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+            call s_populate_bc_direction(2, -1, bc_y, bc_type(2, 1), q_prim_vf, pb_in, mv_in, q_T_sf)
+            if (.not. skip .and. max(bc_y%beg, bc_y%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 2, 0, sys_size, &
+                & pb_in, mv_in, q_T_sf)
+            call s_populate_bc_direction(2, 1, bc_y, bc_type(2, 2), q_prim_vf, pb_in, mv_in, q_T_sf)
         #:endif
 
         if (p == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
-            call s_populate_bc_direction(3, -1, bc_z, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
-            call s_populate_bc_direction(3, 1, bc_z, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf, skip)
+            call s_populate_bc_direction(3, -1, bc_z, bc_type(3, 1), q_prim_vf, pb_in, mv_in, q_T_sf)
+            if (.not. skip .and. max(bc_z%beg, bc_z%end) >= 0) call s_mpi_sendrecv_variables_buffers(q_prim_vf, 3, 0, sys_size, &
+                & pb_in, mv_in, q_T_sf)
+            call s_populate_bc_direction(3, 1, bc_z, bc_type(3, 2), q_prim_vf, pb_in, mv_in, q_T_sf)
         #:endif
 
     end subroutine s_populate_variables_buffers
 
-    !> Populate the variable buffers along one direction and location, via MPI exchange for processor boundaries or by dispatching
-    !! the per-cell BC routines over the boundary face.
-    impure subroutine s_populate_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_prim_vf, pb_in, mv_in, q_T_sf, skip_mpi)
+    !> Populate the variable buffers along one direction and location by dispatching the per-cell BC routines over a physical
+    !! boundary face; processor boundaries are left to the MPI exchange in s_populate_variables_buffers.
+    impure subroutine s_populate_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_prim_vf, pb_in, mv_in, q_T_sf, bc_whole)
 
         integer, intent(in) :: bc_dir, bc_loc
-        logical, intent(in) :: skip_mpi
+        integer, optional, intent(in) :: bc_whole  !< one code for the whole face (an AMR frame wider than bc_type_edge)
         type(int_bounds_info), intent(in) :: bc_bounds
         type(integer_field), intent(in) :: bc_type_edge
         type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf
         real(stp), optional, dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout) :: pb_in, mv_in
         type(scalar_field), optional, intent(inout) :: q_T_sf
         integer :: bc_edge, k_beg, k_end, l_beg, l_end
-        integer :: bc_code, k, l
+        integer :: bc_code, k, l, bc_fix
 
         if (bc_loc == -1) then
             bc_edge = bc_bounds%beg
@@ -143,10 +172,7 @@ contains
         end if
 
         ! BC type codes defined in m_constants.fpp; non-negative values are MPI boundaries
-        if (bc_edge >= 0) then
-            if (.not. skip_mpi) call s_mpi_sendrecv_variables_buffers(q_prim_vf, bc_dir, bc_loc, sys_size, pb_in, mv_in, q_T_sf)
-            return
-        end if
+        if (bc_edge >= 0) return
 
         if (bc_dir == 1) then
             k_beg = 0; k_end = n; l_beg = 0; l_end = p
@@ -156,10 +182,15 @@ contains
             k_beg = -buff_size; k_end = m + buff_size; l_beg = -buff_size; l_end = n + buff_size
         end if
 
-        $:GPU_PARALLEL_LOOP(private='[l, k, bc_code]', collapse=2)
+        bc_fix = 0
+        if (present(bc_whole)) bc_fix = bc_whole
+
+        $:GPU_PARALLEL_LOOP(private='[l, k, bc_code]', collapse=2, copyin='[bc_fix]')
         do l = l_beg, l_end
             do k = k_beg, k_end
-                if (bc_dir == 1) then
+                if (bc_fix /= 0) then
+                    bc_code = bc_fix
+                else if (bc_dir == 1) then
                     bc_code = int(bc_type_edge%sf(0, k, l))
                 else if (bc_dir == 2) then
                     bc_code = int(bc_type_edge%sf(k, 0, l))
@@ -183,6 +214,12 @@ contains
                 case (BC_DIRICHLET)
                     call s_dirichlet(q_prim_vf, bc_dir, bc_loc, k, l, q_T_sf)
                 end select
+
+                if (surface_tension .and. (bc_code == BC_NO_SLIP_WALL .or. bc_code == BC_SLIP_WALL)) then
+                    call s_mirror_into_ghost_cells(q_prim_vf(eqn_idx%c), bc_dir, bc_loc, k, l, sgn=1._wp, off=1)
+                else if (surface_tension .and. bc_code == BC_CHAR_SLIP_WALL) then
+                    call s_mirror_into_ghost_cells(q_prim_vf(eqn_idx%c), bc_dir, bc_loc, k, l, sgn=1._wp, off=0)
+                end if
 
                 if (qbmm .and. (.not. polytropic) .and. present(pb_in) .and. present(mv_in) .and. (bc_code <= BC_GHOST_EXTRAP) &
                     & .and. .not. (bc_dir == 2 .and. bc_loc == -1 .and. bc_code == BC_AXIS)) then
@@ -263,8 +300,12 @@ contains
                 select case (bc_code)
                 case (BC_PERIODIC)
                     call s_color_function_periodic(c_divs, bc_dir, bc_loc, k, l)
-                case (BC_REFLECTIVE)
-                    call s_color_function_reflective(c_divs, bc_dir, bc_loc, k, l)
+                case (BC_REFLECTIVE, BC_SLIP_WALL, BC_NO_SLIP_WALL)
+                    call s_color_function_reflective(c_divs, bc_dir, bc_loc, k, l, 1)
+                case (BC_CHAR_SLIP_WALL)
+                    call s_color_function_reflective(c_divs, bc_dir, bc_loc, k, l, 0)
+                case (BC_AXIS)
+                    if (bc_dir == 2 .and. bc_loc == -1) call s_color_function_axis(c_divs, k, l)
                 case default
                     call s_color_function_ghost_cell_extrapolation(c_divs, bc_dir, bc_loc, k, l)
                 end select
@@ -274,39 +315,39 @@ contains
 
     end subroutine s_populate_capillary_bc_direction
 
-    !> Populate ghost cell buffers for the Jacobian scalar field used in the IGR elliptic solver.
-    impure subroutine s_populate_F_igr_buffers(bc_type, jac_sf)
+    !> Populate ghost cell buffers of a single scalar field (physical boundaries and MPI halos).
+    impure subroutine s_populate_scalar_buffers(bc_type, scalar_sf)
 
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
-        type(scalar_field), dimension(1:), intent(inout)           :: jac_sf
+        type(scalar_field), dimension(1:), intent(inout)           :: scalar_sf
 
-        call s_populate_F_igr_bc_direction(1, -1, bc_x, bc_type(1, 1), jac_sf)
-        call s_populate_F_igr_bc_direction(1, 1, bc_x, bc_type(1, 2), jac_sf)
+        call s_populate_scalar_bc_direction(1, -1, bc_x, bc_type(1, 1), scalar_sf)
+        call s_populate_scalar_bc_direction(1, 1, bc_x, bc_type(1, 2), scalar_sf)
 
         if (n == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-            call s_populate_F_igr_bc_direction(2, -1, bc_y, bc_type(2, 1), jac_sf)
-            call s_populate_F_igr_bc_direction(2, 1, bc_y, bc_type(2, 2), jac_sf)
+            call s_populate_scalar_bc_direction(2, -1, bc_y, bc_type(2, 1), scalar_sf)
+            call s_populate_scalar_bc_direction(2, 1, bc_y, bc_type(2, 2), scalar_sf)
         #:endif
 
         if (p == 0) return
 
         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
-            call s_populate_F_igr_bc_direction(3, -1, bc_z, bc_type(3, 1), jac_sf)
-            call s_populate_F_igr_bc_direction(3, 1, bc_z, bc_type(3, 2), jac_sf)
+            call s_populate_scalar_bc_direction(3, -1, bc_z, bc_type(3, 1), scalar_sf)
+            call s_populate_scalar_bc_direction(3, 1, bc_z, bc_type(3, 2), scalar_sf)
         #:endif
 
-    end subroutine s_populate_F_igr_buffers
+    end subroutine s_populate_scalar_buffers
 
-    !> Populate ghost cell buffers for one IGR Jacobian BC direction and location, via MPI exchange for processor boundaries or by
-    !! dispatching the per-cell IGR Jacobian BC routines over the boundary face.
-    impure subroutine s_populate_F_igr_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, jac_sf)
+    !> Populate ghost cell buffers of a scalar field for one BC direction and location, via MPI exchange for processor boundaries or
+    !! by dispatching the per-cell scalar BC routines over the boundary face.
+    impure subroutine s_populate_scalar_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, scalar_sf)
 
         integer, intent(in)                              :: bc_dir, bc_loc
         type(int_bounds_info), intent(in)                :: bc_bounds
         type(integer_field), intent(in)                  :: bc_type_edge
-        type(scalar_field), dimension(1:), intent(inout) :: jac_sf
+        type(scalar_field), dimension(1:), intent(inout) :: scalar_sf
         integer                                          :: bc_edge, k_beg, k_end, l_beg, l_end, k, l, j, bc_code
 
         if (bc_loc == -1) then
@@ -316,7 +357,7 @@ contains
         end if
 
         if (bc_edge >= 0) then
-            call s_mpi_sendrecv_variables_buffers(jac_sf, bc_dir, bc_loc, 1)
+            call s_mpi_sendrecv_variables_buffers(scalar_sf, bc_dir, bc_loc, 1)
             return
         end if
 
@@ -341,17 +382,17 @@ contains
 
                 select case (bc_code)
                 case (BC_PERIODIC)
-                    call s_F_igr_periodic(jac_sf, bc_dir, bc_loc, k, l)
+                    call s_scalar_periodic(scalar_sf, bc_dir, bc_loc, k, l)
                 case (BC_REFLECTIVE)
-                    call s_F_igr_reflective(jac_sf, bc_dir, bc_loc, k, l)
+                    call s_scalar_reflective(scalar_sf, bc_dir, bc_loc, k, l)
                 case default
-                    call s_F_igr_ghost_cell_extrapolation(jac_sf, bc_dir, bc_loc, k, l)
+                    call s_scalar_ghost_cell_extrapolation(scalar_sf, bc_dir, bc_loc, k, l)
                 end select
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-    end subroutine s_populate_F_igr_bc_direction
+    end subroutine s_populate_scalar_bc_direction
 
     !> Populate the buffers of the grid variables, which are constituted of the cell-boundary locations and cell-width
     !! distributions, based on the boundary conditions.
@@ -534,13 +575,14 @@ contains
     !! face and performing the paired MPI reduction for processor boundaries.
     impure subroutine s_populate_beta_bc_direction(bc_dir, bc_loc, bc_bounds, bc_type_edge, q_beta, kahan_comp, nvar)
 
-        integer, intent(in)                             :: bc_dir, bc_loc
-        type(int_bounds_info), intent(in)               :: bc_bounds
-        type(integer_field), intent(in)                 :: bc_type_edge
-        type(scalar_field), dimension(:), intent(inout) :: q_beta
-        type(scalar_field), dimension(:), intent(inout) :: kahan_comp
-        integer, intent(in)                             :: nvar
-        integer                                         :: bc_edge, k_beg, k_end, l_beg, l_end, k, l, bc_code
+        integer, intent(in)               :: bc_dir, bc_loc
+        type(int_bounds_info), intent(in) :: bc_bounds
+        type(integer_field), intent(in)   :: bc_type_edge
+        !> contiguous: the device routines below take these assumed-size, which would copy them in per thread otherwise
+        type(scalar_field), dimension(:), contiguous, intent(inout) :: q_beta
+        type(scalar_field), dimension(:), contiguous, intent(inout) :: kahan_comp
+        integer, intent(in)                                         :: nvar
+        integer                                                     :: bc_edge, k_beg, k_end, l_beg, l_end, k, l, bc_code
 
         if (bc_loc == -1) then
             bc_edge = bc_bounds%beg

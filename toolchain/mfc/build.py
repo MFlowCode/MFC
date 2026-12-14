@@ -21,11 +21,57 @@ from .run import input
 from .state import ARG, CFG, gpuConfigOptions
 from .thermochem.fingerprint import generator_fingerprint, mechanism_fingerprint, surface_fingerprint
 
+# nvfortran 25.5 through at least 26.9 can segfault (fort2 TERMINATED by signal 11) when its stack
+# limit is 128 MB or more, e.g. `ulimit -s unlimited`, the default on some clusters' compute nodes.
+# The limit does not change the generated code, so builds run with it capped at 64 MB. Only the
+# build subprocess is capped: MFC and the runs it launches keep the user's limit.
+_BUILD_STACK_LIMIT = 64 * 1024 * 1024
+
+
+def _cap_build_stack():
+    try:
+        import resource  # noqa: PLC0415 (POSIX only)
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        if soft == resource.RLIM_INFINITY or soft > _BUILD_STACK_LIMIT:
+            resource.setrlimit(resource.RLIMIT_STACK, (_BUILD_STACK_LIMIT, hard))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+_BUILD_PREEXEC = {"preexec_fn": _cap_build_stack} if os.name == "posix" else {}
+
+
+def build_jobs() -> int:
+    """Parallel build jobs: -j if given, else min(core count, 16) so an unset -j does not compile serially."""
+    return ARG("jobs") or min(os.cpu_count() or 1, 16)
+
+
 # Regex to parse build progress
 # Ninja format: [42/156] Building Fortran object ...
 _NINJA_PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\]\s+(.*)$")
 # Make format: [ 16%] Building Fortran object ... or [100%] Linking ...
 _MAKE_PROGRESS_RE = re.compile(r"^\[\s*(\d+)%\]\s+(.*)$")
+
+
+def _parse_progress(line: str) -> typing.Optional[typing.Tuple[str, typing.Optional[str], str]]:
+    """Parse a ninja/make progress line into (completed, total, action); total is None for make, where completed is a percent."""
+    ninja = _NINJA_PROGRESS_RE.match(line)
+    if ninja:
+        return ninja.group(1), ninja.group(2), ninja.group(3)
+    make = _MAKE_PROGRESS_RE.match(line)
+    if make:
+        return make.group(1), None, make.group(2)
+    return None
+
+
+def _progress_filename(action: str, max_len: int) -> typing.Optional[str]:
+    """Object name (no extension) from a progress action such as 'Building Fortran object path/x.o', or None."""
+    parts = action.split()
+    if len(parts) < 3:
+        return None
+    name = os.path.basename(parts[-1]).replace(".o", "").replace(".obj", "")
+    return name[: max_len - 3] + "..." if len(name) > max_len else name
 
 
 def _run_build_with_progress(command: typing.List[str], target_name: str, streaming: bool = False) -> subprocess.CompletedProcess:
@@ -61,6 +107,7 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,  # Line buffered
+            **_BUILD_PREEXEC,
         )
 
         cons.print(f"  [bold blue]Building[/bold blue] [magenta]{target_name}[/magenta] [dim](-v)[/dim]...")
@@ -71,35 +118,13 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
             all_stdout.append(line)
             stripped = line.strip()
 
-            # Try ninja format first: [42/156] Action
-            ninja_match = _NINJA_PROGRESS_RE.match(stripped)
-            if ninja_match:
-                completed = ninja_match.group(1)
-                total = ninja_match.group(2)
-                action = ninja_match.group(3)
-                # Extract filename from action
-                parts = action.split()
-                if len(parts) >= 3:
-                    filename = os.path.basename(parts[-1]).replace(".o", "").replace(".obj", "")
-                    if len(filename) > 40:
-                        filename = filename[:37] + "..."
-                    cons.print(f"  [dim][{completed}/{total}][/dim] {filename}")
-                continue
-
-            # Try make format: [ 16%] Action
-            make_match = _MAKE_PROGRESS_RE.match(stripped)
-            if make_match:
-                percent = make_match.group(1)
-                action = make_match.group(2)
-                # Extract filename from action
-                parts = action.split()
-                if len(parts) >= 3:
-                    # Get the last part which is usually the file path
-                    obj_path = parts[-1]
-                    filename = os.path.basename(obj_path).replace(".o", "").replace(".obj", "")
-                    if len(filename) > 40:
-                        filename = filename[:37] + "..."
-                    cons.print(f"  [dim][{percent:>3}%][/dim] {filename}")
+            progress = _parse_progress(stripped)
+            if progress:
+                completed, total, action = progress
+                filename = _progress_filename(action, 40)
+                if filename is not None:
+                    label = f"{completed}/{total}" if total is not None else f"{completed:>3}%"
+                    cons.print(f"  [dim][{label}][/dim] {filename}")
 
         process.wait()
 
@@ -116,6 +141,7 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,  # Line buffered
+        **_BUILD_PREEXEC,
     )
 
     if not is_tty:
@@ -182,49 +208,21 @@ def _run_build_with_progress(command: typing.List[str], target_name: str, stream
                     all_stdout.append(line)
                     stripped = line.strip()
 
-                    # Try ninja format first: [42/156] Action
-                    ninja_match = _NINJA_PROGRESS_RE.match(stripped)
-                    if ninja_match:
-                        completed_files = int(ninja_match.group(1))
-                        total_files = int(ninja_match.group(2))
-                        action = ninja_match.group(3)
-
-                        # Extract just the filename from the action
-                        if action:
-                            parts = action.split()
-                            if len(parts) >= 3:
-                                obj_path = parts[-1]
-                                current_file = os.path.basename(obj_path).replace(".o", "").replace(".obj", "")
-                                if len(current_file) > 30:
-                                    current_file = current_file[:27] + "..."
+                    progress_line = _parse_progress(stripped)
+                    if progress_line:
+                        completed, total, action = progress_line
+                        # Ninja reports file counts; make reports percent, so use total=100
+                        completed_files = int(completed)
+                        total_files = int(total) if total is not None else 100
+                        name = _progress_filename(action, 30)
+                        if name is not None:
+                            current_file = name
 
                         if not progress_detected:
                             progress_detected = True
                             progress.update(task, total=total_files)
 
                         progress.update(task, completed=completed_files, current_file=current_file)
-                    else:
-                        # Try make format: [ 16%] Action
-                        make_match = _MAKE_PROGRESS_RE.match(stripped)
-                        if make_match:
-                            percent = int(make_match.group(1))
-                            action = make_match.group(2)
-
-                            # Extract filename from action
-                            if action:
-                                parts = action.split()
-                                if len(parts) >= 3:
-                                    obj_path = parts[-1]
-                                    current_file = os.path.basename(obj_path).replace(".o", "").replace(".obj", "")
-                                    if len(current_file) > 30:
-                                        current_file = current_file[:27] + "..."
-
-                            if not progress_detected:
-                                progress_detected = True
-                                # Make uses percentage, so set total to 100
-                                progress.update(task, total=100)
-
-                            progress.update(task, completed=percent, current_file=current_file)
             except queue.Empty:
                 pass
 
@@ -473,7 +471,9 @@ class MFCTarget:
             f"-DCMAKE_INSTALL_PREFIX={install_dirpath}",
             f"-DMFC_SINGLE_PRECISION={'ON' if (ARG('single') or ARG('mixed')) else 'OFF'}",
             f"-DMFC_MIXED_PRECISION={'ON' if ARG('mixed') else 'OFF'}",
-            f"-DMFC_BUILD_JOBS={ARG('jobs')}",
+            # -flto-partitions of the amdflang offload link (cmake/MFCTargets.cmake) follows -j as given, not the default job count;
+            # without -j (e.g. a build run/test triggers) it is left to amdflang
+            f"-DMFC_BUILD_JOBS={ARG('jobs') or ''}",
         ]
 
         # Verbosity level 3 (-vvv): add cmake debug flags
@@ -482,8 +482,6 @@ class MFCTarget:
 
         if not self.isDependency:
             flags.append(f"-DMFC_MPI={'ON' if ARG('mpi') else 'OFF'}")
-            # flags.append(f"-DMFC_OpenACC={'ON' if ARG('acc') else 'OFF'}")
-            # flags.append(f"-DMFC_OpenMP={'ON' if ARG('mp') else 'OFF'}")
             flags.append(f"-DMFC_OpenACC={'ON' if (ARG('gpu') == gpuConfigOptions.ACC.value) else 'OFF'}")
             flags.append(f"-DMFC_OpenMP={'ON' if (ARG('gpu') == gpuConfigOptions.MP.value) else 'OFF'}")
             flags.append(f"-DMFC_GCov={'ON' if ARG('gcov') else 'OFF'}")
@@ -533,7 +531,7 @@ class MFCTarget:
             "--target",
             self.name,
             "--parallel",
-            ARG("jobs"),
+            build_jobs(),
             "--config",
             "Debug" if ARG("debug") else "RelDebug" if ARG("reldebug") else "Release",
         ]
@@ -543,7 +541,7 @@ class MFCTarget:
         if verbosity >= 2:
             command.append("--verbose")
 
-        debug(f"Building {self.name} with {ARG('jobs')} parallel jobs")
+        cons.print(f"  [dim]Building {self.name} with -j {build_jobs()}[/dim]")
         debug(f"Build command: {' '.join(str(c) for c in command)}")
 
         if verbosity >= 2:
@@ -552,7 +550,7 @@ class MFCTarget:
             cons.print(f"  [bold blue]Building[/bold blue] [magenta]{self.name}[/magenta] [dim](-{level_str})[/dim]...")
             cons.print(f"  [dim]$ {' '.join(str(c) for c in command)}[/dim]")
             cons.print()
-            result = system(command, print_cmd=False)
+            result = system(command, print_cmd=False, **_BUILD_PREEXEC)
         elif verbosity == 1:
             # -v: show ninja [X/Y] lines as they compile (streaming, no progress bar)
             result = _run_build_with_progress(command, self.name, streaming=True)
@@ -640,6 +638,10 @@ def __build_target(target: typing.Union[MFCTarget, str], case: input.MFCInputFil
     if target.isDependency and target.is_installed(case):
         return
 
+    if _interrupted_build(target, case):
+        cons.print(f"  [bold yellow]Reconfiguring[/bold yellow] [magenta]{target.name}[/magenta] from scratch: an earlier build stopped before installing it")
+        delete_directory(target.get_staging_dirpath(case))
+
     # CI's retry clears only the slugs its own build touched (.github/scripts/retry-build.sh).
     slug_log = os.environ.get("MFC_SLUG_LOG")
     if slug_log:
@@ -672,7 +674,8 @@ def __build_target(target: typing.Union[MFCTarget, str], case: input.MFCInputFil
         _rebuild_dependencies(target, case, history, stale)
 
     target.build(case)
-    target.install(case)
+    if not _install_is_current(target, case):
+        target.install(case)
 
 
 def compiler_fingerprint() -> str:
@@ -687,22 +690,30 @@ def compiler_fingerprint() -> str:
         value = os.environ.get(var, "").split(maxsplit=1)
         if value:
             value[0] = os.path.realpath(shutil.which(value[0]) or value[0])
-            version = _compiler_version(value[0])
+            # nvfortran names the build host's CPU (-tp cascadelake); a binary built on one node type must be found on another
+            version = re.sub(r"\s+-tp\s+\S+", "", _compiler_version(value[0]))
             parts.append(f"{var}={' '.join(value)}" + (f" ({version})" if version else ""))
     return ";".join(parts)
+
+
+_COMPILER_VERSIONS: typing.Dict[tuple, str] = {}
 
 
 def _compiler_version(exe: str) -> str:
     """First line of `exe --version`, or "" if it does not answer.
 
     Wrappers (Cray ftn/cc/CC under another PrgEnv, OpenMPI mpifort with OMPI_FC) resolve to the same path while selecting a
-    different compiler, so the path alone cannot tell them apart.
+    different compiler, so the path alone cannot tell them apart. Probed once per environment: a slug is computed many times
+    per case.
     """
-    try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10, check=False).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return next((line.strip() for line in out.splitlines() if line.strip()), "")
+    key = (exe, tuple(sorted(os.environ.items())))
+    if key not in _COMPILER_VERSIONS:
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10, check=False).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        _COMPILER_VERSIONS[key] = next((line.strip() for line in out.splitlines() if line.strip()), "")
+    return _COMPILER_VERSIONS[key]
 
 
 _CMAKE_COMPILER_RE = re.compile(r"^CMAKE_(C|CXX|Fortran)_COMPILER:[A-Z]+=(.+)$")
@@ -726,6 +737,32 @@ def cmake_cache_compilers(staging_dirpath: str) -> typing.Dict[str, str]:
 def compiler_mismatches(ours: typing.Dict[str, str], theirs: typing.Dict[str, str]) -> typing.List[str]:
     # Compare resolved paths: module systems often reach one compiler through several symlinks.
     return [lang for lang in ("Fortran", "C", "CXX") if lang in ours and lang in theirs and os.path.realpath(ours[lang]) != os.path.realpath(theirs[lang])]
+
+
+def _install_is_current(target: MFCTarget, case: input.MFCInputFile) -> bool:
+    """Whether bin/<target> is already a copy of the staged binary (CMake's install gives it the build's mtime).
+
+    cmake --install replaces the binary even when it is unchanged, so a concurrent run exec'ing it
+    fails with ETXTBSY or ENOENT: each convergence test's inner ./mfc.sh run reinstalled the binaries
+    the other tests of a parallel ./mfc.sh test were running.
+    """
+    try:
+        staged = os.stat(os.path.join(target.get_staging_dirpath(case), target.name))
+        installed = os.stat(target.get_install_binpath(case))
+    except OSError:
+        return False
+    return (staged.st_mtime_ns, staged.st_size) == (installed.st_mtime_ns, installed.st_size)
+
+
+def _interrupted_build(target: MFCTarget, case: input.MFCInputFile) -> bool:
+    """A dependency whose staging directory holds a configure but no install manifest.
+
+    A build stopped before install leaves CMakeCache.txt behind, and CMake keeps the cached
+    compilers whatever FC/CC/CXX now say (or the module default when they are unset), so
+    reconfiguring over it can reuse the old toolchain (#2501). Such a dependency is rebuilt
+    from scratch. Installed dependencies are _stale_dependencies' concern.
+    """
+    return target.isDependency and not target.is_installed(case) and os.path.isfile(os.path.join(target.get_staging_dirpath(case), "CMakeCache.txt"))
 
 
 def _all_dependencies(target: MFCTarget) -> typing.List[MFCTarget]:

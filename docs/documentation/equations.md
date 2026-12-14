@@ -2,10 +2,11 @@
 
 # MFC: Comprehensive Equations Reference
 
-This document catalogs every equation solved by MFC, organized by physical model.
-Each section notes the input parameter(s) that activate the corresponding physics module and cross-references the relevant source files.
+This document catalogs every equation solved by MFC in sections that are organized by physical model. Each section notes the input
+parameter(s) that activate the corresponding physics module and cross-references the relevant source files.
 
-The models and algorithms described here are detailed in \cite Wilfong26 (MFC 5.0) and \cite Bryngelson21. Foundational references for each model are cited inline; see the \ref citelist "Bibliography" for full details.
+The models and algorithms described here are detailed in \cite Wilfong26 (MFC 5.0) and \cite Bryngelson21. Foundational references for each model are cited inline. See the \ref citelist "Bibliography" for full
+details.
 
 For parameter details and allowed values, see @ref case "Case Files" and the @ref parameters "Case Parameters" reference.
 
@@ -13,7 +14,7 @@ For parameter details and allowed values, see @ref case "Case Files" and the @re
 
 ## 1. Overview
 
-MFC solves the compressible Navier-Stokes equations (or Euler equations when viscosity is off) in a finite volume framework. The general semi-discrete form is:
+MFC solves the compressible Navier-Stokes equations (or Euler equations when viscosity is off) in a finite volume framework. The general semi-discrete form is
 
 \f[\frac{\partial \mathbf{q}}{\partial t} + \nabla \cdot \mathbf{F}(\mathbf{q}) + \mathbf{h}(\mathbf{q})\,\nabla \cdot \mathbf{u} = \mathbf{s}(\mathbf{q})\f]
 
@@ -35,13 +36,13 @@ The parameter `model_eqns` (1, 2, or 3) selects the governing equation set.
 
 #### Dimensions In = Dimensions Out {#sec-dimensions-in-out}
 
-The main flow solver (Navier-Stokes equations, Riemann solvers, viscous stress, body forces, surface tension, etc.) is **unit-agnostic**: whatever units the user provides for the initial and boundary conditions, the solver preserves them throughout the computation. If the user inputs SI units, the outputs are in SI units. If the user inputs CGS, the outputs are in CGS. No internal non-dimensionalization is performed by the flow solver.
+The main flow solver (Navier-Stokes equations, Riemann solvers, viscous stress, body forces, surface tension, etc.) is **unit-agnostic**. Whatever units the user provides for the initial and boundary conditions, the solver preserves them throughout the computation. If the user inputs SI units, the outputs are in SI units. If the user inputs CGS, the outputs are in CGS. No internal non-dimensionalization is performed by the flow solver.
 
-This means that for simulations **without** sub-grid bubble models, the user can work in any consistent unit system without additional effort.
+Thus, for simulations **without** sub-grid bubble models, the user can work in any consistent unit system without additional effort.
 
 #### Stored Parameter Conventions {#sec-stored-forms}
 
-Several EOS and transport parameters use **transformed stored forms** that differ from the standard physical values. This is the most common source of input errors:
+Several EOS and transport parameters use **transformed stored forms** that differ from the standard physical values. This is the most common source of input errors.
 
 | Parameter | Physical quantity | What MFC expects (stored form) |
 |---|---|---|
@@ -50,7 +51,7 @@ Several EOS and transport parameters use **transformed stored forms** that diffe
 | `fluid_pp(i)%%Re(1)` | Dynamic viscosity \f$\mu\f$ | \f$1/\mu\f$ (inverse viscosity) |
 | `fluid_pp(i)%%Re(2)` | Bulk viscosity \f$\mu_b\f$ | \f$1/\mu_b\f$ (inverse bulk viscosity) |
 
-These transformations arise because MFC internally solves the energy equation using the transformed variables \f$\Gamma\f$ and \f$\Pi_\infty\f$ (see Section 3.1), and the viscous stress is computed by dividing by `Re` rather than multiplying by \f$\mu\f$.
+These transformations arise because MFC internally solves the energy equation using the transformed variables \f$\Gamma\f$ and \f$\Pi_\infty\f$ (see Section 3.1), and the viscous stress is computed by dividing by `Re` instead of multiplying by \f$\mu\f$.
 
 **Common mistake:** setting `fluid_pp(1)%%gamma = 1.4` for air. The correct value is `1.0 / (1.4 - 1.0) = 2.5`. Setting `gamma = 1.4` corresponds to a physical \f$\gamma \approx 1.71\f$, which is not a standard gas.
 
@@ -76,30 +77,31 @@ gam_a  = 1.4
 # Water (fluid 2)
 gam_w  = 4.4
 pi_w   = 6.0e8  # Pa
-"fluid_pp(2)%gamma":  1.0 / (gam_w - 1.0),            # ≈ 0.294
-"fluid_pp(2)%pi_inf": gam_w * pi_w / (gam_w - 1.0),   # ≈ 7.76e8
+"fluid_pp(2)%gamma":  1.0 / (gam_w - 1.0),            # ~ 0.294
+"fluid_pp(2)%pi_inf": gam_w * pi_w / (gam_w - 1.0),   # ~ 7.76e8
 ```
 
 For viscous cases, provide the **reciprocal** of the dynamic viscosity:
 
 ```python
-mu = 1.002e-3  # water viscosity [Pa·s]
-"fluid_pp(1)%Re(1)": 1.0 / mu,  # ≈ 998
+mu = 1.002e-3  # water viscosity [Pa*s]
+"fluid_pp(1)%Re(1)": 1.0 / mu,  # ~ 998
 ```
 
 #### Unit Consistency {#sec-unit-consistency}
 
-The solver does not check or convert units. All inputs must use the **same consistent unit system** (e.g., all SI or all CGS). Mixing units — for example, pressures in atmospheres with densities in kg/m³ — will produce silently incorrect results.
+The solver does not check or convert units. All inputs must use the **same consistent unit system** (e.g., all SI or all CGS). Mixing units, for example pressures in atmospheres with densities in kg/m^3, will produce silently incorrect results.
 
 ### Bubble Users: Non-Dimensional Framework {#sec-bubble-nondim}
 
 #### Non-Dimensional Bubble Dynamics {#sec-nondim-bubble-dynamics}
 
-The sub-grid bubble models (`bubbles_euler = .true.` or `bubbles_lagrange = .true.`) solve the bubble wall dynamics in **non-dimensional form**. The bubble wall pressure equation as implemented is:
+The sub-grid bubble models (`bubbles_euler = .true.` or `bubbles_lagrange = .true.`) solve the bubble wall dynamics in **non-dimensional form**. The implemented bubble wall pressure equation is
 
 \f[p_{bw} = \left(\text{Ca} + \frac{2}{\text{We}_b\,R_0}\right)\left(\frac{R_0}{R}\right)^{3\gamma} - \text{Ca} - \frac{4\,\text{Re}_{\text{inv}}\,\dot{R}}{R} - \frac{2}{R\,\text{We}_b}\f]
 
-Here \f$R\f$ and \f$R_0\f$ are non-dimensional radii (scaled by \f$x_0\f$), and \f$\dot{R}\f$ is a non-dimensional wall speed (scaled by \f$u_0\f$); the entire bubble ODE is solved in non-dimensional variables.
+Here, \f$R\f$ and \f$R_0\f$ are non-dimensional radii (scaled by \f$x_0\f$), and \f$\dot{R}\f$ is a non-dimensional wall speed (scaled by \f$u_0\f$). The entire bubble ODE is solved in non-dimensional
+variables.
 
 The dimensionless groups are:
 
@@ -110,11 +112,12 @@ The dimensionless groups are:
 | \f$\text{We}_b\f$ (bubble Weber number) | \f$1/\sigma\f$ | `Web` | `1 / bub_pp%%ss` |
 | \f$\text{Re}_{\text{inv}}\f$ (inverse bubble Reynolds number) | \f$\mu_l\f$ | `Re_inv` | `bub_pp%%mu_l` |
 
-Because the bubble equations use these dimensionless numbers directly, all `bub_pp%%` inputs are interpreted by the code as **already non-dimensional**. The code does **not** non-dimensionalize bubble quantities internally. Therefore, when bubbles are enabled, the simulation must be run in a **fully non-dimensional** form: **all** inputs — flow ICs/BCs, EOS parameters, domain lengths, `dt`, and `bub_pp%%` values — must be scaled with the same \f$(x_0, p_0, \rho_0, u_0, t_0, T_0)\f$ reference quantities, or the coupled solution will be physically incorrect.
+Because the bubble equations use these dimensionless numbers directly, the code interprets all `bub_pp%` inputs as **already non-dimensional**. The code does **not** non-dimensionalize bubble quantities internally. Therefore, when bubbles are enabled, the simulation must be run in a **fully non-dimensional** form. **All** inputs, namely flow ICs/BCs, EOS parameters, domain lengths, `dt`, and `bub_pp%` values, must be scaled with the same \f$(x_0, p_0, \rho_0, u_0, t_0, T_0)\f$ reference quantities, or the coupled solution will be physically incorrect.
 
 #### Reference Scales {#sec-reference-scales}
 
-When using bubble models, the user must choose reference scales and non-dimensionalize **all** inputs (flow and bubble) consistently. The standard convention used in the MFC examples is:
+When using bubble models, the user must choose reference scales and non-dimensionalize **all** inputs (flow and bubble) consistently. The MFC examples use the following standard
+convention.
 
 | Reference quantity | Symbol | Typical choice |
 |---|---|---|
@@ -127,7 +130,7 @@ When using bubble models, the user must choose reference scales and non-dimensio
 
 #### Non-Dimensionalization of Input Parameters {#sec-nondim-inputs}
 
-The following table lists every `bub_pp%%` parameter and its required non-dimensionalization:
+The following table lists every `bub_pp%` parameter and its required non-dimensionalization:
 
 | Parameter | Physical meaning | Non-dimensional form |
 |---|---|---|
@@ -152,7 +155,7 @@ The following table lists every `bub_pp%%` parameter and its required non-dimens
 | `bub_pp%%M_v` | Vapor molar mass | Consistent units; only ratios are used (no scaling needed) |
 | `bub_pp%%M_g` | Gas molar mass | Consistent units; only ratios are used (no scaling needed) |
 
-When the reference scales match the bubble reference values (e.g., \f$x_0 = R_{0,\text{ref}}\f$, \f$p_0 = p_{0,\text{ref}}\f$, \f$\rho_0 = \rho_{0,\text{ref}}\f$), the reference parameters simplify to unity: `bub_pp%%R0ref = 1`, `bub_pp%%p0ref = 1`, `bub_pp%%rho0ref = 1`.
+When the reference scales match the bubble reference values (e.g., \f$x_0 = R_{0,\text{ref}}\f$, \f$p_0 = p_{0,\text{ref}}\f$, \f$\rho_0 = \rho_{0,\text{ref}}\f$), the reference parameters simplify to the unit values `bub_pp%%R0ref = 1`, `bub_pp%%p0ref = 1`, and `bub_pp%%rho0ref = 1`.
 
 #### Flow Parameters with Bubbles {#sec-flow-params-bubbles}
 
@@ -173,15 +176,15 @@ When bubbles are enabled, the flow-level parameters must also be non-dimensional
 
 MFC has two conceptually distinct viscosity-related parameters that serve different physical roles:
 
-1. **`fluid_pp(i)%%Re(1)`** — Used for the **macroscopic flow viscous stress tensor** (Navier-Stokes equations). This is \f$1/\mu\f$ in dimensional simulations, or \f$\rho_0 x_0 u_0 / \mu\f$ (a Reynolds number) when non-dimensionalized. It appears as a **divisor** in the viscous stress computation:
+1. **`fluid_pp(i)%%Re(1)`** - Used for the **macroscopic flow viscous stress tensor** (Navier-Stokes equations). This parameter, which is \f$1/\mu\f$ in dimensional simulations and \f$\rho_0 x_0 u_0 / \mu\f$ (a Reynolds number) when non-dimensionalized, appears as a **divisor** in the viscous stress computation:
    \f[\tau_{ij} \propto \frac{\nabla u}{\text{Re}}\f]
    Stored in the physical\_parameters derived type (`src/common/m_derived_types.fpp`).
 
-2. **`bub_pp%%mu_l`** — Used for **microscale bubble wall viscous damping** (Rayleigh-Plesset / Keller-Miksis equations). This is the non-dimensional liquid viscosity \f$\mu_l / (\rho_0 x_0 u_0)\f$. It appears as a **multiplier** in the bubble wall pressure:
+2. **`bub_pp%%mu_l`** - Used for **microscale bubble wall viscous damping** (Rayleigh-Plesset / Keller-Miksis equations). This non-dimensional liquid viscosity \f$\mu_l / (\rho_0 x_0 u_0)\f$ appears as a **multiplier** in the bubble wall pressure:
    \f[p_{bw} \ni -\frac{4\,\text{Re}_{\text{inv}}\,\dot{R}}{R}\f]
    Stored in the subgrid\_bubble\_physical\_parameters derived type (`src/common/m_derived_types.fpp`).
 
-These two parameters represent viscous effects at fundamentally different scales — bulk flow dissipation vs. single-bubble-wall damping — and are stored in separate derived types with separate code paths. They are **not** interchangeable: `fluid_pp%%Re(1)` is an inverse viscosity while `bub_pp%%mu_l` is a viscosity (non-dimensionalized).
+These two parameters, which represent viscous effects at the fundamentally different scales of bulk flow dissipation and single-bubble-wall damping, are stored in separate derived types with separate code paths. The two parameters are **not** interchangeable. The parameter `fluid_pp%%Re(1)` is an inverse viscosity, whereas `bub_pp%%mu_l` is a viscosity (non-dimensionalized).
 
 ### Worked Examples {#sec-nondim-example}
 
@@ -193,9 +196,9 @@ A typical bubble case setup in `case.py` follows this pattern:
 import math
 
 # Physical properties (SI units)
-rho_l  = 1.0e03     # liquid density [kg/m³]
-mu_l   = 1.002e-03  # liquid viscosity [kg/(m·s)]
-ss     = 0.07275    # surface tension [kg/s²]
+rho_l  = 1.0e03     # liquid density [kg/m^3]
+mu_l   = 1.002e-03  # liquid viscosity [kg/(m*s)]
+ss     = 0.07275    # surface tension [kg/s^2]
 pv     = 2.3388e03  # vapor pressure [Pa]
 gam_l  = 7.15       # liquid stiffened gas gamma
 pi_inf = 306.0e06   # liquid stiffened gas pi_inf [Pa]
@@ -203,7 +206,7 @@ pi_inf = 306.0e06   # liquid stiffened gas pi_inf [Pa]
 # Bubble reference values (SI)
 R0ref   = 10.0e-06  # reference bubble radius [m]
 p0ref   = 112.9e03  # reference bubble pressure [Pa]
-rho0ref = rho_l     # reference density [kg/m³]
+rho0ref = rho_l     # reference density [kg/m^3]
 
 # Derived reference scales
 x0   = R0ref
@@ -227,7 +230,7 @@ params = {
 }
 ```
 
-Note the inverse relationship: `fluid_pp%%Re(1) = 1 / bub_pp%%mu_l` when both use the same reference scales and the same physical viscosity. This is expected — they encode the same physical viscosity but in reciprocal forms for their respective equations.
+When both parameters use the same reference scales and the same physical viscosity, note the inverse relationship `fluid_pp%%Re(1) = 1 / bub_pp%%mu_l`. This relationship is expected of two parameters that encode the same physical viscosity in reciprocal forms for their respective equations.
 
 ---
 
@@ -235,7 +238,7 @@ Note the inverse relationship: `fluid_pp%%Re(1) = 1 / bub_pp%%mu_l` when both us
 
 ### 2.1 Five-Equation Model (`model_eqns = 2`)
 
-The primary workhorse model (\cite Allaire02; \cite Wilfong26 Sec. 2.1). The state vector is:
+The five-equation model is the primary workhorse model (\cite Allaire02; \cite Wilfong26 Sec. 2.1). The state vector is:
 
 \f[\mathbf{q} = \bigl(\alpha_1 \rho_1,\;\alpha_2 \rho_2,\;\ldots,\;\rho u_1,\;\rho u_2,\;\rho u_3,\;\rho E,\;\alpha_1,\;\alpha_2,\;\ldots\bigr)^T\f]
 
@@ -255,7 +258,7 @@ The primary workhorse model (\cite Allaire02; \cite Wilfong26 Sec. 2.1). The sta
 
 \f[\frac{\partial \alpha_i}{\partial t} + \mathbf{u} \cdot \nabla \alpha_i = K\,\nabla \cdot \mathbf{u}\f]
 
-where the \f$K\f$ term enforces interface conditions via the Wood sound speed:
+where the \f$K\f$ term enforces interface conditions via the Wood sound speed
 
 \f[K = \frac{\rho_2 c_2^2 - \rho_1 c_1^2}{\displaystyle\frac{\rho_1 c_1^2}{\alpha_1} + \displaystyle\frac{\rho_2 c_2^2}{\alpha_2}}\f]
 
@@ -267,7 +270,7 @@ Setting `alt_soundspeed = .true.` enables the \f$K\f$ correction (\cite Kapila01
 
 ### 2.2 Six-Equation Model (`model_eqns = 3`)
 
-Allows pressure disequilibrium between phases (\cite Saurel09; \cite Wilfong26 Sec. 2.1).
+The six-equation model allows pressure disequilibrium between phases (\cite Saurel09; \cite Wilfong26 Sec. 2.1).
 
 **Continuity and momentum:** Same as the five-equation model.
 
@@ -284,12 +287,18 @@ Allows pressure disequilibrium between phases (\cite Saurel09; \cite Wilfong26 S
 \f[p_I = \frac{z_2\,p_1 + z_1\,p_2}{z_1 + z_2}, \qquad z_i = \rho_i\,c_i\f]
 
 Infinite pressure relaxation is applied at each Runge-Kutta stage to drive toward pressure equilibrium.
+It solves \f$\sum_k \alpha_k \rho_k / \rho_k^s(p) = 1\f$ by Newton's method, where \f$\rho_k^s(p)\f$ is phase \f$k\f$'s density on its isentrope at \f$p\f$.
+For a state-dependent equation of state (`mie_gruneisen`, `jwl`, `vinet`), \f$\rho_k^s\f$ is itself found by an inner Newton iteration on the isentrope (closed form for a reference curve that is an isentrope with constant \f$\Gamma_G\f$, RK4-integrated otherwise).
+The inner iteration stops when a step changes the density by at most \f$10^4\f$ machine epsilon of itself, limits each step to a factor 1.5 in density, and is capped at 16 iterations.
+A cell in which either iteration stops on its cap keeps the last iterate and is counted, and the run ends with one line giving the count and the worst residual.
+A non-positive or non-finite phasic density stops the run.
 
 **Mixture speed of sound:**
 
 \f[c^2 = \sum_k Y_k\,c_k^2\f]
 
-With phase change (`relax = .true.`), additional source terms appear in the phasic energy and volume fraction equations:
+When phase change is enabled (`relax = .true.`), additional source terms appear in the phasic energy and volume fraction
+equations:
 - **Pressure relaxation:** \f$\mu\,\delta p\f$ where \f$\delta p = p_1 - p_2\f$
 - **Thermal transfer:** \f$Q = \theta\,(T_2 - T_1)\f$
 - **Mass transfer:** \f$\dot{m} = \nu\,(g_2 - g_1)\f$ (Gibbs free energy difference)
@@ -298,7 +307,7 @@ See Section 8 (Phase Change) below for details.
 
 ### 2.3 Other Model Variants
 
-- `model_eqns = 1`: **Gamma/pi_inf model** — simplified single-fluid formulation using mixture \f$\gamma\f$ and \f$\pi_\infty\f$ directly without tracking individual volume fractions (\cite Johnsen08).
+- `model_eqns = 1`: **Gamma/pi_inf model** - simplified single-fluid formulation using mixture \f$\gamma\f$ and \f$\pi_\infty\f$ directly without tracking individual volume fractions (\cite Johnsen08).
 
 ---
 
@@ -306,7 +315,7 @@ See Section 8 (Phase Change) below for details.
 
 ### 3.1 Stiffened Gas EOS (\cite Menikoff89; \cite LeMetayer04; \cite Wilfong26 Sec. 2.2)
 
-The primary closure for each phase:
+The stiffened gas EOS is the primary closure for each phase.
 
 \f[p_k = (\gamma_k - 1)\,\rho_k\,e_k - \gamma_k\,\pi_{\infty,k}\f]
 
@@ -318,15 +327,15 @@ Equivalently:
 
 \f[\rho E = \Gamma\,p + \Pi_\infty + \frac{1}{2}\rho\,|\mathbf{u}|^2 + q_v\f]
 
-where MFC internally tracks the transformed thermodynamic quantities:
+where MFC internally tracks the transformed thermodynamic quantities
 
 \f[\Gamma_k = \frac{1}{\gamma_k - 1}, \qquad \Pi_{\infty,k} = \frac{\gamma_k\,\pi_{\infty,k}}{\gamma_k - 1}\f]
 
-and the mixture rules are arithmetic averages of these transformed quantities:
+and the mixture rules are arithmetic averages of these transformed quantities
 
 \f[\Gamma = \sum_i \frac{\alpha_i}{\gamma_i - 1}, \qquad \Pi_\infty = \sum_i \frac{\alpha_i\,\gamma_i\,\pi_{\infty,i}}{\gamma_i - 1}, \qquad q_v = \sum_i \alpha_i\,\rho_i\,q_{v,i}\f]
 
-The pressure is recovered from the total energy as:
+The pressure is recovered from the total energy as
 
 \f[p = \frac{\rho E - \frac{1}{2}\rho\,|\mathbf{u}|^2 - \Pi_\infty - q_v}{\Gamma}\f]
 
@@ -346,7 +355,7 @@ For reacting gas mixtures:
 
 \f[p = \frac{\rho\,R_u\,T}{W}, \qquad W = \left(\sum_m \frac{Y_m}{W_m}\right)^{-1}\f]
 
-Temperature is obtained from the internal energy by Newton iteration:
+Temperature is obtained from the internal energy by Newton iteration
 
 \f[e_g - \sum_m e_m(T)\,Y_m = 0\f]
 
@@ -366,7 +375,7 @@ Temperature is obtained from the internal energy by Newton iteration:
 
 \f[\boldsymbol{\tau}^v = 2\,\eta\left(\mathbf{D} - \frac{1}{3}\,\text{tr}(\mathbf{D})\,\mathbf{I}\right)\f]
 
-where the strain rate tensor is:
+where the strain rate tensor is
 
 \f[\mathbf{D} = \frac{1}{2}\bigl(\nabla \mathbf{u} + (\nabla \mathbf{u})^T\bigr)\f]
 
@@ -388,11 +397,11 @@ Input parameters: `Re_inv` (shear and volume Reynolds numbers per fluid).
 
 **Non-Newtonian viscosity (`fluid_pp(i)%%non_newtonian = .true.`):**
 
-Per-fluid Herschel-Bulkley rheology with Papanastasiou regularization (\cite Papanastasiou87) replaces the constant viscosity with a shear-rate-dependent effective viscosity, recomputed from the local strain-rate tensor at every time step:
+Per-fluid Herschel-Bulkley rheology with Papanastasiou regularization (\cite Papanastasiou87) replaces the constant viscosity with a shear-rate-dependent effective viscosity that is recomputed from the local strain-rate tensor at every time step as
 
 \f[\mu_{\rm eff}(\dot\gamma) = \frac{\tau_0}{\dot\gamma}\left(1 - e^{-m\,\dot\gamma}\right) + K\,\dot\gamma^{\,n-1}, \qquad \dot\gamma = \sqrt{2\,\mathbf{D}:\mathbf{D}}\f]
 
-This covers power-law shear-thinning/thickening (\f$\tau_0 = 0\f$), Bingham plastic (\f$n = 1,\ \tau_0 > 0\f$), and general Herschel-Bulkley yield-stress fluids. The mixture rule above applies with \f$1/\text{Re}_j = \mu_{{\rm eff},j}\f$ evaluated at the local shear rate; Newtonian and non-Newtonian fluids can be mixed. Supported with the HLL and HLLC Riemann solvers, including immersed boundaries. See @ref sec-non-newtonian "the case documentation" for parameters, constraints, and validated example cases.
+This form covers power-law shear-thinning/thickening (\f$\tau_0 = 0\f$), Bingham plastic (\f$n = 1,\ \tau_0 > 0\f$), and general Herschel-Bulkley yield-stress fluids. The mixture rule above applies with \f$1/\text{Re}_j = \mu_{{\rm eff},j}\f$ evaluated at the local shear rate. Newtonian and non-Newtonian fluids can be mixed. The model is supported with the HLL and HLLC Riemann solvers, including immersed boundaries. See @ref sec-non-newtonian "the case documentation" for parameters, constraints, and validated example cases.
 
 ---
 
@@ -400,19 +409,20 @@ This covers power-law shear-thinning/thickening (\f$\tau_0 = 0\f$), Bingham plas
 
 **Source:** `src/simulation/m_conduction.fpp`
 
-Setting `fluid_pp(i)%%k_therm > 0` on any fluid adds a Fourier conduction term to the energy equation:
+Setting `fluid_pp(i)%%k_therm > 0` on any fluid adds a Fourier conduction term to the energy equation
 
 \f[\frac{\partial(\rho E)}{\partial t} + \nabla\cdot\bigl[(\rho E + p)\,\mathbf{u}\bigr] = \cdots + \nabla\cdot(k\,\nabla T)\f]
 
-using a single thermal-equilibrium mixture temperature \f$T\f$ (the same value carried in `q_T_sf` and written by `T_wrt`) and a volume-fraction-weighted mixture conductivity:
+The conduction term uses a single thermal-equilibrium mixture temperature \f$T\f$ (the same value carried in `q_T_sf` and written by `T_wrt`) and a volume-fraction-weighted
+mixture conductivity, defined as
 
 \f[k = \sum_i \alpha_i\,k_i, \qquad T = \frac{(\Gamma+1)\,p + \Pi_\infty}{\sum_i \alpha_i\rho_i\,c_{v,i}\,n_i}\f]
 
-The flux is direction-split and face-centered: a two-point difference of \f$T\f$ across each face, exact for this term since it has no cross-derivatives (an axis-cell correction applies in cylindrical coordinates; see the limitation below). The closure is implemented for the stiffened-gas and ideal-gas equations of state only, and for `model_eqns = 2` (5-equation) or `model_eqns = 3` (6-equation) — both carry the volume fractions \f$\alpha_i\f$ that weight \f$k\f$, which `model_eqns = 1` (gamma law) does not. Heat conduction is independent of `viscous`: it can be active in an otherwise inviscid simulation. It is not supported together with `igr` or `chemistry`; see @ref sec-fluid-materials in the case documentation for the full set of input constraints.
+The direction-split, face-centered flux is a two-point difference of \f$T\f$ across each face and is exact for this term, since the term has no cross-derivatives. In cylindrical coordinates, an axis-cell correction applies (see the limitation below). The closure is implemented for the stiffened-gas and ideal-gas equations of state only, and for `model_eqns = 2` (5-equation) or `model_eqns = 3` (6-equation). Both of these models carry the volume fractions \f$\alpha_i\f$ that weight \f$k\f$, whereas `model_eqns = 1` (gamma law) does not. Heat conduction is independent of `viscous` and can be active in an otherwise inviscid simulation. It is not supported together with `igr` or `chemistry`. See @ref sec-fluid-materials in the case documentation for the full set of input constraints.
 
 A thermal diffusion CFL limit (`TCFL`) is added to the adaptive time-step candidates alongside `ICFL`/`VCFL`/`CCFL`.
 
-**Known limitation:** in cylindrical coordinates, the cell adjacent to the axis carries a non-converging \f$\sim\f$1-3% error in the conduction term. It is inherited from the two-point face-gradient every MFC diffusive flux uses, applied across the coordinate singularity at the axis — the same pattern as the two-point gradient in the chemistry diffusion flux (`src/common/m_chemistry.fpp`).
+**Known limitation:** in cylindrical coordinates, the cell adjacent to the axis has a non-converging error of about 1-3% in the conduction term. The error is inherited from the two-point face-gradient that every MFC diffusive flux uses, applied across the coordinate singularity at the axis in the same pattern as the two-point gradient in the chemistry diffusion flux (`src/common/m_chemistry.fpp`).
 
 ---
 
@@ -420,11 +430,13 @@ A thermal diffusion CFL limit (`TCFL`) is added to the adaptive time-step candid
 
 Additional geometric source terms appear with \f$1/r\f$ factors in the continuity, momentum, and energy equations. Key modifications:
 
-- **Radial momentum:** extra \f$p/r\f$ and \f$\tau_{\theta\theta}/r\f$ terms
-- **Viscous stress:** \f$\tau_{yy}\f$ includes \f$v/r\f$ corrections:
+- **Radial momentum:** extra \f$p/r\f$ and \f$-\tau_{\theta\theta}/r\f$ terms. In 3D, the azimuthal momentum gets
+  \f$+\tau_{r\theta}/r\f$
+- **Viscous stress:** the divergence includes \f$v/r\f$ (and \f$(1/r)\,\partial w/\partial\theta\f$ in 3D), e.g.
 
 \f[\tau_{yy} = \mu\left(\frac{4}{3}\frac{\partial v}{\partial r} - \frac{2}{3}\frac{\partial u}{\partial x} - \frac{2}{3}\frac{v}{r}\right)\f]
 
+- **Azimuthal direction (3D):** Because \f$z\f$ is \f$\theta\f$ in radians, every \f$\theta\f$ derivative has a factor \f$1/r\f$ that appears once in the face gradient of a diffusive flux and once in its divergence, \f$(1/r)\,\partial F_\theta/\partial\theta\f$ (verified in @ref validation_coordinates)
 - **Axis singularity:** axis placed at cell boundary with spectral filtering in the azimuthal direction
 
 ---
@@ -479,7 +491,7 @@ where the enthalpy difference is:
 
 \f[H = \frac{n_\text{tait}(1 + B)}{n_\text{tait} - 1}\left[\left(\frac{p_{bw}}{1+B} + 1\right)^{(n_\text{tait}-1)/n_\text{tait}} - \left(\frac{p_\infty}{1+B} + 1\right)^{(n_\text{tait}-1)/n_\text{tait}}\right]\f]
 
-and the local liquid sound speed:
+and the local liquid sound speed is
 
 \f[C = \sqrt{n_\text{tait}(1+B)\left(\frac{p_\infty}{1+B} + 1\right)^{(n_\text{tait}-1)/n_\text{tait}} + (n_\text{tait} - 1)\,H}\f]
 
@@ -505,7 +517,7 @@ and the local liquid sound speed:
 
 where moments \f$\mu_{i_1,i_2} = \int R^{i_1}\,\dot{R}^{i_2}\,f\,dR\,d\dot{R}\f$.
 
-**CHyQMOM inversion** recovers 4 quadrature nodes \f$(w_j, R_j, \dot{R}_j)\f$ from 6 moments via:
+**CHyQMOM inversion** recovers 4 quadrature nodes \f$(w_j, R_j, \dot{R}_j)\f$ from 6 moments via
 
 \f[\bar{u} = \frac{\mu_{10}}{\mu_{00}}, \quad \bar{v} = \frac{\mu_{01}}{\mu_{00}}, \quad c_{20} = \frac{\mu_{20}}{\mu_{00}} - \bar{u}^2, \quad c_{11} = \frac{\mu_{11}}{\mu_{00}} - \bar{u}\bar{v}, \quad c_{02} = \frac{\mu_{02}}{\mu_{00}} - \bar{v}^2\f]
 
@@ -527,7 +539,8 @@ Volume-averaged carrier flow equations with bubble source terms:
 
 \f[\frac{\partial E_l}{\partial t} + \nabla \cdot \bigl[(E_l + p)\,\mathbf{u}_l - \boldsymbol{\tau}_l \cdot \mathbf{u}_l\bigr] = \frac{E_l}{1 - \alpha}\left[\frac{\partial \alpha}{\partial t} + \mathbf{u}_l \cdot \nabla \alpha\right] - \frac{\alpha}{1 - \alpha}\,\nabla \cdot (p\,\mathbf{u}_l - \boldsymbol{\tau}_l \cdot \mathbf{u}_l)\f]
 
-The left-hand side is the standard conservation law for the liquid phase; the right-hand side source terms capture the effect of the bubbles on the host liquid.
+The left-hand side is the standard conservation law for the liquid phase. The right-hand side source terms capture the effect of the bubbles on the host
+liquid.
 
 **Void fraction via regularization kernel:**
 
@@ -545,10 +558,10 @@ Each bubble is tracked individually with Keller-Miksis dynamics and 4th-order ad
 
 Bubbles may also translate through the carrier flow. Let \f$\mathbf{x}_b\f$ be the bubble position, \f$\mathbf{u}_b\f$ its velocity, \f$a\f$ its radius, and \f$\mathbf{u}_l(\mathbf{x}_b)\f$ the carrier velocity interpolated to the bubble location (a Lagrange polynomial of order `fd_order`, which must be set when `vel_model > 0`).
 
-- **Tracer bubbles (`vel_model = 1`)** follow the local carrier velocity:
+- **Tracer bubbles (`vel_model = 1`)** follow the local carrier velocity
   \f[\frac{d\mathbf{x}_b}{dt} = \mathbf{u}_l(\mathbf{x}_b).\f]
 
-- **Newton's second law (`vel_model = 2`)** integrates the bubble momentum:
+- **Newton's second law (`vel_model = 2`)** integrates the bubble momentum
   \f[m_b\,\frac{d\mathbf{u}_b}{dt} = \mathbf{F}_D + \mathbf{F}_p + \mathbf{F}_g, \qquad \frac{d\mathbf{x}_b}{dt} = \mathbf{u}_b,\f]
   with bubble mass \f$m_b\f$ and forces acting on the slip velocity \f$\mathbf{u}_\text{rel} = \mathbf{u}_b - \mathbf{u}_l\f$:
 
@@ -558,7 +571,7 @@ Bubbles may also translate through the carrier flow. Let \f$\mathbf{x}_b\f$ be t
 | Pressure \f$\mathbf{F}_p\f$ | `pressure_force` | \f$-V_b\,\nabla p\f$, with bubble volume \f$V_b = \frac{4}{3}\pi a^3\f$ |
 | Gravity \f$\mathbf{F}_g\f$ | `gravity_force` | \f$m_b\,\mathbf{g}\f$, with \f$\mathbf{g}\f$ the body-force acceleration |
 
-Here \f$\text{Re}\f$ is the mixture Reynolds number — the same `fluid_pp%%Re(1)` that scales the viscous stress tensor (@ref sec-two-viscosities) — so the drag scales with the liquid viscosity. The three drag models increase in magnitude free-slip \f$<\f$ no-slip \f$<\f$ Levich; see \cite Magnaudet2000 for a review of these bubble-drag regimes.
+Here, \f$\text{Re}\f$ is the mixture Reynolds number, which is the same `fluid_pp%%Re(1)` that scales the viscous stress tensor (@ref sec-two-viscosities), so the drag scales with the liquid viscosity. The magnitude of the three drag models increases in the order free-slip \f$<\f$ no-slip \f$<\f$ Levich. See \cite Magnaudet2000 for a review of these bubble-drag regimes.
 
 ---
 
@@ -590,19 +603,20 @@ where \f$\mathbf{l} = \nabla \mathbf{u}\f$ is the velocity gradient and \f$\math
 
 \f[\hat{\boldsymbol{\tau}}^e = \frac{D\boldsymbol{\tau}^e}{Dt} - \mathbf{l} \cdot \boldsymbol{\tau}^e - \boldsymbol{\tau}^e \cdot \mathbf{l}^T + \boldsymbol{\tau}^e\,\text{tr}(\mathbf{D}) = 2G\,\mathbf{D}^d\f]
 
-This adds 6 additional transport equations in 3D (symmetric stress tensor: \f$\tau_{xx}^e, \tau_{xy}^e, \tau_{yy}^e, \tau_{xz}^e, \tau_{yz}^e, \tau_{zz}^e\f$).
+In 3D, this formulation adds 6 additional transport equations (symmetric stress tensor:
+\f$\tau_{xx}^e, \tau_{xy}^e, \tau_{yy}^e, \tau_{xz}^e, \tau_{yz}^e, \tau_{zz}^e\f$).
 
 ### 7.2 Continuum Damage (`cont_damage = .true.`) (\cite Cao19; \cite Spratt24 Sec. 4.1.2)
 
 **Source:** `src/simulation/m_hypoelastic.fpp`
 
 A scalar damage field \f$D \in [0,1]\f$ is transported with the damageable-solid partial mass
-\f$m_s = \sum_{i:\,G_i > 0} \alpha_i \rho_i\f$:
+\f$m_s = \sum_{i:\,G_i > 0} \alpha_i \rho_i\f$
 
 \f[\frac{\partial (m_s D)}{\partial t} + \nabla \cdot (m_s D\, \mathbf{u}) = m_s\,\dot{D}\f]
 
 Damage grows when the maximum principal Cauchy stress
-\f$\sigma_1 = \lambda_{\max}(-p\mathbf{I} + \boldsymbol{\tau}^e)\f$ exceeds \f$\tau^*\f$:
+\f$\sigma_1 = \lambda_{\max}(-p\mathbf{I} + \boldsymbol{\tau}^e)\f$ exceeds \f$\tau^*\f$
 
 \f[\dot{D} = \bigl(\bar{\alpha}\,\max(\sigma_1 - \tau^*,\, 0)\bigr)^{s}\f]
 
@@ -610,7 +624,8 @@ The damaged shear modulus is
 
 \f[G = G_0(1-D),\f]
 
-and is used in the elastic stress evolution and HLL/HLLC wave speeds; elastic energy uses the undamaged modulus \f$G_0\f$.
+and is used in the elastic stress evolution and HLL/HLLC wave speeds. The elastic energy uses the undamaged modulus
+\f$G_0\f$.
 
 ## 8. Phase Change (`relax = .true.`) (\cite Wilfong26 Sec. 4.1.3)
 
@@ -618,7 +633,7 @@ and is used in the elastic stress evolution and HLL/HLLC wave speeds; elastic en
 
 ### 8.1 pT-Relaxation (`relax_model = 5`) (\cite Saurel08)
 
-\f$N\f$-fluid pressure-temperature equilibrium. The equilibrium condition is:
+The pT-relaxation model is an \f$N\f$-fluid pressure-temperature equilibrium. The equilibrium condition is
 
 \f[f(p) = \sum_i \alpha_i - 1 = 0\f]
 
@@ -630,7 +645,7 @@ and is used in the elastic stress evolution and HLL/HLLC wave speeds; elastic en
 
 \f[g(p) = \sum_i \frac{(\gamma_i - 1)\,(\alpha_i \rho_i)\,c_{v,i}}{(p + \pi_{\infty,i})} \cdot \frac{\rho e + p - \sum_j (\alpha_j \rho_j)\,q_{v,j}}{\sum_j (\alpha_j \rho_j)\,c_{v,j}\,\gamma_j}\f]
 
-Solved via Newton's method for the equilibrium pressure.
+This equation is solved via Newton's method for the equilibrium pressure.
 
 ### 8.2 pTg-Relaxation (`relax_model = 6`) (\cite Zein10)
 
@@ -646,7 +661,7 @@ Two coupled equations for \f$(\alpha_1 \rho_1,\;p)\f$:
 
 where \f$m_T\f$ is the total mass, \f$m_l = \alpha_l \rho_l\f$ is the liquid partial density, and \f$m_{qD}\f$, \f$m_{cpD}\f$, \f$m_{cvgp}\f$ are auxiliary thermodynamic sums over additional fluids (beyond the phase-changing pair).
 
-Solved via 2D Newton-Raphson.
+The two equations are solved via 2D Newton-Raphson.
 
 ---
 
@@ -678,7 +693,7 @@ Enthalpy flux with diffusion:
 
 \f[q_\text{diff} = \lambda\,\frac{\partial T}{\partial x} + \sum_k h_k\,\dot{m}_k\f]
 
-Reaction mechanisms are compiled into Fortran by MFC's own thermochemistry generator, using Cantera to load mechanism and transport data. The generator derives from the Fortran path of Pyrometheus (\cite Cisneros26), with its MIT attribution retained. The generated routines support CPU, OpenACC, and OpenMP execution; MFC does not require Pyrometheus, JAX, or automatic differentiation. See @ref thermochemistry "Thermochemistry implementation".
+MFC's own thermochemistry generator compiles reaction mechanisms into Fortran while using Cantera to load mechanism and transport data. The generator derives from the Fortran path of Pyrometheus (\cite Cisneros26), and its MIT attribution is retained. The generated routines support CPU, OpenACC, and OpenMP execution. MFC does not require Pyrometheus, JAX, or automatic differentiation. See @ref thermochemistry "Thermochemistry Implementation".
 
 ---
 
@@ -694,17 +709,23 @@ Reaction mechanisms are compiled into Fortran by MFC's own thermochemistry gener
 
 \f[\boldsymbol{\Omega} = -\sigma\left(\|\nabla c\|\,\mathbf{I} - \frac{\nabla c \otimes \nabla c}{\|\nabla c\|}\right)\f]
 
-In component form, with \f$\hat{w}_i = (\partial c / \partial x_i) / \|\nabla c\|\f$:
+In component form, with \f$\hat{w}_i = (\partial c / \partial x_i) / \|\nabla c\|\f$
 
 \f[\Omega_{xx} = -\sigma\,(\hat{w}_y^2 + \hat{w}_z^2)\,\|\nabla c\|, \qquad \Omega_{xy} = \sigma\,\hat{w}_x\,\hat{w}_y\,\|\nabla c\|\f]
 
-The capillary stress divergence is added to the momentum and energy equations. The total energy equation becomes:
+The capillary stress divergence is added to the momentum equation, \f$\partial(\rho\mathbf{u})/\partial t + \nabla\cdot(\rho\mathbf{u}\otimes\mathbf{u} + p\mathbf{I} + \boldsymbol{\Omega} - \boldsymbol{\tau}^v) = 0\f$. In the model's total energy, which includes the capillary mixture energy
+
+\f[\varepsilon_0 = \sigma\,\|\nabla c\|\f]
+
+the energy equation is
 
 \f[\frac{\partial (\rho E + \varepsilon_0)}{\partial t} + \nabla \cdot \bigl[(\rho E + \varepsilon_0 + p)\,\mathbf{u} + (\boldsymbol{\Omega} - \boldsymbol{\tau}^v) \cdot \mathbf{u}\bigr] = 0\f]
 
-**Capillary mixture energy:**
+MFC's energy variable is \f$\rho E\f$ without \f$\varepsilon_0\f$ (the pressure is computed from it), and it takes the capillary force's work on the motion:
 
-\f[\varepsilon_0 = \sigma\,\|\nabla c\|\f]
+\f[\frac{\partial (\rho E)}{\partial t} + \nabla \cdot \bigl[(\rho E + p)\,\mathbf{u} - \boldsymbol{\tau}^v \cdot \mathbf{u}\bigr] = -(\nabla\cdot\boldsymbol{\Omega})\cdot\mathbf{u}\f]
+
+so the capillary terms leave the internal energy unchanged, as in the model. The work is evaluated with the cell velocity that receives the force. A face flux \f$\boldsymbol{\Omega}\cdot\mathbf{u}\f$ with the Riemann face velocities differs from it wherever the face and cell velocities differ, as across a diffuse interface at its Laplace pressure jump, and the difference heated or cooled the interface cells. The work term is non-conservative, so the jump conditions of a shock inside the interface band depend on the discretisation; the effect is small unless the Weber number is of order one.
 
 ---
 
@@ -740,7 +761,8 @@ The capillary stress divergence is added to the momentum and energy equations. T
 
 \f[v_A = \sqrt{\frac{|\mathbf{B}|^2}{\rho}}\f]
 
-Uses the HLLD Riemann solver (`riemann_solver = 4`). Hyperbolic divergence cleaning (`hyper_cleaning = .true.`) via the GLM method (\cite Dedner02).
+Ideal MHD uses the HLLD Riemann solver (`riemann_solver = 4`). Hyperbolic divergence cleaning (`hyper_cleaning = .true.`) uses the GLM
+method (\cite Dedner02).
 
 ### 11.2 Relativistic MHD (`relativity = .true.`) (\cite Wilfong26 Sec. 4.1.10)
 
@@ -762,15 +784,15 @@ Primitive recovery uses Newton-Raphson on the nonlinear conserved-to-primitive r
 
 **Source:** `src/simulation/m_igr.fpp`
 
-**Modified momentum with entropic pressure** \f$\Sigma\f$**:**
+<b>Modified momentum with entropic pressure \f$\Sigma\f$:</b>
 
 \f[\frac{\partial (\rho\,\mathbf{u})}{\partial t} + \nabla \cdot \bigl[\rho\,\mathbf{u} \otimes \mathbf{u} + (p + \Sigma)\,\mathbf{I} - \boldsymbol{\tau}\bigr] = 0\f]
 
-**Elliptic PDE for** \f$\Sigma\f$**:**
+<b>Elliptic PDE for \f$\Sigma\f$:</b>
 
 \f[\alpha\left[\text{tr}(\nabla \mathbf{u})^2 + \text{tr}^2(\nabla \mathbf{u})\right] = \frac{\Sigma}{\rho} - \alpha\,\nabla \cdot \left(\frac{\nabla \Sigma}{\rho}\right)\f]
 
-where \f$\alpha \sim \Delta x^2\f$ (regularization strength proportional to mesh spacing squared):
+where \f$\alpha \sim \Delta x^2\f$ (regularization strength proportional to mesh spacing squared)
 
 \f[\alpha_\text{IGR} = \alpha_\text{factor} \cdot \max(\Delta x,\;\Delta y,\;\Delta z)^2\f]
 
@@ -780,7 +802,7 @@ where \f$\alpha \sim \Delta x^2\f$ (regularization strength proportional to mesh
 
 **Iterative solver:** Jacobi (`igr_iter_solver = 1`) or Gauss-Seidel (`igr_iter_solver = 2`), up to `num_igr_iters` iterations (default 5).
 
-Uses Lax-Friedrichs flux (replaces WENO + Riemann solver).
+IGR uses the Lax-Friedrichs flux (replaces WENO + Riemann solver).
 
 ---
 
@@ -804,14 +826,13 @@ Uses Lax-Friedrichs flux (replaces WENO + Riemann solver).
 
 \f[\frac{\partial (\rho\,u_i)}{\partial t}\bigg|_\text{mpg} = f_i, \qquad \frac{\partial E}{\partial t}\bigg|_\text{mpg} = \mathbf{u}\cdot\mathbf{f}\f]
 
-With a target bulk mass flux \f$Q_i^\ast\f$, \f$f_i^{n+1} = f_i^n + (G/\Delta t)(Q_i^\ast - 2Q_i^n + Q_i^{n-1})\f$.
+For a target bulk mass flux \f$Q_i^\ast\f$, \f$f_i^{n+1} = f_i^n + (G/\Delta t)(Q_i^\ast - 2Q_i^n + Q_i^{n-1})\f$.
 
 **Mean gas temperature source** (`mean_qdot`, `mean_temp`):
 
 \f[\frac{\partial E}{\partial t}\bigg|_\text{mts} = \dot q, \qquad \dot q^{n+1} = \dot q^n + \frac{G\,\overline{\rho c_v}}{\Delta t}\left(T_b^\ast - 2T_b^n + T_b^{n-1}\right),\f]
 
-with \f$T_b\f$ the mass-averaged fluid temperature.
-With `mean_temp_wall` \f$= T_s\f$, \f$\dot q\f$ becomes the local \f$\beta[\rho c_p u_1 \psi - \partial_x(\lambda\psi) - \lambda\partial_x\psi + \beta\lambda\psi]\f$, \f$\psi = T - T_s\f$, with \f$\beta\f$ from \f$\dot q V_f = \beta(\sum\rho c_p u_1\psi\,dV + \beta\sum\lambda\psi\,dV)\f$ and the controller on the mixing-cup \f$T_m\f$: the periodic part of the thermally developed \f$T = T_s + \psi e^{-\beta x}\f$.
+with \f$T_b\f$ the mass-averaged fluid temperature. For `mean_temp_wall` \f$= T_s\f$, \f$\dot q\f$ becomes the local \f$\beta[\rho c_p u_1 \psi - \partial_x(\lambda\psi) - \lambda\partial_x\psi + \beta\lambda\psi]\f$, \f$\psi = T - T_s\f$, with \f$\beta\f$ from \f$\dot q V_f = \beta(\sum\rho c_p u_1\psi\,dV + \beta\sum\lambda\psi\,dV)\f$ and the controller on the mixing-cup \f$T_m\f$: the periodic part of the thermally developed \f$T = T_s + \psi e^{-\beta x}\f$. When viscosity is on, the dissipation \f$\tau : \nabla u\f$ is removed from the energy equation of the fluid cells in this mode, since the developed state excludes it (\cite Patankar1977).
 
 ---
 
@@ -819,9 +840,9 @@ With `mean_temp_wall` \f$= T_s\f$, \f$\dot q\f$ becomes the local \f$\beta[\rho 
 
 **Source:** `src/simulation/m_acoustic_src.fpp`
 
-Source terms added to the RHS of the governing equations.
+Acoustic source terms are added to the RHS of the governing equations.
 
-Formulation follows \cite Maeda17.
+The formulation follows \cite Maeda17.
 
 **Discrete delta function (spatial support):**
 
@@ -875,7 +896,7 @@ The parameter \f$q\f$ controls the convergence rate at critical points (typicall
 
 If \f$\xi_r < C_T\f$, set \f$\alpha_r = 0\f$ (stencil excluded).
 
-Primitive variable reconstruction is used to avoid spurious oscillations at interfaces.
+Primitive variables are reconstructed, which keeps material interfaces in pressure and velocity equilibrium (no spurious oscillations). The cell values are converted from the conserved averages cell by cell and treated as averages of the primitives. Because that conversion is exact only where the primitives are linear in the conserved variables (uniform u and p), the spatial order on nonlinear smooth flows is two for every `weno_order`. In multiple dimensions, the single-point (midpoint) face flux of the dimension-by-dimension scheme is a second such limit \cite ZhangZhangShu2011. The reconstruction order still sets the error at moderate resolution and the shock capturing. See @ref validation_vortex_order.
 
 #### MUSCL (`muscl_order = 2`)
 
@@ -892,15 +913,20 @@ Primitive variable reconstruction is used to avoid spurious oscillations at inte
 
 where \f$a\f$ and \f$b\f$ are the left and right slope differences.
 
-**THINC interface compression** (`int_comp = .true.`): applies hyperbolic tangent compression near material interfaces:
+**THINC interface compression** (`int_comp = .true.`): applies hyperbolic tangent compression near material interfaces
 
 \f[q_\text{THINC} = q_\min + \frac{q_\max}{2}\left(1 + \text{sign}(s)\,\frac{\tanh(\beta) + A}{1 + A\,\tanh(\beta)}\right)\f]
 
-where \f$A = \frac{\exp(\text{sign}(s)\,\beta\,(2C - 1))\,/\,\cosh(\beta) - 1}{\tanh(\beta)}\f$ and \f$\beta\f$ controls compression steepness.
+where
+
+\f[A = \frac{\exp(\text{sign}(s)\,\beta\,(2C - 1))\,/\,\cosh(\beta) - 1}{\tanh(\beta)}\f]
+
+and \f$\beta\f$ controls compression steepness.
 
 #### IGR Reconstruction
 
-5th-order or 3rd-order polynomial interpolation without WENO nonlinear weights, using Lax-Friedrichs numerical flux. Stencil coefficients:
+IGR uses 5th-order or 3rd-order polynomial interpolation without WENO nonlinear weights, together with the Lax-Friedrichs numerical flux.
+Stencil coefficients:
 
 **5th-order:** \f$\text{coeff}_L = [-3/60,\;27/60,\;47/60,\;-13/60,\;2/60]\f$
 
@@ -918,17 +944,17 @@ with wave speed estimates \f$S_L = \min(u_L - c_L,\;u_R - c_R)\f$, \f$S_R = \max
 
 #### HLLC (`riemann_solver = 2`) (\cite Toro94)
 
-Four-state solver resolving the contact discontinuity. Star-state satisfies:
+HLLC is a four-state solver that resolves the contact discontinuity. The star-state satisfies
 
 \f[p_L^* = p_R^* = p^*, \qquad u_L^* = u_R^* = u^*\f]
 
-#### Exact (`riemann_solver = 3`)
+#### Lax-Friedrichs (`riemann_solver = 5`)
 
-Iterative exact Riemann solver.
+Lax-Friedrichs flux, an HLL-type flux with symmetric wave speeds \f$S_R = -S_L = \max(|\mathbf{u}_L|, |\mathbf{u}_R|) + \max(c_L, c_R)\f$.
 
 #### HLLD (`riemann_solver = 4`, MHD or hypoelasticity)
 
-**MHD HLLD.** Seven-state solver for ideal MHD resolving fast magnetosonic, Alfven, and contact waves (\cite Miyoshi05). The Riemann fan is divided by outer wave speeds \f$S_L\f$, \f$S_R\f$, Alfven speeds \f$S_L^*\f$, \f$S_R^*\f$, and a middle contact \f$S_M\f$:
+**MHD HLLD.** This seven-state solver for ideal MHD resolves fast magnetosonic, Alfven, and contact waves (\cite Miyoshi05). The Riemann fan is divided by outer wave speeds \f$S_L\f$, \f$S_R\f$, Alfven speeds \f$S_L^*\f$, \f$S_R^*\f$, and a middle contact \f$S_M\f$
 
 \f[S_M = \frac{(S_R - u_R)\rho_R u_R - (S_L - u_L)\rho_L u_L - p_{T,R} + p_{T,L}}{(S_R - u_R)\rho_R - (S_L - u_L)\rho_L}\f]
 
@@ -936,22 +962,22 @@ Iterative exact Riemann solver.
 
 where \f$p_T = p + |\mathbf{B}|^2/2\f$ is the total (thermal + magnetic) pressure. Continuity of normal velocity and total pressure is enforced across the Riemann fan.
 
-**Hypoelastic HLLD.** Shares the five-wave Riemann fan structure with MHD HLLD, but differs substantially in formulation. Elastic shear waves play the role of Alfven waves, with total pressure \f$p_T = p - \tau_{nn}\f$ and shear wave impedance \f$C = \hat{\rho}(\hat{G} + \hat{\tau}_{nn})\f$. However, the non-conservative nature of the multi-component elastic stress equations — particularly at material interfaces where \f$G\f$ is discontinuous — requires a dedicated treatment distinct from the MHD solver.
+**Hypoelastic HLLD.** This solver shares the five-wave Riemann fan structure with MHD HLLD but differs substantially in formulation. Elastic shear waves play the role of Alfven waves. The total pressure is \f$p_T = p - \tau_{nn}\f$, and the shear wave impedance is \f$C = \hat{\rho}(\hat{G} + \hat{\tau}_{nn})\f$. However, the non-conservative multi-component elastic stress equations require a dedicated treatment distinct from the MHD solver, particularly at material interfaces where \f$G\f$ is discontinuous.
 
-The solver uses an **anchored dual-pass** formulation. Each Riemann solve at interface \f$j{+}1/2\f$ requires cell-centered quantities for the non-conservative products; these are taken as cell-centered values from the cell that the flux will update, rather than from the reconstructed interface states:
+The solver uses an **anchored dual-pass** formulation. Each Riemann solve at interface \f$j{+}1/2\f$ requires cell-centered quantities for the non-conservative products. These are taken as cell-centered values from the cell that the flux will update instead of from the reconstructed interface states.
 
 \f[\mathbf{F}_{j+1/2}^{\text{left}} = \text{HLLD}\!\left(\mathbf{q}_{j+1/2}^L,\;\mathbf{q}_{j+1/2}^R;\;\mathbf{q}_{\text{cell},\,j}\right), \qquad \mathbf{F}_{j-1/2}^{\text{right}} = \text{HLLD}\!\left(\mathbf{q}_{j-1/2}^L,\;\mathbf{q}_{j-1/2}^R;\;\mathbf{q}_{\text{cell},\,j}\right)\f]
 
 \f[\frac{d\mathbf{U}_j}{dt} = \frac{1}{\Delta x}\!\left(\mathbf{F}_{j-1/2}^{\text{right}} - \mathbf{F}_{j+1/2}^{\text{left}}\right)\f]
 
-This formulation enables HLLD to be used with the non-conservative terms that affect the eigenstructure of the quasi-linear Jacobian. Volume fraction advection is built into the HLLD flux rather than treated as a separate non-conservative step.
+This formulation enables HLLD to be used with the non-conservative terms that affect the eigenstructure of the quasi-linear Jacobian. Volume fraction advection is built into the HLLD flux and is not treated as a separate non-conservative step.
 
 #### Developer Notes on Non-Conservative Term Implementation
 
 For details on how the Riemann solvers discretize non-conservative terms (volume fraction advection, Kapila \f$K\,\nabla\!\cdot\!\mathbf{u}\f$, and hypoelastic velocity gradients) and hand off interface quantities to the RHS, see the notes in `misc/dev_notes/`:
 
-- `HLL_HLLC_non_conservative_terms_derivations.md` — Mathematical derivation of HLL Method 1 (alpha-interface), Method 2 (u-interface), and HLLC transport traces, including the \f$S_M\zeta_K\f$ star-branch construction and ADC blending.
-- `Riemann_and_RHS_source_terms_explanations.md` — Code dataflow: which arrays carry what between m_riemann_solvers and m_rhs, overloading of flux_src, the three NC advection modes (adv_src_mode_alpha_iface, adv_src_mode_vel_iface, adv_src_mode_none), and the nc_iface_vel second export channel.
+- `HLL_HLLC_non_conservative_terms_derivations.md`  - Mathematical derivation of HLL Method 1 (alpha-interface), Method 2 (u-interface), and HLLC transport traces, including the \f$S_M\zeta_K\f$ star-branch construction and ADC blending.
+- `Riemann_and_RHS_source_terms_explanations.md`  - Code dataflow: which arrays carry what between m_riemann_solvers and m_rhs, overloading of flux_src, the three NC advection modes (adv_src_mode_alpha_iface, adv_src_mode_vel_iface, adv_src_mode_none), and the nc_iface_vel second export channel.
 
 ### 15.3 Time Integration
 
@@ -979,11 +1005,12 @@ For details on how the Riemann solvers discretize non-conservative terms (volume
 
 #### Adaptive Time Stepping (`adap_dt = .true.`)
 
-Embedded RK pairs for error estimation with Hairer-Norsett-Wanner algorithm for initial step size.
+Adaptive time stepping uses embedded RK pairs for error estimation and the Hairer-Norsett-Wanner algorithm for the
+initial step size.
 
 #### Strang Splitting (\cite Strang68) (for stiff bubble dynamics)
 
-For equations of the form \f$\partial \mathbf{q}/\partial t = -\nabla \cdot \mathbf{F}(\mathbf{q}) + \mathbf{s}(\mathbf{q})\f$, the Strang splitting scheme integrates three sub-equations per time step:
+For equations of the form \f$\partial \mathbf{q}/\partial t = -\nabla \cdot \mathbf{F}(\mathbf{q}) + \mathbf{s}(\mathbf{q})\f$, the Strang splitting scheme integrates three sub-equations per time step
 
 \f[\frac{\partial \mathbf{q}'}{\partial t} = \mathbf{s}(\mathbf{q}'), \quad t \in [0,\,\Delta t/2], \quad \mathbf{q}'(0) = \mathbf{q}^n\f]
 
@@ -1009,7 +1036,7 @@ where \f$c\f$ is the mixture sound speed and \f$\nu\f$ is the kinematic viscosit
 
 **Source:** `src/common/m_finite_differences.fpp`
 
-Used for viscous fluxes and velocity gradients.
+Finite differences are used for viscous fluxes and velocity gradients.
 
 **1st-order:**
 
@@ -1053,7 +1080,7 @@ Used for viscous fluxes and velocity gradients.
 
 \f[\frac{\partial \mathbf{q}_c}{\partial t} + \mathbf{R}_x\,\boldsymbol{\Lambda}_x\,\mathbf{L}_x\,\frac{\partial \mathbf{q}_c}{\partial x} = 0\f]
 
-**Characteristic amplitudes** \f$\mathcal{L}_1\f$ through \f$\mathcal{L}_5\f$ define wave interactions at boundaries:
+**Characteristic amplitudes** \f$\mathcal{L}_1\f$ through \f$\mathcal{L}_5\f$ define wave interactions at boundaries
 
 \f[\mathcal{L}_1 = (u - c)\left(\frac{\partial p}{\partial x} - \rho\,c\,\frac{\partial u}{\partial x}\right), \qquad \mathcal{L}_2 = u\left(c^2\,\frac{\partial \rho}{\partial x} - \frac{\partial p}{\partial x}\right)\f]
 
@@ -1071,7 +1098,7 @@ For non-reflecting boundaries, the incoming wave amplitudes are set to zero.
 
 **Source:** `src/simulation/m_ibm.fpp`
 
-Ghost-cell IBM with level set field \f$\phi\f$.
+MFC uses a ghost-cell IBM with a level set field \f$\phi\f$.
 
 **Image point:**
 
@@ -1083,7 +1110,7 @@ Ghost-cell IBM with level set field \f$\phi\f$.
 
 **Neumann BC** for pressure, density, and volume fractions.
 
-Supports STL/OBJ geometry import with ray tracing for inside/outside determination.
+The method supports STL/OBJ geometry import with ray tracing for inside/outside determination.
 
 ---
 
@@ -1097,22 +1124,24 @@ Supports STL/OBJ geometry import with ray tracing for inside/outside determinati
 
 The corrected HLLC flux in the star region becomes \f$\mathbf{F}^{*} + \text{APC}\f$.
 
-**Thornber correction** (`low_Mach = 2`, \cite Thornber08): modifies the reconstructed velocities at cell interfaces:
+**Thornber correction** (`low_Mach = 2`, \cite Thornber08): modifies the reconstructed velocities at cell interfaces
 
 \f[u'_L = \frac{u_L + u_R}{2} + z\,\frac{u_L - u_R}{2}, \qquad u'_R = \frac{u_L + u_R}{2} - z\,\frac{u_L - u_R}{2}\f]
 
 \f[z = \min\!\left(\max\!\left(\frac{|u_L|}{c_L},\;\frac{|u_R|}{c_R}\right),\;1\right)\f]
 
-This reduces numerical dissipation at low Mach numbers while recovering the standard scheme at high Mach numbers.
+This correction reduces numerical dissipation at low Mach numbers while recovering the standard scheme at high Mach
+numbers.
 
-Additionally, the **artificial Mach number** technique (`pi_fac`) modifies \f$\pi_\infty\f$ to artificially increase the local Mach number.
+The **artificial Mach number** technique (`pi_fac`) also modifies \f$\pi_\infty\f$ to artificially increase the local Mach number.
 
 ---
 
 ## 18. Flux Limiting
 
-**Volume fraction limiting:** enforces \f$0 \le \alpha_k \le 1\f$ and rescales as:
+**Volume fraction limiting:** enforces \f$0 \le \alpha_k \le 1\f$ and rescales as
 
 \f[\alpha_k \leftarrow \frac{\alpha_k}{\sum_j \alpha_j}\f]
 
-**Advective flux limiting** based on local volume fraction gradient \f$\chi\f$ to prevent spurious oscillations near material interfaces.
+**Advective flux limiting** is based on the local volume fraction gradient \f$\chi\f$ and is used to prevent spurious oscillations near
+material interfaces.

@@ -23,6 +23,7 @@ module m_amr_restart
     use m_amr, only: s_amr_reduce_xchg_flag, amr_slots, amr_cons_st, amr_loc_of, amr_seam_pairs_dirty, amr_mesh_epoch, &
         & s_amr_alloc_slot, s_amr_reconcile_slots, s_amr_assign_block_owners, s_set_amr_fine_geometry
     use m_amr_regrid, only: s_amr_check_seam_topology
+    use m_phase_timing, only: s_mem_reset_levels
     use m_amr_distribution, only: s_amr_adopt_block_owners
 
     implicit none
@@ -41,7 +42,7 @@ contains
 
         file_loc = f_amr_restart_path(t_step)
         open (2, FILE=trim(file_loc), form='unformatted', STATUS='new')
-        write (2) num_procs, amr_num_blocks, sys_size, amr_ref_ratio, amr_max_level, storage_size(0._stp)/8
+        write (2) num_procs, amr_num_blocks, amr_nst, amr_ref_ratio, amr_max_level, storage_size(0._stp)/8
         do k = 1, amr_num_blocks
             ! per-block header: region box, level (the reader needs it to rebuild multi-level geometry), extents; -1 extents
             ! mark a slot this rank does not own (the reader's data-presence flag)
@@ -49,7 +50,7 @@ contains
             if (amr_owns_all(k)) wext = [amr_slots(k)%m, amr_slots(k)%n, amr_slots(k)%p]
             write (2) amr_region_lo_all(:,k), amr_region_hi_all(:,k), amr_block_level(k), wext
             if (amr_owns_all(k)) then
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     write (2) amr_cons_st(0:amr_slots(k)%m,0:amr_slots(k)%n,0:amr_slots(k)%p,i, amr_loc_of(k))
                 end do
             end if
@@ -82,14 +83,14 @@ contains
         call MPI_FILE_OPEN(MPI_COMM_WORLD, file_loc, ior(MPI_MODE_WRONLY, MPI_MODE_CREATE), mpi_info_int, ifile, ierr)
         ! MPI-IO errors are silent unless checked
         if (ierr /= MPI_SUCCESS) call s_mpi_abort('amr restart write: MPI_FILE_OPEN failed for ' // trim(file_loc))
-        if (proc_rank == 0) call MPI_FILE_WRITE_AT(ifile, int(0, MPI_OFFSET_KIND), [-num_procs, amr_num_blocks, sys_size, &
+        if (proc_rank == 0) call MPI_FILE_WRITE_AT(ifile, int(0, MPI_OFFSET_KIND), [-num_procs, amr_num_blocks, amr_nst, &
             & amr_ref_ratio, amr_max_level, sbytes], amr_restart_ghdr_ints, MPI_INTEGER, status, ierr)
         disp0 = int(amr_restart_ghdr_ints*ibytes, MPI_OFFSET_KIND)  ! running byte offset past the global header
         ! one EXSCAN/ALLREDUCE over all blocks, not per block
         allocate (my_cnt_vec(amr_num_blocks), my_off_vec(amr_num_blocks), tot_cnt_vec(amr_num_blocks))
         allocate (myown_all(amr_restart_blk_own_ints*amr_num_blocks))
         do k = 1, amr_num_blocks
-            cnt = sys_size*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
+            cnt = amr_nst*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
             if (.not. amr_owns_all(k)) cnt = 0
             my_cnt_vec(k) = int(cnt, MPI_OFFSET_KIND)
             myown_all(amr_restart_blk_own_ints*(k - 1) + 1:amr_restart_blk_own_ints*k) = 0
@@ -104,26 +105,25 @@ contains
         ! checks it against its own decomposition, catching an ownership pattern that would misalign the concatenated data.
         call MPI_ALLREDUCE(MPI_IN_PLACE, myown_all, amr_restart_blk_own_ints*amr_num_blocks, MPI_INTEGER, MPI_MAX, &
                            & MPI_COMM_WORLD, ierr)
+        ! Every block record is written by its owner alone (an ownerless block's header by rank 0) with independent writes, so all
+        ! ranks write at once; a collective per block would serialize the file over the global block count.
         do k = 1, amr_num_blocks
             cnt = int(my_cnt_vec(k), kind(cnt))
             my_off = my_off_vec(k)
-            if (proc_rank == 0) then
+            if (cnt > 0 .or. (tot_cnt_vec(k) == 0 .and. proc_rank == 0)) then
                 ! block header (layout single-sourced in m_constants): region box (6) + level
                 bhdr(1:3) = amr_region_lo_all(:,k); bhdr(4:6) = amr_region_hi_all(:,k)
                 bhdr(amr_restart_blk_hdr_ints) = amr_block_level(k)
                 call MPI_FILE_WRITE_AT(ifile, disp0, bhdr, amr_restart_blk_hdr_ints, MPI_INTEGER, status, ierr)
-            end if
-            if (proc_rank == 0) then
                 call MPI_FILE_WRITE_AT(ifile, disp0 + int(amr_restart_blk_hdr_ints*ibytes, MPI_OFFSET_KIND), &
                                        & myown_all(amr_restart_blk_own_ints*(k - 1) + 1), amr_restart_blk_own_ints, MPI_INTEGER, &
                                        & status, ierr)
             end if
             ddisp = disp0 + int((amr_restart_blk_hdr_ints + amr_restart_blk_own_ints)*ibytes, MPI_OFFSET_KIND)
-            allocate (buf(max(cnt, 1)))
-            idx = 0
-            ! non-owners have cnt == 0 and an unallocated q_cons, so skip packing; the collective write below still runs
             if (cnt > 0) then
-                do i = 1, sys_size
+                allocate (buf(cnt))
+                idx = 0
+                do i = 1, amr_nst
                     do fk = 0, amr_slots(k)%p
                         do fj = 0, amr_slots(k)%n
                             do fi = 0, amr_slots(k)%m
@@ -133,12 +133,12 @@ contains
                         end do
                     end do
                 end do
-            end if
-            call MPI_FILE_WRITE_AT_ALL(ifile, ddisp + my_off*int(sbytes, MPI_OFFSET_KIND), buf, cnt*mpi_io_type, mpi_io_p, &
+                call MPI_FILE_WRITE_AT(ifile, ddisp + my_off*int(sbytes, MPI_OFFSET_KIND), buf, cnt*mpi_io_type, mpi_io_p, &
                                        & status, ierr)
-            if (ierr /= MPI_SUCCESS) &
-                & call s_mpi_abort('amr restart write: data write failed (disk full/quota?); the file is unusable')
-            deallocate (buf)
+                if (ierr /= MPI_SUCCESS) &
+                    & call s_mpi_abort('amr restart write: data write failed (disk full/quota?); the file is unusable')
+                deallocate (buf)
+            end if
             disp0 = ddisp + tot_cnt_vec(k)*int(sbytes, MPI_OFFSET_KIND)
         end do
         deallocate (my_cnt_vec, my_off_vec, tot_cnt_vec, myown_all)
@@ -269,6 +269,7 @@ contains
         else
             call s_amr_assign_block_owners()
         end if
+        call s_mem_reset_levels()  ! the initial tiles this replaces never held a step
         call s_amr_reconcile_slots()
         do k = 1, amr_num_blocks
             amr_cur = k
@@ -288,7 +289,7 @@ contains
 
         open (2, FILE=trim(file_loc), form='unformatted', ACTION='read', STATUS='old')
         read (2) ghdr
-        call s_amr_restart_check_header(ghdr, sys_size, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
+        call s_amr_restart_check_header(ghdr, amr_nst, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
         call s_amr_restart_check_blocks(nblk)
         amr_num_blocks = nblk
         allocate (had_data(amr_num_blocks))
@@ -305,7 +306,7 @@ contains
             call s_amr_alloc_slot(k)
             ! zero the whole host column first: the read fills only the interior but the push covers the padded column
             amr_cons_st(:,:,:,:,amr_loc_of(k)) = 0._stp
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 read (2) amr_cons_st(0:rm,0:rn,0:rp,i, amr_loc_of(k))
             end do
             ! Push this block before the next s_amr_alloc_slot: a store growth pulls device->host first and would overwrite this
@@ -344,10 +345,10 @@ contains
         ! a read past EOF returns short with an uninitialized tail, so compare the file size to the catalog's layout below
         call MPI_FILE_GET_SIZE(ifile, fsz, ierr)
         call MPI_FILE_READ_AT_ALL(ifile, int(0, MPI_OFFSET_KIND), ghdr, amr_restart_ghdr_ints, MPI_INTEGER, status, ierr)
-        call s_amr_restart_check_header(ghdr, sys_size, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
+        call s_amr_restart_check_header(ghdr, amr_nst, 'amr restart', nblk, amr_ref_ratio, amr_max_level)
         call s_amr_restart_check_blocks(nblk)
         amr_num_blocks = nblk
-        call s_amr_restart_read_catalog(ifile, amr_num_blocks, sys_size, cat)
+        call s_amr_restart_read_catalog(ifile, amr_num_blocks, amr_nst, cat)
         if (cat%end_disp /= fsz) call s_mpi_abort('amr restart read: file size does not match the expected layout ' &
             & // '(truncated or corrupt amr restart file)')
         do k = 1, amr_num_blocks
@@ -362,7 +363,7 @@ contains
         do k = 1, amr_num_blocks
             cnt = 0
             if (amr_owns_all(k)) then
-                cnt = sys_size*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
+                cnt = amr_nst*(amr_slots(k)%m + 1)*(amr_slots(k)%n + 1)*(amr_slots(k)%p + 1)
                 mown = [proc_rank + 1, amr_slots(k)%m, amr_slots(k)%n, amr_slots(k)%p]
                 if (abs(ghdr(1)) == num_procs .and. any(cat%own(:,k) /= mown)) then
                     call s_mpi_abort('amr restart: the per-block owner/extent record in the file does not match ' &
@@ -370,13 +371,15 @@ contains
                                      & // 'the run that wrote the restart')
                 end if
             end if
-            allocate (buf(max(cnt, 1)))
-            ! collective: every rank calls it, non-owners with count 0
-            call MPI_FILE_READ_AT_ALL(ifile, cat%data_disp(k), buf, cnt*mpi_io_type, mpi_io_p, status, ierr)
-            ! owner only: zero the whole host column (the unpack fills only the interior, the push covers the padded column)
-            if (cnt > 0) amr_cons_st(:,:,:,:,amr_loc_of(k)) = 0._stp
+            ! owner only, independent: a collective per block would serialize the read over the global block count
+            if (cnt == 0) cycle
+            allocate (buf(cnt))
+            call MPI_FILE_READ_AT(ifile, cat%data_disp(k), buf, cnt*mpi_io_type, mpi_io_p, status, ierr)
+            if (ierr /= MPI_SUCCESS) call s_mpi_abort('amr restart read: data read failed for ' // trim(file_loc))
+            ! zero the whole host column (the unpack fills only the interior, the push covers the padded column)
+            amr_cons_st(:,:,:,:,amr_loc_of(k)) = 0._stp
             idx = 0
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do fk = 0, amr_slots(k)%p
                     do fj = 0, amr_slots(k)%n
                         do fi = 0, amr_slots(k)%m

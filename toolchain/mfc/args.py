@@ -9,7 +9,7 @@ import os.path
 import re
 import sys
 
-from .cli.argparse_gen import generate_parser
+from .cli.argparse_gen import SEEN_KEY, generate_parser
 from .cli.commands import COMMAND_ALIASES, MFC_CLI_SCHEMA
 from .common import MFCException
 from .state import MFCConfig
@@ -88,6 +88,7 @@ def parse(config: MFCConfig):
 
     cli_argv = sys.argv[1:extra_index]
     args: dict = vars(parser.parse_args(cli_argv))
+    args.pop(SEEN_KEY, None)
     args["--"] = sys.argv[extra_index + 1 :]
     args["targets_explicit"] = any(tok in ("-t", "--targets") for tok in cli_argv)
 
@@ -116,8 +117,6 @@ def parse(config: MFCConfig):
             # Commands with required positional input need a dummy value
             if name in ["run", "validate", "viz"]:
                 vals, _ = subparser.parse_known_args(["dummy_dir/"])
-            elif name == "build":
-                vals, _ = subparser.parse_known_args([])
             else:
                 vals, _ = subparser.parse_known_args([])
         except SystemExit:

@@ -7,6 +7,7 @@ set -e
 
 source .github/scripts/detect-gpus.sh
 source .github/scripts/gpu-opts.sh
+job_template="${job_template:-$(bash .github/scripts/cluster-template.sh "$job_cluster")}"
 
 # Default to 1 GPU if detection found none but we're in GPU mode
 if [ "$job_device" = "gpu" ] && [ "$ngpus" -eq 0 ]; then
@@ -120,14 +121,14 @@ for case in "${benchmarks[@]}"; do
     fi
 
     run_log="$(mktemp)"
-    ./mfc.sh run "$case" --case-optimization $gpu_opts $build_opts -n "$ngpus" -j 8 -c "$job_cluster" -- --gbpp 1 --steps 10 2>&1 | tee "$run_log"
+    ./mfc.sh run "$case" --case-optimization $gpu_opts $build_opts -n "$ngpus" -j 8 -c "$job_template" -- --gbpp 1 --steps 10 2>&1 | tee "$run_log"
     run_rc=${PIPESTATUS[0]}
     if [ "$run_rc" -eq 0 ]; then
         run_ok=1
     elif [ "$job_cluster" = phoenix ] && grep -q "could not access or execute" "$run_log"; then
         echo "NOTE: $case_name rebuilding in-run (prebuilt binary was unavailable)"
         rm -rf "$case_dir/D" "$case_dir/p_all" "$case_dir/restart_data"
-        if ./mfc.sh run "$case" --case-optimization $gpu_opts -n "$ngpus" -j 8 -c "$job_cluster" -- --gbpp 1 --steps 10; then
+        if ./mfc.sh run "$case" --case-optimization $gpu_opts -n "$ngpus" -j 8 -c "$job_template" -- --gbpp 1 --steps 10; then
             run_ok=1
         else
             run_ok=0

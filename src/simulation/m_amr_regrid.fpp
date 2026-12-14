@@ -14,24 +14,24 @@ module m_amr_regrid
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl, only: amr_axis_bc, amr_cyl3
     use m_constants, only: mapCells
     use m_mpi_proxy, only: s_mpi_abort
     use m_mpi_common, only: s_mpi_allreduce_min, s_mpi_allreduce_max
     use m_amr_wave
-    use m_amr_state, only: amr_band_migrate
+    use m_amr_state, only: amr_band_migrate, s_amr_lag_bbox_local, lag_amr_on, amr_mig_sq, amr_mig_rq, s_amr_size_int, &
+        & f_amr_level_pad
     use m_phase_timing
     use m_amr_cluster, only: s_amr_cluster
-    use m_amr_nest, only: s_amr_regrid_nest_children, s_amr_nest_window, f_amr_tag_grad_sf
-    use m_amr_distribution, only: s_amr_sort_by_key
+    use m_amr_nest, only: s_amr_regrid_nest_children, f_amr_boxes_compatible, f_amr_nested, s_amr_tag_base
     use m_amr, only: amr_slots, amr_cons_st, amr_stor_st, amr_loc_of, amr_slot_live, amr_my_blk, amr_n_my, &
         & s_amr_refresh_my_blocks, amr_maxc_fit, amr_seam_pairs_dirty, amr_mesh_epoch, amr_cpat_mar, s_amr_alloc_slot, &
         & s_amr_free_slot, s_amr_reduce_xchg_flag, s_amr_reconcile_slots, s_amr_assign_block_owners, &
         & s_amr_exchange_coarse_cons_halo, s_amr_phys_to_cells, s_amr_body_bbox, s_amr_expand_box_over_bodies, s_amr_tile_box, &
-        & f_amr_seam_dim, f_amr_boxes_overlap, s_set_amr_fine_geometry, s_interpolate_coarse_to_fine, s_amr_setup_ib, &
-        & s_amr_l1_fill_exchange, s_amr_l1_fill_consume, s_amr_parent_fill_exchange, s_amr_parent_fill_consume, &
-        & s_amr_fill_wave_done, amr_fw_dev
-    use m_acoustic_src, only: acoustic_supp_lo, acoustic_supp_hi
-    use m_bubbles_EL, only: s_lag_cloud_bbox_local
+        & f_amr_rank_tile, f_amr_seam_dim, f_amr_boxes_overlap, s_set_amr_fine_geometry, s_interpolate_coarse_to_fine, &
+        & s_amr_setup_ib, s_amr_l1_fill_exchange, s_amr_l1_fill_consume, s_amr_parent_fill_exchange, s_amr_parent_fill_consume, &
+        & s_amr_fill_wave_done, amr_fw_dev, amr_nest_seam, s_amr_refresh_lists
+    use m_amr_stage, only: s_amr_fill_levels, s_amr_acoustic_rows
 
     implicit none
 
@@ -41,10 +41,8 @@ module m_amr_regrid
     !> Padded global coarse-index bbox of the Lagrangian bubble cloud; blocks and regrid boxes stay clear of it
     integer :: lag_supp_lo(3), lag_supp_hi(3)
     logical :: lag_supp_on = .false.
-    !> Migration send/receive pools (freed after the regrid); amr_mig_win(:,old block) = payload start in amr_mig_rq, fine window
-    !! lo(3), hi(3) (start 0 = none)
-    real(wp), allocatable :: amr_mig_sq(:), amr_mig_rq(:)
-    integer, allocatable  :: amr_mig_win(:,:)
+    !> amr_mig_win(:,old block) = payload start in amr_mig_rq, fine window lo(3), hi(3) (start 0 = none)
+    integer, allocatable :: amr_mig_win(:,:)
 
 contains
 
@@ -117,78 +115,105 @@ contains
     end subroutine s_amr_check_box_caps
 
     !> Abort if two same-level boxes overlap (the overlap carry-forward and exchange plans assume disjointness). All levels share
-    !! the coarse index space; an x-lo sweep keeps it cheap.
+    !! the coarse index space.
     impure subroutine s_amr_check_box_disjoint(boxes, nboxes, box_level)
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:)
-        integer(8), allocatable :: key(:)
-        integer, allocatable    :: ord(:)
-        integer                 :: i, j, k, kk
+        integer, allocatable    :: lo(:,:), hi(:,:), pa(:), pb(:)
+        integer                 :: k, q, npr
 
-        allocate (ord(nboxes)); key = [(int(boxes(k)%lo(1), 8), k=1, nboxes)]
-        call s_amr_sort_by_key(key, nboxes, ord)
-        do i = 1, nboxes
-            k = ord(i)
-            if (box_level(k) < 1) cycle
-            do j = i + 1, nboxes
-                kk = ord(j)
-                if (boxes(kk)%lo(1) > boxes(k)%hi(1)) exit
-                if (box_level(kk) /= box_level(k)) cycle
-                if (all(boxes(k)%lo <= boxes(kk)%hi .and. boxes(kk)%lo <= boxes(k)%hi)) then
-                    if (proc_rank == 0) print '(A,I0,A,I0,A,I0)', ' [amr] same-level box overlap: level ', box_level(k), &
-                        & ' boxes ', k, ' and ', kk
-                    call s_mpi_abort("AMR regrid: two same-level boxes overlap (indices printed above). The overlap " &
-                                     & // "carry-forward and the exchange plans both assume same-level disjointness.")
-                end if
-            end do
+        allocate (lo(3, nboxes), hi(3, nboxes))
+        do k = 1, nboxes
+            lo(:,k) = boxes(k)%lo; hi(:,k) = boxes(k)%hi
+        end do
+        call s_amr_near_pairs(lo, hi, lo, hi, 0, .true., pa, pb, npr)
+        do q = 1, npr
+            if (box_level(pa(q)) < 1 .or. box_level(pa(q)) /= box_level(pb(q))) cycle
+            if (proc_rank == 0) print '(A,I0,A,I0,A,I0)', ' [amr] same-level box overlap: level ', box_level(pa(q)), ' boxes ', &
+                & pb(q), ' and ', pa(q)
+            call s_mpi_abort("AMR regrid: two same-level boxes overlap (indices printed above). The overlap " &
+                             & // "carry-forward and the exchange plans both assume same-level disjointness.")
         end do
 
     end subroutine s_amr_check_box_disjoint
 
-    !> True iff global level-0 cell (gi, gj, gk) lies inside any acoustic source support bbox.
-    pure logical function f_in_acoustic_support(gi, gj, gk) result(insup)
+    !> Pairs (pa(q) in set a, pb(q) in set b) whose boxes come within g cells in every active dimension (max lo - min hi <= g; g = 0
+    !! is overlap), found by binning b by lo on a grid at least as wide as the largest extent + g: O(boxes) for any layout. same: a
+    !! and b are one set, each unordered pair once with pb < pa.
+    impure subroutine s_amr_near_pairs(alo, ahi, blo, bhi, g, same, pa, pb, npr)
 
-        integer, intent(in) :: gi, gj, gk
-        integer             :: s
+        integer, intent(in)               :: alo(:,:), ahi(:,:), blo(:,:), bhi(:,:), g
+        logical, intent(in)               :: same
+        integer, allocatable, intent(out) :: pa(:), pb(:)
+        integer, intent(out)              :: npr
+        integer, allocatable              :: head(:), nxt(:)
+        integer                           :: na, nb, k, kk, w, nbin(3), b(3), lo3(3), hi3(3), bx, by, bz
 
-        insup = .false.
-        do s = 1, num_source
-            if (gi >= acoustic_supp_lo(1, s) .and. gi <= acoustic_supp_hi(1, s) .and. (n_glb == 0 .or. (gj >= acoustic_supp_lo(2, &
-                & s) .and. gj <= acoustic_supp_hi(2, s))) .and. (p_glb == 0 .or. (gk >= acoustic_supp_lo(3, &
-                & s) .and. gk <= acoustic_supp_hi(3, s)))) then
-                insup = .true.; return
-            end if
+        na = size(alo, 2); nb = size(blo, 2); npr = 0
+        allocate (pa(max(na, 1)), pb(max(na, 1)))
+        if (na == 0 .or. nb == 0) return
+        w = 1; lo3 = huge(0); hi3 = -huge(0)
+        do k = 1, na
+            w = max(w, maxval(ahi(:,k) - alo(:,k) + 1)); lo3 = min(lo3, alo(:,k)); hi3 = max(hi3, alo(:,k))
+        end do
+        do k = 1, nb
+            w = max(w, maxval(bhi(:,k) - blo(:,k) + 1)); lo3 = min(lo3, blo(:,k)); hi3 = max(hi3, blo(:,k))
+        end do
+        w = w + max(g, 0)
+        nbin = merge((hi3 - lo3)/w + 1, 1, amr_dim)
+        do while (product(int(nbin, 8)) > 8_8*(na + nb) + 64)  ! sparse sets: coarser bins keep the table O(boxes)
+            w = 2*w; nbin = merge((hi3 - lo3)/w + 1, 1, amr_dim)
+        end do
+        allocate (head(product(nbin)), nxt(nb)); head = 0
+        if (.not. same) then
+            do k = 1, nb
+                call s_bin_insert(k)
+            end do
+        end if
+        do k = 1, na
+            b = merge((alo(:,k) - lo3)/w, 0, amr_dim)
+            do bz = max(b(3) - 1, 0), min(b(3) + 1, nbin(3) - 1)
+                do by = max(b(2) - 1, 0), min(b(2) + 1, nbin(2) - 1)
+                    do bx = max(b(1) - 1, 0), min(b(1) + 1, nbin(1) - 1)
+                        kk = head(1 + bx + nbin(1)*(by + nbin(2)*bz))
+                        do while (kk /= 0)
+                            if (all(.not. amr_dim .or. max(alo(:,k), blo(:,kk)) - min(ahi(:,k), bhi(:,kk)) <= g)) then
+                                npr = npr + 1
+                                call s_amr_size_int(pa, npr); call s_amr_size_int(pb, npr)
+                                pa(npr) = k; pb(npr) = kk
+                            end if
+                            kk = nxt(kk)
+                        end do
+                    end do
+                end do
+            end do
+            if (same) call s_bin_insert(k)
         end do
 
-    end function f_in_acoustic_support
+    contains
 
-    !> Clip a box (global indices) clear of every acoustic source support; may empty it (hi < lo).
-    impure subroutine s_amr_clip_box_from_sources(lo, hi)
+        subroutine s_bin_insert(kb)
 
-        integer, intent(inout) :: lo(3), hi(3)
-        integer                :: s
+            integer, intent(in) :: kb
+            integer             :: c(3), ib
 
-        do s = 1, num_source
-            call s_amr_clip_box_from_supp(lo, hi, acoustic_supp_lo(:,s), acoustic_supp_hi(:,s))
-        end do
-        do s = 1, num_source
-            if (hi(1) < lo(1) .or. hi(2) < lo(2) .or. hi(3) < lo(3)) return
-            if (f_amr_boxes_overlap(lo, hi, acoustic_supp_lo(:,s), acoustic_supp_hi(:, &
-                & s))) call s_mpi_abort('amr regrid: acoustic source exclusion clip failed (internal error)')
-        end do
+            c = merge((blo(:,kb) - lo3)/w, 0, amr_dim); ib = 1 + c(1) + nbin(1)*(c(2) + nbin(2)*c(3))
+            nxt(kb) = head(ib); head(ib) = kb
 
-    end subroutine s_amr_clip_box_from_sources
+        end subroutine s_bin_insert
 
-    !> Collectively recompute the global bubble-cloud exclusion bbox, padded by pad_cells; lag_supp_on = false when no rank holds a
-    !! bubble.
+    end subroutine s_amr_near_pairs
+
+    !> Collectively recompute the global bubble- or particle-cloud exclusion bbox, padded by pad_cells; lag_supp_on = false when no
+    !! rank holds one.
     impure subroutine s_amr_compute_lag_supp(pad_cells)
 
         integer, intent(in)    :: pad_cells
         real(wp), dimension(3) :: pmin_loc, pmax_loc, pmin_glb, pmax_glb
         integer                :: d
 
-        call s_lag_cloud_bbox_local(pmin_loc, pmax_loc)
+        call s_amr_lag_bbox_local(pmin_loc, pmax_loc)
         do d = 1, 3
             call s_mpi_allreduce_min(pmin_loc(d), pmin_glb(d))
             call s_mpi_allreduce_max(pmax_loc(d), pmax_glb(d))
@@ -237,13 +262,12 @@ contains
 
     end subroutine s_amr_clip_box_from_supp
 
-    !> Clip a box clear of the acoustic source and bubble-cloud supports.
+    !> Clip a box clear of the bubble-cloud support.
     impure subroutine s_amr_clip_box_clear(lo, hi)
 
         integer, intent(inout) :: lo(3), hi(3)
 
-        if (acoustic_source) call s_amr_clip_box_from_sources(lo, hi)
-        if (bubbles_lagrange .and. lag_supp_on) call s_amr_clip_box_from_supp(lo, hi, lag_supp_lo, lag_supp_hi)
+        if (euler_lagrange .and. lag_supp_on) call s_amr_clip_box_from_supp(lo, hi, lag_supp_lo, lag_supp_hi)
 
     end subroutine s_amr_clip_box_clear
 
@@ -280,18 +304,17 @@ contains
     !! between steps; no-op if nothing is tagged or the box set is unchanged.
     impure subroutine s_amr_regrid(q_cons_base)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_base
-        logical, allocatable                                   :: tag_grid(:,:,:)
-        type(t_box), allocatable                               :: boxes(:)
-        integer                                                :: sidx(3), nboxes
-        integer                                                :: old_np
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_base
+        logical, allocatable                                  :: tag_grid(:,:,:)
+        type(t_box), allocatable                              :: boxes(:)
+        integer                                               :: sidx(3), nboxes
+        integer                                               :: old_np
         ! heap: O(global boxes) arrays overflow the default stack
         integer, allocatable :: box_level(:)
         integer, allocatable :: old_ilo(:,:), old_ext(:,:)
         integer, allocatable :: old_level(:)
         logical, allocatable :: old_owns(:)
         logical              :: same
-        integer              :: i
 
         allocate (box_level(amr_max_blocks), old_ilo(3, amr_max_blocks), old_ext(3, amr_max_blocks), old_level(amr_max_blocks), &
                   & old_owns(amr_max_blocks))
@@ -300,13 +323,10 @@ contains
 
         call s_phase_tic(PH_RG_HALO)
         call s_amr_exchange_coarse_cons_halo(q_cons_base)
-        do i = 1, sys_size
-            $:GPU_UPDATE(host='[q_cons_base(i)%sf]')
-        end do
         call s_phase_toc(PH_RG_HALO)
 
-        ! cloud pad: smearing (mapCells) + stencil (2) + drift (amr_buf)
-        if (bubbles_lagrange) call s_amr_compute_lag_supp(mapCells + 2 + amr_buf)
+        ! cloud pad: smearing (mapCells) + stencil (2) + drift (amr_buf); a cloud under blocks (lag_amr_on) needs no exclusion
+        if (euler_lagrange .and. .not. lag_amr_on) call s_amr_compute_lag_supp(mapCells + 2 + amr_buf)
 
         call s_phase_tic(PH_RG_TAG)
         call s_amr_regrid_tag_cells(q_cons_base, tag_grid, sidx)
@@ -315,19 +335,22 @@ contains
         call s_amr_regrid_cluster_tags(tag_grid, sidx, boxes, nboxes)
         call s_phase_toc(PH_RG_CLUS)
         if (nboxes == 0) call s_amr_regrid_dormant_seed(boxes, nboxes)  ! nothing tagged: retract to one small block
+        call s_phase_tic(PH_RG_SHP)
         call s_amr_regrid_shape_boxes(boxes, nboxes)
+        call s_phase_toc(PH_RG_SHP)
         if (nboxes == 0) return  ! every box was confined to the domain margin; keep the current blocks
-        call s_phase_tic(PH_RG_CLUS)
+        call s_phase_tic(PH_RG_CHK)
         call s_amr_regrid_nest_children(boxes, nboxes, box_level)
         if (amr_snap > 0) call s_amr_regrid_snap_boxes(boxes, nboxes, box_level)
         call s_amr_check_box_caps(boxes, nboxes, box_level)  ! invariant: no box may exceed its level's slot cap
         call s_amr_check_box_disjoint(boxes, nboxes, box_level)  ! invariant: same-level boxes are pairwise disjoint
         call s_amr_report_coverage(boxes, nboxes, box_level)
         call s_amr_regrid_boxes_unchanged(boxes, nboxes, box_level, same)
-        call s_phase_toc(PH_RG_CLUS)
+        call s_phase_toc(PH_RG_CHK)
         if (same) return  ! identical box set and levels: keep the live slots
         call s_amr_regrid_stash_migrate(boxes, nboxes, box_level, old_np, old_ilo, old_ext, old_level, old_owns)
         call s_amr_regrid_rebuild_slots(q_cons_base, boxes, nboxes, old_np, old_ilo, old_ext, old_level)
+        if (acoustic_source) call s_amr_acoustic_rows()
 
     end subroutine s_amr_regrid
 
@@ -349,34 +372,36 @@ contains
 
     end subroutine s_amr_report_coverage
 
-    !> Regrid phase 1: density-gradient tag field, skipping the global boundary cells; tags over acoustic and bubble-cloud supports
-    !! are suppressed. sidx = this rank's global start offsets.
+    !> Regrid phase 1: density-gradient tag field, skipping the global boundary cells; tags over the bubble-cloud support are
+    !! suppressed. sidx = this rank's global start offsets.
     impure subroutine s_amr_regrid_tag_cells(q_cons_base, tag_grid, sidx)
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_base
         logical, allocatable, intent(inout)                 :: tag_grid(:,:,:)
         integer, intent(out)                                :: sidx(3)
         integer                                             :: tg_lo(3), tg_hi(3), ci, cj, ck
-        real(wp)                                            :: g
 
         sidx = amr_sidx
         tg_lo = merge(merge(1, 0, sidx == 0), 0, amr_dim)
         tg_hi = merge(merge(amr_ext - 1, amr_ext, sidx + amr_ext == [m_glb, n_glb, p_glb]), 0, amr_dim)
-        allocate (tag_grid(0:m,0:n,0:p)); tag_grid = .false.
+        call s_amr_tag_base(q_cons_base, tg_lo, tg_hi, tag_grid)
+        ! 3D cylindrical: blocks span the whole azimuth, so a column tagged at any theta is tagged, once (at theta row 0);
+        ! s_amr_regrid_shape_boxes widens the boxes to the azimuth
+        if (amr_cyl3) then
+            do cj = tg_lo(2), tg_hi(2)
+                do ci = tg_lo(1), tg_hi(1)
+                    tag_grid(ci, cj, 0) = any(tag_grid(ci, cj,tg_lo(3):tg_hi(3)))
+                    tag_grid(ci, cj,1:) = .false.
+                end do
+            end do
+        end if
+        ! a cloud kept off the blocks (not lag_amr_on) stays coarse: lag_supp_on is set only then
+        if (.not. euler_lagrange) return
         do ck = tg_lo(3), tg_hi(3)
             do cj = tg_lo(2), tg_hi(2)
                 do ci = tg_lo(1), tg_hi(1)
-                    ! total density (sum of continuity variables): single-fluid tagger, immune to trace-fluid noise
-                    g = f_amr_tag_grad_sf(q_cons_base, ci, cj, ck)
-                    if (g > amr_tag_eps) tag_grid(ci, cj, ck) = .true.
-                    ! acoustic source support stays coarse
-                    if (acoustic_source .and. tag_grid(ci, cj, ck)) then
-                        if (f_in_acoustic_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
-                    end if
-                    ! bubble cloud stays coarse (two-way coupling lives there)
-                    if (bubbles_lagrange .and. tag_grid(ci, cj, ck)) then
-                        if (f_in_lag_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
-                    end if
+                    if (.not. tag_grid(ci, cj, ck)) cycle
+                    if (f_in_lag_support(ci + sidx(1), cj + sidx(2), ck + sidx(3))) tag_grid(ci, cj, ck) = .false.
                 end do
             end do
         end do
@@ -396,7 +421,7 @@ contains
 
         call s_amr_local_tags(tag_grid, sidx, tags, ntag)
         deallocate (tag_grid)
-        call s_amr_cluster(tags, ntag, boxes, nboxes, .true.)
+        call s_amr_cluster(tags, ntag, boxes, nboxes, .true., f_amr_level_pad(1))
         deallocate (tags)
 
     end subroutine s_amr_regrid_cluster_tags
@@ -415,88 +440,59 @@ contains
 
     end subroutine s_amr_regrid_dormant_seed
 
-    !> True iff two same-level blocks can coexist: disjoint, and either >= 2 empty coarse cells apart or face-adjacent with an exact
-    !! transverse match. Mirrors s_amr_check_seam_topology.
-    pure logical function f_amr_boxes_compatible(alo, ahi, blo, bhi) result(ok)
-
-        integer, intent(in) :: alo(3), ahi(3), blo(3), bhi(3)
-        integer             :: d, t, gap
-        logical             :: tmatch, tover
-
-        ok = .true.
-        if (all(alo <= bhi .and. blo <= ahi)) then; ok = .false.; return; end if
-        do d = 1, 3
-            if (.not. amr_dim(d)) cycle
-            gap = max(blo(d) - ahi(d), alo(d) - bhi(d)) - 1  ! empty cells along d (< 0: overlap)
-            if (gap >= 2 .or. gap < 0) cycle
-            tover = .true.; tmatch = .true.
-            do t = 1, 3
-                if (t == d .or. .not. amr_dim(t)) cycle
-                tover = tover .and. alo(t) <= bhi(t) .and. blo(t) <= ahi(t)
-                tmatch = tmatch .and. alo(t) == blo(t) .and. ahi(t) == bhi(t)
-            end do
-            if (tover .and. .not. (gap == 0 .and. tmatch)) then; ok = .false.; return; end if
-        end do
-
-    end function f_amr_boxes_compatible
-
-    !> Hysteresis (amr_snap > 0): a box within amr_snap cells per face of a live same-level block takes that block's box.
-    !! All-or-none: the snapped set must stay disjoint, compatible and singly nested (within amr_cpat_mar), else the fresh boxes
-    !! stand.
+    !> Hysteresis (amr_snap > 0): a box within amr_snap cells per face of a live same-level block takes that block's box (the lowest
+    !! such block). All-or-none: the snapped set must stay disjoint, compatible and properly nested (f_amr_nested), else the fresh
+    !! boxes stand. Candidates come from s_amr_near_pairs, so the cost is O(boxes), not boxes times blocks.
     impure subroutine s_amr_regrid_snap_boxes(boxes, nboxes, box_level)
 
         type(t_box), intent(inout) :: boxes(:)
         integer, intent(in)        :: nboxes, box_level(:)
         type(t_box), allocatable   :: snapped(:)
-        integer                    :: k, kk, ks, npar, nsnap, mlo(3), mhi(3)
+        integer, allocatable       :: lo(:,:), hi(:,:), pick(:), pa(:), pb(:)
+        integer                    :: k, ks, q, npr, nsnap
         logical                    :: ok
 
-        allocate (snapped(nboxes)); snapped(1:nboxes) = boxes(1:nboxes)
+        allocate (lo(3, nboxes), hi(3, nboxes), pick(nboxes))
+        do k = 1, nboxes
+            lo(:,k) = boxes(k)%lo; hi(:,k) = boxes(k)%hi
+        end do
+        pick = huge(0)
+        call s_amr_near_pairs(lo, hi, amr_region_lo_all(:,1:amr_num_blocks), amr_region_hi_all(:,1:amr_num_blocks), amr_snap, &
+                              & .false., pa, pb, npr)
+        do q = 1, npr
+            k = pa(q); ks = pb(q)
+            if (ks >= pick(k) .or. amr_block_level(ks) /= box_level(k)) cycle
+            if (any(abs(amr_region_lo_all(:,ks) - lo(:,k)) > amr_snap) .or. any(abs(amr_region_hi_all(:,ks) - hi(:, &
+                & k)) > amr_snap)) cycle
+            ! with IB the old block must contain the fresh box (a lagging body margin would be lost)
+            if (ib .and. .not. (all(amr_region_lo_all(:,ks) <= lo(:,k)) .and. all(amr_region_hi_all(:,ks) >= hi(:,k)))) cycle
+            pick(k) = ks
+        end do
         nsnap = 0
         do k = 1, nboxes
-            do ks = 1, amr_num_blocks
-                if (amr_block_level(ks) /= box_level(k)) cycle
-                if (all(abs(amr_region_lo_all(:,ks) - boxes(k)%lo) <= amr_snap) .and. all(abs(amr_region_hi_all(:, &
-                    & ks) - boxes(k)%hi) <= amr_snap)) then
-                    ! with IB the old block must contain the fresh box (a lagging body margin would be lost)
-                    if (ib .and. .not. (all(amr_region_lo_all(:,ks) <= boxes(k)%lo) .and. all(amr_region_hi_all(:, &
-                        & ks) >= boxes(k)%hi))) cycle
-                    if (any(amr_region_lo_all(:,ks) /= boxes(k)%lo) .or. any(amr_region_hi_all(:, &
-                        & ks) /= boxes(k)%hi)) nsnap = nsnap + 1
-                    snapped(k)%lo = amr_region_lo_all(:,ks); snapped(k)%hi = amr_region_hi_all(:,ks)
-                    exit
-                end if
-            end do
+            if (pick(k) == huge(0)) cycle
+            if (any(amr_region_lo_all(:,pick(k)) /= lo(:,k)) .or. any(amr_region_hi_all(:,pick(k)) /= hi(:,k))) nsnap = nsnap + 1
+            lo(:,k) = amr_region_lo_all(:,pick(k)); hi(:,k) = amr_region_hi_all(:,pick(k))
         end do
         ok = nsnap > 0
-        do k = 1, nboxes
-            if (.not. ok) exit
-            do kk = k + 1, nboxes
-                if (box_level(kk) /= box_level(k)) cycle
-                if (all(snapped(k)%lo <= snapped(kk)%hi .and. snapped(kk)%lo <= snapped(k)%hi)) then
-                    ok = .false.; exit
-                end if
-                if (.not. f_amr_boxes_compatible(snapped(k)%lo, snapped(k)%hi, snapped(kk)%lo, snapped(kk)%hi)) then
+        if (ok) then  ! incompatible pairs (overlap, or a 0/1-cell gap with overlapping faces) lie within 2 cells
+            call s_amr_near_pairs(lo, hi, lo, hi, 2, .true., pa, pb, npr)
+            do q = 1, npr
+                if (box_level(pa(q)) /= box_level(pb(q))) cycle
+                if (.not. f_amr_boxes_compatible(lo(:,pa(q)), hi(:,pa(q)), lo(:,pb(q)), hi(:,pb(q)))) then
                     ok = .false.; exit
                 end if
             end do
-        end do
-        ! a level >= 2 box lies inside exactly one parent box, inset by the nesting margin
+        end if
+        if (.not. ok) return
+        allocate (snapped(nboxes)); snapped = boxes(1:nboxes)
         do k = 1, nboxes
-            if (.not. ok) exit
-            if (box_level(k) < 2) cycle
-            npar = 0
-            do kk = 1, nboxes
-                if (box_level(kk) /= box_level(k) - 1) cycle
-                if (.not. all(snapped(k)%lo <= snapped(kk)%hi .and. snapped(kk)%lo <= snapped(k)%hi)) cycle
-                npar = npar + 1
-                call s_amr_nest_window(snapped(kk), mlo, mhi)
-                if (any(snapped(k)%lo < mlo) .or. any(snapped(k)%hi > mhi)) ok = .false.
-            end do
-            if (npar /= 1) ok = .false.
+            snapped(k)%lo = lo(:,k); snapped(k)%hi = hi(:,k)
         end do
-        if (ok) boxes(1:nboxes) = snapped(1:nboxes)
-        deallocate (snapped)
+        do k = 1, nboxes
+            if (box_level(k) >= 2) ok = ok .and. f_amr_nested(snapped, nboxes, box_level, k)
+        end do
+        if (ok) boxes(1:nboxes) = snapped
 
     end subroutine s_amr_regrid_snap_boxes
 
@@ -724,21 +720,27 @@ contains
 
     end subroutine s_amr_carve_tile_around_bodies
 
-    !> Regrid phase 3: pad and clamp each box, clip it clear of the acoustic/bubble supports, then tile oversized boxes (IB: after
-    !! carving out the body blocks).
+    !> Regrid phase 3: pad and clamp each box, clip it clear of the bubble support, then tile oversized boxes (IB: after carving out
+    !! the body blocks).
     impure subroutine s_amr_regrid_shape_boxes(boxes, nboxes)
 
         type(t_box), allocatable, intent(inout) :: boxes(:)
         integer, intent(inout)                  :: nboxes
         type(t_box), allocatable                :: tiled(:)
-        integer                                 :: lo(3), hi(3), k, kk, ntl, capt, pad
+        integer                                 :: lo(3), hi(3), k, kk, ntl, capt, pad, tc(3)
 
-        pad = amr_buf
+        pad = f_amr_level_pad(1)
         k = 0
         do kk = 1, nboxes
             lo = merge(max(boxes(kk)%lo - pad, buff_size), 0, amr_dim)
             hi = merge(min(boxes(kk)%hi + pad, [m_glb, n_glb, p_glb] - buff_size), 0, amr_dim)
-            ! the supports are coarse-grid only; clipping only shrinks, so boxes stay disjoint
+            ! axisymmetric: a box reaching the axis margin rests on the axis (its ghosts there mirror the block)
+            if (amr_axis_bc /= 0 .and. boxes(kk)%lo(2) - pad < buff_size) lo(2) = 0
+            ! 3D cylindrical: the whole azimuth
+            if (amr_cyl3) then
+                lo(3) = 0; hi(3) = p_glb
+            end if
+            ! the cloud is coarse-grid only; clipping only shrinks, so boxes stay disjoint
             call s_amr_clip_box_clear(lo, hi)
             if (any(hi < lo)) cycle  ! confined to the domain margin
             k = k + 1; boxes(k)%lo = lo; boxes(k)%hi = hi
@@ -746,14 +748,16 @@ contains
         nboxes = k
         if (nboxes == 0) return
 
-        ! tile boxes larger than amr_maxc_fit (IB: after carving out body blocks, so a body is never split)
+        ! tile boxes larger than amr_maxc_fit, or smaller until every rank has work (IB: after carving out body blocks, so a body
+        ! is never split)
         allocate (tiled(amr_max_blocks))
         ntl = 0; capt = 0
         if (ib) then
             call s_amr_carve_tile_around_bodies(boxes, nboxes, tiled, ntl, capt)
         else
+            tc = f_amr_rank_tile(boxes, nboxes)
             do kk = 1, nboxes
-                call s_amr_tile_box(boxes(kk)%lo, boxes(kk)%hi, tiled, ntl, amr_max_blocks, capt)
+                call s_amr_tile_box(boxes(kk)%lo, boxes(kk)%hi, tiled, ntl, amr_max_blocks, capt, tc)
             end do
         end if
         if (capt == 1 .and. proc_rank == 0) print '(A,I0)', ' [amr] WARNING: tiling capped at amr_max_blocks = ', amr_max_blocks
@@ -761,15 +765,15 @@ contains
         nboxes = ntl
         if (ib) call s_amr_check_boxes_agree(boxes, nboxes)
 
-        ! a body block cannot both contain the body and exclude a source/cloud: fail closed
-        if (ib .and. (acoustic_source .or. (bubbles_lagrange .and. lag_supp_on))) then
+        ! a body block cannot both contain the body and exclude the cloud: fail closed
+        if (ib .and. euler_lagrange .and. lag_supp_on) then
             do k = 1, nboxes
                 lo = boxes(k)%lo; hi = boxes(k)%hi
                 call s_amr_clip_box_clear(lo, hi)
                 if (any(lo /= boxes(k)%lo) .or. any(hi /= boxes(k)%hi)) then
                     call s_mpi_abort('amr regrid: a block must contain an immersed body AND stay ' &
-                                     & // 'clear of an acoustic source support / Lagrangian bubble cloud - the ' &
-                                     & // 'constraints conflict; move the body, source, or cloud apart')
+                                     & // 'clear of a Lagrangian bubble cloud - the constraints conflict; move the body or ' &
+                                     & // 'the cloud apart')
                 end if
             end do
         end if
@@ -804,7 +808,7 @@ contains
 
         n1 = h1 - l1 + 1; n2 = h2 - l2 + 1; n3 = h3 - l3 + 1
         $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]')
-        do ii = 1, sys_size
+        do ii = 1, amr_nst
             do gk = l3, h3
                 do gj = l2, h2
                     do gi = l1, h1
@@ -828,19 +832,6 @@ contains
 
     end subroutine s_amr_mig_window
 
-    !> Free a migration pool (device-resident when amr_fw_dev).
-    impure subroutine s_amr_mig_free(pool)
-
-        real(wp), allocatable, intent(inout) :: pool(:)
-
-        if (.not. allocated(pool)) return
-        if (amr_fw_dev) then
-            $:GPU_EXIT_DATA(delete='[pool]')
-        end if
-        deallocate (pool)
-
-    end subroutine s_amr_mig_free
-
     !> Device cons->stor stash copy of one owned old block's fine interior (the store is device-authoritative; no host staging).
     impure subroutine s_amr_stash_copy_device(loc, e1, e2, e3)
 
@@ -848,7 +839,7 @@ contains
         integer             :: ii, gk, gj, gi
 
         $:GPU_PARALLEL_LOOP(collapse=4)
-        do ii = 1, sys_size
+        do ii = 1, amr_nst
             do gk = 0, e3
                 do gj = 0, e2
                     do gi = 0, e1
@@ -885,7 +876,7 @@ contains
             #:else
                 $:GPU_PARALLEL_LOOP(collapse=4, private='[ofi, ofj, ofk]', copyin='[buf]')
             #:endif
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do fk = 0, vp
                     do fj = 0, vn
                         do fi = 0, vm
@@ -945,7 +936,7 @@ contains
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:)
-        integer                 :: k, kk, npar
+        integer                 :: k
 
         ! regions and owners first: the migration needs the new owners and s_set_amr_fine_geometry reads amr_block_owner
 
@@ -957,53 +948,74 @@ contains
         ! dirty the seam-pair and overlap-rank caches before the rebuild's gathers consume them
         amr_seam_pairs_dirty = .true.
         amr_mesh_epoch = amr_mesh_epoch + 1
-        ! proper nesting: a level >= 2 block must overlap exactly one parent-level block (f_amr_parent_block takes the first)
         do k = 1, nboxes
             if (box_level(k) < 2) cycle
-            npar = 0
-            do kk = 1, nboxes
-                if (box_level(kk) == box_level(k) - 1 .and. f_amr_boxes_overlap(boxes(k)%lo, boxes(k)%hi, boxes(kk)%lo, &
-                    & boxes(kk)%hi)) npar = npar + 1
-            end do
-            if (npar /= 1) call s_mpi_abort('amr multi-level: a level>=2 block overlaps more than one (or no) ' &
-                & // 'parent-level block - a fine tile straddling a parent-tile seam is unsupported (gather/reflux ' &
-                & // 'couple to a single parent); reduce max_grid_size or the refined feature extent')
+            if (f_amr_nested(boxes, nboxes, box_level, k)) cycle
+            if (proc_rank == 0) call s_amr_print_nest_failure(boxes, nboxes, box_level, k)
+            call s_mpi_abort('amr multi-level: a level>=2 block is not ' &
+                             & // 'properly nested: it must lie in one parent-level block, inside its nesting window or on its edge against ' // 'a matching same-level block (gather/reflux couple to a single parent)')
         end do
         amr_num_levels = maxval(box_level(1:nboxes))
         call s_amr_assign_block_owners()
 
     end subroutine s_amr_commit_boxes
 
+    !> Name the improperly nested box and the parent-level boxes it overlaps.
+    impure subroutine s_amr_print_nest_failure(boxes, nboxes, box_level, k)
+
+        type(t_box), intent(in) :: boxes(:)
+        integer, intent(in)     :: nboxes, box_level(:), k
+        integer                 :: kk
+
+        print '(A,I0,A,I0,A,3I6,A,3I6)', ' [amr] not nested: box ', k, ' level ', box_level(k), ' lo', boxes(k)%lo, ' hi', &
+            & boxes(k)%hi
+        do kk = 1, nboxes
+            if (box_level(kk) /= box_level(k) - 1) cycle
+            if (.not. f_amr_boxes_overlap(boxes(k)%lo, boxes(k)%hi, boxes(kk)%lo, boxes(kk)%hi)) cycle
+            print '(A,I0,A,3I6,A,3I6)', '       overlaps parent-level box ', kk, ' lo', boxes(kk)%lo, ' hi', boxes(kk)%hi
+        end do
+
+    end subroutine s_amr_print_nest_failure
+
     !> Cross-rank migration as one wave: each old owner ships the bounding box of its overlaps to every other rank owning an
     !! overlapping new block of the same level. Both sides enumerate old blocks ascending, so the transfers line up; received
-    !! windows stay in amr_mig_rq. No-op at np=1.
+    !! windows stay in amr_mig_rq. An owner scans all new blocks, every other rank only its own: O(global blocks) per rank, not
+    !! their square. No-op at np=1.
     impure subroutine s_amr_migrate_old_blocks(boxes, nboxes, box_level, old_np, old_ilo, old_chi, old_owner, old_level, old_owns)
 
         type(t_box), intent(in) :: boxes(:)
         integer, intent(in)     :: nboxes, box_level(:), old_np, old_ilo(:,:), old_chi(:,:), old_owner(:), old_level(:)
         logical, intent(in)     :: old_owns(:)
         integer                 :: h_loc               !< plain scalar for device routines (NVHPC -Minline)
-        integer                 :: k2, kk, rr, cnt, ix, lo, hi, flo(3), fhi(3)
+        integer                 :: k2, kk, rr, cnt, ix, lo, hi, flo(3), fhi(3), nm, nh, j
         integer, allocatable    :: wlo(:,:), whi(:,:)  !< per-rank overlap window of the current old block
+        integer, allocatable    :: mine(:), hit(:)     !< my new blocks; ranks the current old block reaches
 
         allocate (amr_mig_win(7, old_np)); amr_mig_win = 0
         if (num_procs > 1) then
-            allocate (wlo(3,0:num_procs - 1), whi(3,0:num_procs - 1))
+            allocate (wlo(3,0:num_procs - 1), whi(3,0:num_procs - 1), mine(max(nboxes, 1)), hit(num_procs))
             wlo = huge(0); whi = -huge(0)
+            nm = 0
+            do k2 = 1, nboxes
+                if (amr_block_owner(k2) == proc_rank) then; nm = nm + 1; mine(nm) = k2; end if
+            end do
             call s_amr_wave_open(amr_wave, amr_band_migrate)
             call s_amr_wave_reset(amr_wsend); call s_amr_wave_reset(amr_wrecv)
             do kk = 1, old_np
-                do k2 = 1, nboxes
-                    rr = amr_block_owner(k2)
-                    if (box_level(k2) /= old_level(kk) .or. rr == old_owner(kk)) cycle
-                    if (.not. f_amr_boxes_overlap(boxes(k2)%lo, boxes(k2)%hi, old_ilo(:,kk), old_chi(:,kk))) cycle
-                    wlo(:,rr) = min(wlo(:,rr), max(boxes(k2)%lo, old_ilo(:,kk)))
-                    whi(:,rr) = max(whi(:,rr), min(boxes(k2)%hi, old_chi(:,kk)))
-                end do
-                do rr = 0, num_procs - 1
-                    if (whi(1, rr) < wlo(1, rr)) cycle
+                nh = 0
+                if (old_owns(kk)) then
+                    do k2 = 1, nboxes
+                        call s_grow(k2)
+                    end do
+                else
+                    do j = 1, nm
+                        call s_grow(mine(j))
+                    end do
+                end if
+                do j = 1, nh
+                    rr = hit(j)
                     call s_amr_mig_window(wlo(:,rr), whi(:,rr), old_ilo(:,kk), old_level(kk), flo, fhi)
-                    cnt = sys_size*product(fhi - flo + 1)
+                    cnt = amr_nst*product(fhi - flo + 1)
                     if (rr == proc_rank) then
                         call s_amr_wave_add(amr_wrecv, old_owner(kk), kk, wlo(:,rr), whi(:,rr), cnt)
                     else if (old_owns(kk)) then
@@ -1012,7 +1024,7 @@ contains
                     wlo(:,rr) = huge(0); whi(:,rr) = -huge(0)
                 end do
             end do
-            deallocate (wlo, whi)
+            deallocate (wlo, whi, mine, hit)
             call s_amr_wave_close(amr_wsend, amr_mig_sq, amr_fw_dev)
             call s_amr_wave_close(amr_wrecv, amr_mig_rq, amr_fw_dev)
             call s_amr_wave_post(amr_wave, amr_wrecv, amr_mig_rq, amr_fw_dev)
@@ -1025,7 +1037,6 @@ contains
             end do
             call s_amr_wave_send(amr_wave, amr_wsend, amr_mig_sq, amr_fw_dev)
             call s_amr_wave_wait(amr_wave)
-            call s_amr_mig_free(amr_mig_sq)
             do ix = 1, amr_wrecv%nx
                 kk = amr_wrecv%blk(ix)
                 call s_amr_wave_slice(amr_wrecv, ix, lo, hi)
@@ -1033,6 +1044,23 @@ contains
                 amr_mig_win(:,kk) = [lo, flo, fhi]
             end do
         end if
+
+    contains
+
+        !> Widen the window of new block k2's owner by its overlap with old block kk (same level, other rank).
+        subroutine s_grow(k2)
+
+            integer, intent(in) :: k2
+            integer             :: r
+
+            r = amr_block_owner(k2)
+            if (box_level(k2) /= old_level(kk) .or. r == old_owner(kk)) return
+            if (.not. f_amr_boxes_overlap(boxes(k2)%lo, boxes(k2)%hi, old_ilo(:,kk), old_chi(:,kk))) return
+            if (whi(1, r) < wlo(1, r)) then; nh = nh + 1; hit(nh) = r; end if
+            wlo(:,r) = min(wlo(:,r), max(boxes(k2)%lo, old_ilo(:,kk)))
+            whi(:,r) = max(whi(:,r), min(boxes(k2)%hi, old_chi(:,kk)))
+
+        end subroutine s_grow
 
     end subroutine s_amr_migrate_old_blocks
 
@@ -1111,7 +1139,7 @@ contains
             sh = merge(rl*(boxes(ks)%lo - old_ilo(:,kk)), 0, amr_dim)  ! old local fine index = new local fine index + sh
             if (amr_mig_win(1, kk) > 0) then
                 ! owned elsewhere: window in the migration receive pool
-                lo = amr_mig_win(1, kk); hi = lo + sys_size*product(amr_mig_win(5:7,kk) - amr_mig_win(2:4,kk) + 1) - 1
+                lo = amr_mig_win(1, kk); hi = lo + amr_nst*product(amr_mig_win(5:7,kk) - amr_mig_win(2:4,kk) + 1) - 1
                 w1 = amr_mig_win(2, kk); w2 = amr_mig_win(3, kk); w3 = amr_mig_win(4, kk)
                 w4 = amr_mig_win(5, kk); w5 = amr_mig_win(6, kk); w6 = amr_mig_win(7, kk)
                 call s_amr_overlap_copy_wire(loc_ks, m_ks, n_ks, p_ks, sh, w1, w2, w3, w4, w5, w6, amr_mig_rq(lo:hi))
@@ -1131,11 +1159,11 @@ contains
     !! are freed after their last reader so device memory does not peak.
     impure subroutine s_amr_regrid_rebuild_slots(q_cons_base, boxes, nboxes, old_np, old_ilo, old_ext, old_level)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_base
-        type(t_box), intent(in)                                :: boxes(:)
-        integer, intent(in)                                    :: nboxes, old_np, old_ilo(:,:), old_ext(:,:), old_level(:)
-        integer                                                :: k, kk, i, hh, ks, kks, lev, nh, nlev
-        integer, allocatable                                   :: last_use(:), held(:), vpos(:)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_base
+        type(t_box), intent(in)                               :: boxes(:)
+        integer, intent(in)                                   :: nboxes, old_np, old_ilo(:,:), old_ext(:,:), old_level(:)
+        integer                                               :: k, kk, i, hh, ks, kks, lev, nh, nlev
+        integer, allocatable                                  :: last_use(:), held(:), vpos(:)
 
         call s_phase_tic(PH_RG_BUILD)
         do k = 1, nboxes
@@ -1153,6 +1181,9 @@ contains
             if (lev == 1) then
                 call s_amr_l1_fill_exchange(q_cons_base, .true.)
             else
+                ! a block on its parent's edge prolongs from the parent's ghosts
+                call s_amr_refresh_lists()
+                if (amr_nest_seam) call s_amr_fill_levels(q_cons_base, lev - 1, lev - 1)
                 call s_amr_parent_fill_exchange(lev, .true.)
             end if
             do i = 1, amr_n_my
@@ -1185,7 +1216,6 @@ contains
             call s_amr_fill_wave_done()
         end do
         deallocate (last_use, held, vpos, amr_mig_win)
-        call s_amr_mig_free(amr_mig_rq)
         call s_phase_toc(PH_RG_BUILD)
         call s_phase_tic(PH_RG_REC)
 

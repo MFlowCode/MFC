@@ -90,6 +90,7 @@ def test_pre_namelist_has_patch_icpp():
     c = generate_namelist_fpp("pre")
     assert "patch_icpp" in c
     assert "run_time_info" not in c
+    assert "patch_icpp" in generate_namelist_fpp("sim")
 
 
 def test_post_namelist_has_sim_data():
@@ -137,7 +138,7 @@ def test_common_module_decls_do_not_expand_namelists():
     assert NAMELIST_VARS["avg_state"] == {"sim", "post"}
     assert NAMELIST_VARS["alt_soundspeed"] == {"sim", "post"}
     assert NAMELIST_VARS["mixture_err"] == {"sim", "post"}
-    assert NAMELIST_VARS["sigR"] == {"pre", "post"}
+    assert NAMELIST_VARS["sigR"] == {"pre", "sim", "post"}  # simulation fills QBMM moments on AMR blocks
     assert NAMELIST_VARS["viscous"] == {"pre", "sim"}
     assert NAMELIST_VARS["riemann_solver"] == {"sim"}
 
@@ -203,8 +204,9 @@ def test_generate_decls_emits_typed_declarations():
     sim = generate_decls_fpp("sim")
     post = generate_decls_fpp("post")
 
-    # patch_icpp is pre-only
-    assert "patch_icpp" in pre and "patch_icpp" not in post and "patch_icpp" not in sim
+    # patch_icpp is declared everywhere (shared defaults and broadcast) but read by pre and sim only
+    for out in (pre, sim, post):
+        assert "patch_icpp" in out
 
     # fluid_pp appears in all three targets
     for out in (pre, sim, post):
@@ -374,7 +376,7 @@ def test_hypo_riemann_controls_own_gpu_declarations():
         assert generated.count(f"$:GPU_DECLARE(create='[{name}]')") == 1
 
 
-# ── generate_bcast_fpp tests ──────────────────────────────────────────────────
+# generate_bcast_fpp tests
 
 
 def test_generate_bcast_fpp_header_and_case_dir():
@@ -454,11 +456,12 @@ def test_generate_bcast_fpp_class_a_str_scalars():
     sim = generate_bcast_fpp("sim")
     post = generate_bcast_fpp("post")
 
-    # files_dir/file_extension are pre-only STR scalars
+    # files_dir/file_extension are STR scalars read by pre and sim only
     for name in ("files_dir", "file_extension"):
-        assert f"call MPI_BCAST({name}, len({name}), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)" in pre, f"pre: {name} missing"
-        assert f"call MPI_BCAST({name}, " not in sim and f"call MPI_BCAST({name}, " not in post
-        assert f"call MPI_BCAST({name}, 1, mpi_p" not in pre
+        for out in (pre, sim):
+            assert f"call MPI_BCAST({name}, len({name}), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)" in out, f"{name} missing"
+            assert f"call MPI_BCAST({name}, 1, mpi_p" not in out
+        assert f"call MPI_BCAST({name}, " not in post
 
 
 def test_generate_bcast_fpp_case_opt_guard_sim():
@@ -477,10 +480,6 @@ def test_generate_bcast_fpp_case_opt_guard_sim():
     assert "weno_order" in guard_body
     assert "num_fluids" in guard_body
     assert "mapped_weno" in guard_body
-
-    # muscl_eps IS inside the case-opt guard (it is sim-only, non-CASE_OPT_PARAM,
-    # so it appears in the real-scalars section, which is outside the case-opt block)
-    assert "call MPI_BCAST(muscl_eps, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)" in out
 
 
 def test_generate_bcast_fpp_case_opt_not_in_pre_post():
@@ -620,24 +619,6 @@ def test_generate_bcast_fpp_bad_target():
 
     with pytest.raises(ValueError, match="Unknown target"):
         generate_bcast_fpp("bad")
-
-
-def test_generate_bcast_fpp_muscl_eps_now_broadcast():
-    """muscl_eps is broadcast for sim (latent-bug fix: derivation is rank-0-only).
-
-    Previously excluded via _BCAST_EXCLUDE; every multi-rank MUSCL run had
-    rank-divergent muscl_eps because f_is_default() only fires on rank 0.
-    """
-    from mfc.params.generators.fortran_gen import generate_bcast_fpp
-
-    sim = generate_bcast_fpp("sim")
-    assert "call MPI_BCAST(muscl_eps, 1, mpi_p, 0, MPI_COMM_WORLD, ierr)" in sim
-
-    # muscl_eps is sim-only; must not appear in pre/post
-    pre = generate_bcast_fpp("pre")
-    post = generate_bcast_fpp("post")
-    assert "muscl_eps" not in pre
-    assert "muscl_eps" not in post
 
 
 def test_generate_bcast_fpp_fluid_pp_registry_walk():

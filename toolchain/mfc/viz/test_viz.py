@@ -252,6 +252,39 @@ class TestAssembleBinary1D(unittest.TestCase):
         self.assertNotIn("vel1", data.variables)
 
 
+class TestReadAMRRestart(unittest.TestCase):
+    """read_amr_restart on a synthetic serial AMR restart: one owned and one foreign block."""
+
+    def test_blocks(self):
+        import struct
+
+        import numpy as np
+
+        from .reader import read_amr_restart
+
+        def rec(f, b):
+            f.write(struct.pack("<i", len(b)) + b + struct.pack("<i", len(b)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "p_all", "p0", "6")
+            os.makedirs(d)
+            q = np.arange(2 * 8, dtype="<f8").reshape((2, 8))
+            with open(os.path.join(d, "amr_fine.dat"), "wb") as f:
+                rec(f, struct.pack("<6i", 2, 2, 2, 2, 1, 8))
+                rec(f, struct.pack("<10i", 3, 0, 0, 6, 0, 0, 1, 7, 0, 0))
+                for v in q:
+                    rec(f, v.tobytes())
+                rec(f, struct.pack("<10i", 9, 0, 0, 10, 0, 0, 1, -1, -1, -1))
+            for i in (1, 2):
+                with open(os.path.join(d, f"q_cons_vf{i}.dat"), "wb") as f:
+                    rec(f, np.full(16, float(i)).tobytes())
+            q0, blocks = read_amr_restart(tmp, 6)
+        self.assertEqual(q0.shape, (2, 16))
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual((blocks[0].lo[0], blocks[0].hi[0], blocks[0].level), (3, 6, 1))
+        np.testing.assert_array_equal(blocks[0].q[:, :, 0, 0], q)
+
+
 class TestAssembleBinary1DMultiRank(unittest.TestCase):
     """Test multi-rank assembly with overlapping ghost cells (1D, 2 ranks)."""
 
@@ -911,6 +944,100 @@ class TestAssembleSiloVarFilter(unittest.TestCase):
         other_vars = [v for v in all_data.variables if v != "pres"]
         if other_vars:
             self.assertNotIn(other_vars[0], filtered.variables)
+
+
+# Tests: interactive.py pure helpers
+
+
+class TestInteractiveHelpers(unittest.TestCase):
+    """Test the pure helpers behind the interactive viewer."""
+
+    def test_log_transform_masks_nonpositive(self):
+        import numpy as np
+
+        from .interactive import _log_transform
+
+        out = _log_transform(np.array([100.0, 0.0, -1.0]))
+        self.assertAlmostEqual(out[0], 2.0)
+        self.assertTrue(np.isnan(out[1]) and np.isnan(out[2]))
+
+    def test_color_transform_linear_is_identity(self):
+        import numpy as np
+
+        from .interactive import _color_transform
+
+        tf, cmin, cmax = _color_transform(False, 0.5, 2.0)
+        arr = np.array([1.0, 2.0])
+        self.assertIs(tf(arr), arr)
+        self.assertEqual((cmin, cmax), (0.5, 2.0))
+
+    def test_color_transform_log_range(self):
+        from .interactive import _LOG_FLOOR, _color_transform
+
+        _, cmin, cmax = _color_transform(True, 10.0, 1000.0)
+        self.assertAlmostEqual(cmin, 1.0)
+        self.assertAlmostEqual(cmax, 3.0)
+        _, floor_min, _ = _color_transform(True, 0.0, 1.0)
+        self.assertAlmostEqual(floor_min, -300.0)
+        self.assertEqual(_LOG_FLOOR, 1e-300)
+
+    def test_status_div_reports_step_shape_and_range(self):
+        from .interactive import _status_div
+
+        text = " ".join(str(getattr(c, "children", "")) for c in _status_div(7, (4, 5), 0.125, 2.5).children)
+        for expected in ("step 7", "(4, 5)", "0.125", "2.5"):
+            self.assertIn(expected, text)
+
+
+class TestMesh3Key(unittest.TestCase):
+    ARGS = (1, "pres", "isosurface", True, 0.1, 0.9, 0.2, 0.8, 3, 0.0, 1.0)
+
+    def test_key_holds_the_11_fields_in_order(self):
+        from . import interactive as m
+
+        key = m._Mesh3Key(*self.ARGS)
+        self.assertEqual(key, self.ARGS)
+        self.assertEqual(hash(key), hash(self.ARGS))
+        self.assertEqual((key.step, key.var, key.iso_n, key.vol_max_frac), (1, "pres", 3, 1.0))
+
+    def test_changing_any_field_changes_the_key(self):
+        from . import interactive as m
+
+        base = m._Mesh3Key(*self.ARGS)
+        for i in range(len(self.ARGS)):
+            with self.subTest(field=i):
+                self.assertNotEqual(m._Mesh3Key(*self.ARGS[:i], object(), *self.ARGS[i + 1 :]), base)
+
+    def test_get_cached_mesh_takes_the_key(self):
+        from . import interactive as m
+
+        key = m._Mesh3Key(*self.ARGS)
+        with m._mesh3_lock:
+            m._mesh3_cache[key] = "mesh"
+        self.addCleanup(m._mesh3_cache.pop, key, None)
+        self.assertEqual(m._get_cached_3d_mesh(key), "mesh")
+
+    def test_prefetch_mesh_takes_the_key(self):
+        import time
+        import types
+
+        import numpy as np
+
+        from . import interactive as m
+
+        grid = np.arange(6, dtype=float)
+        ad = types.SimpleNamespace(variables={"v": np.linspace(0.1, 1.0, 216).reshape(6, 6, 6)}, x_cc=grid, y_cc=grid, z_cc=grid)
+        key = m._Mesh3Key(1, "v", "volume", False, 0.0, 1.0, 0.2, 0.8, 3, 0.25, 0.75)
+        for cache in (m._mesh3_cache, m._ds3_cache):
+            cache.clear()
+            self.addCleanup(cache.clear)
+        m._prefetch_3d_mesh(key, lambda s: ad)
+        deadline = time.time() + 10
+        while m._mesh3_in_flight and time.time() < deadline:
+            time.sleep(0.01)
+        result = m._mesh3_cache.get(key)
+        self.assertIsNotNone(result, "prefetch did not store a result under the key")
+        self.assertEqual(result[1:3], (0.25, 0.75))
 
 
 if __name__ == "__main__":

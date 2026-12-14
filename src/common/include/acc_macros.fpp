@@ -247,13 +247,8 @@
     #:set copyin_val = GEN_COPYIN_STR(copyin, False).strip('\n') + GEN_COPYIN_STR(copyinReadOnly, True).strip('\n')
     #:set create_val = GEN_CREATE_STR(create)
     #:set attach_val = GEN_ATTACH_STR(attach)
-    #! #:set to_val = GEN_TO_STR(copyin)
-    #! #:set alloc_val = GEN_ALLOC_STR(create)
-    #! #:set alloc_val2 = GEN_ALLOC_STR(attach)
     #:set extraAccArgs_val = GEN_EXTRA_ARGS_STR(extraAccArgs)
-    #! #:set extraMpArgs_val = ''
     #:set acc_clause_val = copyin_val.strip('\n') + create_val.strip('\n') + attach_val.strip('\n')
-    #! #:set mp_clause_val = to_val.strip('\n') + alloc_val.strip('\n') + alloc_val2.strip('\n')
     #:set acc_directive = '!$acc enter data ' + acc_clause_val + extraAccArgs_val.strip('\n')
     $:acc_directive
 #:enddef

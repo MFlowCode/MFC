@@ -19,7 +19,8 @@ module m_patch_geometries
     implicit none
 
     public :: f_is_inside_sphere, f_is_inside_cylinder, f_is_inside_cuboid, f_is_inside_airfoil, f_is_inside_ellipse, &
-        & f_is_inside_patch, s_update_patch_rotation_matrix, s_get_ib_bound, s_get_patch_bounding_box, s_initialize_airfoil_grid
+        & f_is_inside_ellipsoid, f_is_inside_patch, s_update_patch_rotation_matrix, s_get_ib_bound, s_get_ib_aabb, &
+        & s_build_airfoil_grid
 
 contains
 
@@ -126,6 +127,19 @@ contains
 
     end function f_is_inside_ellipse
 
+    !> Check if x, y, z lie inside the ellipsoid with full axis lengths length(1:3)
+    function f_is_inside_ellipsoid(x, y, z, length) result(is_inside)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        real(wp), intent(in)               :: x, y, z
+        real(wp), dimension(3), intent(in) :: length
+        logical                            :: is_inside
+
+        is_inside = (x/(0.5_wp*length(1)))**2 + (y/(0.5_wp*length(2)))**2 + (z/(0.5_wp*length(3)))**2 <= 1._wp
+
+    end function f_is_inside_ellipsoid
+
     !> Is xyz_local, a point already in the patch frame, inside the patch? Dispatches on the IB patch geometry number.
     function f_is_inside_patch(patch, xyz_local) result(is_inside)
 
@@ -169,43 +183,53 @@ contains
         $:GPU_ROUTINE(parallelism='[seq]')
 
         type(ib_patch_parameters), intent(inout) :: patch
-        real(wp), dimension(3, 3, 3)             :: rotation
+        real(wp), dimension(3, 3)                :: rotation_x, rotation_y, rotation_z
+        real(wp), dimension(3, 3)                :: rotation_xy, rotation  !< x then y rotation, and the full rotation
         real(wp)                                 :: angle
+        integer                                  :: i, j
 
-        ! construct the x, y, and z rotation matrices
+        ! Element stores and explicit products only: constructors, strided sections and matmul/transpose here cost a device
+        ! allocation (a heap call on AMD, a garbage-sized launch allocation under NVHPC OpenACC)
+        angle = patch%angles(3)
+        rotation_z(1, 1) = cos(angle); rotation_z(1, 2) = -sin(angle); rotation_z(1, 3) = 0._wp
+        rotation_z(2, 1) = sin(angle); rotation_z(2, 2) = cos(angle); rotation_z(2, 3) = 0._wp
+        rotation_z(3, 1) = 0._wp; rotation_z(3, 2) = 0._wp; rotation_z(3, 3) = 1._wp
 
         if (num_dims == 3) then
-            ! also compute the x and y axes in 3D
             angle = patch%angles(1)
-            rotation(1, 1,:) = [1._wp, 0._wp, 0._wp]
-            rotation(1, 2,:) = [0._wp, cos(angle), -sin(angle)]
-            rotation(1, 3,:) = [0._wp, sin(angle), cos(angle)]
+            rotation_x(1, 1) = 1._wp; rotation_x(1, 2) = 0._wp; rotation_x(1, 3) = 0._wp
+            rotation_x(2, 1) = 0._wp; rotation_x(2, 2) = cos(angle); rotation_x(2, 3) = -sin(angle)
+            rotation_x(3, 1) = 0._wp; rotation_x(3, 2) = sin(angle); rotation_x(3, 3) = cos(angle)
 
             angle = patch%angles(2)
-            rotation(2, 1,:) = [cos(angle), 0._wp, sin(angle)]
-            rotation(2, 2,:) = [0._wp, 1._wp, 0._wp]
-            rotation(2, 3,:) = [-sin(angle), 0._wp, cos(angle)]
+            rotation_y(1, 1) = cos(angle); rotation_y(1, 2) = 0._wp; rotation_y(1, 3) = sin(angle)
+            rotation_y(2, 1) = 0._wp; rotation_y(2, 2) = 1._wp; rotation_y(2, 3) = 0._wp
+            rotation_y(3, 1) = -sin(angle); rotation_y(3, 2) = 0._wp; rotation_y(3, 3) = cos(angle)
 
-            ! apply the y rotation to the x rotation
-            patch%rotation_matrix(:,:) = matmul(rotation(1,:,:), rotation(2,:,:))
-            patch%rotation_matrix_inverse(:,:) = matmul(transpose(rotation(2,:,:)), transpose(rotation(1,:,:)))
-        end if
-
-        ! z component first, since it applies in 2D and 3D
-        angle = patch%angles(3)
-        rotation(3, 1,:) = [cos(angle), -sin(angle), 0._wp]
-        rotation(3, 2,:) = [sin(angle), cos(angle), 0._wp]
-        rotation(3, 3,:) = [0._wp, 0._wp, 1._wp]
-
-        if (num_dims == 3) then
-            ! apply the z rotation to the xy rotation in 3D
-            patch%rotation_matrix(:,:) = matmul(patch%rotation_matrix(:,:), rotation(3,:,:))
-            patch%rotation_matrix_inverse(:,:) = matmul(transpose(rotation(3,:,:)), patch%rotation_matrix_inverse(:,:))
+            ! rotation = (rotation_x rotation_y) rotation_z
+            do j = 1, 3
+                do i = 1, 3
+                    rotation_xy(i, j) = rotation_x(i, 1)*rotation_y(1, j) + rotation_x(i, 2)*rotation_y(2, j) + rotation_x(i, &
+                                & 3)*rotation_y(3, j)
+                end do
+            end do
+            do j = 1, 3
+                do i = 1, 3
+                    rotation(i, j) = rotation_xy(i, 1)*rotation_z(1, j) + rotation_xy(i, 2)*rotation_z(2, j) + rotation_xy(i, &
+                             & 3)*rotation_z(3, j)
+                end do
+            end do
         else
-            ! write out only the z rotation in 2D
-            patch%rotation_matrix(:,:) = rotation(3,:,:)
-            patch%rotation_matrix_inverse(:,:) = transpose(rotation(3,:,:))
+            rotation = rotation_z
         end if
+
+        ! rotation is orthogonal, so its inverse is its transpose
+        do j = 1, 3
+            do i = 1, 3
+                patch%rotation_matrix(i, j) = rotation(i, j)
+                patch%rotation_matrix_inverse(i, j) = rotation(j, i)
+            end do
+        end do
 
     end subroutine s_update_patch_rotation_matrix
 
@@ -218,32 +242,28 @@ contains
         real(wp), intent(out)                 :: bound
         real(wp), dimension(2)                :: x_limits, y_limits, z_limits
 
-        if (patch%geometry == 2 .or. patch%geometry == 8) then
-            ! circle and sphere geometries
+        if (patch%geometry == ib_circle .or. patch%geometry == ib_sphere) then
             bound = patch%radius
-        else if (patch%geometry == 3) then
+        else if (patch%geometry == ib_rectangle) then
             bound = 0.5_wp*sqrt(patch%length_x**2 + patch%length_y**2)
-        else if (patch%geometry == 4 .or. patch%geometry == 11) then
-            ! rectangular geometries
+        else if (patch%geometry == ib_airfoil_2d .or. patch%geometry == ib_airfoil_3d) then
             bound = ib_airfoil(patch%airfoil_id)%c
-        else if (patch%geometry == 5) then
-            ! STL model geometry
+        else if (patch%geometry == ib_model_2d) then
             x_limits(1) = stl_bounding_boxes(patch%model_id, 1, 1)
             x_limits(2) = stl_bounding_boxes(patch%model_id, 1, 3)
             y_limits(1) = stl_bounding_boxes(patch%model_id, 2, 1)
             y_limits(2) = stl_bounding_boxes(patch%model_id, 2, 3)
 
             bound = 0.5_wp*sqrt((x_limits(2) - x_limits(1))**2 + (y_limits(2) - y_limits(1))**2)
-        else if (patch%geometry == 6) then
-            ! ellipse geometry
+        else if (patch%geometry == ib_ellipse) then
             bound = 0.5_wp*max(patch%length_x, patch%length_y)
-        else if (patch%geometry == 9) then
-            ! cuboid geometries
+        else if (patch%geometry == ib_ellipsoid) then
+            bound = 0.5_wp*max(patch%length_x, patch%length_y, patch%length_z)
+        else if (patch%geometry == ib_cuboid) then
             bound = 0.5_wp*sqrt(patch%length_x**2 + patch%length_y**2 + patch%length_z**2)
-        else if (patch%geometry == 10) then
-            ! cylinder geometry
+        else if (patch%geometry == ib_cylinder) then
             bound = sqrt(patch%radius**2 + patch%length_x**2)
-        else if (patch%geometry == 12) then
+        else if (patch%geometry == ib_model_3d) then
             ! Local-space bounding box extents (min=1, max=2 in the third index)
             x_limits(1) = stl_bounding_boxes(patch%model_id, 1, 1) + patch%centroid_offset(1)
             x_limits(2) = stl_bounding_boxes(patch%model_id, 1, 3) + patch%centroid_offset(1)
@@ -257,44 +277,59 @@ contains
 
     end subroutine s_get_ib_bound
 
-    !> World-space bounding box of a patch at center: its rotated STL box corners, or a cube of half-width s_get_ib_bound
-    subroutine s_get_patch_bounding_box(patch, center, bbox_min, bbox_max)
+    !> World-space axis-aligned bounding box of an IB patch centred at center: an STL model's local box (shifted by centroid_offset)
+    !! rotated corner by corner, the bounding radius for every other geometry.
+    subroutine s_get_ib_aabb(patch, center, bbox_min, bbox_max)
 
         $:GPU_ROUTINE(parallelism='[seq]')
 
         type(ib_patch_parameters), intent(in) :: patch
         real(wp), dimension(3), intent(in)    :: center
         real(wp), dimension(3), intent(out)   :: bbox_min, bbox_max
-        real(wp), dimension(3)                :: local_corner, world_corner
+        real(wp), dimension(3)                :: world_corner, local_corner
+        real(wp), dimension(2)                :: x_limits, y_limits, z_limits
         real(wp)                              :: bound
-        integer                               :: i, j, k
+        integer                               :: corner_x, corner_y, corner_z, dim
 
-        if (patch%geometry == 5 .or. patch%geometry == 12) then
+        if (patch%geometry == ib_model_2d .or. patch%geometry == ib_model_3d) then
+            ! local box extents (min = 1, max = 3 in the third index); a 2D model's corners sit at z = 0
+            x_limits(1) = stl_bounding_boxes(patch%model_id, 1, 1) + patch%centroid_offset(1)
+            x_limits(2) = stl_bounding_boxes(patch%model_id, 1, 3) + patch%centroid_offset(1)
+            y_limits(1) = stl_bounding_boxes(patch%model_id, 2, 1) + patch%centroid_offset(2)
+            y_limits(2) = stl_bounding_boxes(patch%model_id, 2, 3) + patch%centroid_offset(2)
+            z_limits = 0._wp
+            if (patch%geometry == ib_model_3d) then
+                z_limits(1) = stl_bounding_boxes(patch%model_id, 3, 1) + patch%centroid_offset(3)
+                z_limits(2) = stl_bounding_boxes(patch%model_id, 3, 3) + patch%centroid_offset(3)
+            end if
             bbox_min = 1e12
             bbox_max = -1e12
-            ! Rotate the corners of the model's local box (min = 1, max = 3 in the last index) to world space, z too in 3D
-            do i = 1, 3, 2
-                do j = 1, 3, 2
-                    do k = 1, merge(3, 1, patch%geometry == 12), 2
-                        local_corner = [stl_bounding_boxes(patch%model_id, 1, i), stl_bounding_boxes(patch%model_id, 2, j), &
-                                                           & stl_bounding_boxes(patch%model_id, 3, k)] + patch%centroid_offset
-                        world_corner = matmul(patch%rotation_matrix, local_corner) + center
+            do corner_x = 1, 2
+                do corner_y = 1, 2
+                    do corner_z = 1, 2
+                        local_corner(1) = x_limits(corner_x); local_corner(2) = y_limits(corner_y)
+                        local_corner(3) = z_limits(corner_z)
+                        ! Explicit products: this matmul, once inlined into a target region, crashes ifx 2026.1 at -O1+
+                        do dim = 1, 3
+                            world_corner(dim) = patch%rotation_matrix(dim, 1)*local_corner(1) + patch%rotation_matrix(dim, &
+                                         & 2)*local_corner(2) + patch%rotation_matrix(dim, 3)*local_corner(3) + center(dim)
+                        end do
                         bbox_min = min(bbox_min, world_corner)
                         bbox_max = max(bbox_max, world_corner)
                     end do
                 end do
             end do
         else
-            ! All other IBs
             call s_get_ib_bound(patch, bound)
             bbox_min = center - bound
             bbox_max = center + bound
         end if
 
-    end subroutine s_get_patch_bounding_box
+    end subroutine s_get_ib_aabb
 
-    !> Builds airfoil airfoil_id's NACA surface segments once, on the host, with about 10 points per surface_spacing of chord
-    subroutine s_initialize_airfoil_grid(airfoil_id, surface_spacing)
+    !> Build the NACA surface segments of ib_airfoil(airfoil_id) once, with about 10 points per surface_spacing of chord (the same
+    !! on every rank). Shared by airfoil IB patches, airfoil initial-condition patches and airfoil-shaped particle clouds.
+    subroutine s_build_airfoil_grid(airfoil_id, surface_spacing)
 
         integer, intent(in)  :: airfoil_id
         real(wp), intent(in) :: surface_spacing
@@ -311,10 +346,12 @@ contains
 
         num_points = int(10._wp*chord/surface_spacing) + 1
 
+        ! Np is set with the allocation, so a later call with another spacing cannot desize a built grid
         if (.not. allocated(ib_airfoil_grids(airfoil_id)%upper)) then
             ib_airfoil_grids(airfoil_id)%Np = num_points
-            allocate (ib_airfoil_grids(airfoil_id)%upper(1:num_points - 1,1:3,1:2))
-            allocate (ib_airfoil_grids(airfoil_id)%lower(1:num_points - 1,1:3,1:2))
+            $:GPU_UPDATE(device='[ib_airfoil_grids(airfoil_id)%Np]')
+            @:ALLOCATE(ib_airfoil_grids(airfoil_id)%upper(1:num_points - 1, 1:3, 1:2))
+            @:ALLOCATE(ib_airfoil_grids(airfoil_id)%lower(1:num_points - 1, 1:3, 1:2))
 
             ! segments run from the leading edge to the trailing edge
             ib_airfoil_grids(airfoil_id)%upper(1, 1,:) = 0._wp
@@ -322,6 +359,7 @@ contains
 
             do j = 1, num_points - 2
                 ! cosine spacing clusters points at the leading and trailing edges, Katz & Plotkin (2001)
+                ! "Low-Speed Aerodynamics", 2nd ed., Cambridge University Press
                 x_over_chord = 0.5_wp*(1._wp - cos(pi*real(j, wp)/real(num_points - 1, wp)))
                 ! NACA 4-digit camber line and thickness, Jacobs, Ward & Pinkerton (1933) NACA Report 460
                 if (x_over_chord <= max_camber_position) then
@@ -360,8 +398,10 @@ contains
                 edge = ib_airfoil_grids(airfoil_id)%lower(j, 2,:) - ib_airfoil_grids(airfoil_id)%lower(j, 1,:)
                 ib_airfoil_grids(airfoil_id)%lower(j, 3,:) = [edge(2), -edge(1)]/norm2(edge)
             end do
+
+            $:GPU_UPDATE(device='[ib_airfoil_grids(airfoil_id)%upper, ib_airfoil_grids(airfoil_id)%lower]')
         end if
 
-    end subroutine s_initialize_airfoil_grid
+    end subroutine s_build_airfoil_grid
 
 end module m_patch_geometries

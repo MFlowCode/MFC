@@ -148,7 +148,7 @@ def test_uses_mpirun_on_phoenix(workspace):
 
 def test_uses_srun_on_frontier(workspace):
     # Frontier and frontier_amd launch every binary with srun
-    # (toolchain/templates/frontier.mako, frontier_amd.mako); Cray MPICH ships no
+    # (toolchain/templates/frontier.mako, frontier_cce.mako); Cray MPICH ships no
     # mpirun, so running one there is not merely wrong, it cannot work.
     install_launcher(workspace, "srun")
     write_syscheck(workspace, 0)

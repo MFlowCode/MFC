@@ -21,17 +21,21 @@ module m_boundary_primitives
     logical :: dirichlet_from_buffers = .false.
     $:GPU_DECLARE(create='[dirichlet_from_buffers]')
 
+    !> Ghost pressure at a swirling 3D cylindrical wall in radial equilibrium; set where the ghosts hold primitive variables
+    logical :: bc_wall_swirl_p = .false.
+    $:GPU_DECLARE(create='[bc_wall_swirl_p]')
+
     !> f_vel_ramp per direction, applied to Dirichlet ghost velocities; set by the time stepper when a ramp is active
     real(wp), dimension(3) :: bc_vel_ramp = 1._wp
     $:GPU_DECLARE(create='[bc_vel_ramp]')
 
-    public :: f_vel_ramp, bc_vel_ramp
+    public :: f_vel_ramp, bc_vel_ramp, bc_wall_swirl_p
 
 contains
 
     !> Velocity scaling for a GRCBC inflow that is ramping up: unity unless `bc_[x,y,z]%vel_in_ramp` is set, so an unramped case is
-    !! untouched. Takes the time as an argument so the caller can evaluate it on the device from `mytime`, which the time stepper
-    !! already places there, rather than computing it on the host and copying the result every Runge-Kutta stage.
+    !! untouched. Takes the time as an argument: the callers pass the stage time `t_rhs`, on the device (GRCBC) or on the host
+    !! (Dirichlet ghost velocities).
     pure function f_vel_ramp(tau, t0, frac0, t) result(f)
 
         $:GPU_ROUTINE(parallelism='[seq]')
@@ -45,6 +49,28 @@ contains
         end if
 
     end function f_vel_ramp
+
+    !> Pressure ghost at the curved wall r = R (3D cylindrical): radial equilibrium dp/dr = rho u_theta^2/r, integrated by the
+    !! trapezoid rule from the source cell (k, ks, l) to the ghost (k, n + j, l), whose velocities and densities are already set.
+    !! Exact for solid-body rotation. Primitive variables only (bc_wall_swirl_p): conservative ghosts keep the plain copy.
+    subroutine s_wall_swirl_pressure(q_prim_vf, k, ks, l, j)
+
+        $:GPU_ROUTINE(function_name='s_wall_swirl_pressure',parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf
+        integer, intent(in)                                    :: k, ks, l, j
+        real(wp)                                               :: rho_s, rho_g, r_s, r_g
+        integer                                                :: i
+
+        rho_s = 0._wp; rho_g = 0._wp
+        do i = eqn_idx%cont%beg, eqn_idx%cont%end
+            rho_s = rho_s + q_prim_vf(i)%sf(k, ks, l)
+            rho_g = rho_g + q_prim_vf(i)%sf(k, n + j, l)
+        end do
+        r_s = y_cc(ks); r_g = 2._wp*y_cb(n) - y_cc(n - (j - 1))
+        q_prim_vf(eqn_idx%E)%sf(k, n + j, l) = q_prim_vf(eqn_idx%E)%sf(k, ks, l) + 0.5_wp*(rho_s*q_prim_vf(eqn_idx%mom%end)%sf(k, &
+                  & ks, l)**2/r_s + rho_g*q_prim_vf(eqn_idx%mom%end)%sf(k, n + j, l)**2/r_g)*(r_g - r_s)
+
+    end subroutine s_wall_swirl_pressure
 
     !> Fill ghost cells by copying the nearest boundary cell value along the specified direction.
     subroutine s_ghost_cell_extrapolation(q_prim_vf, bc_dir, bc_loc, k, l, q_T_sf)
@@ -259,6 +285,13 @@ contains
                     do i = eqn_idx%mom%beg + 2, sys_size
                         q_prim_vf(i)%sf(k, n + j, l) = q_prim_vf(i)%sf(k, n - (j - 1), l)
                     end do
+
+                    ! The curved wall r = R: mirror u_theta/r, so that the shear stress r d(u_theta/r)/dr vanishes there
+                    if (grid_geometry == 3) then
+                        q_prim_vf(eqn_idx%mom%end)%sf(k, n + j, l) = q_prim_vf(eqn_idx%mom%end)%sf(k, n + j, &
+                                  & l)*(2._wp*y_cb(n)/y_cc(n - (j - 1)) - 1._wp)
+                        if (bc_wall_swirl_p) call s_wall_swirl_pressure(q_prim_vf, k, n - (j - 1), l, j)
+                    end if
 
                     if ((chemistry .or. heat_conduction) .and. present(q_T_sf)) then
                         q_T_sf%sf(k, n + j, l) = q_T_sf%sf(k, n - (j - 1), l)
@@ -671,6 +704,15 @@ contains
                     end do
                 end do
 
+                ! The curved wall r = R: extrapolate u_theta/r, so that the shear stress r d(u_theta/r)/dr vanishes there
+                if (grid_geometry == 3) then
+                    do j = 1, buff_size
+                        q_prim_vf(eqn_idx%mom%end)%sf(k, n + j, l) = q_prim_vf(eqn_idx%mom%end)%sf(k, n, &
+                                  & l)*(2._wp*y_cb(n) - y_cc(n - (j - 1)))/y_cc(n)
+                        if (bc_wall_swirl_p) call s_wall_swirl_pressure(q_prim_vf, k, n, l, j)
+                    end do
+                end if
+
                 if ((chemistry .or. heat_conduction) .and. present(q_T_sf)) then
                     if (bc_y%isothermal_out) then
                         do j = 1, buff_size
@@ -838,6 +880,11 @@ contains
                         end if
                     end do
                 end do
+                if (grid_geometry == 3 .and. bc_wall_swirl_p) then
+                    do j = 1, buff_size
+                        call s_wall_swirl_pressure(q_prim_vf, k, n, l, j)
+                    end do
+                end if
                 if ((chemistry .or. heat_conduction) .and. present(q_T_sf)) then
                     if (bc_y%isothermal_out) then
                         do j = 1, buff_size
@@ -1140,84 +1187,80 @@ contains
 
     end subroutine s_color_function_periodic
 
-    !> Apply reflective boundary conditions to the color function and its divergence fields.
-    subroutine s_color_function_reflective(c_divs, bc_dir, bc_loc, k, l)
+    !> Mirror a field into the ghost cells, times sgn: about the domain face (off = 1, a symmetry plane or ghost-cell wall) or about
+    !! the boundary cell's center (off = 0, where a characteristic wall sits)
+    subroutine s_mirror_into_ghost_cells(sf, bc_dir, bc_loc, k, l, sgn, off)
+
+        $:GPU_ROUTINE(function_name='s_mirror_into_ghost_cells', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), intent(inout) :: sf
+        integer, intent(in)               :: bc_dir, bc_loc, k, l, off
+        real(wp), intent(in)              :: sgn
+        integer                           :: j
+
+        do j = 1, buff_size
+            if (bc_dir == 1) then
+                if (bc_loc == -1) then
+                    sf%sf(-j, k, l) = sgn*sf%sf(j - off, k, l)
+                else
+                    sf%sf(m + j, k, l) = sgn*sf%sf(m - j + off, k, l)
+                end if
+            else if (bc_dir == 2) then
+                if (bc_loc == -1) then
+                    sf%sf(k, -j, l) = sgn*sf%sf(k, j - off, l)
+                else
+                    sf%sf(k, n + j, l) = sgn*sf%sf(k, n - j + off, l)
+                end if
+            else
+                if (bc_loc == -1) then
+                    sf%sf(k, l, -j) = sgn*sf%sf(k, l, j - off)
+                else
+                    sf%sf(k, l, p + j) = sgn*sf%sf(k, l, p - j + off)
+                end if
+            end if
+        end do
+
+    end subroutine s_mirror_into_ghost_cells
+
+    !> Reflect the color function's gradient and its magnitude into the ghost cells (a 90 degree contact angle): the wall-normal
+    !! component changes sign. off as in s_mirror_into_ghost_cells.
+    subroutine s_color_function_reflective(c_divs, bc_dir, bc_loc, k, l, off)
 
         $:GPU_ROUTINE(function_name='s_color_function_reflective', parallelism='[seq]', cray_inline=True)
         type(scalar_field), dimension(num_dims + 1), intent(inout) :: c_divs
-        integer, intent(in)                                        :: bc_dir, bc_loc
-        integer, intent(in)                                        :: k, l
-        integer                                                    :: j, i
+        integer, intent(in)                                        :: bc_dir, bc_loc, k, l, off
+        integer                                                    :: i
 
-        if (bc_dir == 1) then  !< x-direction
-            if (bc_loc == -1) then  ! bc_x%beg
-                do i = 1, num_dims + 1
-                    do j = 1, buff_size
-                        if (i == bc_dir) then
-                            c_divs(i)%sf(-j, k, l) = -c_divs(i)%sf(j - 1, k, l)
-                        else
-                            c_divs(i)%sf(-j, k, l) = c_divs(i)%sf(j - 1, k, l)
-                        end if
-                    end do
-                end do
-            else  !< bc_x%end
-                do i = 1, num_dims + 1
-                    do j = 1, buff_size
-                        if (i == bc_dir) then
-                            c_divs(i)%sf(m + j, k, l) = -c_divs(i)%sf(m - (j - 1), k, l)
-                        else
-                            c_divs(i)%sf(m + j, k, l) = c_divs(i)%sf(m - (j - 1), k, l)
-                        end if
-                    end do
-                end do
+        do i = 1, num_dims + 1
+            if (i == bc_dir) then
+                call s_mirror_into_ghost_cells(c_divs(i), bc_dir, bc_loc, k, l, sgn=-1._wp, off=off)
+            else
+                call s_mirror_into_ghost_cells(c_divs(i), bc_dir, bc_loc, k, l, sgn=1._wp, off=off)
             end if
-        else if (bc_dir == 2) then  !< y-direction
-            if (bc_loc == -1) then  !< bc_y%beg
-                do i = 1, num_dims + 1
-                    do j = 1, buff_size
-                        if (i == bc_dir) then
-                            c_divs(i)%sf(k, -j, l) = -c_divs(i)%sf(k, j - 1, l)
-                        else
-                            c_divs(i)%sf(k, -j, l) = c_divs(i)%sf(k, j - 1, l)
-                        end if
-                    end do
-                end do
-            else  !< bc_y%end
-                do i = 1, num_dims + 1
-                    do j = 1, buff_size
-                        if (i == bc_dir) then
-                            c_divs(i)%sf(k, n + j, l) = -c_divs(i)%sf(k, n - (j - 1), l)
-                        else
-                            c_divs(i)%sf(k, n + j, l) = c_divs(i)%sf(k, n - (j - 1), l)
-                        end if
-                    end do
-                end do
-            end if
-        else if (bc_dir == 3) then  !< z-direction
-            if (bc_loc == -1) then  !< bc_z%beg
-                do i = 1, num_dims + 1
-                    do j = 1, buff_size
-                        if (i == bc_dir) then
-                            c_divs(i)%sf(k, l, -j) = -c_divs(i)%sf(k, l, j - 1)
-                        else
-                            c_divs(i)%sf(k, l, -j) = c_divs(i)%sf(k, l, j - 1)
-                        end if
-                    end do
-                end do
-            else  !< bc_z%end
-                do i = 1, num_dims + 1
-                    do j = 1, buff_size
-                        if (i == bc_dir) then
-                            c_divs(i)%sf(k, l, p + j) = -c_divs(i)%sf(k, l, p - (j - 1))
-                        else
-                            c_divs(i)%sf(k, l, p + j) = c_divs(i)%sf(k, l, p - (j - 1))
-                        end if
-                    end do
-                end do
-            end if
-        end if
+        end do
 
     end subroutine s_color_function_reflective
+
+    !> 3D cylindrical axis: the color gradient's ghost rows from the half-turn partner across the axis, as s_axis. e_r and e_theta
+    !! reverse there, so the r (2) and theta (3) components change sign; the axial component and the magnitude do not.
+    subroutine s_color_function_axis(c_divs, k, l)
+
+        $:GPU_ROUTINE(function_name='s_color_function_axis', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(num_dims + 1), intent(inout) :: c_divs
+        integer, intent(in)                                        :: k, l
+        integer                                                    :: i, j, l_opp
+        real(wp)                                                   :: sgn
+
+        l_opp = l + ((p + 1)/2)
+        if (z_cc(l) >= pi) l_opp = l - ((p + 1)/2)
+        do i = 1, num_dims + 1
+            sgn = 1._wp
+            if (i == 2 .or. i == 3) sgn = -1._wp
+            do j = 1, buff_size
+                c_divs(i)%sf(k, -j, l) = sgn*c_divs(i)%sf(k, j - 1, l_opp)
+            end do
+        end do
+
+    end subroutine s_color_function_axis
 
     !> Extrapolate the color function and its divergence into ghost cells by copying boundary values.
     subroutine s_color_function_ghost_cell_extrapolation(c_divs, bc_dir, bc_loc, k, l)
@@ -1274,11 +1317,11 @@ contains
 
     end subroutine s_color_function_ghost_cell_extrapolation
 
-    !> Apply periodic boundary conditions to the IGR Jacobian field by copying values from the opposite domain boundary.
-    subroutine s_F_igr_periodic(jac_sf, bc_dir, bc_loc, k, l)
+    !> Apply periodic boundary conditions to a scalar field by copying values from the opposite domain boundary.
+    subroutine s_scalar_periodic(scalar_sf, bc_dir, bc_loc, k, l)
 
-        $:GPU_ROUTINE(function_name='s_F_igr_periodic', parallelism='[seq]', cray_inline=True)
-        type(scalar_field), dimension(1:), intent(inout) :: jac_sf
+        $:GPU_ROUTINE(function_name='s_scalar_periodic', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(1:), intent(inout) :: scalar_sf
         integer, intent(in)                              :: bc_dir, bc_loc
         integer, intent(in)                              :: k, l
         integer                                          :: j
@@ -1286,42 +1329,42 @@ contains
         if (bc_dir == 1) then
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(-j, k, l) = jac_sf(1)%sf(m - j + 1, k, l)
+                    scalar_sf(1)%sf(-j, k, l) = scalar_sf(1)%sf(m - j + 1, k, l)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(m + j, k, l) = jac_sf(1)%sf(j - 1, k, l)
+                    scalar_sf(1)%sf(m + j, k, l) = scalar_sf(1)%sf(j - 1, k, l)
                 end do
             end if
         else if (bc_dir == 2) then
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, -j, l) = jac_sf(1)%sf(k, n - j + 1, l)
+                    scalar_sf(1)%sf(k, -j, l) = scalar_sf(1)%sf(k, n - j + 1, l)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, n + j, l) = jac_sf(1)%sf(k, j - 1, l)
+                    scalar_sf(1)%sf(k, n + j, l) = scalar_sf(1)%sf(k, j - 1, l)
                 end do
             end if
         else
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, l, -j) = jac_sf(1)%sf(k, l, p - j + 1)
+                    scalar_sf(1)%sf(k, l, -j) = scalar_sf(1)%sf(k, l, p - j + 1)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, l, p + j) = jac_sf(1)%sf(k, l, j - 1)
+                    scalar_sf(1)%sf(k, l, p + j) = scalar_sf(1)%sf(k, l, j - 1)
                 end do
             end if
         end if
 
-    end subroutine s_F_igr_periodic
+    end subroutine s_scalar_periodic
 
-    !> Apply reflective boundary conditions to the IGR Jacobian field by mirroring values across the boundary.
-    subroutine s_F_igr_reflective(jac_sf, bc_dir, bc_loc, k, l)
+    !> Apply reflective boundary conditions to a scalar field by mirroring values across the boundary.
+    subroutine s_scalar_reflective(scalar_sf, bc_dir, bc_loc, k, l)
 
-        $:GPU_ROUTINE(function_name='s_F_igr_reflective', parallelism='[seq]', cray_inline=True)
-        type(scalar_field), dimension(1:), intent(inout) :: jac_sf
+        $:GPU_ROUTINE(function_name='s_scalar_reflective', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(1:), intent(inout) :: scalar_sf
         integer, intent(in)                              :: bc_dir, bc_loc
         integer, intent(in)                              :: k, l
         integer                                          :: j
@@ -1329,42 +1372,42 @@ contains
         if (bc_dir == 1) then
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(-j, k, l) = jac_sf(1)%sf(j - 1, k, l)
+                    scalar_sf(1)%sf(-j, k, l) = scalar_sf(1)%sf(j - 1, k, l)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(m + j, k, l) = jac_sf(1)%sf(m - (j - 1), k, l)
+                    scalar_sf(1)%sf(m + j, k, l) = scalar_sf(1)%sf(m - (j - 1), k, l)
                 end do
             end if
         else if (bc_dir == 2) then
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, -j, l) = jac_sf(1)%sf(k, j - 1, l)
+                    scalar_sf(1)%sf(k, -j, l) = scalar_sf(1)%sf(k, j - 1, l)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, n + j, l) = jac_sf(1)%sf(k, n - (j - 1), l)
+                    scalar_sf(1)%sf(k, n + j, l) = scalar_sf(1)%sf(k, n - (j - 1), l)
                 end do
             end if
         else
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, l, -j) = jac_sf(1)%sf(k, l, j - 1)
+                    scalar_sf(1)%sf(k, l, -j) = scalar_sf(1)%sf(k, l, j - 1)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, l, p + j) = jac_sf(1)%sf(k, l, p - (j - 1))
+                    scalar_sf(1)%sf(k, l, p + j) = scalar_sf(1)%sf(k, l, p - (j - 1))
                 end do
             end if
         end if
 
-    end subroutine s_F_igr_reflective
+    end subroutine s_scalar_reflective
 
-    !> Extrapolate the IGR Jacobian field into ghost cells by copying boundary values.
-    subroutine s_F_igr_ghost_cell_extrapolation(jac_sf, bc_dir, bc_loc, k, l)
+    !> Extrapolate a scalar field into ghost cells by copying boundary values.
+    subroutine s_scalar_ghost_cell_extrapolation(scalar_sf, bc_dir, bc_loc, k, l)
 
-        $:GPU_ROUTINE(function_name='s_F_igr_ghost_cell_extrapolation', parallelism='[seq]', cray_inline=True)
-        type(scalar_field), dimension(1:), intent(inout) :: jac_sf
+        $:GPU_ROUTINE(function_name='s_scalar_ghost_cell_extrapolation', parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(1:), intent(inout) :: scalar_sf
         integer, intent(in)                              :: bc_dir, bc_loc
         integer, intent(in)                              :: k, l
         integer                                          :: j
@@ -1372,36 +1415,36 @@ contains
         if (bc_dir == 1) then
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(-j, k, l) = jac_sf(1)%sf(0, k, l)
+                    scalar_sf(1)%sf(-j, k, l) = scalar_sf(1)%sf(0, k, l)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(m + j, k, l) = jac_sf(1)%sf(m, k, l)
+                    scalar_sf(1)%sf(m + j, k, l) = scalar_sf(1)%sf(m, k, l)
                 end do
             end if
         else if (bc_dir == 2) then
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, -j, l) = jac_sf(1)%sf(k, 0, l)
+                    scalar_sf(1)%sf(k, -j, l) = scalar_sf(1)%sf(k, 0, l)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, n + j, l) = jac_sf(1)%sf(k, n, l)
+                    scalar_sf(1)%sf(k, n + j, l) = scalar_sf(1)%sf(k, n, l)
                 end do
             end if
         else
             if (bc_loc == -1) then
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, l, -j) = jac_sf(1)%sf(k, l, 0)
+                    scalar_sf(1)%sf(k, l, -j) = scalar_sf(1)%sf(k, l, 0)
                 end do
             else
                 do j = 1, buff_size
-                    jac_sf(1)%sf(k, l, p + j) = jac_sf(1)%sf(k, l, p)
+                    scalar_sf(1)%sf(k, l, p + j) = scalar_sf(1)%sf(k, l, p)
                 end do
             end if
         end if
 
-    end subroutine s_F_igr_ghost_cell_extrapolation
+    end subroutine s_scalar_ghost_cell_extrapolation
 
     subroutine s_beta_periodic(q_beta, kahan_comp, bc_dir, bc_loc, k, l, nvar)
 

@@ -81,10 +81,10 @@ macro(HANDLE_SOURCES target useCommon)
     if (${useCommon})
         file(GLOB common_FPPs CONFIGURE_DEPENDS "${common_DIR}/*.fpp")
 
-        # If we're building post_process, exclude m_compute_levelset.fpp
+        # post_process never applies initial condition patches
         if("${target}" STREQUAL "post_process")
-            list(FILTER common_FPPs EXCLUDE REGEX ".*/m_compute_levelset\.fpp$")
-            list(FILTER common_FPPs EXCLUDE REGEX ".*/m_ib_patches\.fpp$")
+            list(FILTER common_FPPs EXCLUDE REGEX ".*/m_icpp_patches\.fpp$")
+            list(FILTER common_FPPs EXCLUDE REGEX ".*/m_assign_variables\.fpp$")
         endif()
 
         list(APPEND ${target}_FPPs ${common_FPPs})
@@ -103,6 +103,14 @@ macro(HANDLE_SOURCES target useCommon)
 
     # /path/to/*.fpp (used by <target>) -> <build>/fypp/<target>/*.f90
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/fypp/${target}")
+    # Only simulation and syscheck are offload targets (MFC_SETUP_TARGET ... OpenMP in CMakeLists.txt); pre_process and
+    # post_process run on the host even in an OpenMP GPU build.
+    if (MFC_OpenMP AND ("${target}" STREQUAL "simulation" OR "${target}" STREQUAL "syscheck"))
+        set(_mfc_omp_offload True)
+    else()
+        set(_mfc_omp_offload False)
+    endif()
+
     foreach(fpp ${${target}_FPPs})
         cmake_path(GET fpp FILENAME fpp_filename)
         set(f90 "${CMAKE_BINARY_DIR}/fypp/${target}/${fpp_filename}.f90")
@@ -118,6 +126,7 @@ macro(HANDLE_SOURCES target useCommon)
                                  -D MFC_${CMAKE_Fortran_COMPILER_ID}
                                  -D MFC_${${target}_UPPER}
                                  -D MFC_COMPILER="${CMAKE_Fortran_COMPILER_ID}"
+                                 -D MFC_OMP_OFFLOAD=${_mfc_omp_offload}
 				                 -D MFC_CASE_OPTIMIZATION=False
                                  -D chemistry=False
                                  -D eos_state_dependent=False

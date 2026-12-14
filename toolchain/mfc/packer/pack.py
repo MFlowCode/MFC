@@ -136,18 +136,17 @@ def compile(casepath: str) -> typing.Tuple[Pack, str]:
                 # Skip the header line; a rank that owns no bubble writes nothing else
                 content = "\n".join(content.splitlines()[1:])
                 doubles = _extract_doubles(content) if content.strip() else []
-            elif any(name in short_filepath for name in ("probe", "integral", "ib_forces", "ib_surface", "ib_heat", "amr_levels")):
-                # Probe, integral, IB-force, IB-surface, IB-heat and AMR level-sum output are multi-column records, not
+            elif any(name in short_filepath for name in ("probe", "ib_forces", "ib_surface", "ib_heat", "amr_levels")):
+                # Probe, IB-force, IB-surface, IB-heat and AMR level-sum output are multi-column records, not
                 # spatial fields: each column is a distinct physical quantity (probe: rho,
-                # vel, pres, gamma, pi_inf, qv, c, accel, ...; integral: int_pres,
-                # max_pres; forces: force, torque, velocity, angles, centroid; heat: mass
+                # vel, pres, gamma, pi_inf, qv, c, accel, ...; forces: force, torque, velocity, angles, centroid; heat: mass
                 # loss, heat rate, wall temperature) and the set
                 # varies by configuration. Treating them as <x> <y> <z> <value> would keep
                 # only the last column and silently drop the rest, so every column is
                 # retained. None of them carry a header line: ib_forces.dat keeps its column
                 # names in a sibling .hdr, because a header inside the file would shift every
-                # byte offset the writer computes.
-                doubles = _extract_doubles(content)
+                # byte offset the writer computes. A rank that holds no surface writes an empty ib_surface file.
+                doubles = _extract_doubles(content) if content.strip() else []
             else:
                 # Every line is <x> <y> <z> <value> (<y> and <z> are optional). So the
                 # number of dimensions is the number of doubles in the first line minus 1.

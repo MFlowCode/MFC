@@ -138,31 +138,6 @@
 #endif
 #:enddef
 
-! Cray-specific GPU pointer setup for acoustic source spatials
-#:def ACC_SETUP_source_spatials(*args)
-#ifdef _CRAYFTN
-    block
-        @:LOG({'@:ACC_SETUP_source_spatials(${', '.join(args)}$)'})
-
-        #:for arg in args
-            $:GPU_ENTER_DATA(copyin=('[' + arg + ']'))
-            if (associated(${arg}$%coord)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%coord]'))
-            end if
-            if (associated(${arg}$%val)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%val]'))
-            end if
-            if (associated(${arg}$%angle)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%angle]'))
-            end if
-            if (associated(${arg}$%xyz_to_r_ratios)) then
-                $:GPU_ENTER_DATA(copyin=('[' + arg + '%xyz_to_r_ratios]'))
-            end if
-        #:endfor
-    end block
-#endif
-#:enddef
-
 ! Whether stress index idx is a shear component. Spelled out because NVHPC 26.9 at -O2 vectorizes any(idx == shear_indices)
 ! inside a loop to always true, which doubled the normal-stress elastic energy.
 #:def IS_SHEAR(idx)

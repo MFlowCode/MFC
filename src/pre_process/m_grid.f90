@@ -72,17 +72,28 @@ contains
         ! Grid Generation in the y-direction
         if (n == 0) return
 
-        ! Axisymmetric cylindrical grid (r, z): half-cell offset at r=0 axis
-        if (grid_geometry == 2 .and. f_approx_equal(y_domain%beg, 0.0_wp)) then
-            dy_min = (y_domain%end - y_domain%beg)/real(2*n + 1, wp)
+        ! Axisymmetric cylindrical grid (r, z): half-cell offset at the r=0 axis. The layout is global, so each rank takes its
+        ! cells of it (global index start_idx(2) + i), and its local domain becomes their span.
+        if (grid_geometry == 2 .and. f_approx_equal(y_domain_glb%beg, 0.0_wp)) then
+            dy_min = (y_domain_glb%end - y_domain_glb%beg)/real(2*n_glb + 1, wp)
 
-            y_cc(0) = y_domain%beg + 5.e-1_wp*dy_min
-            y_cb(-1) = y_domain%beg
-
-            do i = 1, n
-                y_cc(i) = y_domain%beg + 2._wp*dy_min*real(i, wp)
-                y_cb(i - 1) = y_domain%beg + dy_min*real(2*i - 1, wp)
+            do i = 0, n
+                j = start_idx(2) + i
+                if (j == 0) then
+                    y_cc(i) = y_domain_glb%beg + 5.e-1_wp*dy_min
+                    y_cb(i - 1) = y_domain_glb%beg
+                else
+                    y_cc(i) = y_domain_glb%beg + 2._wp*dy_min*real(j, wp)
+                    y_cb(i - 1) = y_domain_glb%beg + dy_min*real(2*j - 1, wp)
+                end if
             end do
+            if (start_idx(2) + n == n_glb) then
+                y_cb(n) = y_domain_glb%end
+            else
+                y_cb(n) = y_domain_glb%beg + dy_min*real(2*(start_idx(2) + n) + 1, wp)
+            end if
+            y_domain%beg = y_cb(-1)
+            y_domain%end = y_cb(n)
         else
             dy_min = (y_domain%end - y_domain%beg)/real(n + 1, wp)
 
@@ -90,9 +101,9 @@ contains
                 y_cc(i) = y_domain%beg + 5.e-1_wp*dy_min*real(2*i + 1, wp)
                 y_cb(i - 1) = y_domain%beg + dy_min*real(i, wp)
             end do
-        end if
 
-        y_cb(n) = y_domain%end
+            y_cb(n) = y_domain%end
+        end if
 
         ! Hyperbolic tangent grid stretching in y-direction
         if (stretch_y) then

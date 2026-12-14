@@ -23,7 +23,7 @@ unset u_cg
 u_computer=""; u_cg=""
 
 # If there are command-line arguments, parse them:
-while [[ $# -gt 0 ]]; do
+while [ $# -gt 0 ]; do
     case $1 in
         -c|--computer) u_c="$2";  shift; shift; ;;
         -m|--mode)     u_cg="$2"; shift; shift; ;;
@@ -39,20 +39,19 @@ done
 # lint: cluster-menu-begin
 if [ -z "$u_c" ]; then
     log   "Select a system:"
-    log   "$G""ORNL$W:    Ascent     (a) | Frontier (f) | Frontier_amd (famd) | Wombat (w)"
-    log   "$B""LLNL $W:   Tuolumne   (tuo) | Tuolumne_amd (tamd)"
+    log   "$G""ORNL$W:    Ascent     (a) | Frontier (f) | Frontier CCE (fcce)"
+    log   "$R""ANL$W:     Aurora     (aurora)"
+    log   "$B""LLNL $W:   Tuolumne   (t) | Tuolumne CCE (tcce)"
     log   "$C""ACCESS$W:  Bridges2   (b) | Expanse (e) | Delta  (d) | DeltaAI (dai)"
     log   "$Y""Gatech$W:  Phoenix    (p) | Phoenix IFX (pifx)"
     log   "$C""CSCS$W:    Santis     (san)"
     log   "$R""Caltech$W: Richardson (r)"
     log   "$BR""Brown$W: Oscar (o)"
-    log   "$BR""Purdue$W: Anvil (pa)"
-    log   "$OR""Tennessee$W: Isaac (i)"
     log   "$B""DoD$W:     Carpenter Cray (cc) | Carpenter GNU (c) |  Nautilus (n)"
     log   "$OR""Florida$W: HiPerGator (h)"
-    log   "$C""WPI $W:   Turing   (t)"
+    log   "$C""WPI $W:   Turing   (turing)"
     log   "$R""AMD$W:     HPCFund  (amdfund)"
-    log_n "(${G}a${W}/${G}f${W}/${G}famd${W}/${G}w${W}/${B}tuo${W}/${B}tamd${W}/${C}b${W}/${C}e${CR}/${C}d/${C}dai${CR}/${Y}p${CR}/${Y}pifx${CR}/${C}san${CR}/${R}r${CR}/${B}cc${CR}/${B}c${CR}/${B}n${CR}/${BR}o${CR}/${BR}pa${CR}/${OR}i${CR}/${OR}h${CR}/${C}t${CR}/${R}amdfund${CR}): "
+    log_n "(${G}a${W}/${G}f${W}/${G}fcce${W}/${R}aurora${W}/${B}t${W}/${B}tcce${W}/${C}b${W}/${C}e${CR}/${C}d/${C}dai${CR}/${Y}p${CR}/${Y}pifx${CR}/${C}san${CR}/${R}r${CR}/${B}cc${CR}/${B}c${CR}/${B}n${CR}/${BR}o${CR}/${OR}h${CR}/${C}turing${CR}/${R}amdfund${CR}): "
     read u_c
     log
 fi
@@ -72,9 +71,9 @@ fi
 u_c=$(echo "$u_c" | tr '[:upper:]' '[:lower:]')
 u_cg=$(echo "$u_cg" | tr '[:upper:]' '[:lower:]')
 
-if [ "$u_cg" '==' 'c' ] || [ "$u_cg" '==' 'cpu' ]; then
+if [ "$u_cg" '=' 'c' ] || [ "$u_cg" '=' 'cpu' ]; then
     CG='CPU'; cg='cpu'
-elif [ "$u_cg" '==' "g" ] || [ "$u_cg" '==' 'gpu' ]; then
+elif [ "$u_cg" '=' "g" ] || [ "$u_cg" '=' 'gpu' ]; then
     CG='GPU'; cg='gpu'
 fi
 
@@ -112,15 +111,29 @@ __noglob_pop() {
     return 0
 }
 
+# True if the word looks like KEY=value (an identifier followed by '=').
+__is_assignment() {
+    case "$1" in
+        [A-Za-z_]*=*) ;;
+        *) return 1 ;;
+    esac
+    case "${1%%=*}" in
+        *[!A-Za-z0-9_]*) return 1 ;;
+    esac
+}
+
+# Echo the toolchain/modules entries of one section (all/cpu/gpu) for this computer.
+__section_lines() {
+    grep -E "^$u_c-$1\s+" toolchain/modules | sed "s/^$u_c-$1\s\+//"
+}
+
 # Echo only the module names on a line, dropping assignments and their values.
 __module_words() {
     local _word _out="" _in_assignment=0
 
     __noglob_push
     for _word in $1; do
-        if [[ "$_word" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-            _in_assignment=1
-        fi
+        __is_assignment "$_word" && _in_assignment=1
         [ "$_in_assignment" -eq 0 ] && _out="$_out $_word"
     done
     __noglob_pop
@@ -154,7 +167,7 @@ __export_assignments() {
     }
 
     for _word in $_entry; do
-        if [[ "$_word" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        if __is_assignment "$_word"; then
             __flush
             _acc="$_word"
         elif [ -n "$_acc" ]; then
@@ -169,8 +182,13 @@ __export_assignments() {
 
 COMPUTER="$(__extract "$u_c")"
 
-if [[ -z "$COMPUTER" ]]; then
+if [ -z "$COMPUTER" ]; then
     error "Computer $M$u_c$CR not recognized."
+    case "$u_c" in  # renamed slugs
+        famd) error "Frontier amdflang is now $M""f$CR (Cray CCE is $M""fcce$CR)." ;;
+        tamd) error "Tuolumne amdflang is now $M""t$CR (Cray CCE is $M""tcce$CR)." ;;
+        tuo)  error "Tuolumne Cray CCE is now $M""tcce$CR (amdflang is $M""t$CR)." ;;
+    esac
     return
 fi
 
@@ -189,6 +207,14 @@ else
     module purge > /dev/null 2>&1
 fi
 
+# Module directories outside the system tree (e.g. a group-shared install); after the reset, which drops them
+USE_DIRS="$(__extract "$u_c-all-use") $(__extract "$u_c-$cg-use")"
+for _dir in $USE_DIRS; do
+    log " $ module use $_dir"
+    module use "$_dir"
+done
+unset _dir USE_DIRS
+
 # Collect the module names a line at a time. __extract() concatenates every
 # matching line, which would let one line's assignments swallow the next line's
 # module names, so the assignment-aware split has to happen per line.
@@ -197,7 +223,9 @@ for _suffix in "all" "$cg"; do
     while IFS= read -r _entry; do
         _entry="$(__module_words "$_entry")"
         [ -n "$_entry" ] && MODULES="$MODULES $_entry"
-    done < <(grep -E "^$u_c-$_suffix\s+" toolchain/modules | sed "s/^$u_c-$_suffix\s\+//")
+    done <<EOF
+$(__section_lines "$_suffix")
+EOF
 done
 MODULES="$(echo "$MODULES" | xargs)"
 unset _suffix _entry
@@ -216,7 +244,9 @@ for _suffix in "all" "$cg"; do
         if echo "$_entry" | grep -q '='; then
             __export_assignments "$_entry"
         fi
-    done < <(grep -E "^$u_c-$_suffix\s+" toolchain/modules | sed "s/^$u_c-$_suffix\s\+//")
+    done <<EOF
+$(__section_lines "$_suffix")
+EOF
 done
 unset _suffix _entry
 
@@ -228,17 +258,17 @@ if [ -n "$UNLOAD_MODULES" ]; then
 fi
 
 # Don't check for Cray paths on Carpenter, otherwise do check if they exist
-if [ ! -z ${CRAY_LD_LIBRARY_PATH+x} ] && [ "$u_c" '!=' 'c' ] &&  [ "$u_c" '!=' 'famd' ] && [ "$u_c" '!=' 'tamd' ] ; then
+if [ ! -z ${CRAY_LD_LIBRARY_PATH+x} ] && [ "$u_c" '!=' 'c' ] &&  [ "$u_c" '!=' 'f' ] && [ "$u_c" '!=' 't' ] ; then
     ok "Found $M\$CRAY_LD_LIBRARY_PATH$CR. Prepending to $M\$LD_LIBRARY_PATH$CR."
     export LD_LIBRARY_PATH="$CRAY_LD_LIBRARY_PATH:$LD_LIBRARY_PATH"
 fi
 
-# Frontier (famd) and Tuolumne (tamd): AFAR LLVM Flang (amdflang) + Cray MPICH.
-if [ "$u_c" '==' 'famd' ] || [ "$u_c" '==' 'tamd' ]; then
-    if [ "$u_c" '==' 'famd' ]; then
-        export OLCF_AFAR_ROOT="${OLCF_AFAR_ROOT:-/sw/crusher/ums/compilers/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c}"
+# Frontier (f) and Tuolumne (t): AFAR LLVM Flang (amdflang) + Cray MPICH.
+if [ "$u_c" '=' 'f' ] || [ "$u_c" '=' 't' ]; then
+    if [ "$u_c" '=' 'f' ]; then
+        export OLCF_AFAR_ROOT="${OLCF_AFAR_ROOT:-/ccs/proj/cfd154/sw/therock-afar-24.4.0-multiarch-10.3.0-a71da8f}"
     else
-        export OLCF_AFAR_ROOT="${OLCF_AFAR_ROOT:-/p/lustre5/bryngelson1/afar/therock-afar-24.3.0-multiarch-10.1.0-592954c}"
+        export OLCF_AFAR_ROOT="${OLCF_AFAR_ROOT:-/p/lustre5/bryngelson1/afar/therock-afar-24.4.0-multiarch-10.3.0-a71da8f}"
     fi
 
     export PATH=${OLCF_AFAR_ROOT}/lib/llvm/bin:${PATH}
@@ -248,18 +278,27 @@ if [ "$u_c" '==' 'famd' ] || [ "$u_c" '==' 'tamd' ]; then
 
     # AFAR >= 23.2: no mpich3.4a2, hipfort moved under lib/llvm.
     # AFAR >= 24.3: hipfort is per-compiler, under lib/llvm/{include,lib}/fortran/flang.
-    export CRAY_MPICH_INC="-I${OLCF_AFAR_ROOT}/include/mpich4.3.1"
+    # AFAR >= 24.4: no bundled MPICH modules (set AFAR_MPICH_INCDIR to the include dir of MPICH 4.3.1 built with
+    # that amdflang); hipfort library is under lib/llvm/lib64.
+    export CRAY_MPICH_INC="-I${AFAR_MPICH_INCDIR:-${OLCF_AFAR_ROOT}/include/mpich4.3.1}"
     export CRAY_HIPFORT_INC="-I${OLCF_AFAR_ROOT}/lib/llvm/include/fortran/flang/hipfort/amdgcn -I${OLCF_AFAR_ROOT}/lib/llvm/include/hipfort/amdgcn"
-    export CRAY_HIPFORT_LIB="-L${OLCF_AFAR_ROOT}/lib -L${OLCF_AFAR_ROOT}/lib/llvm/lib/fortran/flang -L${OLCF_AFAR_ROOT}/lib/llvm/lib -lhipfort-amdgcn -lhipfft -lamdhip64"
+    export CRAY_HIPFORT_LIB="-L${OLCF_AFAR_ROOT}/lib -L${OLCF_AFAR_ROOT}/lib/llvm/lib64/fortran/flang -L${OLCF_AFAR_ROOT}/lib/llvm/lib/fortran/flang -L${OLCF_AFAR_ROOT}/lib/llvm/lib -lhipfort-amdgcn -lhipfft -lamdhip64"
     export CRAY_HIP_INC="-I${OLCF_AFAR_ROOT}/include/hip"
     export CRAY_MPICH_LIB="-L${CRAY_MPICH_PREFIX}/lib \
                         ${CRAY_PMI_POST_LINK_OPTS} \
                         -lmpifort_amd -lmpi_amd -lmpi -lpmi -lpmi2"
+    # GPU-aware MPI (rdma_mpi): GTL, set by craype-accel-amd-gfx90a on Frontier GPU loads
+    if [ "$u_c" '=' 'f' ] && [ "$cg" '=' 'gpu' ]; then
+        export CRAY_MPICH_LIB="${CRAY_MPICH_LIB} ${PE_MPICH_GTL_DIR_amd_gfx90a} ${PE_MPICH_GTL_LIBS_amd_gfx90a}"
+    fi
     export LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:${CRAY_LD_LIBRARY_PATH}"
     export CMAKE_PREFIX_PATH="${OLCF_AFAR_ROOT}:${CMAKE_PREFIX_PATH}"
     export FC="${OLCF_AFAR_ROOT}/bin/amdflang"
 
-    unset MPICH_GPU_SUPPORT_ENABLED
+    # Keep a user's MPICH_GPU_SUPPORT_ENABLED (run scripts set it per run). Non-zero aborts MPI_Init in binaries without the GTL.
+    if [ "$cg" '!=' 'gpu' ] && [ "${MPICH_GPU_SUPPORT_ENABLED:-0}" '!=' '0' ]; then
+        warn "MPICH_GPU_SUPPORT_ENABLED=$MPICH_GPU_SUPPORT_ENABLED: CPU builds launched by hand abort in MPI_Init (./mfc.sh run sets 0)."
+    fi
 fi
 
 # AMD HPCFund: AFAR LLVM Flang (amdflang) + system GNU-built OpenMPI, gfx90a.
@@ -267,7 +306,7 @@ fi
 # point at a pre-generated flang-compatible one under $OLCF_AFAR_ROOT/include/mpi.
 # amdflang is only supported for OpenMP-offload GPU builds; CPU-mode (-m c) builds
 # use the gfortran + OpenMPI provided by the amdfund-all modules, so gate on GPU.
-if [ "$u_c" '==' 'amdfund' ] && [ "$cg" '==' 'gpu' ]; then
+if [ "$u_c" '=' 'amdfund' ] && [ "$cg" '=' 'gpu' ]; then
     # Direct WORK-filesystem path (mounted at the same /work1 point on login and
     # compute nodes); override OLCF_AFAR_ROOT before loading to use another drop.
     export OLCF_AFAR_ROOT="${OLCF_AFAR_ROOT:-/work1/spencerbryngelson/sbryngelson/software/therock-afar-24.3.0-multiarch-10.1.0-592954c}"

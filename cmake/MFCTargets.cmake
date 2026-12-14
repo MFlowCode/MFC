@@ -154,6 +154,12 @@ exit 0
                             HINTS "$ENV{OLCF_AFAR_ROOT}/lib" REQUIRED)
                         target_link_libraries(${a_target} PRIVATE ${HIPFFT_LIB})
                     endif()
+                elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
+                    # oneMKL DFTI with OpenMP offload (Intel GPUs); lp64 matches default integers
+                    set(ENABLE_OMP_OFFLOAD ON)
+                    set(MKL_INTERFACE lp64)
+                    find_package(MKL CONFIG REQUIRED)
+                    target_link_libraries(${a_target} PRIVATE MKL::MKL)
                 else()
                     find_package(hipfort COMPONENTS hipfft CONFIG REQUIRED)
                     target_link_libraries(${a_target} PRIVATE hipfort::hipfft)
@@ -194,8 +200,23 @@ exit 0
                     target_compile_options(${a_target} PRIVATE "-mp=gpu" "-Minfo=mp")
                     target_link_options(${a_target} PRIVATE "-mp=gpu")
                 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
-                    target_compile_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
-                    target_link_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
+                    # $MFC_INTEL_GPU_DEVICE (e.g. pvc) compiles ahead of time; otherwise SPIR-V is JIT-compiled at each launch
+                    if (DEFINED ENV{MFC_INTEL_GPU_DEVICE})
+                        target_compile_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64_gen)
+                        # ocloc compiles one device module on one thread; per-kernel modules compile in parallel (2x faster link)
+                        include(ProcessorCount)
+                        ProcessorCount(_mfc_ncpu)
+                        target_link_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64_gen
+                            "SHELL:-Xopenmp-target-backend \"-device $ENV{MFC_INTEL_GPU_DEVICE}\""
+                            -fopenmp-device-code-split=per_kernel -fopenmp-max-parallel-link-jobs=${_mfc_ncpu})
+                    else()
+                        target_compile_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
+                        target_link_options(${a_target} PRIVATE -fopenmp -fopenmp-targets=spir64)
+                    endif()
+                    # ifx defaults to -fp-model=fast, which on the GPU moves 6-equation relaxation results by 4e-11 (CPU: 4e-15)
+                    if (NOT MFC_Fastmath)
+                        target_compile_options(${a_target} PRIVATE -fp-model=precise)
+                    endif()
                 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Cray")
                     target_compile_options(${a_target} PRIVATE -fopenmp)
                     target_link_options(${a_target} PRIVATE -fopenmp)
@@ -232,20 +253,13 @@ exit 0
                     # longer device link. See docs/documentation/gpuParallelization.md
                     # ("AMD flang known issues") for the failure signature. Still needed on AFAR 24.3
                     # (cap unchanged; ROCm/llvm-project#4070).
-                    target_link_options(${a_target} PRIVATE -fopenmp --offload-arch=${_amd_gpu_arch} -flto-partitions=${MFC_BUILD_JOBS}
+                    set(_lto_partitions "")
+                    if (MFC_BUILD_JOBS MATCHES "^[1-9][0-9]*$")
+                        set(_lto_partitions -flto-partitions=${MFC_BUILD_JOBS})
+                    endif()
+                    target_link_options(${a_target} PRIVATE -fopenmp --offload-arch=${_amd_gpu_arch} ${_lto_partitions}
                         "SHELL:-Xoffload-linker -mllvm -Xoffload-linker -attributor-max-pi-accesses=16384")
 
-                    # Weak device stubs for symbols AFAR 24.3's device flang runtime
-                    # leaves undefined. Built by the drop's clang so the bitcode
-                    # matches the device LTO link.
-                    get_filename_component(_flang_bin "${CMAKE_Fortran_COMPILER}" DIRECTORY)
-                    find_program(MFC_AMDCLANG NAMES amdclang clang HINTS "${_flang_bin}" NO_DEFAULT_PATH REQUIRED)
-                    set(_rt_stubs_src "${CMAKE_SOURCE_DIR}/cmake/amdflang_device_stubs.c")
-                    set(_rt_stubs "${CMAKE_CURRENT_BINARY_DIR}/${a_target}_amdflang_device_stubs.o")
-                    add_custom_command(OUTPUT "${_rt_stubs}"
-                        COMMAND "${MFC_AMDCLANG}" -O2 -fopenmp --offload-arch=${_amd_gpu_arch} -c "${_rt_stubs_src}" -o "${_rt_stubs}"
-                        DEPENDS "${_rt_stubs_src}")
-                    target_sources(${a_target} PRIVATE "${_rt_stubs}")
                 endif()
             endif()
 
@@ -259,6 +273,15 @@ exit 0
                 target_compile_options(${a_target}
                     PRIVATE -gpu=keep,ptxinfo,lineinfo
                 )
+
+                # NVHPC 26 computes collapsed-loop trip counts on the device by default and then launches a grid that only
+                # fills the GPU once (560 blocks on a V100), each thread striding through the loop: WENO kernels ran 2-3x
+                # slower. Host trip counts (the 25.5 default) size the grid to the loop
+                if (CMAKE_Fortran_COMPILER_VERSION VERSION_GREATER_EQUAL 25.5)
+                    target_compile_options(${a_target}
+                        PRIVATE -gpu=tripcount:host
+                    )
+                endif()
 
                 if (MFC_Fastmath)
                     target_compile_options(${a_target}
@@ -311,6 +334,7 @@ exit 0
                 find_library(HIP_LIB amdhip64 REQUIRED)
                 find_library(HIPFORT_AMDGCN_LIB hipfort-amdgcn
                     PATHS "$ENV{OLCF_AFAR_ROOT}/lib/llvm/lib/fortran/flang"
+                          "$ENV{OLCF_AFAR_ROOT}/lib/llvm/lib64/fortran/flang"
                           "$ENV{OLCF_AFAR_ROOT}/lib" "$ENV{OLCF_AFAR_ROOT}/lib/llvm/lib"
                     NO_DEFAULT_PATH)
                 find_library(HIPFORT_AMDGCN_LIB hipfort-amdgcn REQUIRED)

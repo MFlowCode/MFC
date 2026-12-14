@@ -21,6 +21,7 @@ if _toolchain_dir not in sys.path:
     sys.path.insert(0, _toolchain_dir)
 
 from mfc.case_validator import PHYSICS_DOCS  # noqa: E402
+from mfc.doxygen_md import escape_document, page_ids  # noqa: E402
 from mfc.params.ast_analyzer import (  # noqa: E402
     Rule,
     analyze_case_validator,
@@ -59,7 +60,7 @@ _CODE_RE = re.compile(
     r"|rhoref|pref|var|wavelength|npulse|hypoelasticity)(?:\([^)]*\))?"
     r"|[a-z]\w*_\w+(?:\([^)]*\))?"
     r"|[mnp]"
-    r")(?!\w)"
+    r")(?!\w|\.\w)"
 )
 
 
@@ -67,24 +68,23 @@ def _format_message(msg: str) -> str:
     """Format a validation message for Doxygen-compatible markdown.
 
     Handles MFC/Fortran naming conventions:
-    - Cleans AST artifacts: istr→i, jstr→j (f-string index variables)
+    - Cleans AST artifacts: istr->i, jstr->j (f-string index variables)
     - Strips runtime value placeholders: (got varname)
     - Wraps code-like parameter references in backticks
-    - Escapes Fortran ``%`` accessor for Doxygen (``\\%`` → literal %)
+    - Escapes Fortran ``%`` accessor for Doxygen (``\\%`` -> literal %)
     """
     # Clean AST extraction artifacts: istr/jstr are f-string index vars
     msg = re.sub(r"\bistr\b", "i", msg)
     msg = re.sub(r"\bjstr\b", "j", msg)
 
-    # Remove "(got <varname>)" — Python variable names, not useful in docs
-    msg = re.sub(r"\s*\(got \w+\)", "", msg)
+    # Remove "(got <varname>)" - Python variable names, not useful in docs
+    msg = re.sub(r"\s*\(got (?:\w+|\.\.\.)\)", "", msg)
 
-    # Clean f-string value placeholders that appear as bare variable names.
-    # e.g. "= gamma implies" → "implies", "for pulse = pulse" → "for the given pulse"
-    msg = re.sub(r"= (\w+) implies physical (\w+) = (\w+)", r"implies physical \2", msg)
-    msg = re.sub(r"= (vel2|vel3) but", "is nonzero but", msg)
-    msg = re.sub(r"for (support|pulse) = \1\b", r"for the given \1", msg)
-    msg = re.sub(r"for (support|pulse) = (\d+)", r"for \1 = \2", msg)
+    # Reword runtime-value placeholders ("..." from ast_analyzer) that read badly.
+    # e.g. "= ... implies physical gamma = ..." -> "implies physical gamma", "for pulse = ..." -> "for the given pulse"
+    msg = re.sub(r"= \.\.\. implies physical (\w+) = \.\.\.", r"implies physical \1", msg)
+    msg = re.sub(r"= \.\.\. but", "is nonzero but", msg)
+    msg = re.sub(r"for (support|pulse) = \.\.\.", r"for the given \1", msg)
 
     # Wrap code-like tokens in code formatting.
     # Doxygen consumes %<word> as "suppress auto-link" even inside backtick
@@ -166,7 +166,7 @@ def _render_method(doc: dict, method_rules: List[Rule], lines: List[str]) -> Non
         cites = ", ".join(f"\\cite {r}" for r in doc["references"])
         lines.append(f"**References:** {cites}\n")
 
-    # Undocumented checks are omitted — they are discoverable via
+    # Undocumented checks are omitted - they are discoverable via
     # @ref case_constraints "Case Creator Guide".
 
 
@@ -207,7 +207,8 @@ def render(rules: List[Rule]) -> str:
 
 def main() -> None:
     analysis = analyze_case_validator(CASE_VALIDATOR_PATH)
-    print(render(analysis["rules"]))
+    doc_dir = Path(__file__).resolve().parents[2] / "docs" / "documentation"
+    print(escape_document(render(analysis["rules"]), page_ids(doc_dir)))
 
 
 if __name__ == "__main__":

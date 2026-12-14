@@ -14,7 +14,7 @@ module m_qbmm
     use m_variables_conversion
     use m_eos
     use m_helper_basic
-    use m_riemann_state, only: flux_rsx_vf
+    use m_riemann_state, only: flux_rs_vf
     use m_helper
     use m_constants, only: bubble_model_keller_miksis, bubble_model_rayleigh_plesset
 
@@ -440,44 +440,44 @@ contains
 
                                 select case (idir)
                                 case (1)
-                                    nb_dot = flux_rsx_vf(j - 1, k, l, eqn_idx%bub%beg + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
-                                                         & eqn_idx%bub%beg + (i - 1)*nmom)
-                                    nR_dot = flux_rsx_vf(j - 1, k, l, eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
-                                                         & eqn_idx%bub%beg + 1 + (i - 1)*nmom)
-                                    nR2_dot = flux_rsx_vf(j - 1, k, l, eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
-                                                          & eqn_idx%bub%beg + 3 + (i - 1)*nmom)
+                                    nb_dot = flux_rs_vf(j - 1, k, l, eqn_idx%bub%beg + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
+                                                        & eqn_idx%bub%beg + (i - 1)*nmom)
+                                    nR_dot = flux_rs_vf(j - 1, k, l, eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
+                                                        & eqn_idx%bub%beg + 1 + (i - 1)*nmom)
+                                    nR2_dot = flux_rs_vf(j - 1, k, l, eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
+                                                         & eqn_idx%bub%beg + 3 + (i - 1)*nmom)
                                     rhs_pb(j, k, l, q, i) = rhs_pb(j, k, l, q, &
                                            & i) - 3._wp*gam/(dx(j)*AX*nb_q**2)*(nR_dot*nb_q - nR*nb_dot)*(pb(j, k, l, q, i))
                                 case (2)
-                                    nb_dot = flux_rsx_vf(j, k - 1, l, eqn_idx%bub%beg + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
-                                                         & eqn_idx%bub%beg + (i - 1)*nmom)
-                                    nR_dot = flux_rsx_vf(j, k - 1, l, eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
-                                                         & eqn_idx%bub%beg + 1 + (i - 1)*nmom)
-                                    nR2_dot = flux_rsx_vf(j, k - 1, l, eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
-                                                          & eqn_idx%bub%beg + 3 + (i - 1)*nmom)
+                                    nb_dot = flux_rs_vf(j, k - 1, l, eqn_idx%bub%beg + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
+                                                        & eqn_idx%bub%beg + (i - 1)*nmom)
+                                    nR_dot = flux_rs_vf(j, k - 1, l, eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
+                                                        & eqn_idx%bub%beg + 1 + (i - 1)*nmom)
+                                    nR2_dot = flux_rs_vf(j, k - 1, l, eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
+                                                         & eqn_idx%bub%beg + 3 + (i - 1)*nmom)
                                     rhs_pb(j, k, l, q, i) = rhs_pb(j, k, l, q, &
                                            & i) - 3._wp*gam/(dy(k)*AX*nb_q**2)*(nR_dot*nb_q - nR*nb_dot)*(pb(j, k, l, q, i))
                                 case (3)
                                     if (is_axisym) then
-                                        nb_dot = q_prim_vf(eqn_idx%cont%end + idir)%sf(j, k, l)*(flux_rsx_vf(j, k, l - 1, &
-                                                           & eqn_idx%bub%beg + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
+                                        nb_dot = q_prim_vf(eqn_idx%cont%end + idir)%sf(j, k, l)*(flux_rs_vf(j, k, l - 1, &
+                                                           & eqn_idx%bub%beg + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
                                                            & eqn_idx%bub%beg + (i - 1)*nmom))
-                                        nR_dot = q_prim_vf(eqn_idx%cont%end + idir)%sf(j, k, l)*(flux_rsx_vf(j, k, l - 1, &
-                                                           & eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
+                                        nR_dot = q_prim_vf(eqn_idx%cont%end + idir)%sf(j, k, l)*(flux_rs_vf(j, k, l - 1, &
+                                                           & eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
                                                            & eqn_idx%bub%beg + 1 + (i - 1)*nmom))
-                                        nR2_dot = q_prim_vf(eqn_idx%cont%end + idir)%sf(j, k, l)*(flux_rsx_vf(j, k, l - 1, &
-                                                            & eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
+                                        nR2_dot = q_prim_vf(eqn_idx%cont%end + idir)%sf(j, k, l)*(flux_rs_vf(j, k, l - 1, &
+                                                            & eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
                                                             & eqn_idx%bub%beg + 3 + (i - 1)*nmom))
                                         rhs_pb(j, k, l, q, i) = rhs_pb(j, k, l, q, &
                                                & i) - 3._wp*gam/(dz(l)*y_cc(k)*AX*nb_q**2)*(nR_dot*nb_q - nR*nb_dot)*(pb(j, k, l, &
                                                & q, i))
                                     else
-                                        nb_dot = flux_rsx_vf(j, k, l - 1, eqn_idx%bub%beg + (i - 1)*nmom) - flux_rsx_vf(j, k, l, &
-                                                             & eqn_idx%bub%beg + (i - 1)*nmom)
-                                        nR_dot = flux_rsx_vf(j, k, l - 1, eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rsx_vf(j, k, &
-                                                             & l, eqn_idx%bub%beg + 1 + (i - 1)*nmom)
-                                        nR2_dot = flux_rsx_vf(j, k, l - 1, eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rsx_vf(j, &
-                                                              & k, l, eqn_idx%bub%beg + 3 + (i - 1)*nmom)
+                                        nb_dot = flux_rs_vf(j, k, l - 1, eqn_idx%bub%beg + (i - 1)*nmom) - flux_rs_vf(j, k, l, &
+                                                            & eqn_idx%bub%beg + (i - 1)*nmom)
+                                        nR_dot = flux_rs_vf(j, k, l - 1, eqn_idx%bub%beg + 1 + (i - 1)*nmom) - flux_rs_vf(j, k, &
+                                                            & l, eqn_idx%bub%beg + 1 + (i - 1)*nmom)
+                                        nR2_dot = flux_rs_vf(j, k, l - 1, eqn_idx%bub%beg + 3 + (i - 1)*nmom) - flux_rs_vf(j, k, &
+                                                             & l, eqn_idx%bub%beg + 3 + (i - 1)*nmom)
                                         rhs_pb(j, k, l, q, i) = rhs_pb(j, k, l, q, &
                                                & i) - 3._wp*gam/(dz(l)*AX*nb_q**2)*(nR_dot*nb_q - nR*nb_dot)*(pb(j, k, l, q, i))
                                     end if
@@ -589,7 +589,7 @@ contains
         $:GPU_ROUTINE(function_name='s_coeff_nonpoly',parallelism='[seq]', cray_inline=True)
 
         real(wp), intent(in) :: pres, rho, c
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             real(wp), dimension(32,0:2,0:2), intent(out) :: coeffs
         #:else
             real(wp), dimension(nterms,0:2,0:2), intent(out) :: coeffs
@@ -668,7 +668,7 @@ contains
         $:GPU_ROUTINE(function_name='s_coeff',parallelism='[seq]', cray_inline=True)
 
         real(wp), intent(in) :: pres, rho, c
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             real(wp), dimension(32,0:2,0:2), intent(out) :: coeffs
         #:else
             real(wp), dimension(nterms,0:2,0:2), intent(out) :: coeffs
@@ -743,14 +743,14 @@ contains
         real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:,1:), intent(inout)  :: rhs_mv
         type(int_bounds_info), intent(in)                                                          :: ix, iy, iz
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(6)    :: moms, msum
-            real(wp), dimension(4, 3) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
+            real(wp), dimension(6)             :: moms, msum
+            real(wp), dimension(4, amd_nb_max) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
         #:else
             real(wp), dimension(nmom)      :: moms, msum
             real(wp), dimension(nnode, nb) :: wght, abscX, abscY, wght_pb, wght_mv, wght_ht, ht
         #:endif
-        #:if USING_AMD
+        #:if FIXED_BOUNDS
             real(wp), dimension(32,0:2,0:2) :: coeff
         #:else
             real(wp), dimension(nterms,0:2,0:2) :: coeff
@@ -930,7 +930,7 @@ contains
 
             $:GPU_ROUTINE(function_name='s_coeff_selector',parallelism='[seq]', cray_inline=True)
             real(wp), intent(in) :: pres, rho, c
-            #:if USING_AMD
+            #:if FIXED_BOUNDS
                 real(wp), dimension(32,0:2,0:2), intent(out) :: coeff
             #:else
                 real(wp), dimension(nterms,0:2,0:2), intent(out) :: coeff
@@ -979,13 +979,13 @@ contains
             c02 = d_02 - bv**2._wp
 
             ! First 1D quadrature (X direction)
-            M1 = (/1._wp, 0._wp, c20/)
+            M1(1) = 1._wp; M1(2) = 0._wp; M1(3) = c20
             call s_hyqmom(myrho, up, M1)
             Vf = c11*up/c20
 
             ! Second 1D quadrature (Y direction, conditional on X)
             mu2 = max(0._wp, c02 - sum(myrho*(Vf**2._wp)))
-            M3 = (/1._wp, 0._wp, mu2/)
+            M3(1) = 1._wp; M3(2) = 0._wp; M3(3) = mu2
             call s_hyqmom(myrho3, up3, M3)
 
             ! Assign roots and weights for 2D quadrature
@@ -995,11 +995,13 @@ contains
             rho22 = myrho3(2)
 
             ! Compute weights (vectorized)
-            wght = moms(0, 0)*[myrho(1)*rho21, myrho(1)*rho22, myrho(2)*rho21, myrho(2)*rho22]
+            wght(1) = moms(0, 0)*(myrho(1)*rho21); wght(2) = moms(0, 0)*(myrho(1)*rho22)
+            wght(3) = moms(0, 0)*(myrho(2)*rho21); wght(4) = moms(0, 0)*(myrho(2)*rho22)
 
             ! Compute abscissas (vectorized)
-            abscX = bu + [up(1), up(1), up(2), up(2)]
-            abscY = bv + [Vf(1) + vp21, Vf(1) + vp22, Vf(2) + vp21, Vf(2) + vp22]
+            abscX(1) = bu + up(1); abscX(2) = bu + up(1); abscX(3) = bu + up(2); abscX(4) = bu + up(2)
+            abscY(1) = bv + (Vf(1) + vp21); abscY(2) = bv + (Vf(1) + vp22)
+            abscY(3) = bv + (Vf(2) + vp21); abscY(4) = bv + (Vf(2) + vp22)
 
         end subroutine s_chyqmom
 
@@ -1017,7 +1019,7 @@ contains
             c2 = d2 - bu**2._wp
             frho(1) = fmom(1)/2._wp
             frho(2) = fmom(1)/2._wp
-            c2 = maxval((/c2, sgm_eps/))
+            c2 = max(c2, sgm_eps)
             fup(1) = bu - sqrt(c2)
             fup(2) = bu + sqrt(c2)
 
@@ -1027,8 +1029,8 @@ contains
         function f_quad(abscX, abscY, wght_in, q, r, s)
 
             $:GPU_ROUTINE(parallelism='[seq]')
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(4, 3), intent(in) :: abscX, abscY, wght_in
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
+                real(wp), dimension(4, amd_nb_max), intent(in) :: abscX, abscY, wght_in
             #:else
                 real(wp), dimension(nnode, nb), intent(in) :: abscX, abscY, wght_in
             #:endif
@@ -1053,7 +1055,7 @@ contains
         function f_quad2D(abscX, abscY, wght_in, pow)
 
             $:GPU_ROUTINE(parallelism='[seq]')
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
                 real(wp), dimension(4), intent(in) :: abscX, abscY, wght_in
             #:else
                 real(wp), dimension(nnode), intent(in) :: abscX, abscY, wght_in

@@ -25,8 +25,9 @@ module m_amr_store
 
     private
     public :: s_amr_alloc_slot, s_amr_bat_member_prim, s_amr_br_load, s_amr_br_load_batch, s_amr_br_load_faces, s_amr_br_store, &
-        & s_amr_br_store_faces, s_amr_copy_fine_fields, s_amr_free_slot, s_amr_alloc_pool, s_amr_free_pool, s_amr_set_mbuf, &
-        & s_amr_init_swap_buffers, s_amr_free_swap_buffers, s_amr_reconcile_slots, s_amr_sync_grid_state_to_device, s_amr_dev_mem
+        & s_amr_br_stor, s_amr_br_store_faces, s_amr_copy_fine_fields, s_amr_free_slot, s_amr_alloc_pool, s_amr_free_pool, &
+        & s_amr_set_mbuf, s_amr_init_swap_buffers, s_amr_free_swap_buffers, s_amr_reconcile_slots, &
+        & s_amr_sync_grid_state_to_device, s_amr_dev_mem
 
 contains
 
@@ -78,7 +79,7 @@ contains
         b2 = amr_slots(k)%idwbuff(2)%beg; e2 = amr_slots(k)%idwbuff(2)%end
         b3 = amr_slots(k)%idwbuff(3)%beg; e3 = amr_slots(k)%idwbuff(3)%end
         $:GPU_PARALLEL_LOOP(collapse=4)
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do fk = b3, e3
                 do fj = b2, e2
                     do fi = b1, e1
@@ -184,7 +185,7 @@ contains
 
         #:for ST in ['amr_cons_st', 'amr_stor_st']
             $:GPU_PARALLEL_LOOP(collapse=4)
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do l = blo3, bhi3
                     do k = blo2, bhi2
                         do j = blo1, bhi1
@@ -262,7 +263,7 @@ contains
     impure subroutine s_amr_st_reserve(nloc)
 
         integer, intent(in) :: nloc
-        integer             :: oldcap, newcap, i, brlo(3), brhi(3)
+        integer             :: oldcap, newcap, i, brlo(3), brhi(3), nq, nr
         integer             :: c5, i4, k3, j2, i1
         integer             :: blo1, bhi1, blo2, bhi2, blo3, bhi3
         !> device bytes kept free through a growth; without a free-memory query, the largest old store staged on the device
@@ -277,8 +278,7 @@ contains
 
         if (nloc <= amr_st_cap) return
         oldcap = amr_st_cap
-        st_col_bytes = int(mbuf_hi(1) - mbuf_lo(1) + 1, 8)*int(mbuf_hi(2) - mbuf_lo(2) + 1, 8)*int(mbuf_hi(3) - mbuf_lo(3) + 1, &
-                           & 8)*int(sys_size, 8)*int(storage_size(0._stp)/8, 8)
+        st_col_bytes = f_amr_col_bytes()
         ! Staging one array on the device peaks at 2*newcap - oldcap extra columns: double when that fits in free device memory,
         ! else grow 1.25x (16-slot cap, +8 floor) and stage through the host if the device copy does not fit either.
         call s_amr_dev_mem(free_b, total_b)
@@ -295,10 +295,10 @@ contains
             if (.not. dev_stage) then
                 ! near-limit fallback: slow (full PCIe both ways) but its device peak is max(old, new)
                 $:GPU_UPDATE(host='[' + ST + ']')
-                allocate (hstage(mbuf_lo(1):mbuf_hi(1),mbuf_lo(2):mbuf_hi(2),mbuf_lo(3):mbuf_hi(3),1:sys_size,1:oldcap))
+                allocate (hstage(mbuf_lo(1):mbuf_hi(1),mbuf_lo(2):mbuf_hi(2),mbuf_lo(3):mbuf_hi(3),1:amr_nst,1:oldcap))
                 hstage = ${ST}$(:,:,:,:,1:oldcap)
                 @:DEALLOCATE(${ST}$)
-                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:sys_size, 1:newcap))
+                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:amr_nst, 1:newcap))
                 ${ST}$(:,:,:,:,1:oldcap) = hstage
                 ${ST}$(:,:,:,:,oldcap + 1:newcap) = 0._stp
                 deallocate (hstage)
@@ -306,10 +306,10 @@ contains
             else
                 if (oldcap > 0) then
                     ! stage the live columns on the device (tmp is device-mapped by @:ALLOCATE); no PCIe traffic
-                    @:ALLOCATE(tmp(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:sys_size, 1:oldcap))
+                    @:ALLOCATE(tmp(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:amr_nst, 1:oldcap))
                     $:GPU_PARALLEL_LOOP(collapse=4)
                     do c5 = 1, oldcap
-                        do i4 = 1, sys_size
+                        do i4 = 1, amr_nst
                             do k3 = blo3, bhi3
                                 do j2 = blo2, bhi2
                                     do i1 = blo1, bhi1
@@ -322,13 +322,13 @@ contains
                     $:END_GPU_PARALLEL_LOOP()
                     @:DEALLOCATE(${ST}$)
                 end if
-                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:sys_size, 1:newcap))
+                @:ALLOCATE(${ST}$(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3), 1:amr_nst, 1:newcap))
                 ! restore the preserved columns and zero the rest on the device; two kernels so the oldcap == 0 path never
                 ! references the unallocated tmp
                 if (oldcap > 0) then
                     $:GPU_PARALLEL_LOOP(collapse=4)
                     do c5 = 1, oldcap
-                        do i4 = 1, sys_size
+                        do i4 = 1, amr_nst
                             do k3 = blo3, bhi3
                                 do j2 = blo2, bhi2
                                     do i1 = blo1, bhi1
@@ -343,7 +343,7 @@ contains
                 end if
                 $:GPU_PARALLEL_LOOP(collapse=4)
                 do c5 = oldcap + 1, newcap
-                    do i4 = 1, sys_size
+                    do i4 = 1, amr_nst
                         do k3 = blo3, bhi3
                             do j2 = blo2, bhi2
                                 do i1 = blo1, bhi1
@@ -364,11 +364,33 @@ contains
             brlo = [mbuf_lo(1), mbuf_lo(2), mbuf_lo(3)]; brhi = [mbuf_hi(1), mbuf_hi(2), mbuf_hi(3)]
             brhi(num_dims) = brlo(num_dims) + amr_br_batch*(brhi(num_dims) - brlo(num_dims) + 1) - 1
             ! CCE descriptor defect, as amr_cg: allocate a local, move_alloc, then map
-            allocate (tmp_br(1:sys_size)); call move_alloc(tmp_br, amr_cons_br)
+            allocate (tmp_br(1:amr_nst)); call move_alloc(tmp_br, amr_cons_br)
             $:GPU_ENTER_DATA(create='[amr_cons_br]')
             do i = 1, sys_size
                 @:ALLOCATE(amr_cons_br(i)%sf(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3)))
                 @:ACC_SETUP_SFs(amr_cons_br(i))
+            end do
+            ! the solver's pb/mv for the slab, which the bridge's further columns view (one-cell dummies without them)
+            nq = 1; nr = 1
+            if (amr_npb > 0) then
+                nq = nnode; nr = nb
+            else
+                brhi = brlo
+            end if
+            @:ALLOCATE(amr_pb_br(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            @:ALLOCATE(amr_mv_br(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            @:ALLOCATE(amr_rhs_pb(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            @:ALLOCATE(amr_rhs_mv(brlo(1):brhi(1), brlo(2):brhi(2), brlo(3):brhi(3), 1:nq, 1:nr))
+            do i = sys_size + 1, amr_nst
+                call s_amr_view_pbmv(amr_cons_br, i, amr_pb_br, amr_mv_br, brlo)
+            end do
+        end if
+        if (ib .and. (ib_uncover_fill .or. ib_mass_relax /= 0) .and. .not. allocated(amr_stor_br)) then
+            allocate (tmp_br(1:sys_size)); call move_alloc(tmp_br, amr_stor_br)
+            $:GPU_ENTER_DATA(create='[amr_stor_br]')
+            do i = 1, sys_size
+                @:ALLOCATE(amr_stor_br(i)%sf(mbuf_lo(1):mbuf_hi(1), mbuf_lo(2):mbuf_hi(2), mbuf_lo(3):mbuf_hi(3)))
+                @:ACC_SETUP_SFs(amr_stor_br(i))
             end do
         end if
 
@@ -403,7 +425,7 @@ contains
             blo3 = mbuf_lo(3); bhi3 = mbuf_hi(3)
 
             $:GPU_PARALLEL_LOOP(collapse=4)
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do l = blo3, bhi3
                     do k = blo2, bhi2
                         do j = blo1, bhi1
@@ -416,6 +438,36 @@ contains
 
         end subroutine s_amr_br_${DIR}$
     #:endfor
+
+    !> Move block loc's step-start state between the flat store amr_stor_st and its bridge amr_stor_br (load: into the bridge)
+    impure subroutine s_amr_br_stor(loc, load)
+
+        integer, intent(in) :: loc
+        logical, intent(in) :: load
+        integer             :: i, j, k, l
+        integer             :: blo1, bhi1, blo2, bhi2, blo3, bhi3
+
+        blo1 = mbuf_lo(1); bhi1 = mbuf_hi(1)
+        blo2 = mbuf_lo(2); bhi2 = mbuf_hi(2)
+        blo3 = mbuf_lo(3); bhi3 = mbuf_hi(3)
+
+        $:GPU_PARALLEL_LOOP(collapse=4, copyin='[load]')
+        do i = 1, sys_size
+            do l = blo3, bhi3
+                do k = blo2, bhi2
+                    do j = blo1, bhi1
+                        if (load) then
+                            amr_stor_br(i)%sf(j, k, l) = amr_stor_st(j, k, l, i, loc)
+                        else
+                            amr_stor_st(j, k, l, i, loc) = amr_stor_br(i)%sf(j, k, l)
+                        end if
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_br_stor
 
     !> Face-bounded bridge move for the level>=2 reflux apply: moves only the six one-cell planes (outside cell olo(d)/ohi(d) of
     !! each active dim, over the caller's transverse window) that s_amr_reflux_apply_faces read-modify-writes, skipping zero-weight
@@ -474,9 +526,9 @@ contains
         b1l = amr_slots(amr_cur)%idwbuff(1)%beg; b1h = amr_slots(amr_cur)%idwbuff(1)%end
         b2l = amr_slots(amr_cur)%idwbuff(2)%beg; b2h = amr_slots(amr_cur)%idwbuff(2)%end
         b3l = amr_slots(amr_cur)%idwbuff(3)%beg; b3h = amr_slots(amr_cur)%idwbuff(3)%end
-        $:GPU_PARALLEL_LOOP(collapse=5, private='[loc, jj, kk, ll, mb]', copyin='[nb, nb, b1l, b1h, b2l, b2h, b3l, b3h, bs]')
+        $:GPU_PARALLEL_LOOP(collapse=5, private='[loc, jj, kk, ll, mb]', copyin='[nb, b1l, b1h, b2l, b2h, b3l, b3h, bs]')
         do ibm = 1, nb
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do l = b3l, b3h
                     do k = b2l, b2h
                         do j = b1l, b1h
@@ -497,13 +549,15 @@ contains
 
     end subroutine s_amr_br_load_batch
 
-    !> Copy batch member ibm's primitive state from the slab scratch into the block-frame scratch over its buffered extent, for the
-    !! per-member IB correction.
-    impure subroutine s_amr_bat_member_prim(ibm, src, dst)
+    !> Copy batch member ibm's primitive state (and, given T_src, its temperature) from the slab scratch into the block-frame
+    !! scratch over its buffered extent, for the per-member hooks.
+    impure subroutine s_amr_bat_member_prim(ibm, src, dst, T_src, T_dst)
 
         integer, intent(in)                                    :: ibm
         type(scalar_field), dimension(sys_size), intent(in)    :: src
         type(scalar_field), dimension(sys_size), intent(inout) :: dst
+        type(scalar_field), intent(in), optional               :: T_src
+        type(scalar_field), intent(inout), optional            :: T_dst
         integer                                                :: i, j, k, l, h, o1, o2, o3, b1l, b1h, b2l, b2h, b3l, b3h
 
         h = amr_bat_blk(ibm)
@@ -518,6 +572,16 @@ contains
                     do j = b1l, b1h
                         dst(i)%sf(j, k, l) = src(i)%sf(j + o1, k + o2, l + o3)
                     end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (.not. present(T_src)) return
+        $:GPU_PARALLEL_LOOP(collapse=3, copyin='[o1, o2, o3, b1l, b1h, b2l, b2h, b3l, b3h]')
+        do l = b3l, b3h
+            do k = b2l, b2h
+                do j = b1l, b1h
+                    T_dst%sf(j, k, l) = T_src%sf(j + o1, k + o2, l + o3)
                 end do
             end do
         end do
@@ -546,6 +610,14 @@ contains
                 @:DEALLOCATE(amr_cons_br(i)%sf)
             end do
             @:DEALLOCATE(amr_cons_br)
+            @:DEALLOCATE(amr_pb_br, amr_mv_br, amr_rhs_pb, amr_rhs_mv)
+        end if
+        if (allocated(amr_stor_br)) then
+            do i = 1, sys_size
+                @:ACC_TEARDOWN_SFs(amr_stor_br(i))
+                @:DEALLOCATE(amr_stor_br(i)%sf)
+            end do
+            @:DEALLOCATE(amr_stor_br)
         end if
         if (allocated(amr_scr_prim)) then
             do i = 1, sys_size
@@ -563,6 +635,10 @@ contains
                 @:DEALLOCATE(amr_scr_prim_blk(i)%sf)
             end do
             @:DEALLOCATE(amr_scr_prim_blk)
+        end if
+        if (associated(amr_T_blk%sf)) then
+            @:ACC_TEARDOWN_SFs(amr_T_blk)
+            @:DEALLOCATE(amr_T_blk%sf)
         end if
         amr_st_cap = 0
 
@@ -630,6 +706,7 @@ contains
         end do
         ! every reader of a stale slot has finished by here, which is what makes the renumbering safe
         call s_amr_compact_store()
+        call s_amr_note_level_fill()  ! every layout change (regrid, static multi-level, restart adopt) passes here
         amr_mesh_epoch = amr_mesh_epoch + 1  ! local slot indices may have been renumbered: plans that baked them are stale
 
     end subroutine s_amr_reconcile_slots

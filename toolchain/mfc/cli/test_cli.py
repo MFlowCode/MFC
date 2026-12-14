@@ -179,5 +179,44 @@ class TestMFCConfigHash(unittest.TestCase):
         self.assertEqual(d[MFCConfig()], "default")
 
 
+class TestRepeatedListFlags(unittest.TestCase):
+    """A repeated nargs="+" flag keeps the last value but must warn (#1875)."""
+
+    def _parse(self, argv):
+        from unittest import mock
+
+        from ..state import MFCConfig
+        from . import argparse_gen
+        from .argparse_gen import SEEN_KEY, generate_parser
+        from .commands import MFC_CLI_SCHEMA
+
+        parser, _ = generate_parser(MFC_CLI_SCHEMA, MFCConfig())
+        with mock.patch.object(argparse_gen, "cons") as cons:
+            ns = vars(parser.parse_args(argv))
+        ns.pop(SEEN_KEY, None)
+        return ns, cons.print.call_args_list
+
+    def test_repeated_targets_warns(self):
+        for argv in (["build", "-t", "pre_process", "-t", "simulation"], ["build", "--targets=pre_process", "--targets", "simulation"], ["build", "-t", "pre_process", "--targets=simulation"]):
+            ns, calls = self._parse(argv)
+            self.assertEqual(ns["targets"], ["simulation"], argv)
+            self.assertEqual(len(calls), 1, argv)
+            self.assertIn("more than once", calls[0].args[0])
+            self.assertIn("pre_process", calls[0].args[0])
+
+    def test_single_flag_no_warning(self):
+        for argv in (["build", "-t", "pre_process", "simulation"], ["build"]):
+            ns, calls = self._parse(argv)
+            self.assertEqual(calls, [], argv)
+            self.assertNotIn("_multi_value_seen", ns)
+        self.assertEqual(self._parse(["build", "-t", "pre_process", "simulation"])[0]["targets"], ["pre_process", "simulation"])
+
+    def test_other_list_flags_warn(self):
+        _, calls = self._parse(["test", "-o", "a", "-o", "b"])
+        self.assertEqual(len(calls), 1)
+        _, calls = self._parse(["test", "-g", "1", "-g", "2"])
+        self.assertEqual(len(calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

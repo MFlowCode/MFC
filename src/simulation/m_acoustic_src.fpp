@@ -14,17 +14,16 @@ module m_acoustic_src
     use m_eos
     use m_helper_basic
     use m_constants
-    use m_mpi_common, only: s_mpi_allreduce_integer_min, s_mpi_allreduce_integer_max
 
     implicit none
 
     private; public :: s_initialize_acoustic_src, s_precalculate_acoustic_spatial_sources, s_acoustic_src_calculations, &
-        & acoustic_supp_lo, acoustic_supp_hi
+        & s_acoustic_src_add_frame, s_acoustic_src_publish
 
-    !> Global (level-0 index space) bounding box of each source's spatial support, reduced over ranks. The AMR dynamic regrid keeps
-    !! fine blocks clear of these (the source acts on the coarse grid only). Allocated/filled only when amr with acoustic_source.
-    integer, allocatable, dimension(:,:) :: acoustic_supp_lo, acoustic_supp_hi  !< (1:3, 1:num_source)
-    integer, allocatable, dimension(:)   :: pulse, support
+    !> Kernel width per source (sig = sup_w * cell size; the level-0 cell on every AMR level) and the level-0 cell size
+    real(wp), allocatable, dimension(:) :: sup_w
+    real(wp)                            :: dl0(3) = 0._wp
+    integer, allocatable, dimension(:)  :: pulse, support
     $:GPU_DECLARE(create='[pulse, support]')
 
     logical, allocatable, dimension(:) :: dipole
@@ -57,11 +56,19 @@ module m_acoustic_src
     !> @}
     $:GPU_DECLARE(create='[mass_src, e_src, mom_src]')
 
-    integer, dimension(:), allocatable :: source_spatials_num_points  !< Number of non-zero source grid points for each source
-    $:GPU_DECLARE(create='[source_spatials_num_points]')
+    !> Non-zero source points of every grid frame, flat: row 0 is level 0, row b is AMR block b. Source ai's points in row r are
+    !! src_ptr(ai, r):src_ptr(ai + 1, r) - 1, each with its cell, weight, angle (2D) and [xyz]/r ratios (3D).
+    integer, allocatable, dimension(:,:)  :: src_ij
+    integer, allocatable, dimension(:,:)  :: src_ptr  !< host only
+    real(wp), allocatable, dimension(:)   :: src_w, src_ang
+    real(wp), allocatable, dimension(:,:) :: src_r
+    $:GPU_DECLARE(create='[src_ij, src_w, src_ang, src_r]')
 
-    type(source_spatial_type), dimension(:), allocatable :: source_spatials  !< Data of non-zero source grid points for each source
-    $:GPU_DECLARE(create='[source_spatials]')
+    integer                               :: h_n = 0   !< host point count
+    integer, allocatable, dimension(:,:)  :: h_ij      !< host staging of src_ij, src_w, src_ang, src_r
+    real(wp), allocatable, dimension(:)   :: h_w, h_ang
+    real(wp), allocatable, dimension(:,:) :: h_r
+    real(wp), allocatable, dimension(:,:) :: bb_phase  !< level 0's latest broadband phases, reused by the blocks
 
 contains
 
@@ -122,12 +129,17 @@ contains
                      & gauss_sigma_time, foc_length, aperture, npulse, pulse, dir, delay, element_polygon_ratio, rotate_angle, &
                      & element_spacing_angle, num_elements, element_on, bb_num_freq, bb_bandwidth, bb_lowest_freq]')
 
-        @:ALLOCATE(mass_src(0:m, 0:n, 0:p))
-        @:ALLOCATE(mom_src(1:num_vels, 0:m, 0:n, 0:p))
-        @:ALLOCATE(E_src(0:m, 0:n, 0:p))
+        ! sized for a fine block slab too
+        @:ALLOCATE(mass_src(0:m_alloc, 0:n_alloc, 0:p_alloc))
+        @:ALLOCATE(mom_src(1:num_vels, 0:m_alloc, 0:n_alloc, 0:p_alloc))
+        @:ALLOCATE(E_src(0:m_alloc, 0:n_alloc, 0:p_alloc))
+        allocate (bb_phase(1:max(1, maxval(bb_num_freq)),1:num_source)); bb_phase = 0._wp
+        allocate (src_ptr(1:num_source + 1,0:merge(amr_max_blocks, 0, amr))); src_ptr = 1
 
-        ! host-only helper for the AMR regrid's source-exclusion clipping (filled by the precompute)
-        if (amr) allocate (acoustic_supp_lo(1:3,1:num_source), acoustic_supp_hi(1:3,1:num_source))
+        allocate (sup_w(1:num_source))
+        do i = 1, num_source
+            sup_w(i) = merge(acoustic_spatial_support_width, acoustic(i)%support_width, f_is_default(acoustic(i)%support_width))
+        end do
 
     end subroutine s_initialize_acoustic_src
 
@@ -138,29 +150,34 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf  !< Primitive variables
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: myalpha, myalpha_rho
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
+            real(wp), dimension(amd_num_fluids_max) :: myalpha, myalpha_rho
         #:else
             real(wp), dimension(num_fluids) :: myalpha, myalpha_rho
         #:endif
-        real(wp)                            :: myRho, pi_inf_mix, qv_dummy
-        real(wp)                            :: sim_time, c, gamma_mix
-        real(wp)                            :: blkmod_q, pres_q, alpha_q, alpha_rho_q
-        real(wp)                            :: frequency_local, gauss_sigma_time_local
-        real(wp)                            :: mass_src_diff, mom_src_diff
-        real(wp)                            :: source_temporal
-        real(wp)                            :: period_BB      !< period of each sine wave in broadband source
-        real(wp)                            :: sl_BB          !< spectral level at each frequency
-        real(wp)                            :: ffre_BB        !< source term corresponding to each frequency
-        real(wp)                            :: sum_BB         !< total source term for the broadband wave
-        real(wp), allocatable, dimension(:) :: phi_rn         !< random phase shift for each frequency
-        integer                             :: i, j, k, l, q  !< generic loop variables
-        integer                             :: ai             !< acoustic source index
-        integer                             :: num_points
-        logical                             :: freq_conv_flag, gauss_conv_flag
-        integer, parameter                  :: mass_label = 1, mom_label = 2
+        real(wp)           :: myRho, pi_inf_mix, qv_dummy
+        real(wp)           :: sim_time, c, gamma_mix
+        real(wp)           :: blkmod_q, pres_q, alpha_q, alpha_rho_q, alpha_sum
+        real(wp)           :: rho_q, gamma_q, pi_inf_q, dpi_q, dgamma_q
+        real(wp)           :: frequency_local, gauss_sigma_time_local
+        real(wp)           :: mass_src_diff, mom_src_diff
+        real(wp)           :: source_temporal
+        real(wp)           :: period_BB      !< period of each sine wave in broadband source
+        real(wp)           :: sl_BB          !< spectral level at each frequency
+        real(wp)           :: ffre_BB        !< source term corresponding to each frequency
+        real(wp)           :: sum_BB         !< total source term for the broadband wave
+        integer            :: i, j, k, l, q  !< generic loop variables
+        integer            :: ai             !< acoustic source index
+        integer            :: i0, i1, row, ibm, nmem, o1, o2, o3
+        logical            :: freq_conv_flag, gauss_conv_flag
+        integer, parameter :: mass_label = 1, mom_label = 2
 
-        sim_time = mytime  ! Accumulated time, correct under adaptive dt
+        sim_time = t_rhs  ! this RK stage's time
+        ! a fine frame takes each batch member's own row at its slab offset
+        nmem = 1; if (amr_in_fine_advance) nmem = amr_bat_n
+        if (amr_in_fine_advance) then
+            if (all(src_ptr(1, amr_bat_blk(1:nmem)) == src_ptr(num_source + 1, amr_bat_blk(1:nmem)))) return
+        end if
 
         $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
         do l = 0, p
@@ -176,153 +193,220 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        ! Keep outer loop sequential because different sources can have very different number of points
-        do ai = 1, num_source
-            ! Skip if the pulse has not started yet for sine and square waves
-            if (.not. (sim_time < delay(ai) .and. (pulse(ai) == 1 .or. pulse(ai) == 3))) then
-                ! Decide if frequency need to be converted from wavelength
-                freq_conv_flag = f_is_default(frequency(ai))
-                gauss_conv_flag = f_is_default(gauss_sigma_time(ai))
+        ! Keep outer loops sequential because different sources can have very different number of points
+        do ibm = 1, nmem
+            row = 0; o1 = 0; o2 = 0; o3 = 0
+            if (amr_in_fine_advance) then
+                row = amr_bat_blk(ibm); o1 = amr_bat_off(1, ibm); o2 = amr_bat_off(2, ibm); o3 = amr_bat_off(3, ibm)
+            end if
+            do ai = 1, num_source
+                ! Skip if the pulse has not started yet for sine and square waves
+                if (.not. (sim_time < delay(ai) .and. (pulse(ai) == 1 .or. pulse(ai) == 3))) then
+                    ! Decide if frequency need to be converted from wavelength
+                    freq_conv_flag = f_is_default(frequency(ai))
+                    gauss_conv_flag = f_is_default(gauss_sigma_time(ai))
 
-                num_points = source_spatials_num_points(ai)  ! Use scalar to force firstprivate to prevent GPU bug
+                    i0 = src_ptr(ai, row); i1 = src_ptr(ai + 1, row) - 1  ! scalars force firstprivate (GPU bug)
 
-                ! Calculate the broadband source
-                period_BB = 0._wp
-                sl_BB = 0._wp
-                ffre_BB = 0._wp
-                sum_BB = 0._wp
+                    ! Calculate the broadband source
+                    period_BB = 0._wp
+                    sl_BB = 0._wp
+                    ffre_BB = 0._wp
+                    sum_BB = 0._wp
 
-                ! Allocate buffers for random phase shift
-                allocate (phi_rn(1:bb_num_freq(ai)))
-                phi_rn(1:bb_num_freq(ai)) = 0._wp
+                    ! level 0 draws the random phase shifts (the same on all ranks); the blocks, advanced by their owners only,
+                    ! reuse them
+                    if (pulse(ai) == 4 .and. .not. amr_in_fine_advance) then
+                        call random_number(bb_phase(1:bb_num_freq(ai),ai))
+                        call s_mpi_send_random_number(bb_phase(1:bb_num_freq(ai),ai), bb_num_freq(ai))
+                    end if
 
-                if (pulse(ai) == 4) then
-                    call random_number(phi_rn(1:bb_num_freq(ai)))
-                    ! Ensure all the ranks have the same random phase shift
-                    call s_mpi_send_random_number(phi_rn, bb_num_freq(ai))
-                end if
-
-                do k = 1, bb_num_freq(ai)
-                    ! Acoustic period of the wave at each discrete frequency
-                    period_BB = 1._wp/(bb_lowest_freq(ai) + k*bb_bandwidth(ai))
-                    ! Spectral level at each frequency
-                    sl_BB = broadband_spectral_level_constant*mag(ai) + k*mag(ai)/broadband_spectral_level_growth_rate
-                    ! Source term corresponding to each frequencies
-                    ffre_BB = sqrt((2._wp*sl_BB*bb_bandwidth(ai)))*cos((sim_time)*2._wp*pi/period_BB + 2._wp*pi*phi_rn(k))
-                    ! Sum up the source term of each frequency to obtain the total source term for broadband wave
-                    sum_BB = sum_BB + ffre_BB
-                end do
-
-                deallocate (phi_rn)
-
-                $:GPU_PARALLEL_LOOP(private='[myalpha, myalpha_rho, myRho, pi_inf_mix, qv_dummy, c, blkmod_q, pres_q, alpha_q, &
-                                    & alpha_rho_q, gamma_mix, frequency_local, gauss_sigma_time_local, mass_src_diff, &
-                                    & mom_src_diff, source_temporal, j, k, l, q]', copyin = '[sum_BB, freq_conv_flag, &
-                                    & gauss_conv_flag, sim_time]')
-                do i = 1, num_points
-                    j = source_spatials(ai)%coord(1, i)
-                    k = source_spatials(ai)%coord(2, i)
-                    l = source_spatials(ai)%coord(3, i)
-
-                    ! Compute speed of sound
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do q = 1, num_fluids
-                        myalpha_rho(q) = q_cons_vf(q)%sf(j, k, l)
-                        myalpha(q) = q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l)
+                    do k = 1, bb_num_freq(ai)
+                        ! Acoustic period of the wave at each discrete frequency
+                        period_BB = 1._wp/(bb_lowest_freq(ai) + k*bb_bandwidth(ai))
+                        ! Spectral level at each frequency
+                        sl_BB = broadband_spectral_level_constant*mag(ai) + k*mag(ai)/broadband_spectral_level_growth_rate
+                        ! Source term corresponding to each frequencies
+                        ffre_BB = sqrt((2._wp*sl_BB*bb_bandwidth(ai)))*cos((sim_time)*2._wp*pi/period_BB + 2._wp*pi*bb_phase(k, ai))
+                        ! Sum up the source term of each frequency to obtain the total source term for broadband wave
+                        sum_BB = sum_BB + ffre_BB
                     end do
 
-                    call s_compute_mixture_coefficients(myalpha_rho, myalpha, myRho, gamma_mix, pi_inf_mix, qv_dummy)
+                    $:GPU_PARALLEL_LOOP(private='[myalpha, myalpha_rho, myRho, pi_inf_mix, qv_dummy, c, blkmod_q, pres_q, &
+                                        & alpha_q, alpha_rho_q, gamma_mix, frequency_local, gauss_sigma_time_local, &
+                                        & mass_src_diff, mom_src_diff, source_temporal, j, k, l, q]', copyin = '[sum_BB, &
+                                        & freq_conv_flag, gauss_conv_flag, sim_time, ai, o1, o2, o3]')
+                    do i = i0, i1
+                        j = src_ij(1, i) + o1
+                        k = src_ij(2, i) + o2
+                        l = src_ij(3, i) + o3
 
-                    ! Mixture sound speed, as s_compute_speed_of_sound computes it. Inlined because that
-                    ! call faults CCE OpenACC from this loop (#1794); fold it back once that is isolated.
-                    if (any_state_dependent_eos) then  ! frozen mixing of per-phase moduli, as in s_compute_speed_of_sound
-                        c = 0._wp
+                        ! Compute speed of sound
                         $:GPU_LOOP(parallelism='[seq]')
                         do q = 1, num_fluids
-                            pres_q = q_prim_vf(eqn_idx%E)%sf(j, k, l)
-                            alpha_q = myalpha(q)
-                            alpha_rho_q = myalpha_rho(q)
-                            call s_phase_bulk_modulus(pres_q, alpha_q, alpha_rho_q, q, blkmod_q)
-                            c = c + myalpha(q)*blkmod_q
+                            myalpha_rho(q) = q_cons_vf(q)%sf(j, k, l)
+                            myalpha(q) = q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l)
                         end do
-                        c = c/myRho
-                    else
-                        c = f_bulk_modulus(q_prim_vf(eqn_idx%E)%sf(j, k, l), gamma_mix, pi_inf_mix)/myRho
-                    end if
-                    if (model_eqns == model_eqns_5eq .and. bubbles_euler .and. .not. (mpp_lim .and. num_fluids > 1)) then
-                        c = c/(1._wp - myalpha(num_fluids))
-                    end if
-                    c = sqrt(c)
 
-                    ! Wavelength to frequency conversion
-                    if (pulse(ai) == 1 .or. pulse(ai) == 3) frequency_local = f_frequency_local(freq_conv_flag, ai, c)
-                    if (pulse(ai) == 2) gauss_sigma_time_local = f_gauss_sigma_time_local(gauss_conv_flag, ai, c)
+                        call s_compute_mixture_coefficients(myalpha_rho, myalpha, myRho, gamma_mix, pi_inf_mix, qv_dummy)
 
-                    ! Update momentum source term
-                    call s_source_temporal(sim_time, c, ai, mom_label, frequency_local, gauss_sigma_time_local, source_temporal, &
-                                           & sum_BB)
-                    mom_src_diff = source_temporal*source_spatials(ai)%val(i)
-
-                    if (dipole(ai)) then  ! Double amplitude & No momentum source term (only works for Planar)
-                        mass_src(j, k, l) = mass_src(j, k, l) + 2._wp*mom_src_diff/c
-                        E_src(j, k, l) = E_src(j, k, l) + 2._wp*mom_src_diff*c*gamma_mix
-                        cycle
-                    end if
-
-                    if (n == 0) then  ! 1D
-                        mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*sign(1._wp, dir(ai))  ! Left or right-going wave
-                    else if (p == 0) then  ! 2D
-                        if (support(ai) < 5) then  ! Planar
-                            mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*cos(dir(ai))
-                            mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*sin(dir(ai))
+                        ! Mixture sound speed, as s_compute_speed_of_sound computes it. Inlined because that
+                        ! call faults CCE OpenACC from this loop (#1794); fold it back once that is isolated.
+                        if (any_state_dependent_eos) then  ! frozen mixing of per-phase moduli, as in s_compute_speed_of_sound
+                            c = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                pres_q = q_prim_vf(eqn_idx%E)%sf(j, k, l)
+                                alpha_q = myalpha(q)
+                                alpha_rho_q = myalpha_rho(q)
+                                call s_phase_bulk_modulus(pres_q, alpha_q, alpha_rho_q, q, blkmod_q)
+                                c = c + myalpha(q)*blkmod_q
+                            end do
+                            c = c/myRho
                         else
-                            mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*cos(source_spatials(ai)%angle(i))
-                            mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*sin(source_spatials(ai)%angle(i))
+                            c = f_bulk_modulus(real(q_prim_vf(eqn_idx%E)%sf(j, k, l), kind=wp), gamma_mix, pi_inf_mix)/myRho
                         end if
-                    else  ! 3D
-                        if (support(ai) < 5) then  ! Planar
-                            mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*cos(dir(ai))
-                            mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*sin(dir(ai))
-                        else
-                            mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*source_spatials(ai)%xyz_to_r_ratios(1, i)
-                            mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*source_spatials(ai)%xyz_to_r_ratios(2, i)
-                            mom_src(3, j, k, l) = mom_src(3, j, k, l) + mom_src_diff*source_spatials(ai)%xyz_to_r_ratios(3, i)
+                        if (model_eqns == model_eqns_5eq .and. bubbles_euler .and. .not. (mpp_lim .and. num_fluids > 1)) then
+                            c = c/(1._wp - myalpha(num_fluids))
                         end if
-                    end if
+                        c = sqrt(c)
 
-                    ! Update mass source term
-                    if (support(ai) < 5) then  ! Planar
-                        mass_src_diff = mom_src_diff/c
-                    else  ! Spherical or cylindrical support
-                        ! Mass source term must be calculated differently using a correction term for spherical and cylindrical
-                        ! support
-                        call s_source_temporal(sim_time, c, ai, mass_label, frequency_local, gauss_sigma_time_local, &
+                        ! Wavelength to frequency conversion
+                        if (pulse(ai) == 1 .or. pulse(ai) == 3) frequency_local = f_frequency_local(freq_conv_flag, ai, c)
+                        if (pulse(ai) == 2) gauss_sigma_time_local = f_gauss_sigma_time_local(gauss_conv_flag, ai, c)
+
+                        ! Update momentum source term
+                        call s_source_temporal(sim_time, c, ai, mom_label, frequency_local, gauss_sigma_time_local, &
                                                & source_temporal, sum_BB)
-                        mass_src_diff = source_temporal*source_spatials(ai)%val(i)
-                    end if
-                    mass_src(j, k, l) = mass_src(j, k, l) + mass_src_diff
+                        mom_src_diff = source_temporal*src_w(i)
 
-                    ! Update energy source term
-                    E_src(j, k, l) = E_src(j, k, l) + mass_src_diff*c**2._wp*gamma_mix
-                end do
-                $:END_GPU_PARALLEL_LOOP()
-            end if
+                        if (dipole(ai)) then  ! Double amplitude & No momentum source term (only works for Planar)
+                            mass_src(j, k, l) = mass_src(j, k, l) + 2._wp*mom_src_diff/c
+                            E_src(j, k, l) = E_src(j, k, l) + 2._wp*mom_src_diff*c*gamma_mix
+                            cycle
+                        end if
+
+                        if (n == 0) then  ! 1D
+                            mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*sign(1._wp, dir(ai))  ! Left or right-going wave
+                        else if (p == 0) then  ! 2D
+                            if (support(ai) < 5) then  ! Planar
+                                mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*cos(dir(ai))
+                                mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*sin(dir(ai))
+                            else
+                                mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*cos(src_ang(i))
+                                mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*sin(src_ang(i))
+                            end if
+                        else  ! 3D
+                            if (support(ai) < 5) then  ! Planar
+                                mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*cos(dir(ai))
+                                mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*sin(dir(ai))
+                            else
+                                mom_src(1, j, k, l) = mom_src(1, j, k, l) + mom_src_diff*src_r(1, i)
+                                mom_src(2, j, k, l) = mom_src(2, j, k, l) + mom_src_diff*src_r(2, i)
+                                mom_src(3, j, k, l) = mom_src(3, j, k, l) + mom_src_diff*src_r(3, i)
+                            end if
+                        end if
+
+                        ! Update mass source term
+                        if (support(ai) < 5) then  ! Planar
+                            mass_src_diff = mom_src_diff/c
+                        else  ! Spherical or cylindrical support
+                            ! Mass source term must be calculated differently using a correction term for spherical and cylindrical
+                            ! support
+                            call s_source_temporal(sim_time, c, ai, mass_label, frequency_local, gauss_sigma_time_local, &
+                                                   & source_temporal, sum_BB)
+                            mass_src_diff = source_temporal*src_w(i)
+                        end if
+                        mass_src(j, k, l) = mass_src(j, k, l) + mass_src_diff
+
+                        ! Update energy source term
+                        E_src(j, k, l) = E_src(j, k, l) + mass_src_diff*c**2._wp*gamma_mix
+                    end do
+                    $:END_GPU_PARALLEL_LOOP()
+                end if
+            end do
         end do
 
         ! Update the rhs variables
-        $:GPU_PARALLEL_LOOP(private='[j, k, l]',collapse=3)
+        $:GPU_PARALLEL_LOOP(private='[j, k, l, q, myalpha_rho, myalpha, myRho, alpha_sum, alpha_rho_q, alpha_q, gamma_mix, &
+                            & mass_src_diff, rho_q, gamma_q, pi_inf_q, dpi_q, dgamma_q]', collapse=3)
         do l = 0, p
             do k = 0, n
                 do j = 0, m
-                    $:GPU_LOOP(parallelism='[seq]')
-                    do q = eqn_idx%cont%beg, eqn_idx%cont%end
-                        rhs_vf(q)%sf(j, k, l) = rhs_vf(q)%sf(j, k, l) + mass_src(j, k, l)
-                    end do
                     $:GPU_LOOP(parallelism='[seq]')
                     do q = eqn_idx%mom%beg, eqn_idx%mom%end
                         rhs_vf(q)%sf(j, k, l) = rhs_vf(q)%sf(j, k, l) + mom_src(q - eqn_idx%cont%end, j, k, l)
                     end do
                     rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, l) + e_src(j, k, l)
+
+                    if (mass_src(j, k, l) /= 0._wp .or. e_src(j, k, l) /= 0._wp) then
+                        ! Share of the source each fluid takes, myalpha_rho, so that the mixture receives mass_src once
+                        ! and an absent fluid none. One fluid, or bubbles_euler, whose mixture density is the liquid's
+                        ! (fluid 1) alone as in s_compute_mixture_coefficients: fluid 1 takes it all.
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do q = 1, num_fluids
+                            myalpha_rho(q) = 0._wp
+                        end do
+                        if (num_fluids == 1 .or. bubbles_euler) then
+                            myalpha_rho(1) = 1._wp
+                        else
+                            ! Local mass fraction, partial densities clipped at zero as without mpp_lim they can
+                            ! undershoot, so each share is in [0, 1]. Without a positive partial density the split is by
+                            ! volume fraction, clipped likewise, and without either it is equal: never dropped.
+                            myRho = 0._wp
+                            alpha_sum = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                myRho = myRho + max(q_cons_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l), 0._wp)
+                                alpha_sum = alpha_sum + max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)
+                            end do
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                if (myRho > 0._wp) then
+                                    myalpha_rho(q) = max(q_cons_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l), 0._wp)/myRho
+                                else if (alpha_sum > 0._wp) then
+                                    myalpha_rho(q) = max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)/alpha_sum
+                                else
+                                    myalpha_rho(q) = 1._wp/num_fluids
+                                end if
+                            end do
+                        end if
+
+                        ! Six-equation model: e_src = Gamma_mix*dp, so phase q takes its alpha_q*Gamma_q share and every
+                        ! phasic pressure rises by dp, as the mixture's does. Weights in myalpha.
+                        if (model_eqns == model_eqns_6eq) then
+                            gamma_mix = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                alpha_rho_q = q_cons_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l)
+                                alpha_q = max(q_cons_vf(eqn_idx%adv%beg + q - 1)%sf(j, k, l), 0._wp)
+                                call s_phase_coefficients(alpha_rho_q, alpha_q, q, rho_q, gamma_q, pi_inf_q, dpi_q, dgamma_q)
+                                myalpha(q) = alpha_q*gamma_q
+                                gamma_mix = gamma_mix + myalpha(q)
+                            end do
+                            $:GPU_LOOP(parallelism='[seq]')
+                            do q = 1, num_fluids
+                                if (gamma_mix > 0._wp) then
+                                    myalpha(q) = myalpha(q)/gamma_mix
+                                else
+                                    myalpha(q) = 1._wp/num_fluids
+                                end if
+                            end do
+                        end if
+
+                        $:GPU_LOOP(parallelism='[seq]')
+                        do q = 1, num_fluids
+                            mass_src_diff = mass_src(j, k, l)*myalpha_rho(q)
+                            rhs_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, l) = rhs_vf(eqn_idx%cont%beg + q - 1)%sf(j, k, &
+                                   & l) + mass_src_diff
+                            ! The added mass carries its formation energy, as E carries sum(alpha_rho_q*qv_q)
+                            rhs_vf(eqn_idx%E)%sf(j, k, l) = rhs_vf(eqn_idx%E)%sf(j, k, l) + qvs(q)*mass_src_diff
+                            if (model_eqns == model_eqns_6eq) then
+                                rhs_vf(eqn_idx%int_en%beg + q - 1)%sf(j, k, l) = rhs_vf(eqn_idx%int_en%beg + q - 1)%sf(j, k, &
+                                       & l) + e_src(j, k, l)*myalpha(q) + qvs(q)*mass_src_diff
+                            end if
+                        end do
+                    end if
                 end do
             end do
         end do
@@ -392,164 +476,144 @@ contains
 
     end subroutine s_source_temporal
 
-    !> Pre-compute non-zero spatial source weights before time-stepping
+    !> Pre-compute the level-0 source points (row 0) before time-stepping.
     impure subroutine s_precalculate_acoustic_spatial_sources
 
-        integer             :: j, k, l, ai
-        integer             :: count
-        integer             :: dim
-        integer             :: sidx_supp(3), lo_loc, hi_loc, kb
-        real(wp)            :: source_spatial, angle, xyz_to_r_ratios(3)
-        real(wp), parameter :: threshold = 1.e-10_wp
+        integer :: ai
 
-        if (n == 0) then
-            dim = 1
-        else if (p == 0) then
-            dim = 2
-        else
-            dim = 3
-        end if
+        ! level 0's cell, which sets the kernel width on every AMR level
 
-        @:ALLOCATE(source_spatials_num_points(1:num_source))
-        @:ALLOCATE(source_spatials(1:num_source))
-
-        do ai = 1, num_source
-            ! First pass: Count the number of points for each source
-            count = 0
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
-                        call s_source_spatial(j, k, l, loc_acoustic(:,ai), ai, source_spatial, angle, xyz_to_r_ratios)
-                        if (abs(source_spatial) < threshold) cycle
-                        count = count + 1
-                    end do
-                end do
-            end do
-            source_spatials_num_points(ai) = count
-
-            ! Allocate arrays with the correct size
-
-            @:ALLOCATE(source_spatials(ai)%coord(1:3, 1:count))
-            @:ALLOCATE(source_spatials(ai)%val(1:count))
-            @:ALLOCATE(source_spatials(ai)%angle(1:count))
-            @:ALLOCATE(source_spatials(ai)%xyz_to_r_ratios(1:3, 1:count))
-
-            @:ACC_SETUP_source_spatials(source_spatials(ai))
-
-            ! Second pass: Store the values
-            count = 0  ! Reset counter
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
-                        call s_source_spatial(j, k, l, loc_acoustic(:,ai), ai, source_spatial, angle, xyz_to_r_ratios)
-                        if (abs(source_spatial) < threshold) cycle
-                        count = count + 1
-                        source_spatials(ai)%coord(1, count) = j
-                        source_spatials(ai)%coord(2, count) = k
-                        source_spatials(ai)%coord(3, count) = l
-                        source_spatials(ai)%val(count) = source_spatial
-                        if (support(ai) >= 5) then
-                            if (dim == 2) source_spatials(ai)%angle(count) = angle
-                            if (dim == 3) source_spatials(ai)%xyz_to_r_ratios(1:3,count) = xyz_to_r_ratios
-                        end if
-                    end do
-                end do
-            end do
-
-            if (source_spatials_num_points(ai) /= count) then
-                call s_mpi_abort('Fatal Error: Inconsistent allocation of source_spatials')
-            end if
-
-            ! The AMR fine advance skips the acoustic source (the spatials above are coarse-grid
-            ! cell indices), so a static fine block overlapping the support would silently drop
-            ! the source inside the block - abort instead. Emitted waves still enter the block
-            ! through the coarse/fine coupling; only the support itself must stay coarse-only.
-            ! sidx_supp is the bounds-safe start offset: start_idx is allocated (1:num_dims) and
-            ! Fortran .or. does not short-circuit, so raw start_idx(2:3) reads are out of bounds
-            ! in 1D/2D.
-            if (amr) then
-                sidx_supp = 0
-                sidx_supp(1) = start_idx(1)
-                if (n_glb > 0) sidx_supp(2) = start_idx(2)
-                if (p_glb > 0) sidx_supp(3) = start_idx(3)
-                ! check every ACTIVE block region (this covers the user-placed initial block AND
-                ! restart-restored regridded boxes - a source moved between write and restart could
-                ! otherwise overlap a restored block and silently drop the source inside it)
-                do kb = 1, amr_num_blocks
-                    do j = 1, count
-                        if (int(source_spatials(ai)%coord(1, j)) + sidx_supp(1) >= amr_region_lo_all(1, &
-                            & kb) .and. int(source_spatials(ai)%coord(1, j)) + sidx_supp(1) <= amr_region_hi_all(1, &
-                            & kb) .and. (n_glb == 0 .or. (int(source_spatials(ai)%coord(2, &
-                            & j)) + sidx_supp(2) >= amr_region_lo_all(2, kb) .and. int(source_spatials(ai)%coord(2, &
-                            & j)) + sidx_supp(2) <= amr_region_hi_all(2, &
-                            & kb))) .and. (p_glb == 0 .or. (int(source_spatials(ai)%coord(3, &
-                            & j)) + sidx_supp(3) >= amr_region_lo_all(3, kb) .and. int(source_spatials(ai)%coord(3, &
-                            & j)) + sidx_supp(3) <= amr_region_hi_all(3, kb)))) then
-                            call s_mpi_abort('amr with acoustic_source: the source support overlaps a fine block; ' &
-                                             & // 'the source acts on the coarse grid only - move the source or the block apart')
-                        end if
-                    end do
-                end do
-
-                ! global support bounding box (all ranks agree): the dynamic regrid suppresses tags
-                ! and clips candidate boxes against it so fine blocks never cover the source
-                do j = 1, 3
-                    lo_loc = huge(1); hi_loc = -huge(1)
-                    do k = 1, count
-                        lo_loc = min(lo_loc, int(source_spatials(ai)%coord(j, k)) + sidx_supp(j))
-                        hi_loc = max(hi_loc, int(source_spatials(ai)%coord(j, k)) + sidx_supp(j))
-                    end do
-                    call s_mpi_allreduce_integer_min(lo_loc, acoustic_supp_lo(j, ai))
-                    call s_mpi_allreduce_integer_max(hi_loc, acoustic_supp_hi(j, ai))
-                end do
-            end if
-
-            if (count > 0) then
-                $:GPU_UPDATE(device='[source_spatials(ai)%coord]')
-                $:GPU_UPDATE(device='[source_spatials(ai)%val]')
-                if (support(ai) >= 5) then
-                    if (dim == 2) then
-                        $:GPU_UPDATE(device='[source_spatials(ai)%angle]')
-                    end if
-                    if (dim == 3) then
-                        $:GPU_UPDATE(device='[source_spatials(ai)%xyz_to_r_ratios]')
-                    end if
-                end if
-            end if
-        end do
+        dl0(1) = dx(0)
+        if (n > 0) dl0(2) = dy(0)
+        if (p > 0) dl0(3) = dz(0)
+        h_n = 0
+        call s_acoustic_src_add_frame(0)
+        call s_acoustic_src_publish()
 
 #ifdef MFC_DEBUG
         do ai = 1, num_source
-            write (*, '(A,I2,A,I8,A)') 'Acoustic source ', ai, ' has ', source_spatials_num_points(ai), &
+            write (*, '(A,I2,A,I8,A)') 'Acoustic source ', ai, ' has ', src_ptr(ai + 1, 0) - src_ptr(ai, 0), &
                    & ' grid points with non-zero source term'
         end do
 #endif
 
     end subroutine s_precalculate_acoustic_spatial_sources
 
-    !> Compute the spatial support of the acoustic source
+    !> Append the non-zero source points of the installed grid frame as row `row` (0: level 0; b > 0: block b). row < 0 first drops
+    !! every block row.
+    impure subroutine s_acoustic_src_add_frame(row)
+
+        integer, intent(in) :: row
+        integer             :: j, k, l, ai
+        real(wp)            :: w, angle, xyz_to_r_ratios(3)
+        real(wp), parameter :: threshold = 1.e-10_wp
+
+        if (row < 0) then
+            h_n = src_ptr(num_source + 1, 0) - 1
+            if (size(src_ptr, 2) > 1) src_ptr(:,1:) = 1
+            return
+        end if
+        do ai = 1, num_source
+            src_ptr(ai, row) = h_n + 1
+            do l = 0, p
+                do k = 0, n
+                    do j = 0, m
+                        angle = 0._wp; xyz_to_r_ratios = 0._wp
+                        call s_source_spatial(j, k, l, loc_acoustic(:,ai), ai, w, angle, xyz_to_r_ratios)
+                        if (abs(w) >= threshold) call s_push_point([j, k, l], w, angle, xyz_to_r_ratios)
+                    end do
+                end do
+            end do
+        end do
+        src_ptr(num_source + 1, row) = h_n + 1
+
+    end subroutine s_acoustic_src_add_frame
+
+    !> Append one source point to the host staging, growing it by doubling.
+    impure subroutine s_push_point(ijk, w, angle, r)
+
+        integer, intent(in)                   :: ijk(3)
+        real(wp), intent(in)                  :: w, angle, r(3)
+        integer, allocatable, dimension(:,:)  :: tij
+        real(wp), allocatable, dimension(:)   :: tw, ta
+        real(wp), allocatable, dimension(:,:) :: tr
+
+        if (.not. allocated(h_w)) allocate (h_ij(3, 64), h_w(64), h_ang(64), h_r(3, 64))
+        if (h_n == size(h_w)) then
+            allocate (tij(3, 2*h_n), tw(2*h_n), ta(2*h_n), tr(3, 2*h_n))
+            tij(:,1:h_n) = h_ij; tw(1:h_n) = h_w; ta(1:h_n) = h_ang; tr(:,1:h_n) = h_r
+            call move_alloc(tij, h_ij); call move_alloc(tw, h_w); call move_alloc(ta, h_ang); call move_alloc(tr, h_r)
+        end if
+        h_n = h_n + 1
+        h_ij(:,h_n) = ijk; h_w(h_n) = w; h_ang(h_n) = angle; h_r(:,h_n) = r
+
+    end subroutine s_push_point
+
+    !> Copy the staged points of every row to the device.
+    impure subroutine s_acoustic_src_publish()
+
+        integer :: np
+
+        np = max(h_n, 1)
+        if (allocated(src_w)) then
+            @:DEALLOCATE(src_ij, src_w, src_ang, src_r)
+        end if
+        @:ALLOCATE(src_ij(1:3, 1:np), src_w(1:np), src_ang(1:np), src_r(1:3, 1:np))
+        src_ij = 0; src_w = 0._wp; src_ang = 0._wp; src_r = 0._wp
+        if (h_n > 0) then
+            src_ij(:,1:h_n) = h_ij(:,1:h_n); src_w(1:h_n) = h_w(1:h_n); src_ang(1:h_n) = h_ang(1:h_n); src_r(:,1:h_n) = h_r(:,1:h_n)
+        end if
+        $:GPU_UPDATE(device='[src_ij, src_w, src_ang, src_r]')
+
+    end subroutine s_acoustic_src_publish
+
+    !> Spatial weight of source ai in cell (j, k, l). With amr, or with acoustic(ai)%support_width, the kernel width is fixed by the
+    !! level-0 cell and the weight is the kernel's cell average (3-point Gauss-Legendre per dimension), so every level samples one
+    !! continuous kernel and a coarse cell's weight is the mean of its children's; otherwise the kernel is sampled at the cell
+    !! center with the local cell's width. The angle and [xyz]/r ratios are taken at the cell center.
     subroutine s_source_spatial(j, k, l, loc, ai, source, angle, xyz_to_r_ratios)
 
         integer, intent(in)                :: j, k, l, ai
         real(wp), dimension(3), intent(in) :: loc
         real(wp), intent(out)              :: source, angle, xyz_to_r_ratios(3)
-        real(wp)                           :: sig, r(3)
+        !> Gauss-Legendre nodes +/-sqrt(3/5) as a literal: nvfortran rejects sqrt in this initializer
+        real(wp), parameter :: gx(3) = [-0.774596669241483377_wp, 0._wp, 0.774596669241483377_wp], gw(3) = [5._wp, 8._wp, &
+             & 5._wp]/18._wp
+        real(wp) :: sig, r(3), h(3), wq, sq, aq, xq(3), xd(3)
+        integer  :: a, b, c, nb, nc
+        logical  :: avg
 
-        ! Calculate sig spatial support width
-
-        if (n == 0) then
-            sig = dx(j)
-        else if (p == 0) then
-            sig = maxval((/dx(j), dy(k)/))
-        else
-            sig = maxval((/dx(j), dy(k), dz(l)/))
-        end if
-        sig = sig*acoustic_spatial_support_width
-
-        ! Calculate displacement from acoustic source location
-        r(1) = x_cc(j) - loc(1)
+        h = 0._wp; h(1) = dx(j)
+        if (n > 0) h(2) = dy(k)
+        if (p > 0) h(3) = dz(l)
+        avg = amr .or. .not. f_is_default(acoustic(ai)%support_width)
+        sig = sup_w(ai)*maxval(merge(dl0, h, amr))
+        r = 0._wp; r(1) = x_cc(j) - loc(1)
         if (n /= 0) r(2) = y_cc(k) - loc(2)
         if (p /= 0) r(3) = z_cc(l) - loc(3)
+        call s_source_point(ai, sig, r, source, angle, xyz_to_r_ratios)
+        if (.not. avg) return
+        nb = merge(3, 1, n > 0); nc = merge(3, 1, p > 0)
+        source = 0._wp
+        do c = 1, nc
+            do b = 1, nb
+                do a = 1, 3
+                    wq = gw(a)*merge(gw(b), 1._wp, n > 0)*merge(gw(c), 1._wp, p > 0)
+                    xq = r + 0.5_wp*h*[gx(a), merge(gx(b), 0._wp, n > 0), merge(gx(c), 0._wp, p > 0)]
+                    call s_source_point(ai, sig, xq, sq, aq, xd)
+                    source = source + wq*sq
+                end do
+            end do
+        end do
+
+    end subroutine s_source_spatial
+
+    !> Kernel of source ai of width sig at displacement r from the source location.
+    subroutine s_source_point(ai, sig, r, source, angle, xyz_to_r_ratios)
+
+        integer, intent(in)   :: ai
+        real(wp), intent(in)  :: sig, r(3)
+        real(wp), intent(out) :: source, angle, xyz_to_r_ratios(3)
 
         if (any(support(ai) == (/1, 2, 3, 4/))) then
             call s_source_spatial_planar(ai, sig, r, source)
@@ -559,7 +623,7 @@ contains
             call s_source_spatial_transducer_array(ai, sig, r, source, angle, xyz_to_r_ratios)
         end if
 
-    end subroutine s_source_spatial
+    end subroutine s_source_point
 
     !> Compute the spatial support for planar acoustic sources in 1D, 2D, and 3D
     subroutine s_source_spatial_planar(ai, sig, r, source)

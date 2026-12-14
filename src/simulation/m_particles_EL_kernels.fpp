@@ -446,7 +446,8 @@ contains
             CD_prime = fqs_fluct_old(1)*avec(1) + fqs_fluct_old(2)*avec(2) + fqs_fluct_old(3)*avec(3)
             CD_frac = CD_prime/max(sigD, tiny_positive)
         else
-            avec = [1._wp, 0._wp, 0._wp]
+            ! element-wise, not [1, 0, 0]: NVHPC 26.11 leaves device constructor constants undefined (@z_c_N)
+            avec(1) = 1._wp; avec(2) = 0._wp; avec(3) = 0._wp
             CD_prime = 0._wp
             sigD = 0._wp
             CD_frac = 0._wp
@@ -460,9 +461,9 @@ contains
         ! Build orthonormal basis: eunit = x unless avec is within ~26 deg of x, so |avec x eunit| >= 0.43. The switch at
         ! |avec(1)| = 0.9 is kept off the axes and diagonals, where a roundoff-level tie would make the choice platform-dependent
         if (abs(avec(1)) <= 0.9_wp) then
-            eunit = [1._wp, 0._wp, 0._wp]
+            eunit(1) = 1._wp; eunit(2) = 0._wp; eunit(3) = 0._wp
         else
-            eunit = [0._wp, 1._wp, 0._wp]
+            eunit(1) = 0._wp; eunit(2) = 1._wp; eunit(3) = 0._wp
         end if
 
         ! bvec = avec x eunit

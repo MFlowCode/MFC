@@ -151,9 +151,9 @@ contains
         real(wp) :: n_tait, B_tait, qv_bub
         real(wp) :: chi_vw_l, k_mw_l, rho_mw_l     !< Per-thread bubble-wall scratch (avoid module-scalar race)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-            real(wp), dimension(3) :: Rtmp, Vtmp
-            real(wp), dimension(3) :: myalpha, myalpha_rho
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
+            real(wp), dimension(amd_nb_max)         :: Rtmp, Vtmp
+            real(wp), dimension(amd_num_fluids_max) :: myalpha, myalpha_rho
         #:else
             real(wp), dimension(nb)         :: Rtmp, Vtmp
             real(wp), dimension(num_fluids) :: myalpha, myalpha_rho
@@ -266,14 +266,14 @@ contains
                             ! Adaptive time stepping
                             if (adap_dt) then
                                 adap_dt_stop = f_advance_step(myRho, myP, myR, myV, R0(q), pb_local, pbdot, alf, n_tait, B_tait, &
-                                                              & bub_adv_src(j, k, l), divu_in%sf(j, k, l), dmBub_id, dmMass_v, &
-                                                              & dmMass_n, dmBeta_c, dmBeta_t, dmCson)
+                                                              & bub_adv_src(j, k, l), real(divu_in%sf(j, k, l), kind=wp), &
+                                                              & dmBub_id, dmMass_v, dmMass_n, dmBeta_c, dmBeta_t, dmCson)
 
                                 q_cons_vf(rs(q))%sf(j, k, l) = nbub*myR
                                 q_cons_vf(vs(q))%sf(j, k, l) = nbub*myV
                             else
                                 rddot = f_rddot(myRho, myP, myR, myV, R0(q), pb_local, pbdot, alf, n_tait, B_tait, bub_adv_src(j, &
-                                                & k, l), divu_in%sf(j, k, l), dmCson)
+                                                & k, l), real(divu_in%sf(j, k, l), kind=wp), dmCson)
                                 bub_v_src(j, k, l, q) = nbub*rddot
                                 bub_r_src(j, k, l, q) = q_cons_vf(vs(q))%sf(j, k, l)
                             end if

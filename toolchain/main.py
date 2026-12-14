@@ -8,7 +8,7 @@ import signal
 
 # Only import what's needed for startup - other modules are loaded lazily
 from mfc import args, lock, state
-from mfc.common import MFC_LOGO, MFC_ROOT_DIR, MFCException, does_command_exist, format_list_to_string, quit, setup_debug_logging
+from mfc.common import MFC_LOGO, MFC_ROOT_DIR, MFCException, does_command_exist, format_list_to_string, kill_self, setup_debug_logging
 from mfc.printer import cons
 from mfc.state import ARG
 
@@ -107,7 +107,7 @@ def __print_greeting():
         f"[bold]{host_line}[/bold]",
         "-" * len(host_line),
         "",
-        f"[bold]--jobs [magenta]{ARG('jobs')}[/magenta][/bold]",
+        f"[bold]--jobs [magenta]{ARG('jobs') or 'auto'}[/magenta][/bold]",
         f"[bold]{' '.join(state.gCFG.make_options())}[/bold]",
         targets_line if ARG("command") != "test" else "",
         "",
@@ -241,9 +241,9 @@ if __name__ == "__main__":
 
 [bold red]Error[/bold red]: {str(exc)}
 """)
-        quit(signal.SIGTERM)
+        kill_self(signal.SIGTERM)
     except KeyboardInterrupt:
-        quit(signal.SIGTERM)
+        kill_self(signal.SIGTERM)
     except Exception as exc:
         cons.reset()
         cons.print_exception()
@@ -253,4 +253,4 @@ if __name__ == "__main__":
 [bold red]ERROR[/bold red]: An unexpected exception occurred: {str(exc)}
 """)
 
-        quit(signal.SIGTERM)
+        kill_self(signal.SIGTERM)

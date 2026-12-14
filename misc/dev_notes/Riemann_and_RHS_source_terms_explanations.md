@@ -47,20 +47,20 @@ There are four face arrays, plus one that is local-only:
 
 | Array (x-sweep) | Content | Finalized to | Read by `m_rhs` as |
 |------------------|---------|-------------|---------------------|
-| `flux_rsx_vf(j,k,l, 1:sys_size)` | Conservative face flux $\hat{F}$ | `flux_vf` | `flux_n(dir)%vf(i)` |
-| `flux_src_rsx_vf(j,k,l, adv%beg:...)` | NC advection handoff (overloaded, see §1) | `flux_src_vf` | `flux_src_n(dir)%vf(...)` |
-| `nc_iface_vel_rsx_vf(j,k,l, 1:num_dims)` | Face velocities for NC terms that `flux_src` cannot carry (see §3.3) | `nc_iface_vel_vf` | `nc_iface_vel_n(dir)%vf(...)` |
-| `flux_gsrc_rsx_vf(j,k,l, 1:sys_size)` | Geometric source flux (axisym/3D-cyl only) | `flux_gsrc_vf` | `flux_gsrc_n(dir)%vf(i)` |
-| `vel_src_rsx_vf(j,k,l, 1:num_vels)` | HLLC star-state face velocities (local only) | — | Not directly; used by viscous/capillary source builders |
+| `flux_rs_vf(j,k,l, 1:sys_size)` | Conservative face flux $\hat{F}$ | `flux_vf` | `flux_n(dir)%vf(i)` |
+| `flux_src_rs_vf(j,k,l, adv%beg:...)` | NC advection handoff (overloaded, see §1) | `flux_src_vf` | `flux_src_n(dir)%vf(...)` |
+| `nc_iface_vel_rs_vf(j,k,l, 1:num_dims)` | Face velocities for NC terms that `flux_src` cannot carry (see §3.3) | `nc_iface_vel_vf` | `nc_iface_vel_n(dir)%vf(...)` |
+| `flux_gsrc_rs_vf(j,k,l, 1:sys_size)` | Geometric source flux (axisym/3D-cyl only) | `flux_gsrc_vf` | `flux_gsrc_n(dir)%vf(i)` |
+| `vel_src_rs_vf(j,k,l, 1:num_vels)` | HLLC star-state face velocities (local only) | — | Not directly; used by viscous/capillary source builders |
 
 In addition, `flux_src_vf(mom%beg:E)` carries viscous/capillary momentum-energy
-source fluxes, but these are **not** copied from `flux_src_rsx_vf`. They are
+source fluxes, but these are **not** copied from `flux_src_rs_vf`. They are
 built directly in physical space by `s_compute_viscous_source_flux` and
 `s_compute_capillary_source_flux`.
 
 ## 3. Array Details
 
-### 3.1 `flux_src_rsx_vf` overloading
+### 3.1 `flux_src_rs_vf` overloading
 
 | Slot | `adv_src_mode_alpha_iface` (HLL M1) | `adv_src_mode_vel_iface` (HLL M2 / HLLC) | `adv_src_mode_none` (HLLD) | Finalized? |
 |------|------|------|------|------|
@@ -71,7 +71,7 @@ When `adv_src_mode_vel_iface` is active, `flux_src_n(dir)%vf(adv%beg+1:adv%end)`
 pointer-aliased to `flux_src_n(dir)%vf(adv%beg)` in `m_rhs.fpp`, so the RHS loop
 reads the same shared velocity for all alpha equations without branching.
 
-### 3.2 `vel_src_rsx_vf`
+### 3.2 `vel_src_rs_vf`
 
 Local to the Riemann solver — never finalized. Stores HLLC star-state face
 velocities. Used by:
@@ -81,7 +81,7 @@ velocities. Used by:
 - HLLC advection export: the normal component is copied to
   `flux_src_rs(adv%beg)` as the exported $\Psi_u$
 
-### 3.3 `nc_iface_vel_rsx_vf`
+### 3.3 `nc_iface_vel_rs_vf`
 
 A second face-velocity export channel, independent of `flux_src`. Stores
 $F_\text{HLL}(U{=}1,\,F{=}u_i)$ for all `num_dims` velocity components in
@@ -106,7 +106,7 @@ NC source terms need:
 For HLLC hypo ADC, the code updates all three export channels consistently:
 `vel_src_rs`, `flux_src_rs(adv%beg)`, and `nc_iface_vel_rs`.
 
-### 3.4 `flux_gsrc_rsx_vf`
+### 3.4 `flux_gsrc_rs_vf`
 
 Geometric source flux for cylindrical coordinates. Only active for the y-sweep
 (axisymmetric, `cyl_coord`) and z-sweep (3D cylindrical, `grid_geometry == 3`).

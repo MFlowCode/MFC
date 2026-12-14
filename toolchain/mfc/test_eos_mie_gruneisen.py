@@ -7,7 +7,9 @@ rho e = Gamma p + Pi form. These tests pin the maths that mapping rests on, with
 import pytest
 
 from mfc.eos import (
+    ISENTROPE_RTOL,
     coefficients_from_curve,
+    density_on_isentrope,
     eos_coefficients,
     isentrope_rk4,
     jwl_coefficients,
@@ -250,3 +252,30 @@ def test_vinet_coefficients_uses_the_variable_gruneisen():
     old = coefficients_from_curve(rho, vinet_reference(rho, RHO0, k0, k0p), g0)
     assert gamma != pytest.approx(old[0], rel=1e-6)
     assert pi != pytest.approx(old[1], rel=1e-6)
+
+
+def _variable_gruneisen(rho):
+    return eos_coefficients(rho, RHO0, C0, S, G0, 1.0)
+
+
+@pytest.mark.parametrize("xi", [0.5, 1.2, 1.35, 1.45])
+def test_density_on_isentrope_converges_past_four_steps(xi):
+    """Manufactured: p_to from the RK4 isentrope of a Hugoniot reference with Gamma_G(rho), which has no closed form. Four
+    Newton steps (the old fixed count) leave ~1e-9 relative error here; stopping on the tolerance recovers rho."""
+    rho_star = xi * RHO0
+    p_to = isentrope_rk4(_variable_gruneisen, RHO0, 1e8, rho_star)
+    rho, resid, steps = density_on_isentrope(_variable_gruneisen, RHO0, 1e8, p_to)
+    assert resid <= ISENTROPE_RTOL
+    assert steps > 4
+    assert rho == pytest.approx(rho_star, rel=1e-13)
+    rho4, _, _ = density_on_isentrope(_variable_gruneisen, RHO0, 1e8, p_to, max_iter=4)
+    assert abs(rho4 / rho_star - 1.0) > 1e-10
+
+
+def test_density_on_isentrope_cap_returns_last_iterate():
+    """On the cap the last iterate comes back positive, with its relative step above the tolerance for the caller to report."""
+    p_to = isentrope_rk4(_variable_gruneisen, RHO0, 1e8, 0.3 * RHO0)
+    rho, resid, steps = density_on_isentrope(_variable_gruneisen, RHO0, 1e8, p_to, max_iter=2)
+    assert steps == 2
+    assert resid > ISENTROPE_RTOL
+    assert RHO0 / 1.5**2 <= rho < RHO0

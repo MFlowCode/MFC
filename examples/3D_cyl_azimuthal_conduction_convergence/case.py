@@ -6,7 +6,8 @@
 # Ideal gas with T = p / ((Gamma - 1) * rho * cv), so setting
 #     rho(r, theta) = RHO0 / (1 + A * (r/R)**2 * cos(theta))
 # gives exactly T = T0 * (1 + A * (r/R)**2 * cos(theta)) with T0 = p / ((Gamma-1)*RHO0*cv).
-# That profile is single-valued and smooth on the axis, and its cylindrical Laplacian is
+# That profile is single-valued on the axis but only C1 there (r**2*cos(theta) = y*sqrt(y**2 + z**2)),
+# so it does not verify the axis cell. Its cylindrical Laplacian is
 #     (1/r) d/dr (r dT/dr) + (1/r**2) d2T/dtheta2 = 4*A*T0*cos(theta)/R**2 - A*T0*cos(theta)/R**2
 #                                                 = 3*A*T0*cos(theta)/R**2,
 # independent of r. The radial half is exact on the uniform 3D cylindrical r-grid (T is quadratic

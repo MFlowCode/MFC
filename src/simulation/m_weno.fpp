@@ -17,7 +17,8 @@ module m_weno
     use m_helper_basic, only: f_optional_true
     use m_nvtx
 
-    private; public :: s_initialize_weno_module, s_finalize_weno_module, s_weno, s_pack_weno_input_arr
+    private; public :: s_initialize_weno_module, s_finalize_weno_module, s_weno, s_pack_weno_input_arr, s_weno_fine_weights, &
+        & s_weno_update_coefficients_y
 
     !> @name The cell-average variables that will be WENO-reconstructed unpacked into an array for performance
     !> @{
@@ -80,6 +81,7 @@ module m_weno
     !! s_compute_weno_coefficients still uses the true is*_weno and replicates the last computed cell into the tail. Identical to
     !! is*_weno unless amr_max_grid_size pins a cap larger than the subdomain.
     type(int_bounds_info) :: is1_weno_a, is2_weno_a, is3_weno_a
+    real(wp), allocatable :: nw_sv(:,:,:,:)  !< coarse ideal weights at the null_weights edit, parked while a fine frame runs
 #ifndef __NVCOMPILER_GPU_UNIFIED_MEM
     $:GPU_DECLARE(create='[is1_weno, is2_weno, is3_weno]')
 #endif
@@ -126,6 +128,7 @@ contains
         ! differences (dvd) not the values themselves
 
         call s_compute_weno_coefficients(1, is1_weno)
+        if (null_weights) allocate (nw_sv(0:weno_num_stencils,4, 2, 3))
 
         ! Only MP-WENO and THINC read the packed copy; the reconstruction kernels read v_vf directly
         if (mp_weno .or. int_comp > 0) then
@@ -182,6 +185,17 @@ contains
         call s_compute_weno_coefficients(3, is3_weno)
 
     end subroutine s_initialize_weno_module
+
+    !> Recompute the y-direction coefficients for the installed grid: an AMR frame on a non-uniform radial grid (amr_cyl).
+    impure subroutine s_weno_update_coefficients_y()
+
+        type(int_bounds_info) :: is
+
+        if (.not. allocated(poly_coef_cbL_y)) return  ! not WENO, or 1D
+        is%beg = -buff_size; is%end = n + buff_size
+        call s_compute_weno_coefficients(2, is)
+
+    end subroutine s_weno_update_coefficients_y
 
     !> Compute WENO polynomial coefficients, ideal weights, and smoothness indicators for a given direction
     subroutine s_compute_weno_coefficients(weno_dir, is)
@@ -892,6 +906,34 @@ contains
 
     end subroutine s_compute_weno_coefficients
 
+    !> amr: refined blocks stay inside the domain, so fine frames must not see the null_weights edit at bc = -4 (columns 0, 1, s-1
+    !! and s of the coarse tables). fine: park those columns and install the unedited uniform-grid weights of the subdomain tail;
+    !! .not. fine: put the coarse columns back. Call with the coarse extents installed.
+    impure subroutine s_weno_fine_weights(fine)
+
+        logical, intent(in) :: fine
+        integer             :: c(4), k, u
+
+        if (.not. allocated(nw_sv)) return
+        #:for D, XYZ, E in [(1, 'x', 'm'), (2, 'y', 'n'), (3, 'z', 'p')]
+            if (${E}$ > 0 .and. any([bc_${XYZ}$%beg, bc_${XYZ}$%end] == BC_RIEMANN_EXTRAP)) then
+                c = [0, 1, ${E}$ - 1, ${E}$]; u = ubound(d_cbL_${XYZ}$, 2)
+                if (fine) then
+                    do k = 1, 4
+                        nw_sv(:,k, 1, ${D}$) = d_cbL_${XYZ}$ (:,c(k)); nw_sv(:,k, 2, ${D}$) = d_cbR_${XYZ}$ (:,c(k))
+                        d_cbL_${XYZ}$ (:,c(k)) = d_cbL_${XYZ}$ (:,u); d_cbR_${XYZ}$ (:,c(k)) = d_cbR_${XYZ}$ (:,u)
+                    end do
+                else
+                    do k = 4, 1, -1  ! reverse: a repeated column (tiny subdomain) gets its first, unedited save
+                        d_cbL_${XYZ}$ (:,c(k)) = nw_sv(:,k, 1, ${D}$); d_cbR_${XYZ}$ (:,c(k)) = nw_sv(:,k, 2, ${D}$)
+                    end do
+                end if
+                $:GPU_UPDATE(device='[d_cbL_' + XYZ + ', d_cbR_' + XYZ + ']')
+            end if
+        #:endfor
+
+    end subroutine s_weno_fine_weights
+
     subroutine s_pack_weno_input_arr(v_vf)
 
         type(scalar_field), dimension(1:), intent(in) :: v_vf
@@ -922,10 +964,10 @@ contains
         type(int_bounds_info), intent(in)                                                      :: is1_weno_d, is2_weno_d, is3_weno_d
         logical, optional, intent(in)                                                          :: packed  !< v_rs_weno holds v_vf
 
-        ! Non-case-optimized amdflang sizes these 0:4 (weno_num_stencils is not constant): whole-array ops span all five entries, so
-        ! unused ones are zeroed (alpha) or the op is sliced (WENO5)
+        ! Non-case-optimized FIXED_BOUNDS builds size these 0:4 (weno_num_stencils is not constant): whole-array ops span all five
+        ! entries, so unused ones are zeroed (alpha) or the op is sliced (WENO5)
 
-        #:if not MFC_CASE_OPTIMIZATION and USING_AMD
+        #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
             real(wp), dimension(-3:2) :: dvd
             real(wp), dimension(0:4)  :: poly
             real(wp), dimension(0:4)  :: alpha
@@ -1621,6 +1663,7 @@ contains
         @:DEALLOCATE(poly_coef_cbL_x, poly_coef_cbR_x)
         @:DEALLOCATE(d_cbL_x, d_cbR_x)
         @:DEALLOCATE(beta_coef_x)
+        if (allocated(nw_sv)) deallocate (nw_sv)
 
         ! Deallocating WENO coefficients in y-direction
         if (n == 0) return

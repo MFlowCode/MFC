@@ -12,8 +12,9 @@ module m_amr_exchange
 
     use m_derived_types
     use m_global_parameters
+    use m_amr_cyl
     use m_mpi_proxy, only: s_mpi_abort  ! @:ASSERT expands to it
-    use m_amr_registers, only: s_amr_parent_foot
+    use m_amr_registers, only: s_amr_parent_foot, f_amr_cyl_child_w
     use m_phase_timing
     use m_amr_state
     use m_amr_wave
@@ -59,7 +60,7 @@ contains
         n1 = u1 - l1 + 1; n2 = u2 - l2 + 1; n3 = u3 - l3 + 1
         th = amr_par_theta
         $:GPU_PARALLEL_LOOP(collapse=4, copyout='[buf]', copyin='[th]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = l3, u3
                 do g2 = l2, u2
                     do g1 = l1, u1
@@ -84,7 +85,7 @@ contains
         l1 = bl(1); l2 = bl(2); l3 = bl(3); u1 = bh(1); u2 = bh(2); u3 = bh(3)
         th = amr_par_theta
         $:GPU_PARALLEL_LOOP(collapse=4, copyin='[th]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = l3, u3
                 do g2 = l2, u2
                     do g1 = l1, u1
@@ -104,9 +105,9 @@ contains
         impure subroutine s_amr_${SFX}$_box_device(${'q_coarse, ' if PK else ''}$bl, bh, ${'o1, o2, o3' if PK else 'off'}$, buf)
 
             #:if PK
-                type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-                integer, intent(in)                                 :: bl(3), bh(3), o1, o2, o3
-                real(wp), intent(inout), contiguous                 :: buf(:)
+                type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+                integer, intent(in)                                :: bl(3), bh(3), o1, o2, o3
+                real(wp), intent(inout), contiguous                :: buf(:)
             #:else
                 integer, intent(in)              :: bl(3), bh(3), off(3)
                 real(wp), intent(in), contiguous :: buf(:)
@@ -126,7 +127,7 @@ contains
             #:else
                 $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
             #:endif
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g3 = l3, u3
                     do g2 = l2, u2
                         do g1 = l1, u1
@@ -211,7 +212,7 @@ contains
 
         nanv = real(ieee_value(0._wp, ieee_quiet_nan), stp)
         $:GPU_PARALLEL_LOOP(collapse=4)
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g3 = 0, w3
                 do g2 = 0, w2
                     do g1 = 0, w1
@@ -229,15 +230,15 @@ contains
     !! fused kernel.
     impure subroutine s_amr_gather_own_rows(q_coarse, cg, o1, o2, o3)
 
-        type(scalar_field), dimension(sys_size), intent(in)    :: q_coarse
-        type(scalar_field), dimension(sys_size), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
-        integer, intent(in)                                    :: o1, o2, o3
-        integer                                                :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
+        type(scalar_field), dimension(amr_nst), intent(in)    :: q_coarse
+        type(scalar_field), dimension(amr_nst), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
+        integer, intent(in)                                   :: o1, o2, o3
+        integer                                               :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
 
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, g1, g2, g3]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g = 0, stot - 1
                 lo = 1; hi = nsl
                 do while (lo < hi)
@@ -276,7 +277,7 @@ contains
             amr_fx_pl(4:6,t) = w%bh(:,t) - w%bl(:,t) + 1
             amr_fx_pl(7, t) = w%off(t)
             amr_fx_pre(t) = e
-            e = e + sys_size*amr_fx_pl(4, t)*amr_fx_pl(5, t)*amr_fx_pl(6, t)
+            e = e + amr_nst*amr_fx_pl(4, t)*amr_fx_pl(5, t)*amr_fx_pl(6, t)
         end do
         amr_fx_pre(nt + 1) = e
 
@@ -301,11 +302,11 @@ contains
     !! wire bytes match the per-transfer packs.
     impure subroutine s_amr_fx_pack_box(q_coarse, t0, t1, o1, o2, o3, pl, pre, buf)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_coarse
-        integer, intent(in)                                 :: t0, t1, o1, o2, o3
-        integer, intent(in), contiguous                     :: pl(:,:), pre(:)
-        real(wp), intent(inout), contiguous                 :: buf(:)
-        integer                                             :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_coarse
+        integer, intent(in)                                :: t0, t1, o1, o2, o3
+        integer, intent(in), contiguous                    :: pl(:,:), pre(:)
+        real(wp), intent(inout), contiguous                :: buf(:)
+        integer                                            :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
 
         $:GPU_PARALLEL_LOOP(copyin='[pl, pre]', copyout='[buf]', private='[t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3]')
         do e = pre(t0) + 1, pre(t1 + 1)
@@ -358,11 +359,11 @@ contains
     !! plan rows 9:11.
     impure subroutine s_amr_fx_unpack(t0, t1, base, pl, pre, buf, cg)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
-        integer, intent(in)                                    :: t0, t1, base
-        integer, intent(in), contiguous                        :: pl(:,:), pre(:)
-        real(wp), intent(in), contiguous                       :: buf(:)
-        integer                                                :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
+        type(scalar_field), dimension(amr_nst), intent(inout) :: cg  !< amr_cg, passed so a regrown pool maps as an argument
+        integer, intent(in)                                   :: t0, t1, base
+        integer, intent(in), contiguous                       :: pl(:,:), pre(:)
+        real(wp), intent(in), contiguous                      :: buf(:)
+        integer                                               :: e, t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3
 
         $:GPU_PARALLEL_LOOP(copyin='[pl, pre, buf]', private='[t, lo, hi, md, r, n1, n2, n3, i, g1, g2, g3]')
         do e = pre(t0) + 1, pre(t1 + 1)
@@ -382,26 +383,118 @@ contains
 
     end subroutine s_amr_fx_unpack
 
+    !> Axisymmetric: the coarse conserved rows below the axis as the mirror of the rows above (radial momentum negated), so a
+    !! level-1 patch resting on the axis prolongs from them (the solver mirrors only the primitive ghosts).
+    impure subroutine s_amr_axis_mirror_cons(q)
+
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer                                               :: i, j, k, l, ivr
+        real(wp)                                              :: sg
+
+        ivr = eqn_idx%mom%beg + 1
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr]')
+        do i = 1, amr_nst
+            do l = idwbuff(3)%beg, idwbuff(3)%end
+                do j = 1, buff_size
+                    do k = idwbuff(1)%beg, idwbuff(1)%end
+                        sg = 1._wp; if (i == ivr) sg = -1._wp
+                        q(i)%sf(k, -j, l) = real(sg*real(q(i)%sf(k, j - 1, l), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_axis_mirror_cons
+
+    !> 3D cylindrical: the coarse conserved ghost layers a whole-azimuth patch reads, which the solver fills for the primitives
+    !! only: the theta ghosts as the periodic images (every rank holds the whole azimuth) and, on the axis ranks, the rows below the
+    !! axis as the rows above at theta+pi (radial and azimuthal momentum negated), as s_axis does for the primitives.
+    impure subroutine s_amr_cyl3_ghost_cons(q)
+
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q
+        integer                                               :: i, j, k, l, ivr, ivt, np, nh
+        real(wp)                                              :: sg
+
+        np = p + 1; nh = np/2
+        $:GPU_PARALLEL_LOOP(collapse=4, firstprivate='[np]')
+        do i = 1, amr_nst
+            do l = 1, buff_size
+                do k = idwbuff(2)%beg, idwbuff(2)%end
+                    do j = idwbuff(1)%beg, idwbuff(1)%end
+                        q(i)%sf(j, k, -l) = q(i)%sf(j, k, np - l)
+                        q(i)%sf(j, k, p + l) = q(i)%sf(j, k, l - 1)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (.not. amr_axis_rank) return
+        ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr, ivt, np, nh]')
+        do i = 1, amr_nst
+            do l = idwbuff(3)%beg, idwbuff(3)%end
+                do k = 1, buff_size
+                    do j = idwbuff(1)%beg, idwbuff(1)%end
+                        sg = 1._wp; if (i == ivr .or. i == ivt) sg = -1._wp
+                        q(i)%sf(j, -k, l) = real(sg*real(q(i)%sf(j, k - 1, modulo(l + nh, np)), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_cyl3_ghost_cons
+
+    !> Axisymmetric: the parent patch rows below the axis (parent-fine row amr_cpat_off(2) + g2 < 0) as the mirror of the rows above
+    !! (radial momentum negated), so a child near the axis prolongs as from s_amr_axis_mirror_cons on level 0.
+    impure subroutine s_amr_axis_mirror_patch(w1, w3)
+
+        integer, intent(in) :: w1, w3
+        integer             :: i, g1, g2, g3, ivr, o2
+        real(wp)            :: sg
+
+        ivr = eqn_idx%mom%beg + 1; o2 = amr_cpat_off(2)
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[sg]', firstprivate='[ivr, o2]')
+        do i = 1, amr_nst
+            do g3 = 0, w3
+                do g2 = 0, -1 - o2
+                    do g1 = 0, w1
+                        sg = 1._wp; if (i == ivr) sg = -1._wp
+                        amr_cg(i)%sf(g1, g2, g3) = real(sg*real(amr_cg(i)%sf(g1, -1 - g2 - 2*o2, g3), wp), stp)
+                    end do
+                end do
+            end do
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+    end subroutine s_amr_axis_mirror_patch
+
     !> Level-1 fill wave, exchange phase: each level-1 box's padded coarse patch (region +/- amr_cpat_mar) is assembled on its owner
     !! from the coarse owners, one message per peer; both sides derive the transfers from replicated metadata. Slices are
     !! ring-clipped to the hollow shell unless full (init, regrid). Consume with s_amr_l1_fill_consume per owned box ascending.
     impure subroutine s_amr_l1_fill_exchange(q_cons_coarse, full)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_coarse
-        logical, intent(in)                                    :: full
-        integer                                                :: k, r, idx, ix, owner, o1, o2, o3, lo, hi, kk
-        integer                                                :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), msl
-        integer                                                :: tb(3, 6), te(3, 6)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_coarse
+        logical, intent(in)                                   :: full
+        integer                                               :: k, r, idx, ix, owner, o1, o2, o3, lo, hi, kk
+        integer                                               :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), msl
+        integer                                               :: tb(3, 6), te(3, 6)
 
         amr_wcur = 1
         if (amr_num_blocks <= 0) return
+        if (amr_cyl3) then
+            call s_amr_cyl3_ghost_cons(q_cons_coarse)
+        else if (amr_axis_rank) then
+            call s_amr_axis_mirror_cons(q_cons_coarse)
+        end if
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
         call s_amr_wave_open(amr_wave, amr_band_stage_fill)
 
         call s_phase_tic(PH_GATHER)
         if (amr_seam_pairs_dirty .or. amr_seam_pairs_nblk /= amr_num_blocks) call s_amr_build_seam_pairs()
         ! the Lagrangian-overlap safety check must cover every level-1 block (mine included)
-        if (bubbles_lagrange) then
+        if (euler_lagrange .and. .not. lag_amr_on) then
             do k = 1, amr_num_blocks
                 if (amr_block_level(k) /= 1) cycle
                 call s_amr_select_slot(k)
@@ -508,12 +601,12 @@ contains
     !! ascending order: transfers are box-major, so k's are the next run at the cursor.
     impure subroutine s_amr_l1_fill_consume(q_cons_coarse, k, full)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_coarse
-        integer, intent(in)                                 :: k
-        logical, intent(in)                                 :: full
-        integer                                             :: o1, o2, o3, msl, isl
-        integer                                             :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3)
-        integer                                             :: tb(3, 6), te(3, 6)
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_cons_coarse
+        integer, intent(in)                                :: k
+        logical, intent(in)                                :: full
+        integer                                            :: o1, o2, o3, msl, isl
+        integer                                            :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3)
+        integer                                            :: tb(3, 6), te(3, 6)
 
         call s_phase_tic(PH_GATHER)
         o1 = amr_sidx(1); o2 = amr_sidx(2); o3 = amr_sidx(3)
@@ -547,7 +640,7 @@ contains
     !> Per-stage level-1 fill: the wave, then every owned level-1 box's consume and ghost fill at once.
     impure subroutine s_amr_stage_fill_wave(q_cons_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(inout) :: q_cons_coarse
+        type(scalar_field), dimension(amr_nst), intent(inout) :: q_cons_coarse
 
         call s_amr_l1_fill_exchange(q_cons_coarse, .false.)
         call s_amr_l1_fill_batched(q_cons_coarse)
@@ -557,14 +650,14 @@ contains
     !> Unpack the queued slab rows (row 9: payload offset in buf) into the pooled amr_cg patches: a whole fill wave in one launch.
     impure subroutine s_amr_unpack_rows(buf, cg)
 
-        real(wp), intent(in), contiguous                       :: buf(:)
-        type(scalar_field), dimension(sys_size), intent(inout) :: cg
-        integer                                                :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
+        real(wp), intent(in), contiguous                      :: buf(:)
+        type(scalar_field), dimension(amr_nst), intent(inout) :: cg
+        integer                                               :: i, s, g, r, n1, n2, g1, g2, g3, stot, nsl, lo, hi, md
 
         stot = f_amr_slab_push(nsl)
         if (stot == 0) return  ! no level-1 block on this rank: the store may be unallocated
         $:GPU_PARALLEL_LOOP(collapse=2, copyin='[buf]', private='[s, lo, hi, md, r, n1, n2, g1, g2, g3]')
-        do i = 1, sys_size
+        do i = 1, amr_nst
             do g = 0, stot - 1
                 lo = 1; hi = nsl
                 do while (lo < hi)
@@ -591,25 +684,28 @@ contains
         impure subroutine s_amr_restrict_rows_${SFX}$(${'coarse_tgt, o1, o2, o3' if SFX == 'sf' else 'buf'}$)
 
             #:if SFX == 'sf'
-                type(scalar_field), dimension(sys_size), intent(inout) :: coarse_tgt
-                integer, intent(in)                                    :: o1, o2, o3
+                type(scalar_field), dimension(amr_nst), intent(inout) :: coarse_tgt
+                integer, intent(in)                                   :: o1, o2, o3
             #:else
                 real(wp), intent(inout), contiguous :: buf(:)
             #:endif
             integer :: i, s, g, r, n1, n2, ci, cj, ck, stot, nsl, lo, hi, md, rr, fi0, fj0, fk0, ddi, ddj, ddk, dj_hi, dk_hi, nchild
-            real(wp) :: acc
+            real(wp) :: acc, wy
+            logical :: cyl
 
             stot = f_amr_slab_push(nsl)
             if (stot == 0) return
             rr = amr_ref_ratio
             dj_hi = merge(rr - 1, 0, amr_dim(2)); dk_hi = merge(rr - 1, 0, amr_dim(3)); nchild = rr**num_dims
+            cyl = amr_cyl
             #:if SFX == 'wire'
                 $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
-                                    & acc]', copyout='[buf]')
+                                    & acc, wy]', copyout='[buf]', firstprivate='[cyl]')
             #:else
-                $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, acc]')
+                $:GPU_PARALLEL_LOOP(collapse=2, private='[s, lo, hi, md, r, n1, n2, ci, cj, ck, fi0, fj0, fk0, ddi, ddj, ddk, &
+                                    & acc, wy]', firstprivate='[cyl]')
             #:endif
-            do i = 1, sys_size
+            do i = 1, amr_nst
                 do g = 0, stot - 1
                     lo = 1; hi = nsl
                     do while (lo < hi)
@@ -626,8 +722,11 @@ contains
                     acc = 0._wp
                     do ddk = 0, dk_hi
                         do ddj = 0, dj_hi
+                            ! axisymmetric: volume-weighted, the child's r*dr over the mean child's
+                            wy = 1._wp
+                            if (cyl) wy = f_amr_cyl_child_w(cj, ddj, rr, 1)
                             do ddi = 0, rr - 1
-                                acc = acc + real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
+                                acc = acc + wy*real(amr_cons_st(fi0 + ddi, fj0 + ddj, fk0 + ddk, i, amr_slab_tab(9, s)), wp)
                             end do
                         end do
                     end do
@@ -652,7 +751,7 @@ contains
 
         if (np <= amr_cg_np) return
         amr_cg_np = max(np, 2*amr_cg_np)
-        do i = 1, sys_size
+        do i = 1, amr_nst
             @:ACC_TEARDOWN_SFs(amr_cg(i))
             @:DEALLOCATE(amr_cg(i)%sf)
             @:ALLOCATE(amr_cg(i)%sf(0:amr_cpat_hi(1), 0:amr_cpat_hi(2), 0:amr_cg_np*(amr_cpat_hi(3) + 1) - 1))
@@ -665,7 +764,7 @@ contains
     !> Level-1 consume and ghost fill for all owned boxes at once: patches pooled in amr_cg (s_amr_cg_reserve), one kernel each.
     impure subroutine s_amr_l1_fill_batched(q_cons_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_coarse
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_cons_coarse
 
         call s_amr_l1_pool_gather(q_cons_coarse)
         call s_amr_l1_pool_fill()
@@ -675,9 +774,9 @@ contains
     !> Consume the open level-1 fill wave into the pooled amr_cg: box k at dim-3 offset amr_cg_pz(k), amr_cg_nuse patches.
     impure subroutine s_amr_l1_pool_gather(q_cons_coarse)
 
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_coarse
-        integer                                             :: k, kk, isl, msl, t
-        integer                                             :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), tb(3, 6), te(3, 6)
+        type(scalar_field), dimension(amr_nst), intent(in) :: q_cons_coarse
+        integer                                            :: k, kk, isl, msl, t
+        integer                                            :: plo(3), phi(3), crlo(3), crhi(3), bl(3), bh(3), tb(3, 6), te(3, 6)
 
         call s_phase_tic(PH_GATHER)
         if (.not. allocated(amr_cg_pz)) allocate (amr_cg_pz(amr_max_blocks))
@@ -793,7 +892,7 @@ contains
 
         call s_phase_tic(PH_GATHER)
         ! the Lagrangian-overlap safety check must cover every level-lev block (mine included)
-        if (bubbles_lagrange) then
+        if (euler_lagrange .and. .not. lag_amr_on) then
             do k = 1, amr_num_blocks
                 if (amr_block_level(k) /= lev) cycle
                 call s_amr_select_slot(k)
@@ -883,6 +982,8 @@ contains
             @:ASSERT(amr_wcur <= amr_wrecv%nx .and. amr_wrecv%blk(amr_wcur) == k, "parent-fill wave: missing recv transfer")
             call s_amr_fill_drain(k, [0, 0, 0])
         end if
+        ! axisymmetric: a parent on the axis holds no conserved rows below it (its advance mirrors only the primitives)
+        if (amr_axis_bc /= 0 .and. amr_region_lo_all(2, pblk) == 0 .and. amr_cpat_off(2) < 0) call s_amr_axis_mirror_patch(w1, w3)
         call s_phase_toc(PH_GATHER)
 
     end subroutine s_amr_parent_fill_consume
@@ -928,7 +1029,7 @@ contains
                 else
                     $:GPU_PARALLEL_LOOP(collapse=4, copyin='[buf]')
                 #:endif
-                do i = 1, sys_size
+                do i = 1, amr_nst
                     do l = 0, fm3
                         do k = 0, fm2
                             do j = 0, fm1

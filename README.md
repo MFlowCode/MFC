@@ -10,6 +10,9 @@
   <a href="https://github.com/MFlowCode/MFC/actions">
     <img src="https://img.shields.io/github/actions/workflow/status/mflowcode/mfc/test.yml?style=flat&label=Tests&color=slateblue" alt="Tests"/>
   </a>
+  <a href="https://mflowcode.github.io/dashboard/">
+    <img src="https://img.shields.io/badge/Dashboard-slateblue?style=flat" alt="Dashboard"/>
+  </a>
   <a href="https://github.com/MFlowCode/MFC/blob/master/.github/CONTRIBUTING.md">
     <img src="https://img.shields.io/github/contributors-anon/mflowcode/mfc?style=flat&color=darkslategrey" alt="Contributors"/>
   </a>
@@ -45,7 +48,7 @@
   </a>
 </p>
 
-> **2025 Gordon Bell Prize Finalist** - MFC simulates compressible multi-phase flows at exascale, using [Fypp](https://fypp.readthedocs.io/en/stable/fypp.html) metaprogramming in ~40K lines of Fortran. It conducted the [largest known public CFD simulation](https://arxiv.org/abs/2505.07392) at **200 trillion grid points** and 1 quadrillion degrees of freedom, scaling ideally to >43K AMD APUs on [El Capitan](https://hpc.llnl.gov/hardware/compute-platforms/el-capitan) and >33K AMD GPUs on [Frontier](https://www.olcf.ornl.gov/frontier/).
+> **2025 Gordon Bell Prize Finalist** - MFC simulates compressible multi-phase flows at exascale, using [Fypp](https://fypp.readthedocs.io/en/stable/fypp.html) metaprogramming in ~40K lines of Fortran. It conducted the [largest known public CFD simulation](https://arxiv.org/abs/2505.07392) at **200 trillion grid points** and 1 quadrillion degrees of freedom, scaling ideally to >43K AMD APUs on [El Capitan](https://hpc.llnl.gov/hardware/compute-platforms/el-capitan) and >33K AMD GPUs on [Frontier](https://www.olcf.ornl.gov/frontier/). Supports full-system ALCF Aurora (Intel GPU) runs with ideal scaling.
 
 <div align="center">
   <video src="https://github.com/user-attachments/assets/4ad20dc2-0920-4ba0-9c95-0949768f8332" width="700" controls autoplay loop muted playsinline></video>
@@ -53,11 +56,12 @@
 
 ## Why MFC?
 
-- **Performant at exascale** - Ideal weak scaling to 43K+ GPUs. Near compute-roofline behavior. [Compile-time case optimization](https://mflowcode.github.io/documentation/running.html) for ~10x speedup.
-- **Compact code** - ~40K lines of Fortran with [Fypp](https://fypp.readthedocs.io/en/stable/fypp.html) metaprogramming. Small enough to read and modify; powerful enough for [Gordon Bell](https://awards.acm.org/bell).
-- **Native multi-phase** - 4, 5, and 6-equation models, phase change, surface tension, bubble dynamics, and Euler-Lagrange particle tracking, all built in.
+- **Performant at exascale** - Ideal weak scaling to 43K+ GPUs. AMD/NVIDIA/Intel GPU/APU. Near compute-roofline behavior. Block-structured AMR + load balancing. [Compile-time case optimization](https://mflowcode.github.io/documentation/running.html) for ~10x speedup.
+- **Compact code** - ~50K lines of Fortran with [Fypp](https://fypp.readthedocs.io/en/stable/fypp.html) metaprogramming. Small enough to read and modify; powerful enough for [Gordon Bell](https://awards.acm.org/bell).
+- **Native multi-phase** - 4, 5, and 6-equation models, phase change, surface tension, bubble dynamics, and Euler-Lagrange particle tracking.
+- **Particle-resolved** - 2nd-order immersed boundaries with two-way coupled moving bodies, collisions, and heat transfer.
 - **Portable** - NVIDIA and AMD GPUs, CPUs, laptops to exascale. Docker, Codespaces, Homebrew, and [16+ HPC system templates](https://mflowcode.github.io/documentation/running.html).
-- **Tested** - 600+ regression tests per PR with line-level [coverage](https://app.codecov.io/gh/MFlowCode/MFC) on GNU, Intel, Cray, NVIDIA, and AMD compilers.
+- **Tested** - 900+ regression tests per PR with line-level [coverage](https://app.codecov.io/gh/MFlowCode/MFC) on GNU, Intel, Cray, NVIDIA, and AMD compilers.
 - **Easy to shape** - If MFC is missing something you need, do not get stuck maintaining an old private copy. Open a PR and make your feature, fix, machine support, or workflow part of the maintained codebase.
 - **Open** - MIT license, active [Slack](https://join.slack.com/t/mflowcode/shared_invite/zt-y75wibvk-g~zztjknjYkK1hFgCuJxVw), and a responsive development team.
 
@@ -141,6 +145,8 @@ MFC is an SPEChpc benchmark candidate, part of the JSC JUPITER Early Access Prog
 	* 1-3D Cartesian, cylindrical, axisymmetric.
 	* Arbitrary grid stretching for multiple domain regions.
 	* Complex/arbitrary geometries via immersed boundary method
+		* Moving and rotating rigid bodies, two-way coupled, with soft-sphere body-body and body-wall collisions (Coulomb friction)
+		* Isothermal and lumped-solid walls, with heat output; opt-in TSC image-point interpolation and quadratic wall-normal ghost velocity
 	* STL geometry files supported
    	* Adaptive Mesh Refinement (AMR), block structured w/ load balancing (GPU and CPU)
 * Surface tension (multi-material)
@@ -151,14 +157,15 @@ MFC is an SPEChpc benchmark candidate, part of the JSC JUPITER Early Access Prog
  	* Support for bubbles. Nascent support for particles.
 * Viscous effects (high-order accurate representations)
 	* Newtonian and non-Newtonian rheology (Herschel-Bulkley: power-law, Bingham, and yield-stress fluids)
+	* Opt-in compact face-normal velocity gradient for the viscous flux (`weno_Re_flux_compact`)
 * Solid-like material models
 	* Hypoelastic
- 	* Hyperelastic
 * Ideal and stiffened gas equations of state
 * Body forces
 * Sound wave generation (one- and two-way sources)
 * Chemistry and multi-species transport via MFC-owned Fortran generation from Cantera mechanisms
 	* Stiff time-integration support 
+	* Operator-split reaction substeps (`reaction_substeps`)
 * Magnetohydrodynamics (MHD)
 	* Includes non- and standard-relativistic (RMHD)
 
@@ -188,23 +195,25 @@ MFC is an SPEChpc benchmark candidate, part of the JSC JUPITER Early Access Prog
 
 ### Large-scale and accelerated simulation
 
-* GPU compatible on NVIDIA ([P/V/A/H]100, GH200, etc.) and AMD (MI[1/2/3]00+) GPU and APU hardware
+* GPU compatible on NVIDIA ([P/V/A/H]100, H200, GH200, etc.), AMD (MI[1/2/3]00+), Intel Max GPU and APU hardware
 * Ideal weak scaling to 100% of the largest GPU and superchip supercomputers
     * \>43K AMD APUs (MI300A) on [LLNL El Capitan](https://hpc.llnl.gov/hardware/compute-platforms/el-capitan)
     * \>3K AMD APUs (MI300A) on [LLNL Tuolumne](https://hpc.llnl.gov/hardware/compute-platforms/tuolumne)
     * \>33K AMD GPUs (MI250X) on [OLCF Frontier](https://www.olcf.ornl.gov/frontier/)
     * \>10K NVIDIA GPUs (V100) on [OLCF Summit](https://www.olcf.ornl.gov/summit/)
+    * \>60K Intel GPUs (Intel 1550 Max PV) on [ALCF Aurora](https://www.alcf.anl.gov/aurora)
 * Near compute roofline behavior
 * Compile-time case optimization (hard-codes parameters for significant speedup)
-* RDMA (remote data memory access; GPU-GPU direct communication) via GPU-aware MPI on NVIDIA (CUDA-aware MPI) and AMD GPU systems
-* Built-in profiling support (NVIDIA Nsight Compute/Systems, AMD rocprof)
+* RDMA (remote data memory access; GPU-GPU direct communication) via GPU-aware MPI
+* Built-in GPU profiling support
 * Optional single-precision computation and storage
 
 ### Software robustness and other features
 
+* [Real-time Dashboard](https://mflowcode.github.io/dashboard/) for performance and CI
 * [Fypp](https://fypp.readthedocs.io/en/stable/fypp.html) metaprogramming for code readability, performance, and portability
 * Continuous Integration (CI)
-	* \>600 Regression tests with each PR.
+	* \>1200 Regression tests with each PR.
  		* Performed with GNU (GCC), Intel (oneAPI), Cray (CCE), and NVIDIA (NVHPC) compilers on NVIDIA and AMD GPUs.
 		* Line-level test coverage reports via [Codecov](https://app.codecov.io/gh/MFlowCode/MFC) and `gcov`
 	* Benchmarking to avoid performance regressions and identify speed-ups
@@ -273,6 +282,7 @@ Federal sponsors have supported MFC development, including the US Department of 
 MFC computations have been run on many supercomputing systems. A partial list is below
   * OLCF Frontier and Summit, and testbeds Wombat, Crusher, and Spock (allocation CFD154, PI Bryngelson).
   * LLNL El Capitan, Tuolumne, and Lassen; El Capitan early access system Tioga.
+  * ALCF Polaris, Aurora
   * NCSA Delta and DeltaAI, PSC Bridges(1/2), SDSC Comet and Expanse, Purdue Anvil, TACC Stampede(1-3), and TAMU ACES via ACCESS-CI allocations from Bryngelson, Colonius, Rodriguez, and more.
   * DOD systems Blueback, Onyx, Carpenter, Nautilus, and Narwhal via the DOD HPCMP program.
   * Sandia National Labs systems, Doom and Attaway, and testbed systems, Weaver and Vortex.

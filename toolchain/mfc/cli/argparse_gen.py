@@ -8,12 +8,31 @@ import argparse
 import dataclasses
 from typing import Dict, Tuple
 
+from ..printer import cons
 from .schema import ArgAction, Argument, CLISchema, Command, CommonArgumentSet, Positional
 
 
 def _action_to_argparse(action: ArgAction) -> str:
     """Convert schema action to argparse action string."""
     return action.value
+
+
+SEEN_KEY = "_multi_value_seen"  # namespace scratch key; parse() in args.py removes it
+
+
+class _WarnOnRepeat(argparse.Action):
+    """Store a list option, warning loudly if the flag is repeated (argparse would silently keep only the last)."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        seen = namespace.__dict__.setdefault(SEEN_KEY, {})
+        if self.dest in seen:
+            cons.print(
+                f"[bold yellow]Warning[/bold yellow]: {option_string} given more than once; keeping only the last "
+                f"({' '.join(map(str, values))}) and dropping ({' '.join(map(str, seen[self.dest]))}). "
+                f"List all values after a single flag, e.g. {option_string} a b."
+            )
+        seen[self.dest] = values
+        setattr(namespace, self.dest, values)
 
 
 def _add_argument(parser: argparse.ArgumentParser, arg: Argument):
@@ -36,6 +55,8 @@ def _add_argument(parser: argparse.ArgumentParser, arg: Argument):
                 kwargs["nargs"] = argparse.REMAINDER
             else:
                 kwargs["nargs"] = arg.nargs
+                if arg.nargs in ("+", "*"):
+                    kwargs["action"] = _WarnOnRepeat
         if arg.metavar is not None:
             kwargs["metavar"] = arg.metavar
         if arg.required:

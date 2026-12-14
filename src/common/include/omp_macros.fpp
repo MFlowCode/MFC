@@ -104,16 +104,6 @@
     $:deviceptr_val
 #:enddef
 
-#! #:def OMP_ATTACH_STR(attach)
-#! #:set attach_val = OMP_MAP_STR('always,to', attach)
-#! $:attach_val
-#! #:enddef
-
-#! #:def OMP_DETACH_STR(detach)
-#! #:set detach_val = OMP_MAP_STR('always,from', detach)
-#! $:detach_val
-#! #:enddef
-
 #:def OMP_TO_STR(to)
     #:set to_val = GEN_PARENTHESES_CLAUSE('to', to)
     $:to_val
@@ -219,7 +209,8 @@
         #:set omp_start_directive = '!$omp target teams loop defaultmap(firstprivate:scalar) bind(teams,parallel) '
     #:elif MFC_COMPILER == CCE_COMPILER_ID
         #:set omp_start_directive = '!$omp target teams distribute parallel do defaultmap(firstprivate:scalar) '
-    #:elif MFC_COMPILER == AMD_COMPILER_ID
+        #! ifx rejects defaultmap(firstprivate:<category>); firstprivate is already the implicit scalar rule
+    #:elif MFC_COMPILER == AMD_COMPILER_ID or MFC_COMPILER == INTEL_LLVM_COMPILER_ID
         #:set omp_start_directive = '!$omp target teams distribute parallel do '
     #:else
         #:set omp_start_directive = '!$omp target teams loop defaultmap(firstprivate:scalar) bind(teams,parallel) '
@@ -234,7 +225,7 @@
         #:set omp_end_directive = '!$omp end target teams loop'
     #:elif MFC_COMPILER == CCE_COMPILER_ID
         #:set omp_end_directive = '!$omp end target teams distribute parallel do'
-    #:elif MFC_COMPILER == AMD_COMPILER_ID
+    #:elif MFC_COMPILER == AMD_COMPILER_ID or MFC_COMPILER == INTEL_LLVM_COMPILER_ID
         #:set omp_end_directive = '!$omp end target teams distribute parallel do'
     #:else
         #:set omp_end_directive = '!$omp end target teams loop'
@@ -257,7 +248,8 @@
         #:set function_name_val = ''
     #:endif
 
-    #:if MFC_COMPILER == AMD_COMPILER_ID
+    #! ifx (OpenMP 5.2) rejects device_type without an enter/to clause, and most callers name no function
+    #:if MFC_COMPILER == AMD_COMPILER_ID or MFC_COMPILER == INTEL_LLVM_COMPILER_ID
         #:set clause_val = ''
     #:else
         #:set clause_val = nohost_val.strip('\n')

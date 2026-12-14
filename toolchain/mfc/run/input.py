@@ -292,6 +292,3 @@ def load(filepath: str = None, args: typing.List[str] = None, empty_data: dict =
     input_file = MFCInputFile(filename, dirpath, dictionary)
     input_file.validate_params(f"Input file {filename}")
     return input_file
-
-
-load.CACHED_MFCInputFile = None

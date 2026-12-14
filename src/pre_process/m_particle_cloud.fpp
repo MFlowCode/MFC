@@ -209,7 +209,7 @@ contains
             case (GEOMETRY_STL_2D, GEOMETRY_STL_3D)
                 call s_instantiate_STL_models()
             case (GEOMETRY_AIRFOIL_2D, GEOMETRY_AIRFOIL_3D)
-                call s_initialize_airfoil_grid(particle_cloud(cloud_idx)%airfoil_id, 2._wp*particle_cloud(cloud_idx)%radius)
+                call s_build_airfoil_grid(particle_cloud(cloud_idx)%airfoil_id, 2._wp*particle_cloud(cloud_idx)%radius)
             end select
         end do
 
@@ -250,7 +250,7 @@ contains
             cloud_region%model_id = particle_cloud(cloud_idx)%model_id
             cloud_region%centroid_offset = 0._wp
             call s_update_patch_rotation_matrix(cloud_region)
-            call s_get_patch_bounding_box(cloud_region, centroid, region_bbox_min, region_bbox_max)
+            call s_get_ib_aabb(cloud_region, centroid, region_bbox_min, region_bbox_max)
         end select
 
         ! 2D clouds lie in the z_centroid plane

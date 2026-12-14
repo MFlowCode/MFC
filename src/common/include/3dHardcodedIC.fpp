@@ -256,7 +256,7 @@
         q_prim_vf(eqn_idx%cont%end)%sf(i, j, k) = q_prim_vf(eqn_idx%adv%end)%sf(i, j, k)*(1._wp/950._wp)
 
         q_prim_vf(eqn_idx%E)%sf(i, j, k) = p0_ic + (q_prim_vf(eqn_idx%cont%beg)%sf(i, j, k) + q_prim_vf(eqn_idx%cont%end)%sf(i, &
-                  & j, k))*g0_ic*(ih(start_idx(1) + i, start_idx(3) + k) - y_cc(j))
+                  & j, k))*g0_ic*(ih(start_idx(2) + j, 0) - x_cc(i))
 
         if (surface_tension) q_prim_vf(eqn_idx%c)%sf(i, j, k) = alph
     case (306)  ! Smooth density blob on a uniform background (the AMR S0/matched benchmark IC)

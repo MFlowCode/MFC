@@ -77,7 +77,7 @@ for d in DIRS:
         ref = make_ref(name)
 
         if not has_file_directive(text):
-            # No @file at all — prepend a complete header.
+            # No @file at all - prepend a complete header.
             header = f"!>\n!! @file\n!! @brief Contains {kind} {ref}\n\n"
             text = header + text
             f.write_text(text, encoding="utf-8")
@@ -85,10 +85,10 @@ for d in DIRS:
             print(f"Added  {f.relative_to(src_dir)}")
             continue
 
-        # Has @file — check if there's a "Contains module/program" brief to fix.
+        # Has @file - check if there's a "Contains module/program" brief to fix.
         m = BRIEF_CONTAINS_RE.search(text)
         if m is None:
-            continue  # Has @file but no "Contains ..." brief — leave it alone
+            continue  # Has @file but no "Contains ..." brief - leave it alone
 
         current_name = m.group(3).strip()
         if current_name == ref:
@@ -103,4 +103,4 @@ for d in DIRS:
             fixed += 1
             print(f"Fixed  {f.relative_to(src_dir)}: {current_name} -> {ref}")
 
-print(f"Done — {fixed} file(s) updated.")
+print(f"Done - {fixed} file(s) updated.")

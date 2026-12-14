@@ -136,199 +136,45 @@ contains
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf2
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf3
         real(wp), dimension(0:m,0:n,0:p), intent(out)       :: q_sf
-        integer                                             :: j, k, l, r  !< Generic loop iterators
-        ! Computing the acceleration component in the x-coordinate direction
+        integer                                             :: j, k, l, r, c  !< Generic loop iterators, velocity index
+        real(wp)                                            :: conv, r_inv
+        ! Material acceleration Du_i/Dt: third-order backward time difference plus (u . grad) u_i. In 3D cylindrical the theta
+        ! derivative carries 1/r, and the r and theta components add -u_theta^2/r and +u_theta u_r/r once per cell
 
-        if (i == 1) then
-            $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
-                        q_sf(j, k, l) = (11._wp*q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, &
-                             & l) - 18._wp*q_prim_vf1(eqn_idx%mom%beg)%sf(j, k, l) + 9._wp*q_prim_vf2(eqn_idx%mom%beg)%sf(j, k, &
-                             & l) - 2._wp*q_prim_vf3(eqn_idx%mom%beg)%sf(j, k, l))/(6._wp*dt)
-                    end do
-                end do
-            end do
-            $:END_GPU_PARALLEL_LOOP()
-
-            if (n == 0) then
-                $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
+        c = eqn_idx%mom%beg + i - 1
+        ! One kernel per dimensionality, so each touches only the fd_coeff arrays allocated for it
+        #:for ND in [1, 2, 3]
+            if (num_dims == ${ND}$) then
+                $:GPU_PARALLEL_LOOP(private='[j, k, l, r, conv, r_inv]', collapse=3)
                 do l = 0, p
                     do k = 0, n
                         do j = 0, m
+                            r_inv = 1._wp
+                            if (grid_geometry == 3) r_inv = 1._wp/y_cc(k)
+                            conv = 0._wp
+                            $:GPU_LOOP(parallelism='[seq]')
                             do r = -fd_number, fd_number
-                                q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                     & j)*q_prim_vf0(eqn_idx%mom%beg)%sf(r + j, k, l)
+                                conv = conv + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, j)*q_prim_vf0(c)%sf(r + j, k, l)
+                                #:if ND >= 2
+                                    conv = conv + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, l)*fd_coeff_y(r, &
+                                                             & k)*q_prim_vf0(c)%sf(j, r + k, l)
+                                #:endif
+                                #:if ND == 3
+                                    conv = conv + q_prim_vf0(eqn_idx%mom%beg + 2)%sf(j, k, l)*fd_coeff_z(r, &
+                                                             & l)*q_prim_vf0(c)%sf(j, k, r + l)*r_inv
+                                #:endif
                             end do
-                        end do
-                    end do
-                end do
-                $:END_GPU_PARALLEL_LOOP()
-            else if (p == 0) then
-                $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                do l = 0, p
-                    do k = 0, n
-                        do j = 0, m
-                            do r = -fd_number, fd_number
-                                q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                     & j)*q_prim_vf0(eqn_idx%mom%beg)%sf(r + j, k, l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, &
-                                     & l)*fd_coeff_y(r, k)*q_prim_vf0(eqn_idx%mom%beg)%sf(j, r + k, l)
-                            end do
-                        end do
-                    end do
-                end do
-                $:END_GPU_PARALLEL_LOOP()
-            else
-                if (grid_geometry == 3) then
-                    $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                    do l = 0, p
-                        do k = 0, n
-                            do j = 0, m
-                                do r = -fd_number, fd_number
-                                    q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                         & j)*q_prim_vf0(eqn_idx%mom%beg)%sf(r + j, k, l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, &
-                                         & k, l)*fd_coeff_y(r, k)*q_prim_vf0(eqn_idx%mom%beg)%sf(j, r + k, &
-                                         & l) + q_prim_vf0(eqn_idx%mom%end)%sf(j, k, l)*fd_coeff_z(r, &
-                                         & l)*q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, r + l)/y_cc(k)
-                                end do
-                            end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-                else
-                    $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                    do l = 0, p
-                        do k = 0, n
-                            do j = 0, m
-                                do r = -fd_number, fd_number
-                                    q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                         & j)*q_prim_vf0(eqn_idx%mom%beg)%sf(r + j, k, l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, &
-                                         & k, l)*fd_coeff_y(r, k)*q_prim_vf0(eqn_idx%mom%beg)%sf(j, r + k, &
-                                         & l) + q_prim_vf0(eqn_idx%mom%end)%sf(j, k, l)*fd_coeff_z(r, &
-                                         & l)*q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, r + l)
-                                end do
-                            end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-                end if
-            end if
-            ! Computing the acceleration component in the y-coordinate direction
-        else if (i == 2) then
-            $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
-                        q_sf(j, k, l) = (11._wp*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, &
-                             & l) - 18._wp*q_prim_vf1(eqn_idx%mom%beg + 1)%sf(j, k, &
-                             & l) + 9._wp*q_prim_vf2(eqn_idx%mom%beg + 1)%sf(j, k, &
-                             & l) - 2._wp*q_prim_vf3(eqn_idx%mom%beg + 1)%sf(j, k, l))/(6._wp*dt)
-                    end do
-                end do
-            end do
-            $:END_GPU_PARALLEL_LOOP()
-
-            if (p == 0) then
-                $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                do l = 0, p
-                    do k = 0, n
-                        do j = 0, m
-                            do r = -fd_number, fd_number
-                                q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                     & j)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(r + j, k, l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, &
-                                     & k, l)*fd_coeff_y(r, k)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, r + k, l)
-                            end do
-                        end do
-                    end do
-                end do
-                $:END_GPU_PARALLEL_LOOP()
-            else
-                if (grid_geometry == 3) then
-                    $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                    do l = 0, p
-                        do k = 0, n
-                            do j = 0, m
-                                do r = -fd_number, fd_number
-                                    q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                         & j)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(r + j, k, &
-                                         & l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, l)*fd_coeff_y(r, &
-                                         & k)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, r + k, l) + q_prim_vf0(eqn_idx%mom%end)%sf(j, &
-                                         & k, l)*fd_coeff_z(r, l)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, &
-                                         & r + l)/y_cc(k) - (q_prim_vf0(eqn_idx%mom%end)%sf(j, k, l)**2._wp)/y_cc(k)
-                                end do
-                            end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-                else
-                    $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                    do l = 0, p
-                        do k = 0, n
-                            do j = 0, m
-                                do r = -fd_number, fd_number
-                                    q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                         & j)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(r + j, k, &
-                                         & l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, l)*fd_coeff_y(r, &
-                                         & k)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, r + k, l) + q_prim_vf0(eqn_idx%mom%end)%sf(j, &
-                                         & k, l)*fd_coeff_z(r, l)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, r + l)
-                                end do
-                            end do
-                        end do
-                    end do
-                    $:END_GPU_PARALLEL_LOOP()
-                end if
-            end if
-            ! Computing the acceleration component in the z-coordinate direction
-        else
-            $:GPU_PARALLEL_LOOP(private='[j, k, l]', collapse=3)
-            do l = 0, p
-                do k = 0, n
-                    do j = 0, m
-                        q_sf(j, k, l) = (11._wp*q_prim_vf0(eqn_idx%mom%end)%sf(j, k, &
-                             & l) - 18._wp*q_prim_vf1(eqn_idx%mom%end)%sf(j, k, l) + 9._wp*q_prim_vf2(eqn_idx%mom%end)%sf(j, k, &
-                             & l) - 2._wp*q_prim_vf3(eqn_idx%mom%end)%sf(j, k, l))/(6._wp*dt)
-                    end do
-                end do
-            end do
-            $:END_GPU_PARALLEL_LOOP()
-
-            if (grid_geometry == 3) then
-                $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                do l = 0, p
-                    do k = 0, n
-                        do j = 0, m
-                            do r = -fd_number, fd_number
-                                q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                     & j)*q_prim_vf0(eqn_idx%mom%end)%sf(r + j, k, l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, &
-                                     & l)*fd_coeff_y(r, k)*q_prim_vf0(eqn_idx%mom%end)%sf(j, r + k, &
-                                     & l) + q_prim_vf0(eqn_idx%mom%end)%sf(j, k, l)*fd_coeff_z(r, &
-                                     & l)*q_prim_vf0(eqn_idx%mom%end)%sf(j, k, &
-                                     & r + l)/y_cc(k) + (q_prim_vf0(eqn_idx%mom%end)%sf(j, k, &
-                                     & l)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, l))/y_cc(k)
-                            end do
-                        end do
-                    end do
-                end do
-                $:END_GPU_PARALLEL_LOOP()
-            else
-                $:GPU_PARALLEL_LOOP(private='[j, k, l, r]', collapse=4)
-                do l = 0, p
-                    do k = 0, n
-                        do j = 0, m
-                            do r = -fd_number, fd_number
-                                q_sf(j, k, l) = q_sf(j, k, l) + q_prim_vf0(eqn_idx%mom%beg)%sf(j, k, l)*fd_coeff_x(r, &
-                                     & j)*q_prim_vf0(eqn_idx%mom%end)%sf(r + j, k, l) + q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, &
-                                     & l)*fd_coeff_y(r, k)*q_prim_vf0(eqn_idx%mom%end)%sf(j, r + k, &
-                                     & l) + q_prim_vf0(eqn_idx%mom%end)%sf(j, k, l)*fd_coeff_z(r, &
-                                     & l)*q_prim_vf0(eqn_idx%mom%end)%sf(j, k, r + l)
-                            end do
+                            if (grid_geometry == 3 .and. i == 2) conv = conv - q_prim_vf0(eqn_idx%mom%end)%sf(j, k, l)**2*r_inv
+                            if (grid_geometry == 3 .and. i == 3) conv = conv + q_prim_vf0(eqn_idx%mom%end)%sf(j, k, &
+                                & l)*q_prim_vf0(eqn_idx%mom%beg + 1)%sf(j, k, l)*r_inv
+                            q_sf(j, k, l) = (11._wp*q_prim_vf0(c)%sf(j, k, l) - 18._wp*q_prim_vf1(c)%sf(j, k, &
+                                 & l) + 9._wp*q_prim_vf2(c)%sf(j, k, l) - 2._wp*q_prim_vf3(c)%sf(j, k, l))/(6._wp*dt) + conv
                         end do
                     end do
                 end do
                 $:END_GPU_PARALLEL_LOOP()
             end if
-        end if
+        #:endfor
 
     end subroutine s_derive_acceleration_component
 

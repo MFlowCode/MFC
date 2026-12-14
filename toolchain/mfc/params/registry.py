@@ -80,13 +80,15 @@ def _resolve_family(name: str, families: Dict[str, "IndexedFamily"]) -> Optional
 
 
 def _family_param_def(name: str, families: Dict[str, "IndexedFamily"]) -> Optional[ParamDef]:
-    """Build the ParamDef of an indexed family parameter, carrying its attribute's constraints, or return None."""
+    """ParamDef of an indexed family parameter, with its attribute's constraints and pattern description, or None."""
+    from .descriptions import get_description  # pylint: disable=import-outside-toplevel
+
     result = _resolve_family(name, families)
     if result is None:
         return None
     ptype, tags = result
     base, _, attr = _INDEXED_RE.match(name).groups()
-    return ParamDef(name=name, param_type=ptype, tags=set(tags), constraints=families[base].constraints.get(attr))
+    return ParamDef(name=name, param_type=ptype, tags=set(tags), constraints=families[base].constraints.get(attr), description=get_description(name))
 
 
 @dataclass(frozen=True)
@@ -151,7 +153,7 @@ class _FamilyAwareMapping(Mapping):
         for fam in families.values():
             for attr_name, (ptype, tags) in fam.attrs.items():
                 key = f"{fam.base_name}(1)%{attr_name}"
-                self._examples[key] = ParamDef(name=key, param_type=ptype, tags=set(tags), constraints=fam.constraints.get(attr_name))
+                self._examples[key] = _family_param_def(key, families)
 
     def __getitem__(self, key: str) -> ParamDef:
         try:

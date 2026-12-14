@@ -20,10 +20,10 @@ module m_riemann_solver_lf
 contains
 
     !> Lax-Friedrichs (Rusanov) approximate Riemann solver
-    subroutine s_lf_riemann_solver(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rsx_vf, &
+    subroutine s_lf_riemann_solver(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, qL_prim_vf, qR_prim_rs_vf, &
                                    & dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, qR_prim_vf, q_prim_vf, norm_dir, ix, iy, iz)
 
-        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rsx_vf, qR_prim_rsx_vf
+        real(wp), dimension(idwbuff(1)%beg:,idwbuff(2)%beg:,idwbuff(3)%beg:,1:), intent(inout) :: qL_prim_rs_vf, qR_prim_rs_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: qL_prim_vf, qR_prim_vf
         type(scalar_field), allocatable, dimension(:), intent(inout) :: dqL_prim_dx_vf, dqR_prim_dx_vf, dqL_prim_dy_vf, &
@@ -36,11 +36,12 @@ contains
         ! Compiled only when case optimization selects this solver
 
         #:if not MFC_CASE_OPTIMIZATION or riemann_solver in (-1, 5)
-            #:if not MFC_CASE_OPTIMIZATION and USING_AMD
-                real(wp), dimension(3)    :: alpha_rho_L, alpha_rho_R
-                real(wp), dimension(3)    :: vel_L, vel_R
-                real(wp), dimension(3)    :: alpha_L, alpha_R
-                real(wp), dimension(3, 3) :: vel_grad_L, vel_grad_R  !< Averaged velocity gradient tensor `d(vel_i)/d(coord_j)`.
+            #:if not MFC_CASE_OPTIMIZATION and FIXED_BOUNDS
+                real(wp), dimension(amd_num_fluids_max) :: alpha_rho_L, alpha_rho_R
+                real(wp), dimension(num_dims_max)       :: vel_L, vel_R
+                real(wp), dimension(amd_num_fluids_max) :: alpha_L, alpha_R
+                !> Averaged velocity gradient tensor `d(vel_i)/d(coord_j)`.
+                real(wp), dimension(num_dims_max, num_dims_max) :: vel_grad_L, vel_grad_R
             #:else
                 real(wp), dimension(num_fluids) :: alpha_rho_L, alpha_rho_R
                 real(wp), dimension(num_vels)   :: vel_L, vel_R
@@ -69,20 +70,17 @@ contains
             real(wp)                             :: ptilde_L, ptilde_R
             real(wp)                             :: vel_L_rms, vel_R_rms
             real(wp)                             :: alpha_L_sum, alpha_R_sum
-            real(wp)                             :: pcorr       !< low Mach number correction
-            integer                              :: i, j, k, l  !< Generic loop iterators
-            !> host copies of Re_size; amdflang reads the declare-target original stale cross-TU
-            integer               :: Re_size_loc1, Re_size_loc2
-            integer, dimension(3) :: idx_right_phys  !< Physical (j,k,l) indices for right state.
+            real(wp)                             :: pcorr           !< low Mach number correction
+            integer                              :: i, j, k, l      !< Generic loop iterators
+            integer, dimension(3)                :: idx_right_phys  !< Physical (j,k,l) indices for right state.
             ! Populating the buffers of the left and right Riemann problem states variables, based on the choice of boundary
             ! conditions
 
-            call s_populate_riemann_states_variables_buffers(qL_prim_rsx_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
-                & qR_prim_rsx_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
+            call s_populate_riemann_states_variables_buffers(qL_prim_rs_vf, dqL_prim_dx_vf, dqL_prim_dy_vf, dqL_prim_dz_vf, &
+                & qR_prim_rs_vf, dqR_prim_dx_vf, dqR_prim_dy_vf, dqR_prim_dz_vf, norm_dir, ix, iy, iz)
 
             ! Reshaping inputted data based on dimensional splitting direction
             call s_initialize_riemann_solver(norm_dir)
-            Re_size_loc1 = Re_size(1); Re_size_loc2 = Re_size(2)
             #:for NORM_DIR, XYZ, STENCIL_VAR, COORDS, X_BND, Y_BND, Z_BND in &
                     [(1, 'x', 'j', '{STENCIL_IDX}, k, l', 'is1', 'is2', 'is3'), &
                      (2, 'y', 'k', 'j, {STENCIL_IDX}, l', 'is2', 'is1', 'is3'), &
@@ -95,35 +93,34 @@ contains
                                         & vel_grad_R, idx_right_phys]', private='[i, j, k, l, s_L, s_R, pcorr, vel_L_rms, &
                                         & vel_R_rms, alpha_L_sum, alpha_R_sum, pres_L, pres_R, rho_L, rho_R, gamma_L, gamma_R, &
                                         & pi_inf_L, pi_inf_R, qv_L, qv_R, c_L, c_R, Gamm_L, Gamm_R, E_L, E_R, ptilde_L, ptilde_R, &
-                                        & s_M, s_P, Cp_L, Cp_R, Cv_L, Cv_R, R_gas_L, R_gas_R, MW_L, MW_R, T_L, T_R, Y_L, Y_R]', &
-                                        & firstprivate='[Re_size_loc1, Re_size_loc2]')
+                                        & s_M, s_P, Cp_L, Cp_R, Cv_L, Cv_R, R_gas_L, R_gas_R, MW_L, MW_R, T_L, T_R, Y_L, Y_R]')
                     do l = ${Z_BND}$%beg, ${Z_BND}$%end
                         do k = ${Y_BND}$%beg, ${Y_BND}$%end
                             do j = ${X_BND}$%beg, ${X_BND}$%end
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, eqn_idx%cont%end
-                                    alpha_rho_L(i) = qL_prim_rsx_vf(${SF('')}$, i)
-                                    alpha_rho_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                    alpha_rho_L(i) = qL_prim_rs_vf(${SF('')}$, i)
+                                    alpha_rho_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, i)
                                 end do
 
                                 vel_L_rms = 0._wp; vel_R_rms = 0._wp
 
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_vels
-                                    vel_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%cont%end + i)
-                                    vel_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
+                                    vel_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%cont%end + i)
+                                    vel_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%cont%end + i)
                                     vel_L_rms = vel_L_rms + vel_L(i)**2._wp
                                     vel_R_rms = vel_R_rms + vel_R(i)**2._wp
                                 end do
 
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_fluids
-                                    alpha_L(i) = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E + i)
-                                    alpha_R(i) = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E + i)
+                                    alpha_L(i) = qL_prim_rs_vf(${SF('')}$, eqn_idx%E + i)
+                                    alpha_R(i) = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E + i)
                                 end do
 
-                                pres_L = qL_prim_rsx_vf(${SF('')}$, eqn_idx%E)
-                                pres_R = qR_prim_rsx_vf(${SF(' + 1')}$, eqn_idx%E)
+                                pres_L = qL_prim_rs_vf(${SF('')}$, eqn_idx%E)
+                                pres_R = qR_prim_rs_vf(${SF(' + 1')}$, eqn_idx%E)
 
                                 rho_L = 0._wp
                                 gamma_L = 0._wp
@@ -157,15 +154,15 @@ contains
                                 call s_compute_mixture_coefficients(alpha_rho_R, alpha_R, rho_R, gamma_R, pi_inf_R, qv_R)
 
                                 if (viscous) then
-                                    call s_compute_interface_reynolds(alpha_L, Re_L, Re_size_loc1, Re_size_loc2)
-                                    call s_compute_interface_reynolds(alpha_R, Re_R, Re_size_loc1, Re_size_loc2)
+                                    call s_compute_interface_reynolds(alpha_L, Re_L)
+                                    call s_compute_interface_reynolds(alpha_R, Re_R)
                                 end if
 
                                 if (chemistry) then
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = eqn_idx%species%beg, eqn_idx%species%end
-                                        Ys_L(i - eqn_idx%species%beg + 1) = qL_prim_rsx_vf(${SF('')}$, i)
-                                        Ys_R(i - eqn_idx%species%beg + 1) = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                        Ys_L(i - eqn_idx%species%beg + 1) = qL_prim_rs_vf(${SF('')}$, i)
+                                        Ys_R(i - eqn_idx%species%beg + 1) = qR_prim_rs_vf(${SF(' + 1')}$, i)
                                     end do
 
                                     call get_mixture_molecular_weight(Ys_L, MW_L)
@@ -231,77 +228,76 @@ contains
                                 ! Mass
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, eqn_idx%cont%end
-                                    flux_rsx_vf(${SF('')}$, &
-                                                & i) = (s_M*alpha_rho_R(i)*vel_R(norm_dir) - s_P*alpha_rho_L(i)*vel_L(norm_dir) &
-                                                & + s_M*s_P*(alpha_rho_L(i) - alpha_rho_R(i)))/(s_M - s_P)
+                                    flux_rs_vf(${SF('')}$, &
+                                               & i) = (s_M*alpha_rho_R(i)*vel_R(norm_dir) - s_P*alpha_rho_L(i)*vel_L(norm_dir) &
+                                               & + s_M*s_P*(alpha_rho_L(i) - alpha_rho_R(i)))/(s_M - s_P)
                                 end do
 
                                 ! Momentum
                                 if (bubbles_euler) then
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_vels
-                                        flux_rsx_vf(${SF('')}$, &
-                                                    & eqn_idx%cont%end + dir_idx(i)) = (s_M*(rho_R*vel_R(dir_idx(1)) &
-                                                    & *vel_R(dir_idx(i)) + dir_flg(dir_idx(i))*(pres_R - ptilde_R)) &
-                                                    & - s_P*(rho_L*vel_L(dir_idx(1))*vel_L(dir_idx(i)) + dir_flg(dir_idx(i)) &
-                                                    & *(pres_L - ptilde_L)) + s_M*s_P*(rho_L*vel_L(dir_idx(i)) &
-                                                    & - rho_R*vel_R(dir_idx(i))))/(s_M - s_P) + (s_M/s_L)*(s_P/s_R) &
-                                                    & *pcorr*(vel_R(dir_idx(i)) - vel_L(dir_idx(i)))
+                                        flux_rs_vf(${SF('')}$, &
+                                                   & eqn_idx%cont%end + dir_idx(i)) = (s_M*(rho_R*vel_R(dir_idx(1)) &
+                                                   & *vel_R(dir_idx(i)) + dir_flg(dir_idx(i))*(pres_R - ptilde_R)) &
+                                                   & - s_P*(rho_L*vel_L(dir_idx(1))*vel_L(dir_idx(i)) + dir_flg(dir_idx(i)) &
+                                                   & *(pres_L - ptilde_L)) + s_M*s_P*(rho_L*vel_L(dir_idx(i)) &
+                                                   & - rho_R*vel_R(dir_idx(i))))/(s_M - s_P) + (s_M/s_L)*(s_P/s_R) &
+                                                   & *pcorr*(vel_R(dir_idx(i)) - vel_L(dir_idx(i)))
                                     end do
                                 else
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = 1, num_vels
-                                        flux_rsx_vf(${SF('')}$, &
-                                                    & eqn_idx%cont%end + dir_idx(i)) = (s_M*(rho_R*vel_R(dir_idx(1)) &
-                                                    & *vel_R(dir_idx(i)) + dir_flg(dir_idx(i))*pres_R) &
-                                                    & - s_P*(rho_L*vel_L(dir_idx(1))*vel_L(dir_idx(i)) + dir_flg(dir_idx(i)) &
-                                                    & *pres_L) + s_M*s_P*(rho_L*vel_L(dir_idx(i)) - rho_R*vel_R(dir_idx(i)))) &
-                                                    & /(s_M - s_P) + (s_M/s_L)*(s_P/s_R)*pcorr*(vel_R(dir_idx(i)) &
-                                                    & - vel_L(dir_idx(i)))
+                                        flux_rs_vf(${SF('')}$, &
+                                                   & eqn_idx%cont%end + dir_idx(i)) = (s_M*(rho_R*vel_R(dir_idx(1)) &
+                                                   & *vel_R(dir_idx(i)) + dir_flg(dir_idx(i))*pres_R) &
+                                                   & - s_P*(rho_L*vel_L(dir_idx(1))*vel_L(dir_idx(i)) + dir_flg(dir_idx(i)) &
+                                                   & *pres_L) + s_M*s_P*(rho_L*vel_L(dir_idx(i)) - rho_R*vel_R(dir_idx(i))))/(s_M &
+                                                   & - s_P) + (s_M/s_L)*(s_P/s_R)*pcorr*(vel_R(dir_idx(i)) - vel_L(dir_idx(i)))
                                     end do
                                 end if
 
                                 ! Energy
                                 if (bubbles_euler) then
-                                    flux_rsx_vf(${SF('')}$, &
-                                                & eqn_idx%E) = (s_M*vel_R(dir_idx(1))*(E_R + pres_R - ptilde_R) &
-                                                & - s_P*vel_L(dir_idx(1))*(E_L + pres_L - ptilde_L) + s_M*s_P*(E_L - E_R))/(s_M &
-                                                & - s_P) + (s_M/s_L)*(s_P/s_R)*pcorr*(vel_R_rms - vel_L_rms)/2._wp
+                                    flux_rs_vf(${SF('')}$, &
+                                               & eqn_idx%E) = (s_M*vel_R(dir_idx(1))*(E_R + pres_R - ptilde_R) &
+                                               & - s_P*vel_L(dir_idx(1))*(E_L + pres_L - ptilde_L) + s_M*s_P*(E_L - E_R))/(s_M &
+                                               & - s_P) + (s_M/s_L)*(s_P/s_R)*pcorr*(vel_R_rms - vel_L_rms)/2._wp
                                 else
-                                    flux_rsx_vf(${SF('')}$, &
-                                                & eqn_idx%E) = (s_M*vel_R(dir_idx(1))*(E_R + pres_R) - s_P*vel_L(dir_idx(1))*(E_L &
-                                                & + pres_L) + s_M*s_P*(E_L - E_R))/(s_M - s_P) + (s_M/s_L)*(s_P/s_R) &
-                                                & *pcorr*(vel_R_rms - vel_L_rms)/2._wp
+                                    flux_rs_vf(${SF('')}$, &
+                                               & eqn_idx%E) = (s_M*vel_R(dir_idx(1))*(E_R + pres_R) - s_P*vel_L(dir_idx(1))*(E_L &
+                                               & + pres_L) + s_M*s_P*(E_L - E_R))/(s_M - s_P) + (s_M/s_L)*(s_P/s_R) &
+                                               & *pcorr*(vel_R_rms - vel_L_rms)/2._wp
                                 end if
 
                                 ! Advection flux and source: interface velocity for volume fraction transport
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                    flux_rsx_vf(${SF('')}$, i) = (s_M*qR_prim_rsx_vf(${SF(' + 1')}$, &
-                                                & i)*vel_R(norm_dir) - s_P*qL_prim_rsx_vf(${SF('')}$, &
-                                                & i)*vel_L(norm_dir) + s_M*s_P*(qL_prim_rsx_vf(${SF('')}$, &
-                                                & i) - qR_prim_rsx_vf(${SF(' + 1')}$, i)))/(s_M - s_P)
+                                    flux_rs_vf(${SF('')}$, i) = (s_M*qR_prim_rs_vf(${SF(' + 1')}$, &
+                                               & i)*vel_R(norm_dir) - s_P*qL_prim_rs_vf(${SF('')}$, &
+                                               & i)*vel_L(norm_dir) + s_M*s_P*(qL_prim_rs_vf(${SF('')}$, &
+                                               & i) - qR_prim_rs_vf(${SF(' + 1')}$, i)))/(s_M - s_P)
                                 end do
-                                flux_src_rsx_vf(${SF('')}$, &
-                                                & eqn_idx%adv%beg) = (s_M*vel_R(norm_dir) - s_P*vel_L(norm_dir))/(s_M - s_P)
+                                flux_src_rs_vf(${SF('')}$, &
+                                               & eqn_idx%adv%beg) = (s_M*vel_R(norm_dir) - s_P*vel_L(norm_dir))/(s_M - s_P)
 
                                 if (bubbles_euler) then
                                     ! From HLLC: Kills mass transport @ bubble gas density
                                     if (num_fluids > 1) then
-                                        flux_rsx_vf(${SF('')}$, eqn_idx%cont%end) = 0._wp
+                                        flux_rs_vf(${SF('')}$, eqn_idx%cont%end) = 0._wp
                                     end if
                                 end if
 
                                 if (chemistry) then
                                     $:GPU_LOOP(parallelism='[seq]')
                                     do i = eqn_idx%species%beg, eqn_idx%species%end
-                                        Y_L = qL_prim_rsx_vf(${SF('')}$, i)
-                                        Y_R = qR_prim_rsx_vf(${SF(' + 1')}$, i)
+                                        Y_L = qL_prim_rs_vf(${SF('')}$, i)
+                                        Y_R = qR_prim_rs_vf(${SF(' + 1')}$, i)
 
-                                        flux_rsx_vf(${SF('')}$, &
-                                                    & i) = (s_M*Y_R*rho_R*vel_R(dir_idx(1)) - s_P*Y_L*rho_L*vel_L(dir_idx(1)) &
-                                                    & + s_M*s_P*(Y_L*rho_L - Y_R*rho_R))/(s_M - s_P)
-                                        flux_src_rsx_vf(${SF('')}$, i) = 0._wp
+                                        flux_rs_vf(${SF('')}$, &
+                                                   & i) = (s_M*Y_R*rho_R*vel_R(dir_idx(1)) - s_P*Y_L*rho_L*vel_L(dir_idx(1)) &
+                                                   & + s_M*s_P*(Y_L*rho_L - Y_R*rho_R))/(s_M - s_P)
+                                        flux_src_rs_vf(${SF('')}$, i) = 0._wp
                                     end do
                                 end if
 
@@ -310,15 +306,22 @@ contains
                                         ! Substituting the advective flux into the inviscid geometrical source flux
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, eqn_idx%E
-                                            flux_gsrc_rsx_vf(${SF('')}$, i) = flux_rsx_vf(${SF('')}$, i)
+                                            flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
                                         end do
+                                        ! Species are advected like the mixture density, so they take the same -rho Y v/r source
+                                        if (chemistry) then
+                                            $:GPU_LOOP(parallelism='[seq]')
+                                            do i = eqn_idx%species%beg, eqn_idx%species%end
+                                                flux_gsrc_rs_vf(${SF('')}$, i) = flux_rs_vf(${SF('')}$, i)
+                                            end do
+                                        end if
                                         ! Recalculating the radial momentum geometric source flux
-                                        flux_gsrc_rsx_vf(${SF('')}$, eqn_idx%cont%end + 2) = flux_rsx_vf(${SF('')}$, &
-                                                         & eqn_idx%cont%end + 2) - (s_M*pres_R - s_P*pres_L)/(s_M - s_P)
+                                        flux_gsrc_rs_vf(${SF('')}$, eqn_idx%cont%end + 2) = flux_rs_vf(${SF('')}$, &
+                                                        & eqn_idx%cont%end + 2) - (s_M*pres_R - s_P*pres_L)/(s_M - s_P)
                                         ! Geometrical source of the void fraction(s) is zero
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = eqn_idx%adv%beg, eqn_idx%adv%end
-                                            flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                            flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                         end do
                                     end if
                                 #:endif
@@ -326,11 +329,11 @@ contains
                                     if (grid_geometry == 3) then
                                         $:GPU_LOOP(parallelism='[seq]')
                                         do i = 1, sys_size
-                                            flux_gsrc_rsx_vf(${SF('')}$, i) = 0._wp
+                                            flux_gsrc_rs_vf(${SF('')}$, i) = 0._wp
                                         end do
-                                        flux_gsrc_rsx_vf(${SF('')}$, eqn_idx%mom%beg + 1) = -flux_rsx_vf(${SF('')}$, &
-                                                         & eqn_idx%mom%end) + (s_M*pres_R - s_P*pres_L)/(s_M - s_P)
-                                        flux_gsrc_rsx_vf(${SF('')}$, eqn_idx%mom%end) = flux_rsx_vf(${SF('')}$, eqn_idx%mom%beg + 1)
+                                        flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%beg + 1) = -flux_rs_vf(${SF('')}$, &
+                                                        & eqn_idx%mom%end) + (s_M*pres_R - s_P*pres_L)/(s_M - s_P)
+                                        flux_gsrc_rs_vf(${SF('')}$, eqn_idx%mom%end) = flux_rs_vf(${SF('')}$, eqn_idx%mom%beg + 1)
                                     end if
                                 #:endif
                             end do
@@ -342,8 +345,7 @@ contains
 
             if (viscous) then
                 $:GPU_PARALLEL_LOOP(collapse=3, privateArrays='[idx_right_phys, vel_grad_L, vel_grad_R, alpha_L, alpha_R, vel_L, &
-                                    & vel_R, Re_L, Re_R]', private='[i, j, k, l]', copyin='[norm_dir]', &
-                                    & firstprivate='[Re_size_loc1, Re_size_loc2]')
+                                    & vel_R, Re_L, Re_R]', private='[i, j, k, l]', copyin='[norm_dir]')
                 do l = isz%beg, isz%end
                     do k = isy%beg, isy%end
                         do j = isx%beg, isx%end
@@ -355,42 +357,42 @@ contains
                             if (norm_dir == 1) then
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_fluids
-                                    alpha_L(i) = qL_prim_rsx_vf(j, k, l, eqn_idx%E + i)
-                                    alpha_R(i) = qR_prim_rsx_vf(j + 1, k, l, eqn_idx%E + i)
+                                    alpha_L(i) = qL_prim_rs_vf(j, k, l, eqn_idx%E + i)
+                                    alpha_R(i) = qR_prim_rs_vf(j + 1, k, l, eqn_idx%E + i)
                                 end do
 
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_dims
-                                    vel_L(i) = qL_prim_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1)
-                                    vel_R(i) = qR_prim_rsx_vf(j + 1, k, l, eqn_idx%mom%beg + i - 1)
+                                    vel_L(i) = qL_prim_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1)
+                                    vel_R(i) = qR_prim_rs_vf(j + 1, k, l, eqn_idx%mom%beg + i - 1)
                                 end do
                             else if (norm_dir == 2) then
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_fluids
-                                    alpha_L(i) = qL_prim_rsx_vf(j, k, l, eqn_idx%E + i)
-                                    alpha_R(i) = qR_prim_rsx_vf(j, k + 1, l, eqn_idx%E + i)
+                                    alpha_L(i) = qL_prim_rs_vf(j, k, l, eqn_idx%E + i)
+                                    alpha_R(i) = qR_prim_rs_vf(j, k + 1, l, eqn_idx%E + i)
                                 end do
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_dims
-                                    vel_L(i) = qL_prim_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1)
-                                    vel_R(i) = qR_prim_rsx_vf(j, k + 1, l, eqn_idx%mom%beg + i - 1)
+                                    vel_L(i) = qL_prim_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1)
+                                    vel_R(i) = qR_prim_rs_vf(j, k + 1, l, eqn_idx%mom%beg + i - 1)
                                 end do
                             else
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_fluids
-                                    alpha_L(i) = qL_prim_rsx_vf(j, k, l, eqn_idx%E + i)
-                                    alpha_R(i) = qR_prim_rsx_vf(j, k, l + 1, eqn_idx%E + i)
+                                    alpha_L(i) = qL_prim_rs_vf(j, k, l, eqn_idx%E + i)
+                                    alpha_R(i) = qR_prim_rs_vf(j, k, l + 1, eqn_idx%E + i)
                                 end do
 
                                 $:GPU_LOOP(parallelism='[seq]')
                                 do i = 1, num_dims
-                                    vel_L(i) = qL_prim_rsx_vf(j, k, l, eqn_idx%mom%beg + i - 1)
-                                    vel_R(i) = qR_prim_rsx_vf(j, k, l + 1, eqn_idx%mom%beg + i - 1)
+                                    vel_L(i) = qL_prim_rs_vf(j, k, l, eqn_idx%mom%beg + i - 1)
+                                    vel_R(i) = qR_prim_rs_vf(j, k, l + 1, eqn_idx%mom%beg + i - 1)
                                 end do
                             end if
 
-                            call s_compute_interface_reynolds(alpha_L, Re_L, Re_size_loc1, Re_size_loc2)
-                            call s_compute_interface_reynolds(alpha_R, Re_R, Re_size_loc1, Re_size_loc2)
+                            call s_compute_interface_reynolds(alpha_L, Re_L)
+                            call s_compute_interface_reynolds(alpha_R, Re_R)
 
                             if (shear_stress) then
                                 $:GPU_LOOP(parallelism='[seq]')
@@ -415,129 +417,129 @@ contains
                                 end do
 
                                 if (norm_dir == 1) then
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%mom%beg) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%E) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
-                                                    & 1)*vel_L(1) + vel_grad_R(1, 1)*vel_R(1))
+                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%mom%beg) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
+                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%E) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(1, 1)*vel_L(1) + vel_grad_R(1, &
+                                                   & 1)*vel_R(1))
                                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
                                         if (num_dims > 1) then
-                                            flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                            & eqn_idx%mom%beg) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
-                                                            & 2) + vel_grad_R(2, 2))
-                                            flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                            & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
-                                                            & 2)*vel_L(1) + vel_grad_R(2, 2)*vel_R(1))
+                                            flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                           & eqn_idx%mom%beg) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
+                                                           & 2) + vel_grad_R(2, 2))
+                                            flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                           & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
+                                                           & 2)*vel_L(1) + vel_grad_R(2, 2)*vel_R(1))
 
-                                            flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                            & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(1, 2) + vel_grad_R(1, &
-                                                            & 2)) - 0.5_wp*(vel_grad_L(2, 1) + vel_grad_R(2, 1))
-                                            flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                            & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 2)*vel_L(2) + vel_grad_R(1, &
-                                                            & 2)*vel_R(2)) - 0.5_wp*(vel_grad_L(2, 1)*vel_L(2) + vel_grad_R(2, &
-                                                            & 1)*vel_R(2))
+                                            flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                           & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(1, 2) + vel_grad_R(1, &
+                                                           & 2)) - 0.5_wp*(vel_grad_L(2, 1) + vel_grad_R(2, 1))
+                                            flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                           & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 2)*vel_L(2) + vel_grad_R(1, &
+                                                           & 2)*vel_R(2)) - 0.5_wp*(vel_grad_L(2, 1)*vel_L(2) + vel_grad_R(2, &
+                                                           & 1)*vel_R(2))
                                             #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                                                 if (num_dims > 2) then
-                                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                                    & eqn_idx%mom%beg) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
-                                                                    & 3) + vel_grad_R(3, 3))
-                                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                                    & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
-                                                                    & 3)*vel_L(1) + vel_grad_R(3, 3)*vel_R(1))
+                                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                                   & eqn_idx%mom%beg) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
+                                                                   & 3) + vel_grad_R(3, 3))
+                                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                                   & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
+                                                                   & 3)*vel_L(1) + vel_grad_R(3, 3)*vel_R(1))
 
-                                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                                    & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(1, &
-                                                                    & 3) + vel_grad_R(1, 3)) - 0.5_wp*(vel_grad_L(3, &
-                                                                    & 1) + vel_grad_R(3, 1))
-                                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                                    & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, &
-                                                                    & 3)*vel_L(3) + vel_grad_R(1, &
-                                                                    & 3)*vel_R(3)) - 0.5_wp*(vel_grad_L(3, &
-                                                                    & 1)*vel_L(3) + vel_grad_R(3, 1)*vel_R(3))
+                                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                                   & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(1, &
+                                                                   & 3) + vel_grad_R(1, 3)) - 0.5_wp*(vel_grad_L(3, &
+                                                                   & 1) + vel_grad_R(3, 1))
+                                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                                   & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, &
+                                                                   & 3)*vel_L(3) + vel_grad_R(1, &
+                                                                   & 3)*vel_R(3)) - 0.5_wp*(vel_grad_L(3, &
+                                                                   & 1)*vel_L(3) + vel_grad_R(3, 1)*vel_R(3))
                                                 end if
                                             #:endif
                                         end if
                                     #:endif
                                 else if (norm_dir == 2) then
                                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 1) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
-                                                        & 1) + vel_grad_R(1, 1))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
-                                                        & 1)*vel_L(2) + vel_grad_R(1, 1)*vel_R(2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 1) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
+                                                       & 1) + vel_grad_R(1, 1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
+                                                       & 1)*vel_L(2) + vel_grad_R(1, 1)*vel_R(2))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 1) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
-                                                        & 2) + vel_grad_R(2, 2))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
-                                                        & 2)*vel_L(2) + vel_grad_R(2, 2)*vel_R(2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 1) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
+                                                       & 2) + vel_grad_R(2, 2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
+                                                       & 2)*vel_L(2) + vel_grad_R(2, 2)*vel_R(2))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(1, 2) + vel_grad_R(1, &
-                                                        & 2)) - 0.5_wp*(vel_grad_L(2, 1) + vel_grad_R(2, 1))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 2)*vel_L(1) + vel_grad_R(1, &
-                                                        & 2)*vel_R(1)) - 0.5_wp*(vel_grad_L(2, 1)*vel_L(1) + vel_grad_R(2, &
-                                                        & 1)*vel_R(1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(1, 2) + vel_grad_R(1, &
+                                                       & 2)) - 0.5_wp*(vel_grad_L(2, 1) + vel_grad_R(2, 1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 2)*vel_L(1) + vel_grad_R(1, &
+                                                       & 2)*vel_R(1)) - 0.5_wp*(vel_grad_L(2, 1)*vel_L(1) + vel_grad_R(2, &
+                                                       & 1)*vel_R(1))
                                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                                             if (num_dims > 2) then
-                                                flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                                & eqn_idx%mom%beg + 1) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
-                                                                & 3) + vel_grad_R(3, 3))
-                                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                                & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
-                                                                & 3)*vel_L(2) + vel_grad_R(3, 3)*vel_R(2))
+                                                flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                               & eqn_idx%mom%beg + 1) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
+                                                               & 3) + vel_grad_R(3, 3))
+                                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                               & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
+                                                               & 3)*vel_L(2) + vel_grad_R(3, 3)*vel_R(2))
 
-                                                flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                                & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(2, 3) + vel_grad_R(2, &
-                                                                & 3)) - 0.5_wp*(vel_grad_L(3, 2) + vel_grad_R(3, 2))
-                                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                                & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 3)*vel_L(3) + vel_grad_R(2, &
-                                                                & 3)*vel_R(3)) - 0.5_wp*(vel_grad_L(3, &
-                                                                & 2)*vel_L(3) + vel_grad_R(3, 2)*vel_R(3))
+                                                flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                               & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(2, 3) + vel_grad_R(2, &
+                                                               & 3)) - 0.5_wp*(vel_grad_L(3, 2) + vel_grad_R(3, 2))
+                                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                               & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 3)*vel_L(3) + vel_grad_R(2, &
+                                                               & 3)*vel_R(3)) - 0.5_wp*(vel_grad_L(3, 2)*vel_L(3) + vel_grad_R(3, &
+                                                               & 2)*vel_R(3))
                                             end if
                                         #:endif
                                     #:endif
                                 else
                                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 2) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
-                                                        & 1) + vel_grad_R(1, 1))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
-                                                        & 1)*vel_L(3) + vel_grad_R(1, 1)*vel_R(3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 2) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
+                                                       & 1) + vel_grad_R(1, 1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(1, &
+                                                       & 1)*vel_L(3) + vel_grad_R(1, 1)*vel_R(3))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 2) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
-                                                        & 2) + vel_grad_R(2, 2))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
-                                                        & 2)*vel_L(3) + vel_grad_R(2, 2)*vel_R(3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 2) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
+                                                       & 2) + vel_grad_R(2, 2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - (-2._wp/3._wp)*0.5_wp*(vel_grad_L(2, &
+                                                       & 2)*vel_L(3) + vel_grad_R(2, 2)*vel_R(3))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(1, 3) + vel_grad_R(1, &
-                                                        & 3)) - 0.5_wp*(vel_grad_L(3, 1) + vel_grad_R(3, 1))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 3)*vel_L(1) + vel_grad_R(1, &
-                                                        & 3)*vel_R(1)) - 0.5_wp*(vel_grad_L(3, 1)*vel_L(1) + vel_grad_R(3, &
-                                                        & 1)*vel_R(1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(1, 3) + vel_grad_R(1, &
+                                                       & 3)) - 0.5_wp*(vel_grad_L(3, 1) + vel_grad_R(3, 1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 3)*vel_L(1) + vel_grad_R(1, &
+                                                       & 3)*vel_R(1)) - 0.5_wp*(vel_grad_L(3, 1)*vel_L(1) + vel_grad_R(3, &
+                                                       & 1)*vel_R(1))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 2) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
-                                                        & 3) + vel_grad_R(3, 3))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
-                                                        & 3)*vel_L(3) + vel_grad_R(3, 3)*vel_R(3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 2) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
+                                                       & 3) + vel_grad_R(3, 3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - (4._wp/3._wp)*0.5_wp*(vel_grad_L(3, &
+                                                       & 3)*vel_L(3) + vel_grad_R(3, 3)*vel_R(3))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(2, 3) + vel_grad_R(2, &
-                                                        & 3)) - 0.5_wp*(vel_grad_L(3, 2) + vel_grad_R(3, 2))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 3)*vel_L(2) + vel_grad_R(2, &
-                                                        & 3)*vel_R(2)) - 0.5_wp*(vel_grad_L(3, 2)*vel_L(2) + vel_grad_R(3, &
-                                                        & 2)*vel_R(2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(2, 3) + vel_grad_R(2, &
+                                                       & 3)) - 0.5_wp*(vel_grad_L(3, 2) + vel_grad_R(3, 2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 3)*vel_L(2) + vel_grad_R(2, &
+                                                       & 3)*vel_R(2)) - 0.5_wp*(vel_grad_L(3, 2)*vel_L(2) + vel_grad_R(3, &
+                                                       & 2)*vel_R(2))
                                     #:endif
                                 end if
                             end if
@@ -565,74 +567,67 @@ contains
                                 end do
 
                                 if (norm_dir == 1) then
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
-                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                    & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 1)*vel_L(1) + vel_grad_R(1, 1)*vel_R(1))
+                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
+                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                   & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 1)*vel_L(1) + vel_grad_R(1, 1)*vel_R(1))
                                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
                                         if (num_dims > 1) then
-                                            flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                            & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(2, 2) + vel_grad_R(2, 2))
-                                            flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                            & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 2)*vel_L(1) + vel_grad_R(2, &
-                                                            & 2)*vel_R(1))
+                                            flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                           & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(2, 2) + vel_grad_R(2, 2))
+                                            flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                           & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 2)*vel_L(1) + vel_grad_R(2, &
+                                                           & 2)*vel_R(1))
 
                                             #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                                                 if (num_dims > 2) then
-                                                    flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rsx_vf(j, k, l, &
-                                                                    & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(3, 3) + vel_grad_R(3, &
-                                                                    & 3))
-                                                    flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                                    & eqn_idx%E) - 0.5_wp*(vel_grad_L(3, &
-                                                                    & 3)*vel_L(1) + vel_grad_R(3, 3)*vel_R(1))
+                                                    flux_src_rs_vf(j, k, l, eqn_idx%mom%beg) = flux_src_rs_vf(j, k, l, &
+                                                                   & eqn_idx%mom%beg) - 0.5_wp*(vel_grad_L(3, 3) + vel_grad_R(3, 3))
+                                                    flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                                   & eqn_idx%E) - 0.5_wp*(vel_grad_L(3, &
+                                                                   & 3)*vel_L(1) + vel_grad_R(3, 3)*vel_R(1))
                                                 end if
                                             #:endif
                                         end if
                                     #:endif
                                 else if (norm_dir == 2) then
                                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 1
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 1)*vel_L(2) + vel_grad_R(1, &
-                                                        & 1)*vel_R(2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 1)*vel_L(2) + vel_grad_R(1, 1)*vel_R(2))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(2, 2) + vel_grad_R(2, 2))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 2)*vel_L(2) + vel_grad_R(2, &
-                                                        & 2)*vel_R(2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(2, 2) + vel_grad_R(2, 2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 2)*vel_L(2) + vel_grad_R(2, 2)*vel_R(2))
 
                                         #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
                                             if (num_dims > 2) then
-                                                flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rsx_vf(j, k, l, &
-                                                                & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(3, 3) + vel_grad_R(3, &
-                                                                & 3))
-                                                flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                                & eqn_idx%E) - 0.5_wp*(vel_grad_L(3, 3)*vel_L(2) + vel_grad_R(3, &
-                                                                & 3)*vel_R(2))
+                                                flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 1) = flux_src_rs_vf(j, k, l, &
+                                                               & eqn_idx%mom%beg + 1) - 0.5_wp*(vel_grad_L(3, 3) + vel_grad_R(3, 3))
+                                                flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                               & eqn_idx%E) - 0.5_wp*(vel_grad_L(3, 3)*vel_L(2) + vel_grad_R(3, &
+                                                               & 3)*vel_R(2))
                                             end if
                                         #:endif
                                     #:endif
                                 else
                                     #:if not MFC_CASE_OPTIMIZATION or num_dims > 2
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 1)*vel_L(3) + vel_grad_R(1, &
-                                                        & 1)*vel_R(3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(1, 1) + vel_grad_R(1, 1))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(1, 1)*vel_L(3) + vel_grad_R(1, 1)*vel_R(3))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(2, 2) + vel_grad_R(2, 2))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 2)*vel_L(3) + vel_grad_R(2, &
-                                                        & 2)*vel_R(3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(2, 2) + vel_grad_R(2, 2))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(2, 2)*vel_L(3) + vel_grad_R(2, 2)*vel_R(3))
 
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(3, 3) + vel_grad_R(3, 3))
-                                        flux_src_rsx_vf(j, k, l, eqn_idx%E) = flux_src_rsx_vf(j, k, l, &
-                                                        & eqn_idx%E) - 0.5_wp*(vel_grad_L(3, 3)*vel_L(3) + vel_grad_R(3, &
-                                                        & 3)*vel_R(3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%mom%beg + 2) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%mom%beg + 2) - 0.5_wp*(vel_grad_L(3, 3) + vel_grad_R(3, 3))
+                                        flux_src_rs_vf(j, k, l, eqn_idx%E) = flux_src_rs_vf(j, k, l, &
+                                                       & eqn_idx%E) - 0.5_wp*(vel_grad_L(3, 3)*vel_L(3) + vel_grad_R(3, 3)*vel_R(3))
                                     #:endif
                                 end if
                             end if

@@ -10,8 +10,8 @@ module m_helper
 
     use m_derived_types
     use m_global_parameters
-    use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields
-    use m_helper_basic, only: f_is_finite_gpu, f_is_default
+    use m_constants, only: BC_PERIODIC, seed_kind, ib_state_nfields, down_sample_factor
+    use m_helper_basic, only: f_is_finite_gpu, f_is_default, f_cart_to_cyl
     use ieee_arithmetic  !< For checking NaN
 
     implicit none
@@ -102,11 +102,10 @@ contains
             ! Compute quadrature weights and nodes for polydisperse simulations
             if (nb > 1) then
                 call s_simpson(weight, R0)
-            else if (nb == 1) then
+            else
+                ! nb == 1 (nb < 1 is rejected by case_validator.py)
                 R0 = 1._wp
                 weight = 1._wp
-            else
-                stop 'Invalid value of nb'
             end if
             R0 = R0*bub_pp%R0ref
         end if
@@ -635,7 +634,7 @@ contains
     elemental function double_factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 
@@ -647,7 +646,7 @@ contains
     elemental function factorial(n_in) result(R_result)
 
         integer, intent(in)      :: n_in
-        integer, parameter       :: int64_kind = selected_int_kind(18)  !< 18 bytes for 64-bit integer
+        integer, parameter       :: int64_kind = selected_int_kind(18)  !< kind holding >= 18 decimal digits (64-bit integer)
         integer(kind=int64_kind) :: R_result
         integer                  :: i
 
@@ -701,13 +700,13 @@ contains
         integer                :: ix, iy, iz, x_id, y_id, z_id
         integer, intent(inout) :: m_ds, n_ds, p_ds, m_glb_ds, n_glb_ds, p_glb_ds
 
-        m_ds = int((m + 1)/3) - 1
-        n_ds = int((n + 1)/3) - 1
-        p_ds = int((p + 1)/3) - 1
+        m_ds = int((m + 1)/down_sample_factor) - 1
+        n_ds = int((n + 1)/down_sample_factor) - 1
+        p_ds = int((p + 1)/down_sample_factor) - 1
 
-        m_glb_ds = int((m_glb + 1)/3) - 1
-        n_glb_ds = int((n_glb + 1)/3) - 1
-        p_glb_ds = int((p_glb + 1)/3) - 1
+        m_glb_ds = int((m_glb + 1)/down_sample_factor) - 1
+        n_glb_ds = int((n_glb + 1)/down_sample_factor) - 1
+        p_glb_ds = int((p_glb + 1)/down_sample_factor) - 1
 
         do l = -1, p_ds + 1
             do k = -1, n_ds + 1
@@ -793,17 +792,23 @@ contains
 #ifdef MFC_MPI
         if (num_procs > 1) then
             projected_location(:) = location(:)
+            ! 3D cylindrical: a body is placed in Cartesian space, the ranks own (x, r, theta) ranges
+            if (cyl_coord .and. p > 0) projected_location = f_cart_to_cyl(location)
 
             ! catch the edge case where the location lies just outside the computational domain
             #:for X, ID, DIM in [('x', 1, 'm'), ('y', 2, 'n'), ('z', 3, 'p')]
                 if (num_dims >= ${ID}$) then
                     if (ib_bc_${X}$%beg /= BC_PERIODIC) then
                         ! if it is outside the domain in one direction, project it somewhere inside so at least one rank owns it
-                        if (location(${ID}$) < glb_bounds_in(${ID}$)%beg) then
+                        if (projected_location(${ID}$) < glb_bounds_in(${ID}$)%beg) then
                             projected_location(${ID}$) = glb_bounds_in(${ID}$)%beg
-                        else if (glb_bounds_in(${ID}$)%end < location(${ID}$)) then
+                        else if (glb_bounds_in(${ID}$)%end < projected_location(${ID}$)) then
                             projected_location(${ID}$) = glb_bounds_in(${ID}$)%end - 1.0e-10_wp
                         end if
+                    else
+                        ! a periodic image (e.g. the contact point of a pair across the edge) is owned where it wraps to
+                        projected_location(${ID}$) = glb_bounds_in(${ID}$)%beg + modulo(projected_location(${ID}$) &
+                                           & - glb_bounds_in(${ID}$)%beg, glb_bounds_in(${ID}$)%end - glb_bounds_in(${ID}$)%beg)
                     end if
                     owns_location = owns_location .and. ${X}$_cb(-1) <= projected_location(${ID}$) &
                         & .and. projected_location(${ID}$) < ${X}$_cb(${DIM}$)

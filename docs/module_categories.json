@@ -57,6 +57,8 @@
             "m_particle_cloud",
             "m_igr",
             "m_ib_patches",
+            "m_ib_wall_column",
+            "m_ib_surface_chem",
             "m_compute_levelset"
         ]
     },
@@ -94,6 +96,7 @@
             "m_box",
             "m_amr",
             "m_amr_state",
+            "m_amr_cyl",
             "m_amr_distribution",
             "m_amr_wave",
             "m_amr_store",
@@ -103,6 +106,7 @@
             "m_amr_frame",
             "m_amr_transfer",
             "m_amr_advance",
+            "m_amr_rk_update",
             "m_amr_stage",
             "m_amr_cluster",
             "m_amr_regrid",

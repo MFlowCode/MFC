@@ -11,15 +11,18 @@ whose slug was never pre-built is handed a binary that does not exist:
 
 What gets pre-built is lane-dependent. Most lanes run `./mfc.sh test --dry-run -a`,
 which builds every case-specific variant. The Frontier AMD gpu-omp lane cannot: each
-amdflang device link is ~1 h, so `.github/workflows/test.yml` splits its build into two
-concurrent jobs, and only these two slugs exist afterwards:
+amdflang device link is ~1 h, so `.github/scripts/cluster-lane.sh` splits its build into
+concurrent jobs (base, chem-h2o2, chem-other, eos), and only these slugs exist afterwards:
 
     base -> ./mfc.sh build                                  (the default build)
     chem -> ./mfc.sh test --dry-run -a -o Chemistry         (cases the Chemistry label
                                                              selects, which
                                                              test.case_filter_labels
                                                              derives from the params,
-                                                             not only from the trace)
+                                                             not only from the trace;
+                                                             chem-h2o2 and chem-other
+                                                             split them with h2o2.yaml
+                                                             and '!h2o2.yaml')
     eos  -> ./mfc.sh test --dry-run -a -o eos=mie_gruneisen (cases whose trace has an
                                                              "eos=mie_gruneisen" segment)
 
@@ -31,7 +34,7 @@ fails this check is fine on every other lane and red on that one, roughly 1.5 h 
 the run, which is why it is worth catching in the lint gate instead.
 
 Fixes, in order of preference:
-  * an example: add it to `casesToSkip` in `toolchain/mfc/test/cases.py`, as every
+  * an example: add it to `cases_to_skip` in `toolchain/mfc/test/cases.py`, as every
     `*_convergence` and `*_analytical` example already is;
   * a suite case that needs spatial variation: get it geometrically rather than
     analytically (e.g. a cuboid patch, whose bounds are plain numbers);

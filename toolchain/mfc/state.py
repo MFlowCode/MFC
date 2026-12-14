@@ -52,16 +52,10 @@ class MFCConfig:
         return options
 
     def make_slug(self) -> str:
-        """Sort the items by key, then join them with underscores. This uniquely
-        identifies the configuration. Example: no-debug_no-gpu_no_mpi_no-gcov"""
-        options = []
-        for k, v in sorted(self.items(), key=lambda x: x[0]):
-            cli_k = k.replace("_", "-")
-            if k == "gpu":
-                options.append(f"--{v}-{cli_k}")
-            else:
-                options.append(f"--{'no-' if not v else ''}{cli_k}")
-        return "_".join(options)
+        """Sort the options by field name, then join them with underscores. This uniquely
+        identifies the configuration. Example: --no-debug_--no-fastmath_--no-gcov_--no-gpu_..."""
+        keyed = zip((f.name for f in dataclasses.fields(self)), self.make_options())
+        return "_".join(opt for _, opt in sorted(keyed, key=lambda p: p[0]))
 
     def __eq__(self, other) -> bool:
         """Check if two MFCConfig objects are equal, field by field."""
