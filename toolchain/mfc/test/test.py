@@ -88,13 +88,14 @@ def _assert_particle_cloud_non_overlap(case: TestCase, cloud_idx: int, records, 
     radius = case.params[f"particle_cloud({cloud_idx})%radius"]
     min_spacing = case.params.get(f"particle_cloud({cloud_idx})%min_spacing", 0.0)
     min_dist = 2.0 * radius + min_spacing
+    periodic = case.params.get(f"particle_cloud({cloud_idx})%periodic", 0) == 1
+    # A periodic cloud wraps at its box lengths; length_z is unset in 2D
+    lengths = [case.params.get(f"particle_cloud({cloud_idx})%length_{d}", math.inf) if periodic else math.inf for d in "xyz"]
 
     for i in range(start, start + count):
-        xi, yi, zi = records[i][_CENTROID_SLICE]
         for j in range(i + 1, start + count):
-            xj, yj, zj = records[j][_CENTROID_SLICE]
-            dist = math.sqrt((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2)
-            if dist < min_dist - tol:
+            seps = [abs(a - b) for a, b in zip(records[i][_CENTROID_SLICE], records[j][_CENTROID_SLICE])]
+            if math.hypot(*(min(d, length - d) for d, length in zip(seps, lengths))) < min_dist - tol:
                 raise MFCException(f"particle_cloud({cloud_idx}) particles overlap in ib_state_0.dat")
 
 

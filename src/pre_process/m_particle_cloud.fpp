@@ -121,16 +121,10 @@ contains
         xmin = particle_cloud(cloud_idx)%x_centroid - 0.5_wp*length_x
         ymin = particle_cloud(cloud_idx)%y_centroid - 0.5_wp*length_y
         zmin = particle_cloud(cloud_idx)%z_centroid - 0.5_wp*length_z
-        ! Periodic bins must fill the box and be at least min_dist wide, or the wrapped search misses pairs
-        if (periodic_pack) then
-            nx_bins = max(1, int(length_x/min_dist))
-            ny_bins = max(1, int(length_y/min_dist))
-            nz_bins = max(1, int(length_z/min_dist))
-        else
-            nx_bins = max(1, ceiling(length_x/min_dist))
-            ny_bins = max(1, ceiling(length_y/min_dist))
-            nz_bins = max(1, ceiling(length_z/min_dist))
-        end if
+        ! Bin counts are for periodic wrapping: bins of width length/n fill the box and are at least min_dist wide
+        nx_bins = max(1, int(length_x/min_dist))
+        ny_bins = max(1, int(length_y/min_dist))
+        nz_bins = max(1, int(length_z/min_dist))
         if (num_dims < 3) nz_bins = 1
 
         max_attempts = int(particle_cloud(cloud_idx)%num_particles, 8)*1000_8
