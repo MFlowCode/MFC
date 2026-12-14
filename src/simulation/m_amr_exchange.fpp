@@ -1112,24 +1112,34 @@ contains
 
     end subroutine s_amr_patch_width
 
-    !> Parent-fill transfer list of a child with padded patch (w1, w2, w3), patch-local: the whole patch (full) or its hollow shell.
-    !! Send, receive and consume share it.
-    impure subroutine s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+    !> Parent-fill transfer list of child k with padded patch (w1, w2, w3), patch-local: the whole patch (full) or its hollow shell,
+    !! plus the rows the domain-face and axis mirrors read (s_amr_domain_mirror_patch, s_amr_axis_mirror_patch). Send, receive and
+    !! consume share it, after s_amr_parent_frame(k).
+    impure subroutine s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
 
-        integer, intent(in)  :: w1, w2, w3
+        integer, intent(in)  :: k, w1, w2, w3
         logical, intent(in)  :: full
         integer, intent(out) :: msl, tb(3, 6), te(3, 6)
-        integer              :: clo(3), chi(3), scells
+        integer              :: clo(3), chi(3), scells, pblk, d, ib, w(3), glb(3)
+        logical              :: mlo, mhi
 
+        w = [w1, w2, w3]
         if (full) then
-            msl = 1; tb(:,1) = 0; te(:,1) = [w1, w2, w3]
+            msl = 1; tb(:,1) = 0; te(:,1) = w
             return
         end if
         clo = merge(amr_cpat_mar + f_amr_prolong_reach(), 0, amr_dim)
-        chi = merge([w1, w2, w3] - amr_cpat_mar - f_amr_prolong_reach(), 0, amr_dim)
-        ! and the rows s_amr_axis_mirror_patch mirrors below the axis (the frame is set: amr_cpat_off)
-        if (amr_axis_bc /= 0 .and. amr_cpat_off(2) < 0) clo(2) = max(clo(2), -2*amr_cpat_off(2))
-        call s_amr_shell_slabs([0, 0, 0], [w1, w2, w3], clo, chi, msl, tb, te, scells)
+        chi = merge(w - amr_cpat_mar - f_amr_prolong_reach(), 0, amr_dim)
+        pblk = amr_parent_blk(k); glb = [m_glb, n_glb, p_glb]
+        do d = 1, num_dims
+            ! the mirror sources past the parent's faces: patch rows -o..-1-2o (low), 2(ib-o)+1-w..ib-o (high; ib its last row)
+            mlo = amr_region_lo_all(d, pblk) == 0 .and. (amr_dom_bc(d, 1) /= 0 .or. (d == 2 .and. amr_axis_bc /= 0))
+            mhi = amr_region_hi_all(d, pblk) == glb(d) .and. amr_dom_bc(d, 2) /= 0
+            ib = amr_ref_ratio**amr_block_level(pblk)*(amr_region_hi_all(d, pblk) - amr_region_lo_all(d, pblk) + 1) - 1
+            if (mlo) clo(d) = max(clo(d), -2*amr_cpat_off(d))
+            if (mhi) chi(d) = min(chi(d), 2*(ib - amr_cpat_off(d)) - w(d))
+        end do
+        call s_amr_shell_slabs([0, 0, 0], w, clo, chi, msl, tb, te, scells)
 
     end subroutine s_amr_parent_slabs
 
@@ -1180,7 +1190,7 @@ contains
             powner = amr_block_owner(pblk); cowner = amr_block_owner(k)
             if (powner == cowner .or. powner /= proc_rank) cycle
             call s_amr_parent_frame(k, plo, phi, w1, w2, w3)
-            call s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+            call s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
             call s_amr_wave_add_slabs(amr_wsend, cowner, k, msl, tb, te)
         end do
         call s_amr_wave_close(amr_wsend, amr_fw_sq, amr_fw_dev)
@@ -1194,7 +1204,7 @@ contains
             powner = amr_block_owner(pblk)
             if (powner == proc_rank) cycle
             call s_amr_parent_frame(k, plo, phi, w1, w2, w3)
-            call s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+            call s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
             call s_amr_wave_add_slabs(amr_wrecv, powner, k, msl, tb, te)
         end do
         call s_amr_wave_close(amr_wrecv, amr_fw_rq, amr_fw_dev)
@@ -1244,7 +1254,7 @@ contains
         call s_amr_poison_patch_device(w1, w2, w3)
 #endif
         if (amr_block_owner(pblk) == proc_rank) then
-            call s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+            call s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
             do isl = 1, msl
                 loc_pblk = amr_loc_of(pblk)
                 call s_amr_copy_parent_box(loc_pblk, tb(:,isl), te(:,isl))
