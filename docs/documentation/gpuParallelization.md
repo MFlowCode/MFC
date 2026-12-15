@@ -1103,6 +1103,13 @@ the answer is wrong, or one backend diverges from all the others.
   `implicit map(tofrom:xyz8(:))` (OpenMP). In PR #2605, the IB marker kernels raced on this
   temporary, and a sphere marked no cells. The moving-wall force of `s_accumulate_ib_face_fluxes` raced in
   the same way. AMD and Cray were correct. Write `x = f(...)`, then `x = x - c`.
+- **Do not bound a `GPU_UPDATE` array section with a local scalar that nothing else reads.** In
+  `s_mg_exchange` (`src/simulation/m_multigrid_exchange.fpp`), `nt = ...` followed by
+  ``GPU_UPDATE(host='[mg_send_buf(1:nt)]')`` compiled under NVHPC 26.3 OpenMP to an update of length
+  zero: the assignment was dropped, since only the directive read `nt`. MPI then sent uninitialised
+  host memory, the multigrid ghost layers at rank seams stayed zero, and the 2-rank projection tests
+  missed their goldens by 2% with no error. OpenACC was correct, and a `print` of `nt` hid it. Bound
+  the section with a stored value (`mg_buf_len(lv)`), or update the whole array.
 - **Run `GPU_UPDATE(device=...)` and `GPU_ENTER_DATA` of static module data only after the
   rank is bound to its GPU.** `s_mpi_initialize` (`src/common/m_mpi_common.fpp`) updated
   `num_procs` and `proc_rank` on the device before `s_initialize_mpi_domain`
