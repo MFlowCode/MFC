@@ -22,7 +22,8 @@
                         & ('particle_dveldt', 'real(wp)', ['1:3']), ('gSum', 'real(wp)', []), &
                         & ('fluid_vel_at_particle', 'real(wp)', ['1:3']), ('density_at_particle', 'real(wp)', []), &
                         & ('pres_at_particle', 'real(wp)', []), ('force_status', 'integer', []), &
-                        & ('force_re_mach', 'real(wp)', ['1:2'])]
+                        & ('force_re_mach', 'real(wp)', ['1:2']), ('keep_particle', 'integer', []), ('gap_slots', 'integer', []), &
+                        & ('fill_slots', 'integer', [])]
 #:set PARTICLE_STATE_LIST = ', '.join(v[0] for v in PARTICLE_STATE) + ', n_el_particles_loc'
 !> @brief Euler-Lagrange solid particle solver with two-way coupling.
 !!
@@ -119,6 +120,10 @@ module m_particles_EL
     integer, allocatable, dimension(:)    :: force_status   !< First non-finite force term of each particle (0 if none)
     real(wp), allocatable, dimension(:,:) :: force_re_mach  !< Particle Reynolds and Mach numbers, reported with force_status
     $:GPU_DECLARE(create='[force_status, force_re_mach]')
+    integer, allocatable, dimension(:) :: keep_particle  !< 1 if the particle stays on this rank, else 0
+    integer, allocatable, dimension(:) :: gap_slots      !< Slots freed by removed particles
+    integer, allocatable, dimension(:) :: fill_slots     !< Slots of the kept particles that move into gap_slots
+    $:GPU_DECLARE(create='[keep_particle, gap_slots, fill_slots]')
 
     !> Four-way coupling halo: neighbor-rank copies within one cell of this rank's faces, stored after the owned particles
     integer :: n_halo_particles = 0
@@ -198,10 +203,13 @@ contains
         n_halo_particles = 0
         if (particle_params%coupling == coupling_four_way) then
             call s_check_halo_width()
-            ! the stage level was copied on the device only
-            $:GPU_UPDATE(host='[' + PARTICLE_STATE_LIST + ']')
-            call s_build_halo_particles()
-            $:GPU_UPDATE(device='[' + PARTICLE_STATE_LIST + ']')
+            if (num_procs > 1) then
+                ! the stage level was copied on the device only
+                $:GPU_UPDATE(host='[' + PARTICLE_STATE_LIST + ']')
+                call s_receive_halo_particles()
+                $:GPU_UPDATE(device='[' + PARTICLE_STATE_LIST + ']')
+            end if
+            call s_add_halo_images()
         end if
 
         call s_smear_field_contributions(bc_type, part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, .true.)
@@ -847,22 +855,22 @@ contains
 
     end subroutine s_update_lagrange_particles_tdv_rk
 
-    !> Enforce boundary conditions on Lagrangian particles. Phases: (1) GPU->host transfer, (2) MPI particle exchange with
-    !! neighbors, (3) per-particle BC (clamp at walls, remove outside the domain) and compaction on the host, (4) host->GPU
-    !! transfer, (5) re-smear onto Eulerian grid.
+    !> Enforce boundary conditions on Lagrangian particles: hand over the ones that changed rank, apply the domain boundaries,
+    !! remove the ones outside, rebuild the four-way halo and re-smear onto the Eulerian grid. Several ranks do all but the halo
+    !! images on the host.
     impure subroutine s_enforce_EL_particles_boundary_conditions(bc_type)
 
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
-        integer                                                    :: k, dir, wrap_loc, keep, n_kept, n_recv
-        real(wp)                                                   :: shift, wall_offset
+        integer                                                    :: k, keep, n_kept, n_recv
 
         call nvtxStartRange("LAG-BC")
-        call nvtxStartRange("LAG-BC-DEV2HOST")
-        call s_copy_particle_state_to_host(n_el_particles_loc)
-        call nvtxEndRange
+        n_halo_particles = 0
 
-        ! Handle MPI transfer of particles going to another processor's local domain
         if (num_procs > 1) then
+            call nvtxStartRange("LAG-BC-DEV2HOST")
+            call s_copy_particle_state_to_host(n_el_particles_loc)
+            call nvtxEndRange
+
             call nvtxStartRange("LAG-BC-TRANSFER-LIST")
             call s_add_lag_entities_to_transfer_list(n_el_particles_loc, particle_pos(:,:,2), particle_posPrev(:,:,2))
             call nvtxEndRange
@@ -871,48 +879,118 @@ contains
             call s_mpi_sendrecv_lag_particles(n_el_particles_loc, n_recv)
             n_el_particles_loc = n_el_particles_loc + n_recv
             call nvtxEndRange
-        end if
 
-        ! Remove the particles that left this rank's domain by moving the kept ones down; the data is on the host already
-        n_kept = 0
-        do k = 1, n_el_particles_loc
-            keep = 1
-            ! with contacts the mirror force pushes the particle back, which needs overlap, so only mirror a crossed center
-            wall_offset = merge(0._wp, particle_rad(k), particle_params%coupling == coupling_four_way)
-            do dir = 1, num_dims
-                if (particle_params%coupling == coupling_four_way) call s_reflect_lag_entity_at_wall(dir, particle_pos(k, dir, &
-                    & 2), particle_vel(k, dir, 2))
-                call s_apply_lag_entity_domain_bc(dir, particle_pos(k, dir, 2), particle_posPrev(k, dir, 2), wall_offset, keep, &
-                                                  & wrap_loc)
-                ! a periodic face this rank spans alone: move the particle to the opposite side on both time levels
-                if (wrap_loc /= 0) then
-                    shift = real(wrap_loc, wp)*(glb_bounds(dir)%end - glb_bounds(dir)%beg)
-                    particle_pos(k, dir,1:2) = particle_pos(k, dir,1:2) - shift
-                    particle_posPrev(k, dir,1:2) = particle_posPrev(k, dir,1:2) - shift
+            ! Remove the particles that left this rank's domain by moving the kept ones down
+            n_kept = 0
+            do k = 1, n_el_particles_loc
+                call s_apply_particle_domain_bc(k, keep)
+                if (keep == 1) then
+                    n_kept = n_kept + 1
+                    if (n_kept /= k) call s_copy_lag_particle(n_kept, k)
                 end if
             end do
-            if (keep == 1) then
-                n_kept = n_kept + 1
-                if (n_kept /= k) call s_copy_lag_particle(n_kept, k)
-            end if
-        end do
-        n_el_particles_loc = n_kept
+            n_el_particles_loc = n_kept
 
-        if (particle_params%coupling == coupling_four_way) then
-            call nvtxStartRange("LAG-BC-HALO")
-            call s_build_halo_particles()
+            if (particle_params%coupling == coupling_four_way) then
+                call nvtxStartRange("LAG-BC-HALO")
+                call s_receive_halo_particles()
+                call nvtxEndRange
+            end if
+
+            call nvtxStartRange("LAG-BC-HOST2DEV")
+            call s_copy_particle_state_to_device(n_el_particles_loc + n_halo_particles)
             call nvtxEndRange
+        else
+            call s_remove_particles_outside()
         end if
 
-        call nvtxStartRange("LAG-BC-HOST2DEV")
-        call s_copy_particle_state_to_device(n_el_particles_loc + n_halo_particles)
-        call nvtxEndRange
+        if (particle_params%coupling == coupling_four_way) call s_add_halo_images()
 
         call s_smear_field_contributions(bc_type, part_q_idx%alphaf, part_q_idx%alpha_p_up_squared%end, .true.)
 
         call nvtxEndRange  ! LAG-BC
 
     end subroutine s_enforce_EL_particles_boundary_conditions
+
+    !> Apply this rank's domain boundaries to particle k at the stage level; keep is 0 if it left the domain, else 1.
+    subroutine s_apply_particle_domain_bc(k, keep)
+
+        $:GPU_ROUTINE(function_name='s_apply_particle_domain_bc',parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in)  :: k
+        integer, intent(out) :: keep
+        integer              :: dir, q, wrap_loc
+        real(wp)             :: shift, wall_offset
+
+        keep = 1
+        ! with contacts the mirror force pushes the particle back, which needs overlap, so only mirror a crossed center
+        wall_offset = merge(0._wp, particle_rad(k), particle_params%coupling == coupling_four_way)
+        do dir = 1, num_dims
+            if (particle_params%coupling == coupling_four_way) call s_reflect_lag_entity_at_wall(dir, particle_pos(k, dir, 2), &
+                & particle_vel(k, dir, 2))
+            call s_apply_lag_entity_domain_bc(dir, particle_pos(k, dir, 2), particle_posPrev(k, dir, 2), wall_offset, keep, &
+                                              & wrap_loc)
+            ! a periodic face this rank spans alone: move the particle to the opposite side on both time levels
+            if (wrap_loc /= 0) then
+                shift = real(wrap_loc, wp)*(glb_bounds(dir)%end - glb_bounds(dir)%beg)
+                do q = 1, 2
+                    particle_pos(k, dir, q) = particle_pos(k, dir, q) - shift
+                    particle_posPrev(k, dir, q) = particle_posPrev(k, dir, q) - shift
+                end do
+            end if
+        end do
+
+    end subroutine s_apply_particle_domain_bc
+
+    !> Apply the domain boundaries to every particle and remove the ones that left, moving the last kept particles into their slots
+    !! (device data).
+    impure subroutine s_remove_particles_outside()
+
+        integer :: k, slot, keep, n_stored, n_removed, n_kept, n_gaps, n_fills
+
+        n_stored = n_el_particles_loc
+        n_removed = 0
+        $:GPU_PARALLEL_LOOP(private='[k, keep]', reduction='[[n_removed]]', reductionOp='[+]', copy='[n_removed]')
+        do k = 1, n_stored
+            call s_apply_particle_domain_bc(k, keep)
+            keep_particle(k) = keep
+            n_removed = n_removed + (1 - keep)
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+        if (n_removed == 0) return
+
+        ! as many kept particles lie past n_kept as there are gaps up to it
+        n_kept = n_stored - n_removed
+        n_gaps = 0
+        n_fills = 0
+        $:GPU_PARALLEL_LOOP(private='[k, slot]', copy='[n_gaps, n_fills]', copyin='[n_kept]')
+        do k = 1, n_stored
+            if (k <= n_kept .and. keep_particle(k) == 0) then
+                $:GPU_ATOMIC(atomic='capture')
+                n_gaps = n_gaps + 1
+                slot = n_gaps
+                $:END_GPU_ATOMIC_CAPTURE()
+                gap_slots(slot) = k
+            else if (k > n_kept .and. keep_particle(k) == 1) then
+                $:GPU_ATOMIC(atomic='capture')
+                n_fills = n_fills + 1
+                slot = n_fills
+                $:END_GPU_ATOMIC_CAPTURE()
+                fill_slots(slot) = k
+            end if
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        $:GPU_PARALLEL_LOOP(private='[k]')
+        do k = 1, n_gaps
+            call s_copy_lag_particle(gap_slots(k), fill_slots(k))
+        end do
+        $:END_GPU_PARALLEL_LOOP()
+
+        n_el_particles_loc = n_kept
+        $:GPU_UPDATE(device='[n_el_particles_loc]')
+
+    end subroutine s_remove_particles_outside
 
     !> Copy the state of the first n_stored particles from the device to the host, one contiguous column at a time.
     impure subroutine s_copy_particle_state_to_host(n_stored)
@@ -1145,68 +1223,93 @@ contains
 
     end subroutine s_mpi_sendrecv_lag_particles
 
-    !> Four-way coupling: store copies of the particles within one cell of this rank's faces after the owned particles (host data).
-    !! Neighbor ranks send theirs the same way as particles changing rank; across a periodic direction this rank spans alone, the
-    !! copies are shifted by the domain length, and at a reflective boundary they are mirrored about it.
-    impure subroutine s_build_halo_particles()
+    !> Four-way coupling: receive copies of the neighbor ranks' particles within one cell of this rank's faces, sent the same way as
+    !! particles changing rank, and store them after the owned particles (host data).
+    impure subroutine s_receive_halo_particles()
 
-        integer                :: dir, k, side, n_sources, n_recv
+        integer :: n_recv
+
+        call s_add_lag_entities_to_halo_list(n_el_particles_loc, particle_pos(:,:,2))
+        call s_mpi_sendrecv_lag_particles(n_el_particles_loc, n_recv)
+        n_halo_particles = n_recv
+
+    end subroutine s_receive_halo_particles
+
+    !> Four-way coupling: append images of the stored particles within one cell of this rank's faces (device data), shifted by the
+    !! domain length across a periodic direction this rank spans alone and mirrored about a reflective boundary.
+    impure subroutine s_add_halo_images()
+
+        integer                :: dir, k, side, q, image, n_sources, n_images
         integer, dimension(2)  :: bc_faces
-        real(wp), dimension(2) :: face_coords
+        real(wp), dimension(2) :: flip, offset
         real(wp)               :: length
 
-        n_halo_particles = 0
-        if (num_procs > 1) then
-            call s_add_lag_entities_to_halo_list(n_el_particles_loc, particle_pos(:,:,2))
-            call s_mpi_sendrecv_lag_particles(n_el_particles_loc, n_recv)
-            n_halo_particles = n_recv
-        end if
-
         ! after decomposition, bc stays periodic only when this rank spans the direction, and reflective only on the boundary rank
+
         do dir = 1, num_dims
             bc_faces = [bc_x%beg, bc_x%end]
             if (dir == 2) bc_faces = [bc_y%beg, bc_y%end]
             if (dir == 3) bc_faces = [bc_z%beg, bc_z%end]
             if (.not. any(bc_faces == BC_PERIODIC .or. bc_faces == BC_REFLECTIVE)) cycle
-            face_coords = [pcomm_coords(dir)%beg, pcomm_coords(dir)%end]
+
+            ! an image lies at flip*x + offset and moves at flip*u along dir
             length = glb_bounds(dir)%end - glb_bounds(dir)%beg
+            flip = 1._wp
+            offset = [length, -length]
+            if (bc_faces(1) == BC_REFLECTIVE) then
+                flip(1) = -1._wp
+                offset(1) = 2._wp*pcomm_coords(dir)%beg
+            end if
+            if (bc_faces(2) == BC_REFLECTIVE) then
+                flip(2) = -1._wp
+                offset(2) = 2._wp*pcomm_coords(dir)%end
+            end if
 
             ! sources include images made along earlier directions, which fills the edges and corners
             n_sources = n_el_particles_loc + n_halo_particles
-            if (n_sources*2 > particle_cap) call s_grow_particle_arrays(n_sources*2)
+            n_images = 0
+            $:GPU_PARALLEL_LOOP(private='[k, side]', reduction='[[n_images]]', reductionOp='[+]', copy='[n_images]', &
+                                & copyin='[dir, bc_faces]')
             do k = 1, n_sources
                 do side = 1, 2
-                    if (.not. f_within_cell_of_face(particle_pos(k, dir, 2), dir, 2*side - 3)) cycle
-                    if (bc_faces(side) == BC_PERIODIC) then
-                        call s_append_halo_image(k, dir, 1._wp, real(3 - 2*side, wp)*length)
-                    else if (bc_faces(side) == BC_REFLECTIVE) then
-                        call s_append_halo_image(k, dir, -1._wp, 2._wp*face_coords(side))
+                    if (bc_faces(side) /= BC_PERIODIC .and. bc_faces(side) /= BC_REFLECTIVE) cycle
+                    if (f_within_cell_of_face(particle_pos(k, dir, 2), dir, 2*side - 3)) n_images = n_images + 1
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+            if (n_images == 0) cycle
+
+            if (n_sources + n_images > particle_cap) then
+                call s_copy_particle_state_to_host(n_sources)
+                call s_grow_particle_arrays(n_sources + 2*n_images)
+                call s_copy_particle_state_to_device(n_sources)
+            end if
+
+            n_images = 0
+            $:GPU_PARALLEL_LOOP(private='[k, side, q, image]', copy='[n_images]', copyin='[dir, bc_faces, flip, offset, n_sources]')
+            do k = 1, n_sources
+                do side = 1, 2
+                    if (bc_faces(side) /= BC_PERIODIC .and. bc_faces(side) /= BC_REFLECTIVE) cycle
+                    if (f_within_cell_of_face(particle_pos(k, dir, 2), dir, 2*side - 3)) then
+                        $:GPU_ATOMIC(atomic='capture')
+                        n_images = n_images + 1
+                        image = n_images
+                        $:END_GPU_ATOMIC_CAPTURE()
+                        image = n_sources + image
+                        call s_copy_lag_particle(image, k)
+                        do q = 1, 2
+                            particle_pos(image, dir, q) = flip(side)*particle_pos(image, dir, q) + offset(side)
+                            particle_posPrev(image, dir, q) = flip(side)*particle_posPrev(image, dir, q) + offset(side)
+                            particle_vel(image, dir, q) = flip(side)*particle_vel(image, dir, q)
+                        end do
                     end if
                 end do
             end do
+            $:END_GPU_PARALLEL_LOOP()
+            n_halo_particles = n_halo_particles + n_images
         end do
 
-    end subroutine s_build_halo_particles
-
-    !> Append a halo copy of particle k whose position along dir is flip*x + offset and velocity along dir is flip*u: a periodic
-    !! image for flip = 1, a mirror image about the plane at offset/2 for flip = -1
-    impure subroutine s_append_halo_image(k, dir, flip, offset)
-
-        integer, intent(in)  :: k, dir
-        real(wp), intent(in) :: flip, offset
-        integer              :: image
-
-        ! a source near both faces of a direction gets two images, past the 2*n_sources reserved by the caller
-
-        image = n_el_particles_loc + n_halo_particles + 1
-        if (image > particle_cap) call s_grow_particle_arrays(2*image)
-        n_halo_particles = n_halo_particles + 1
-        call s_copy_lag_particle(image, k)
-        particle_pos(image, dir,1:2) = flip*particle_pos(image, dir,1:2) + offset
-        particle_posPrev(image, dir,1:2) = flip*particle_posPrev(image, dir,1:2) + offset
-        particle_vel(image, dir,1:2) = flip*particle_vel(image, dir,1:2)
-
-    end subroutine s_append_halo_image
+    end subroutine s_add_halo_images
 
     !> Abort if a contact could reach past the one-cell halo: the largest particle diameter must fit in every cell at a rank face
     impure subroutine s_check_halo_width()
@@ -1339,13 +1442,20 @@ contains
 
     end subroutine s_particles_EL_return_guests
 
-    !> Copy particle src's state into slot dest, to compact the particle arrays after removals.
-    impure subroutine s_copy_lag_particle(dest, src)
+    !> Copy particle src's state into slot dest.
+    subroutine s_copy_lag_particle(dest, src)
 
-        integer, intent(in) :: src, dest
+        $:GPU_ROUTINE(function_name='s_copy_lag_particle',parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in) :: dest, src
 
         #:for NAME, T, DIMS in PARTICLE_STATE
-            ${NAME}$(dest${', :'*len(DIMS)}$) = ${NAME}$(src${', :'*len(DIMS)}$)
+            #:for I in range(1, int(DIMS[0][2:]) + 1) if len(DIMS) > 0 else [0]
+                #:for J in range(1, int(DIMS[1][2:]) + 1) if len(DIMS) > 1 else [0]
+                    #:set COMPONENT = (', ' + str(I) if I else '') + (', ' + str(J) if J else '')
+                    ${NAME}$(dest${COMPONENT}$) = ${NAME}$(src${COMPONENT}$)
+                #:endfor
+            #:endfor
         #:endfor
         lag_part_id(dest, 2) = dest
 

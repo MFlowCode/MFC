@@ -392,8 +392,10 @@ contains
 
     end subroutine s_apply_lag_entity_domain_bc
 
-    !> Mirror an entity whose center crossed a wall back inside along dir and point its velocity away from the wall (host data)
-    impure subroutine s_reflect_lag_entity_at_wall(dir, pos, vel)
+    !> Mirror an entity whose center crossed a wall back inside along dir and point its velocity away from the wall.
+    subroutine s_reflect_lag_entity_at_wall(dir, pos, vel)
+
+        $:GPU_ROUTINE(function_name='s_reflect_lag_entity_at_wall',parallelism='[seq]', cray_inline=True)
 
         integer, intent(in)     :: dir
         real(wp), intent(inout) :: pos, vel

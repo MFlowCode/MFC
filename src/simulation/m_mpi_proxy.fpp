@@ -495,6 +495,8 @@ contains
     !> True if coordinate x along dir lies in this rank's first (side = -1) or last (side = 1) cell
     logical function f_within_cell_of_face(x, dir, side) result(near_face)
 
+        $:GPU_ROUTINE(parallelism='[seq]')
+
         real(wp), intent(in) :: x
         integer, intent(in)  :: dir, side
 

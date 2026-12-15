@@ -345,7 +345,7 @@ contains
             pos = positions(i,:,2)
             if (num_dims == 2) pos(3) = 0._wp
             vel = velocities(i,:,2)
-            ! reflective faces get mirror-image halo particles instead (s_build_halo_particles)
+            ! reflective faces get mirror-image halo particles instead (s_add_halo_images)
             call s_detect_wall_overlaps(pos, radii(i), .false., wall_overlaps)
             max_overlap = max(max_overlap, maxval(wall_overlaps))
 
