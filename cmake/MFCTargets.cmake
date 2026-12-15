@@ -50,10 +50,10 @@ exit 0
         add_library(${ARGS_TARGET}_lib OBJECT ${ARGS_SOURCES})
         set_target_properties(${ARGS_TARGET}_lib PROPERTIES
             RULE_LAUNCH_COMPILE "${_ipo_wrapper}")
+        set_target_properties(${ARGS_TARGET}_lib PROPERTIES MFC_IPO_EXTRACT ON)
         target_compile_options(${ARGS_TARGET}_lib PRIVATE
-		    $<$<COMPILE_LANGUAGE:Fortran>:-Mextract=lib:${ARGS_TARGET}_lib>
-	        $<$<COMPILE_LANGUAGE:Fortran>:-Minline>
-    	)
+            $<$<COMPILE_LANGUAGE:Fortran>:-Minline>
+        )
         add_dependencies(${ARGS_TARGET} ${ARGS_TARGET}_lib)
         # s_prng_splitmix32: inlined, consecutive calls can all return the last draw (seen with the former xorshift, NVHPC CPU)
         target_compile_options(${ARGS_TARGET} PRIVATE -Minline=lib:${ARGS_TARGET}_lib,except:f_is_default,except:s_compute_dt,except:my_inquire,except:s_mpi_abort,except:s_mpi_barrier,except:s_prohibit_abort,except:s_int_to_str,except:s_associate_cbc_coefficients_pointers,except:s_prng_splitmix32)
@@ -71,12 +71,27 @@ exit 0
         #                          six-equation relaxation kernel silently drops the
         #                          internal-energy update, leaving alpha and
         #                          alpha_rho correct and int_en zero.
-        foreach(_no_inline_file m_start_up m_cbc m_pressure_relaxation)
+        #   m_multigrid            likewise: inlining its device helpers into the
+        #                          PCG and preconditioner kernels drops their
+        #                          stores, and PCG diverges.
+        #   m_multigrid_exchange   likewise: inlining drops the receive offsets
+        #                          of its message layout, and MPI truncates.
+        foreach(_no_inline_file m_start_up m_cbc m_pressure_relaxation m_multigrid m_multigrid_exchange)
             set_source_files_properties(
                 "${CMAKE_BINARY_DIR}/fypp/${ARGS_TARGET}/${_no_inline_file}.fpp.f90"
                 TARGET_DIRECTORY ${ARGS_TARGET}
                 PROPERTIES COMPILE_OPTIONS "-Mnoinline"
             )
+        endforeach()
+
+        # -Mextract is set per source, and only when compiling for the _lib target, so one file can skip it.
+        #   m_time_steppers  compiled in the extraction pass (others need its .mod) but not extracted:
+        #                    with m_projection imported, fort1 segfaults under -Mextract (NVHPC 25.5, 26.3).
+        foreach(_src ${ARGS_SOURCES})
+            if (_src MATCHES "\\.f90$" AND NOT _src MATCHES "m_time_steppers\\.fpp\\.f90$")
+                set_property(SOURCE "${_src}" TARGET_DIRECTORY ${ARGS_TARGET} APPEND PROPERTY COMPILE_OPTIONS
+                    "$<$<BOOL:$<TARGET_PROPERTY:MFC_IPO_EXTRACT>>:-Mextract=lib:${ARGS_TARGET}_lib>")
+            endif()
         endforeach()
 
         list(PREPEND IPO_TARGETS ${ARGS_TARGET}_lib)

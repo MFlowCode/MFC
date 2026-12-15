@@ -31,6 +31,15 @@ module m_boundary_primitives
 
     public :: f_vel_ramp, bc_vel_ramp, bc_wall_swirl_p
 
+    !> AMR: a Dirichlet (bc = -17) domain face's boundary data over the whole face at level-0 resolution, (variable, first and
+    !! second transverse index, side), gathered by the simulation on every rank; a fine frame resting on the face reads it through
+    !! amr_dfr_lo/amr_dfr_rl (s_dirichlet_amr), as the coarse cell under each fine cell (injection)
+    real(wp), allocatable, dimension(:,:,:,:) :: amr_dpx, amr_dpy, amr_dpz
+    !> AMR fine frame: level-L index of the frame's cell 0 per dim and the level's ratio amr_ref_ratio**L; amr_dfr_rl = 0 on the
+    !! coarse grid
+    integer :: amr_dfr_lo(3) = 0, amr_dfr_rl = 0
+    $:GPU_DECLARE(create='[amr_dpx, amr_dpy, amr_dpz, amr_dfr_lo, amr_dfr_rl]')
+
 contains
 
     !> Velocity scaling for a GRCBC inflow that is ramping up: unity unless `bc_[x,y,z]%vel_in_ramp` is set, so an unramped case is
@@ -967,6 +976,10 @@ contains
             call s_ghost_cell_extrapolation(q_prim_vf, bc_dir, bc_loc, k, l, q_T_sf)
             return
         end if
+        if (amr_dfr_rl > 0) then
+            call s_dirichlet_amr(q_prim_vf, bc_dir, bc_loc, k, l, q_T_sf)
+            return
+        end if
 
         if (bc_dir == 1) then  !< x-direction
             if (bc_loc == -1) then  ! bc_x%beg
@@ -1058,6 +1071,52 @@ contains
         f = merge(bc_vel_ramp(dir), 1._wp, i >= eqn_idx%mom%beg .and. i <= eqn_idx%mom%end)
 
     end function f_dir_vel
+
+    !> Dirichlet ghosts of an AMR fine frame resting on the face: the boundary data of the level-0 cell under each fine boundary
+    !! cell (amr_dpx..z; transverse indices clamped into the face), as s_dirichlet fills them from bc_buffers on the coarse grid.
+    subroutine s_dirichlet_amr(q_prim_vf, bc_dir, bc_loc, k, l, q_T_sf)
+
+        $:GPU_ROUTINE(function_name='s_dirichlet_amr',parallelism='[seq]', cray_inline=True)
+        type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf
+        integer, intent(in)                                    :: bc_dir, bc_loc
+        integer, intent(in)                                    :: k, l
+        type(scalar_field), optional, intent(inout)            :: q_T_sf
+        integer                                                :: j, i, ka, kb, sd, g
+
+        sd = merge(1, 2, bc_loc == -1)
+        if (bc_dir == 1) then
+            ka = min(max(amr_dfr_lo(2) + k, 0)/amr_dfr_rl, ubound(amr_dpx, 2))
+            kb = min(max(amr_dfr_lo(3) + l, 0)/amr_dfr_rl, ubound(amr_dpx, 3))
+            do j = 1, buff_size
+                g = merge(-j, m + j, bc_loc == -1)
+                do i = 1, sys_size
+                    q_prim_vf(i)%sf(g, k, l) = amr_dpx(i, ka, kb, sd)*f_dir_vel(i, 1)
+                end do
+                if ((chemistry .or. heat_conduction) .and. present(q_T_sf)) q_T_sf%sf(g, k, l) = amr_dpx(sys_size + 1, ka, kb, sd)
+            end do
+        else if (bc_dir == 2) then
+            ka = min(max(amr_dfr_lo(1) + k, 0)/amr_dfr_rl, ubound(amr_dpy, 2))
+            kb = min(max(amr_dfr_lo(3) + l, 0)/amr_dfr_rl, ubound(amr_dpy, 3))
+            do j = 1, buff_size
+                g = merge(-j, n + j, bc_loc == -1)
+                do i = 1, sys_size
+                    q_prim_vf(i)%sf(k, g, l) = amr_dpy(i, ka, kb, sd)*f_dir_vel(i, 2)
+                end do
+                if ((chemistry .or. heat_conduction) .and. present(q_T_sf)) q_T_sf%sf(k, g, l) = amr_dpy(sys_size + 1, ka, kb, sd)
+            end do
+        else
+            ka = min(max(amr_dfr_lo(1) + k, 0)/amr_dfr_rl, ubound(amr_dpz, 2))
+            kb = min(max(amr_dfr_lo(2) + l, 0)/amr_dfr_rl, ubound(amr_dpz, 3))
+            do j = 1, buff_size
+                g = merge(-j, p + j, bc_loc == -1)
+                do i = 1, sys_size
+                    q_prim_vf(i)%sf(k, l, g) = amr_dpz(i, ka, kb, sd)*f_dir_vel(i, 3)
+                end do
+                if ((chemistry .or. heat_conduction) .and. present(q_T_sf)) q_T_sf%sf(k, l, g) = amr_dpz(sys_size + 1, ka, kb, sd)
+            end do
+        end if
+
+    end subroutine s_dirichlet_amr
 
     !> Extrapolate QBMM bubble pressure and mass-vapor variables into ghost cells by copying boundary values.
     subroutine s_qbmm_extrapolation(bc_dir, bc_loc, k, l, pb_in, mv_in)

@@ -11,6 +11,7 @@ from .case import (
     LAG_CLOUD_BLOCK,
     LAG_CLOUD_COUNT,
     PARTICLE_COLLISION_TEST_COUNT,
+    PARTICLE_LATTICE_TEST_COUNT,
     PARTICLE_TEST_COUNT,
     PARTICLE_WALL_TEST_COUNT,
     CaseGeneratorStack,
@@ -27,6 +28,8 @@ from .convergence import (
     run_amp_sweep,
     run_amr_check,
     run_amr_conservation,
+    run_amr_cyl_axisym,
+    run_amr_cyl_cross_axis,
     run_amr_uniform,
     run_capillary_axis,
     run_capillary_work,
@@ -34,6 +37,7 @@ from .convergence import (
     run_csf_drop_period,
     run_csf_static_drop,
     run_curvature_cap,
+    run_cyl_cross_axis,
     run_cyl_wall_swirl,
     run_drop_mode2,
     run_dt_sweep,
@@ -976,6 +980,13 @@ def _cyl_wall_checks(cases):
     for label, wall in (("slip", {"bc_y%end": -15}), ("reflective", {"bc_y%end": -2}), ("no-slip", {"bc_y%end": -16, "bc_y%ve3": 0.1})):
         spec = ConvergenceSpec(runner=run_cyl_wall_swirl, case_path="", expected_order=0.0, tol=1.0e-10, params={**cyl, **wall})
         cases.append(define_convergence_case(f"Convergence -> 3D Cylindrical -> {label} wall at r = R -> solid-body rotation", spec))
+    # A uniform flow across the axis is steady: the wedge cells keep it to round-off (exact azimuthal face projection, Cartesian
+    # velocity components in the azimuthal reconstruction and in the axis filter)
+    cross = {k: v for k, v in cyl.items() if not k.startswith("fluid_pp(1)%Re") and k != "weno_Re_flux"}
+    cross.update({"bc_y%end": -3, "dt": 1.0e-3, "t_step_stop": 20, "t_step_save": 20})
+    for label, rs in (("HLL", {"riemann_solver": 1}), ("HLLC", {"riemann_solver": 2})):
+        spec = ConvergenceSpec(runner=run_cyl_cross_axis, case_path="", expected_order=0.0, tol=1.0e-10, params={**cross, **rs})
+        cases.append(define_convergence_case(f"Convergence -> Cylindrical -> uniform flow across the axis -> {label}", spec))
     # Off-axis disk on an x face (Cartesian y, z) and a circle on r = R across theta = 0 (arc length R dtheta, wrapped)
     patches = {"num_bc_patches": 2, "bc_x%beg": -3, "bc_x%end": -3, "bc_y%end": -3}
     for i, (d, loc, typ, c, rad) in enumerate([(1, -1, -16, {2: 0.35, 3: -0.2}, 0.3), (2, 1, -15, {1: 0.5, 3: 0.1}, 0.4)], 1):
@@ -1147,6 +1158,15 @@ def get_bc_mods(bc: int, dim_info):
     return params
 
 
+# Nearly pure phases on each side of the interface (patches 1-2 fluid 1, patch 3 fluid 2), outside interface compression's
+# [ic_eps, 1 - ic_eps] band, so THINC/MTHINC act only at the interface and not on round-off gradients in the bulk
+SHARP_IC_EPS = 1e-6
+SHARP_IC = {
+    **{f"patch_icpp({i})%{v}(1)": 1.0 - SHARP_IC_EPS for i in (1, 2) for v in ("alpha_rho", "alpha")},
+    **{f"patch_icpp({i})%{v}(2)": SHARP_IC_EPS for i in (1, 2) for v in ("alpha_rho", "alpha")},
+    **{f"patch_icpp(3)%{v}(1)": SHARP_IC_EPS for v in ("alpha_rho", "alpha")},
+    **{f"patch_icpp(3)%{v}(2)": 1.0 - SHARP_IC_EPS for v in ("alpha_rho", "alpha")},
+}
 _PATCH_LAYOUT = ((0.05, 0.1), (0.45, 0.7), (0.9, 0.2))
 
 
@@ -1217,6 +1237,43 @@ def list_cases() -> typing.List[TestCaseBuilder]:
     def alter_bcs(dim_info):
         for bc in [-1, -2, -4, -5, -6, -7, -8, -9, -10, -11, -12, -3, -15, -16, -17]:
             cases.append(define_case_d(stack, f"bc={bc}", get_bc_mods(bc, dim_info)))
+        # a block resting on reflective / extrapolation faces (low x, high in the patches' layering axis): those faces take the
+        # solver's fill on the fine grid, and the coarse conserved ghosts past them feed the other faces' ghost fill
+        if len(dim_info[0]) >= 2:
+            ext = [dim_info[1][k] for k in ("m", "n", "p")][: len(dim_info[0])]
+            box = {}
+            for d, e in enumerate(ext, start=1):
+                half = (e + 1) // 2  # cells; a block's fine extent must fit the base grid
+                lo, hi = (0, half - 1) if d < len(ext) else (e + 1 - half, e)
+                box.update({f"amr_block_beg({d})": lo, f"amr_block_end({d})": hi})
+            blk = {"amr": "T", "amr_max_grid_size": 64, "amr_regrid_int": 0, **box}
+            # reflective, extrapolation, Riemann extrapolation, characteristic, walls (moving) and Dirichlet faces
+            face_bcs = [-2, -3, -4, -6, -8, -12, -15, -16, -17] if len(dim_info[0]) == 2 else [-2, -3, -8, -16, -17]
+            # walls and Dirichlet faces (with 2 levels, tiles and regridding below) also run a restart roundtrip against the same golden
+            for bc in face_bcs:
+                mods = {**get_bc_mods(bc, dim_info), **blk}
+                if bc in (-15, -16):
+                    mods.update({"bc_x%vb2": 0.1, "bc_y%ve1": -0.1})
+                cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces"], mods, restart_check=bc in (-16, -17)))
+            if len(dim_info[0]) == 2:
+                # null_weights edits the WENO weights at the -4 face, in the fine frame as on the coarse grid
+                cases.append(define_case_d(stack, ["bc=-4", "AMR", "block on the domain faces", "null_weights"], {**get_bc_mods(-4, dim_info), **blk, "null_weights": "T"}))
+                # viscous, no-slip, the block tiled across two ranks: seam corners and the face fill over the seam ghosts
+                visc = {**get_bc_mods(-16, dim_info), **blk, "viscous": "T", "fluid_pp(1)%Re(1)": 1.0e3, "amr_max_grid_size": 8}
+                cases.append(define_case_d(stack, ["bc=-16", "AMR", "block on the domain faces", "viscous tiled"], visc, ppn=2, restart_check=True))
+                # a smaller corner block: the static builder nests the level-2 block untiled, on the same faces
+                two = {**blk, "amr_max_level": 2, "amr_max_blocks": 4, "amr_block_beg(1)": 0, "amr_block_end(1)": 11}
+                two.update({"amr_block_beg(2)": ext[1] - 11, "amr_block_end(2)": ext[1]})
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(-2, dim_info), **two}))
+                for bc in (-16, -17):
+                    cases.append(define_case_d(stack, [f"bc={bc}", "AMR", "block on the domain faces", "2 levels"], {**get_bc_mods(bc, dim_info), **two}, restart_check=True))
+                regrid = {**blk, "amr_regrid_int": 5, "amr_tag_eps": 1.0e-2, "amr_buf": 2}
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid"], {**get_bc_mods(-2, dim_info), **regrid}, restart_check=True))
+                # quartic prolongation with WENO3: the coarse patch reaches past the buff_size (3) ghost layers, so blocks, the initial
+                # one included, stay buff_size cells off the faces instead of resting on them (this used to abort at startup)
+                off = {"amr_block_beg(1)": 3, "amr_block_end(1)": ext[0] // 2, "amr_block_beg(2)": ext[1] // 2, "amr_block_end(2)": ext[1] - 3}
+                quart = {**get_bc_mods(-2, dim_info), **regrid, **off, "amr_prolong": 2, "weno_order": 3}
+                cases.append(define_case_d(stack, ["bc=-2", "AMR", "block on the domain faces", "dynamic regrid", "quartic"], quart))
 
     def alter_grcbc(dim_info):
         if len(dim_info[0]) == 1:
@@ -1427,6 +1484,52 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
             stack.pop()
 
+    def alter_projection(dim_info):
+        # The goldens hold the pressure solve the tests were made with: tight, without the coarse-correction scale or truncation
+        stack.push("Projection", {"proj_method": "T", "proj_tol": 1e-10, "proj_mg_omega": 1.0, "proj_mg_trunc": 0.0})
+        cases.append(define_case_d(stack, "", {}))
+        cases.append(define_case_d(stack, "Walls", get_bc_mods(-2, dim_info)))
+        gravity = {**get_bc_mods(-2, dim_info), "bf_x": "T", "g_x": -10.0, "k_x": 0.0, "w_x": 0.0, "p_x": 0.0}
+        cases.append(define_case_d(stack, "Gravity", gravity))
+        adap = {"cfl_adap_dt": "T", "cfl_target": 0.5, "n_start": 0, "t_save": 0.1, "t_stop": 0.1}
+        cases.append(define_case_d(stack, "cfl_adap_dt=T", {**adap, "proj_max_acfl": 5.0}, override_tol=1e-11))
+        cases.append(define_case_d(stack, ["Gravity", "cfl_adap_dt=T"], {**gravity, **adap}))
+        for ic in [1, 2] if len(dim_info[0]) > 1 else [1]:
+            cases.append(define_case_d(stack, f"int_comp={ic}", {**SHARP_IC, "int_comp": ic}))
+        viscous_mods = {**get_bc_mods(-16, dim_info), "viscous": "T", "fluid_pp(1)%Re(1)": 1.0e4, "fluid_pp(2)%Re(1)": 5.0e3}
+        cases.append(define_case_d(stack, "Viscous", viscous_mods))
+        # Fluid 2 stiffened (gamma 4.4, pi_inf 1) so the phase moduli differ and Wood's and the frozen modulus do too
+        six = {
+            "model_eqns": 3,
+            "riemann_solver": 2,
+            "fluid_pp(2)%eos": "stiffened_gas",
+            "fluid_pp(2)%gamma": 1.0 / (4.4 - 1.0),
+            "fluid_pp(2)%pi_inf": 4.4 * 1.0 / (4.4 - 1.0),
+        }
+        cases.append(define_case_d(stack, "model_eqns=3", six, override_tol=1e-12, override_tol_single=3e-3))
+        cases.append(define_case_d(stack, ["model_eqns=3", "proj_woods_modulus=T"], {**six, "proj_woods_modulus": "T"}))
+        # Small enough for the explicit diffusion limit at the base dt
+        conduction = {"fluid_pp(1)%k_therm": 1.0e-4, "fluid_pp(1)%cv": 1.0, "fluid_pp(2)%k_therm": 4.0e-4, "fluid_pp(2)%cv": 1.0}
+        cases.append(define_case_d(stack, "Conduction", conduction))
+        if len(dim_info[0]) == 2:
+            # A ramped Dirichlet inflow at x = 0 and a pressure outlet at x = 1, between no-slip walls
+            inflow = {"bc_x%beg": -17, "bc_x%end": -3, "bc_y%beg": -16, "bc_y%end": -16, "bc_x%pres_out": 0.1, "bc_x%vel_in_ramp": 1e-3, "patch_icpp(1)%vel(1)": 0.5}
+            cases.append(define_case_d(stack, "Dirichlet inflow", inflow))
+        if len(dim_info[0]) > 1:
+            capillary = {"patch_icpp(1)%cf_val": 1, "patch_icpp(2)%cf_val": 0, "patch_icpp(3)%cf_val": 1, "sigma": 0.1, "surface_tension": "T"}
+            cases.append(define_case_d(stack, "capillary=T", capillary))
+            cases.append(define_case_d(stack, ["capillary=T", "surface_tension_model=2"], {**capillary, "surface_tension_model": 2}))
+            cases.append(define_case_d(stack, "2 MPI Ranks", {"m": 29, "n": 29, "p": 49} if len(dim_info[0]) == 3 else {}, ppn=2))
+        if len(dim_info[0]) == 2:
+            # The six-equation model with every coupling the projection allows, stacked into two cases: viscous no-slip walls,
+            # gravity, conduction, conservative surface tension, MTHINC and adaptive dt; then well-balanced surface tension
+            # with the Dirichlet inflow and pressure outlet on 2 ranks
+            physics = {**gravity, **viscous_mods, **conduction, **capillary, **SHARP_IC, "int_comp": 2, **adap}
+            cases.append(define_case_d(stack, ["model_eqns=3", "Viscous", "Gravity", "Conduction", "capillary=T", "int_comp=2", "cfl_adap_dt=T"], {**six, **physics}))
+            boundaries = {**inflow, **capillary, **SHARP_IC, "surface_tension_model": 2}
+            cases.append(define_case_d(stack, ["model_eqns=3", "Dirichlet inflow", "capillary=T", "surface_tension_model=2", "2 MPI Ranks"], {**six, **boundaries}, ppn=2))
+        stack.pop()
+
     def alter_igr(amr_variant=False):
         stack.push("IGR", {"igr": "T", "alf_factor": 10, "num_igr_iters": 10, "elliptic_smoothing": "T", "elliptic_smoothing_iters": 10, "num_igr_warm_start_iters": 10})
 
@@ -1540,23 +1643,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.pop()
 
     def alter_int_comp(dim_info):
-        eps = 1e-6
-        sharp_ic = {
-            "patch_icpp(1)%alpha_rho(1)": 1.0 - eps,
-            "patch_icpp(1)%alpha(1)": 1.0 - eps,
-            "patch_icpp(1)%alpha_rho(2)": eps,
-            "patch_icpp(1)%alpha(2)": eps,
-            "patch_icpp(2)%alpha_rho(1)": 1.0 - eps,
-            "patch_icpp(2)%alpha(1)": 1.0 - eps,
-            "patch_icpp(2)%alpha_rho(2)": eps,
-            "patch_icpp(2)%alpha(2)": eps,
-            "patch_icpp(3)%alpha_rho(1)": eps,
-            "patch_icpp(3)%alpha(1)": eps,
-            "patch_icpp(3)%alpha_rho(2)": 1.0 - eps,
-            "patch_icpp(3)%alpha(2)": 1.0 - eps,
-        }
-
-        stack.push("", sharp_ic)
+        stack.push("", SHARP_IC)
 
         stack.push("weno_order=5", {"weno_order": 5})
         cases.append(define_case_d(stack, "int_comp=1", {"int_comp": 1}))
@@ -1753,6 +1840,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
 
             if num_fluids == 2:
                 alter_int_comp(dim_info)
+                alter_projection(dim_info)
 
             if len(dim_info[0]) == 1 or (len(dim_info[0]) > 1 and num_fluids == 2):
                 # Fourier conduction. The 2-fluid row covers the volume-fraction-weighted face
@@ -4056,6 +4144,21 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             }
             cases.append(define_case_d(stack, "Four-way Coupling", four_way))
             cases.append(define_case_d(stack, ["Four-way Coupling", "2 MPI Ranks"], four_way, ppn=2))
+        if ndims == 3:
+            # Two jittered FCC blocks at rest in still gas with periodic boundaries, up to 12 contacts per particle: on 2 ranks one
+            # block crosses the rank face and the other the periodic corner, and their spread makes the bin cap bind
+            lattice = {
+                "particle_params%coupling": "four_way",
+                "particle_params%nparticles_glb": PARTICLE_LATTICE_TEST_COUNT,
+                "particle_pp%rho0ref_particle": 1.0e4,
+                "collision_model": 1,
+                "coefficient_of_restitution": 0.8,
+                "collision_time": 0.01,
+                **{f"bc_{d}%{e}": -1 for d in "xyz" for e in ("beg", "end")},
+                **{f"patch_icpp({i})%{v}": 1.0 for i in (2, 3) for v in ("pres", "alpha_rho(1)")},
+            }
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Dense Lattice"], lattice))
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Dense Lattice", "2 MPI Ranks"], {**lattice, **mpi_grid}, ppn=2))
 
         stack.pop()
 
@@ -5092,6 +5195,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 # Order-of-accuracy study run by hand (check_smooth.py); its file IC (hcid = 170) is written per grid
                 "1D_smooth_wave_order",
                 "2D_hardcoded_ic",
+                # Analytic initial conditions need their own build; the suite covers the projection's gravity
+                "2D_rising_bubble_projection",
+                "2D_rising_bubble_expansion",
+                "2D_rayleigh_benard_projection",
+                # Analytic initial conditions need their own build, and the 25-cell cap leaves the orifice patch under two cells
+                "2D_gas_injection_projection",
+                # The 25-cell cap leaves the inflow patch under one cell, so the suite would run a box of gas at rest
+                "2D_jet_projection",
                 # File-based IC (hcid=273/274/371) sized to the full grid; the Example
                 # suite's m/n/p cap breaks it. Covered by the Chemistry golden tests.
                 "2D_reacting_mixing_layer",
@@ -7142,6 +7253,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         cases.append(define_case_d(stack, "", {}, ppn=2, honor_io_keys=True))
         stack.pop()
 
+        # A uniform two-fluid flow entering a static block, with volume fractions summing to 1.01: the state must stay uniform.
+        # A ghost closure alpha_n = 1 - sum hid the coarse sum from the fine side, and the reflux of the interface fractions then
+        # drifted the coarse cell outside the inflow face (the 3D cylindrical droplet blew up this way).
+        sum_off = {**amr_1d_base, "num_fluids": 2, "mpp_lim": "T", "fluid_pp(2)%gamma": 1.5, "fluid_pp(2)%pi_inf": 0.0}
+        sum_off.update({"amr_regrid_int": 0, "t_step_stop": 50, "t_step_save": 50})
+        for i in (1, 2, 3):
+            sum_off.update({f"patch_icpp({i})%{k}": v for k, v in (("vel(1)", -0.5), ("pres", 1.0), ("alpha(1)", 0.3), ("alpha(2)", 0.71))})
+            sum_off.update({f"patch_icpp({i})%alpha_rho(1)": 0.3, f"patch_icpp({i})%alpha_rho(2)": 0.71})
+        stack.push("AMR -> 1D -> two fluids -> volume fractions summing to 1.01 -> inflow", sum_off)
+        cases.append(define_case_d(stack, "", {}))
+        stack.pop()
+
         # body forces: accel is evaluated at the coarse stage time t_rhs on the fine blocks, as in the coarse RK3 stages
         stack.push(
             "AMR -> 1D -> bodyforces",
@@ -8883,6 +9006,16 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             uni.update({"patch_icpp(1)%vel(1)": u, "patch_icpp(2)%vel(1)": u})
             spec = ConvergenceSpec(runner=run_amr_uniform, case_path="", expected_order=0.0, tol=1.0e-13, params=uni)
             cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> {label}", spec))
+        # so does a uniform flow across the axis, whose (r, theta) momentum components turn with theta: the transfers between
+        # levels and the flux correction on the block's radial faces treat the pair as a vector
+        cross = {**BASE_CFG, **cyl3, "t_step_stop": 20, "t_step_save": 5, "patch_icpp(2)%pres": 1.0, "patch_icpp(2)%alpha_rho(1)": 1.0}
+        off_axis = {"amr_block_beg(2)": 6, "amr_block_end(2)": 17}
+        for label, mods in (("static", {}), ("off the axis", off_axis), ("subcycle", {"amr_subcycle": "T"}), ("quartic", {"amr_prolong": 2})):
+            spec = ConvergenceSpec(runner=run_amr_cyl_cross_axis, case_path="", expected_order=0.0, tol=1.0e-11, params={**cross, **mods})
+            cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> uniform flow across the axis -> {label}", spec))
+            # and an axisymmetric flow with radial and swirl momentum, whose pair is the same around each ring
+            spec = ConvergenceSpec(runner=run_amr_cyl_axisym, case_path="", expected_order=0.0, tol=1.0e-11, params={**cross, **mods})
+            cases.append(define_convergence_case(f"Convergence -> 3D -> Cylindrical -> AMR -> axisymmetric radial and swirl flow -> {label}", spec))
         # amr_check on an annulus r in [0.5, 1.5] (the half-width axis cell keeps a uniform fine grid from nesting the coarse
         # cells): a square on coarse faces inside the block core, which restricts r dr-weighted
         ann = {**BASE_CFG, **axi, "y_domain%beg": 0.5, "y_domain%end": 1.5, "bc_x%beg": -3, "bc_x%end": -3, "dt": 2.0e-3, "t_step_stop": 6}

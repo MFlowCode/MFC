@@ -334,9 +334,8 @@ contains
         ! for stuff in different modules
         $:GPU_UPDATE(device='[dir_idx, dir_flg, dir_idx_tau, stress_perm]')
 
-        ! An AMR fine frame's edges are block faces inside the domain, whose ghost states come from the coarse fill: the bc = -4
-        ! extrapolation below belongs to the domain boundary, which the coarse grid handles
-        if (amr_in_fine_advance) return
+        ! An AMR fine frame's codes are its block's own (s_amr_domain_frame): only a face resting on a bc = -4 domain face takes the
+        ! extrapolation below; every other block face reads as interior, its ghost states coming from the coarse fill
 
         ! Population of Buffers in x-direction
         if (norm_dir == 1) then

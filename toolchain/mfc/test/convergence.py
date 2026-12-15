@@ -867,6 +867,107 @@ def run_cyl_wall_swirl(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     return ok_t and ok_p, "\n".join(lines) + "\n"
 
 
+def run_cyl_cross_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """3D cylinder (one fluid, model_eqns 2) holding a uniform flow U across the axis, (u_r, u_theta) = U (sin, cos)(theta) with
+    uniform density and pressure, advanced spec.params["t_step_stop"] steps. The flow is an exact steady state of the Euler
+    equations, and of the wedge-shaped cells too once their azimuthal faces are projected with the exact half angle: every
+    conserved field must stay at its initial value within spec.tol. With the small-angle metric r*dtheta the momentum residual
+    is O(dtheta^2/r), O(1) at the axis."""
+    params = {**spec.params, "parallel_io": "F"}
+    U, gam = 1.5, 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+    shape = (int(params["p"]) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+    last = int(params["t_step_stop"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        case = _write_case(tmpdir, spec, params)
+        _run_targets(case, ["pre_process"], 1)
+        zb = _rank_record(tmpdir, 0, 0, "z_cb")
+        th = np.broadcast_to((0.5 * (zb[1:] + zb[:-1]))[:, None, None], shape)
+        ic = [np.ones(shape), np.zeros(shape), U * np.sin(th), U * np.cos(th), np.full(shape, 1.0 / (gam - 1.0) + 0.5 * U * U), np.ones(shape)]
+        for i, v in enumerate(ic, 1):
+            _write_field(tmpdir, 0, i, v)
+        _run_targets(case, ["simulation"], 1)
+        q = [np.array([_rank_record(tmpdir, 0, s, f"q_cons_vf{i}").reshape(shape) for i in range(1, 6)]) for s in (0, last)]
+    names = ("rho", "rho u_x", "rho u_r", "rho u_theta", "E")
+    dev = [float(np.abs(q[1][i] - q[0][i]).max()) for i in range(5)]
+    passed = bool(np.isfinite(q[1]).all()) and max(dev) <= spec.tol
+    lines = [f"  uniform flow U = {U} across the axis after {last} steps: max change " + ", ".join(f"{n} {d:.2e}" for n, d in zip(names, dev))]
+    lines.append(f"  (exact 0, need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}")
+    return passed, "\n".join(lines) + "\n"
+
+
+def run_amr_cyl_cross_axis(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """run_cyl_cross_axis under AMR (one fluid, a block spanning the azimuth): the uniform flow U across the axis must stay within
+    spec.tol at every save, on level 0 (every conserved field at its initial value) and on every block cell (density, axial
+    momentum, energy and the magnitude of the (r, theta) momentum, whose two components turn with the block's own theta).
+    The transfers between levels treat that momentum pair as a vector, and the fine fluxes on a block's radial faces are matched
+    to the chord of the parent face; otherwise the error is O(dtheta^2)."""
+    from ..viz.reader import read_amr_restart  # pylint: disable=import-outside-toplevel
+
+    params = {**spec.params, "parallel_io": "F"}
+    U, gam = 1.5, 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+    shape = (int(params["p"]) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+    E = 1.0 / (gam - 1.0) + 0.5 * U * U
+    with tempfile.TemporaryDirectory() as tmpdir:
+        case = _write_case(tmpdir, spec, params)
+        _run_targets(case, ["pre_process"], 1)
+        zb = _rank_record(tmpdir, 0, 0, "z_cb")
+        th = np.broadcast_to((0.5 * (zb[1:] + zb[:-1]))[:, None, None], shape)
+        ic = [np.ones(shape), np.zeros(shape), U * np.sin(th), U * np.cos(th), np.full(shape, E), np.ones(shape)]
+        for i, v in enumerate(ic, 1):
+            _write_field(tmpdir, 0, i, v)
+        _run_targets(case, ["simulation"], 1)
+        q_init = np.array([v.ravel() for v in ic[:5]])
+        worst0, worstb, nblk = 0.0, 0.0, 0
+        for s in _saves(params)[1:]:
+            q0, blocks = read_amr_restart(tmpdir, s)
+            worst0 = max(worst0, float(np.max(np.abs(np.asarray(q0)[:5].reshape(5, -1) - q_init))))
+            nblk = max(nblk, len(blocks))
+            for b in blocks:
+                q = b.q.reshape(b.q.shape[0], -1)
+                dev = [q[0] - 1.0, q[1], np.sqrt(q[2] ** 2 + q[3] ** 2) - U, q[4] - E]
+                worstb = max([worstb] + [float(np.max(np.abs(d))) for d in dev])
+    passed = bool(np.isfinite([worst0, worstb]).all()) and max(worst0, worstb) <= spec.tol and nblk > 0
+    out = f"  uniform flow U = {U} across the axis: max change on level 0 {worst0:.2e}, on {nblk} block(s) {worstb:.2e}"
+    return passed, out + f" (exact 0, need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+
+
+def run_amr_cyl_axisym(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
+    """3D cylindrical AMR (one fluid, a block spanning the azimuth) from an axisymmetric state with radial and swirl momentum that
+    vary in x and r: at every save, every conserved field must be the same around each ring within spec.tol, on level 0 and on
+    every block. The transfers of the (r, theta) momentum pair between levels keep a pair that does not vary around the ring;
+    mapping the pair between a parent and its children by the full turn of the basis does not (it leaves O(dtheta^2), and a
+    theta momentum of alternating sign on the children)."""
+    from ..viz.reader import read_amr_restart  # pylint: disable=import-outside-toplevel
+
+    params = {**spec.params, "parallel_io": "F"}
+    gam = 1.0 + 1.0 / params["fluid_pp(1)%gamma"]
+    shape = (int(params["p"]) + 1, int(params["n"]) + 1, int(params["m"]) + 1)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        case = _write_case(tmpdir, spec, params)
+        _run_targets(case, ["pre_process"], 1)
+        xb, yb = (_rank_record(tmpdir, 0, 0, f"{d}_cb") for d in "xy")
+        x = np.broadcast_to((0.5 * (xb[1:] + xb[:-1]))[None, None, :], shape)
+        r = np.broadcast_to((0.5 * (yb[1:] + yb[:-1]))[None, :, None], shape)
+        kx, kr = 2.0 * math.pi / (xb[-1] - xb[0]), math.pi / yb[-1]
+        ur, ut = 0.3 * np.sin(kr * r) * np.cos(kx * (x - xb[0])), 0.4 * np.sin(kr * r)
+        ic = [np.ones(shape), np.zeros(shape), ur, ut, 1.0 / (gam - 1.0) + 0.5 * (ur**2 + ut**2), np.ones(shape)]
+        for i, v in enumerate(ic, 1):
+            _write_field(tmpdir, 0, i, v)
+        _run_targets(case, ["simulation"], 1)
+        worst0, worstb, nblk = 0.0, 0.0, 0
+        for s in _saves(params)[1:]:
+            q0, blocks = read_amr_restart(tmpdir, s)
+            q = np.asarray(q0)[:5].reshape((5,) + shape)
+            worst0 = max(worst0, float(np.max(np.abs(q - q.mean(axis=1, keepdims=True)))))
+            nblk = max(nblk, len(blocks))
+            for b in blocks:
+                q = np.asarray(b.q)[:5]  # (field, x, r, theta)
+                worstb = max(worstb, float(np.max(np.abs(q - q.mean(axis=3, keepdims=True)))))
+    passed = bool(np.isfinite([worst0, worstb]).all()) and max(worst0, worstb) <= spec.tol and nblk > 0
+    out = f"  axisymmetric radial and swirl flow: max variation around a ring on level 0 {worst0:.2e}, on {nblk} block(s) {worstb:.2e}"
+    return passed, out + f" (exact 0, need <= {spec.tol:.0e})  {'OK' if passed else 'FAIL'}\n"
+
+
 def run_patch_bc_cells(spec: ConvergenceSpec) -> typing.Tuple[bool, str]:
     """pre_process of spec.params (3D cylindrical, serial I/O, 1 rank) with circle patch_bc on the x faces and on r = R: the
     face cells each patch tags must be those whose centre lies in the disk, (y, z) = r (sin theta, cos theta) on an x face and
