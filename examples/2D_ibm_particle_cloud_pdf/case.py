@@ -84,7 +84,7 @@ print(
             "collision_model": 1,
             "coefficient_of_restitution": 0.9,
             "collision_time": 20.0 * time_step,
-            "ib_coefficient_of_friction": 0.1,
+            "coefficient_of_friction": 0.1,
             # Particle cloud: box bed, pdf zero at its bottom edge and largest at its top (compiled into pre_process)
             "num_particle_clouds": 1,
             "particle_cloud(1)%particle_type": "IB",

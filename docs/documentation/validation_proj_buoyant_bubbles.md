@@ -2,7 +2,7 @@
 
 # All-Mach projection: buoyant bubbles and hydrostatic balance
 
-**Status:** partially validated (rising-bubble test case 1 agrees with the benchmark to 0.4 %; test case 2, the gas expansion of a rising bubble and the 1000:1 column at rest are open). **Code:** `allMachProjectionCore` at d7622eb1 (#2098). **Examples:** `examples/2D_rising_bubble_projection`, `examples/2D_rising_bubble_expansion`. **Last run:** 2026-12-05. See also @ref validation.
+**Status:** partially validated (rising-bubble test case 1 agrees with the benchmark to 0.4 %; test case 2, the gas expansion of a rising bubble and the 1000:1 column at rest remain unvalidated). **Code:** `allMachProjectionCore` at d7622eb1 (#2098). **Examples:** `examples/2D_rising_bubble_projection`, `examples/2D_rising_bubble_expansion`. **Last run:** 2026-12-05. See also @ref validation.
 
 ## Purpose
 
