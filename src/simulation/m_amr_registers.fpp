@@ -44,6 +44,11 @@ module m_amr_registers
     type(t_face_reg) :: freg(3)  !< fine flux at covering fine faces (0-based fine transverse)
     $:GPU_DECLARE(create='[creg, freg]')
 
+    !> 3D cylindrical: the azimuthal mean of the fine flux on a block's radial faces (equation, axial index, slot, lo/hi face), for
+    !! s_amr_capture_batch
+    real(wp), allocatable :: freg_ring(:,:,:,:)
+    $:GPU_DECLARE(create='[freg_ring]')
+
     !> Slot capacity the registers are sized for (grows geometrically; amr_max_blocks is only a cap) and the transverse extents.
     integer, parameter :: amr_reg_floor = 64  !< initial slot capacity; growth doubles from here
     integer            :: amr_reg_cap = 0
@@ -453,6 +458,19 @@ contains
         integer              :: eq, t1, t2, slot, i1, i2, i3, j1, j2, j3, icap, jy0, rr, rlp
         real(wp)             :: v, wf
         logical              :: wcyl
+        integer              :: ivr, ivt, ip, tt  !< 3D cylindrical fine faces (see below)
+        real(wp)             :: dl, dthp, scl, vp, vm, cy, cz
+        logical              :: rot
+
+        #:def FACE_FLUX(var, IX, EQ)
+            if (advective) then
+                ${var}$ = flux_rs_vf(${IX}$1, ${IX}$2, ${IX}$3, ${EQ}$)
+            else if (icap > 0 .and. ${EQ}$ + doff >= icap .and. ${EQ}$ + doff < icap + num_dims) then
+                ${var}$ = f_capillary_face_mom(id, ${IX}$1, ${IX}$2, ${IX}$3, ${EQ}$ - eqn_idx%mom%beg + 1)
+            else
+                ${var}$ = flux_src_rs_vf(${IX}$1, ${IX}$2, ${IX}$3, ${EQ}$)
+            end if
+        #:enddef
 
         icap = amr_reg_st
         ! axisymmetric fine x-faces: each face's flux weighted by its area r*dr over the mean child's, so the apply's plain mean
@@ -460,10 +478,72 @@ contains
         ! rows from jy0 at level ratio rlp.
         wcyl = fine .and. amr_cyl .and. id == 1; rr = amr_ref_ratio
         rlp = 1; jy0 = 0
-        if (wcyl) then
+        ! 3D cylindrical fine faces. The rr children in theta of a parent face sit at the angles dl = +-dthp/4 (rr = 2) from it,
+        ! and the apply takes their plain mean:
+        ! - the (r, theta) momentum pair of each child is a vector. On x faces it is mapped to the parent's basis as restriction
+        !   maps the state (f_amr_cyl3_turn). On r faces it is taken in Cartesian components and then in the parent's basis;
+        ! - on r faces, the level's flux of a field that varies around the ring as a uniform flow's does is the flux through the
+        !   chord of the face (the theta metric is 2 r sin(dtheta/2), s_compute_rhs), and the children's chords are together
+        !   longer than the parent's by scl = rr sin(dthp/(2 rr))/sin(dthp/2). The departure of every flux from its mean around
+        !   the ring is scaled by scl (for the momentum pair, of its Cartesian components); the mean is kept, so the total
+        !   through the block's radial face does not change.
+        ! A uniform flow across the axis and an axisymmetric flow then give the parent's own flux.
+        rot = fine .and. amr_cyl3 .and. id /= 3
+        ivr = eqn_idx%mom%beg + 1; ivt = eqn_idx%mom%end
+        if (wcyl .or. rot) then
             rlp = rr**(amr_block_level(amr_cur) - 1); jy0 = rlp*amr_region_lo(2)
         end if
-        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v, wf]', firstprivate='[icap, wcyl, jy0, rr, rlp]')
+        dthp = 2._wp*pi/real((p_glb + 1)*rlp, wp); scl = 1._wp
+        if (rot) scl = real(rr, wp)*sin(0.5_wp*dthp/real(rr, wp))/sin(0.5_wp*dthp)
+        ! The capture kernel below names freg_ring in every geometry, and OpenMP offload needs every array a kernel names to be
+        ! on the device even where the branch never runs: keep it allocated, at full size only where it is used.
+        if (.not. allocated(freg_ring)) then
+            @:ALLOCATE(freg_ring(1:1, 0:0, 1:1, 1:2))
+        end if
+        if (rot .and. id == 2) then
+            if (size(freg_ring, 1) < sys_size .or. size(freg_ring, 2) < maxt1 + 1 .or. size(freg_ring, 3) < nb) then
+                @:DEALLOCATE(freg_ring)
+                @:ALLOCATE(freg_ring(1:sys_size, 0:maxt1, 1:nb, 1:2))
+            end if
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[i1, i2, i3, j1, j2, j3, tt, v, vm, vp, ip, dl]', firstprivate='[icap, ivr, &
+                                & ivt, dthp, rr]')
+            do slot = 1, nb
+                do t1 = 0, maxt1
+                    do eq = eqb, eqe
+                        freg_ring(eq, t1, slot, 1) = 0._wp; freg_ring(eq, t1, slot, 2) = 0._wp
+                        if (bcap(11, slot, set) == 0) cycle
+                        if (t1 < bcap(5, slot, set) .or. t1 > bcap(6, slot, set)) cycle
+                        i1 = bcap(3, slot, set) + t1; i2 = bcap(1, slot, set); j1 = i1; j2 = bcap(2, slot, set)
+                        #:for SD, GATE, IX in [(1, 9, 'i'), (2, 10, 'j')]
+                            if (bcap(${GATE}$, slot, set) == 1) then
+                                vm = 0._wp
+                                $:GPU_LOOP(parallelism='[seq]')
+                                do tt = bcap(7, slot, set), bcap(8, slot, set)
+                                    ${IX}$3 = bcap(4, slot, set) + tt
+                                    @:FACE_FLUX(v, ${IX}$, eq)
+                                    if (eq == ivr .or. eq == ivt) then
+                                        ! the pair's Cartesian components: (r, theta) = (a, b) is (a sin + b cos, a cos - b sin)
+                                        ip = ivt; if (eq == ivt) ip = ivr
+                                        @:FACE_FLUX(vp, ${IX}$, ip)
+                                        dl = (real(tt, wp) + 0.5_wp)*dthp/real(rr, wp)
+                                        if (eq == ivr) then
+                                            v = v*sin(dl) + vp*cos(dl)
+                                        else
+                                            v = vp*cos(dl) - v*sin(dl)
+                                        end if
+                                    end if
+                                    vm = vm + v
+                                end do
+                                freg_ring(eq, t1, slot, ${SD}$) = vm/real(bcap(8, slot, set) - bcap(7, slot, set) + 1, wp)
+                            end if
+                        #:endfor
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+        $:GPU_PARALLEL_LOOP(collapse=4, private='[i1, i2, i3, j1, j2, j3, v, wf, ip, dl, vp, cy, cz]', firstprivate='[icap, wcyl, &
+                            & jy0, rr, rlp, rot, ivr, ivt, dthp, scl]')
         do slot = 1, nb
             do t2 = 0, maxt2
                 do t1 = 0, maxt1
@@ -486,14 +566,41 @@ contains
                         if (wcyl) wf = f_amr_cyl_child_w(jy0 + t1/rr, mod(t1, rr), rr, rlp)
                         ! Reads stay inside the face gates: an unowned face's index can lie a block width outside this rank's
                         ! flux_rs_vf bounds (hidden at np=1, where both faces are owned).
-                        #:for SIDE, GATE, IX in [('lo', 9, 'i'), ('hi', 10, 'j')]
+                        #:for SIDE, SD, GATE, IX in [('lo', 1, 9, 'i'), ('hi', 2, 10, 'j')]
                             if (bcap(${GATE}$, slot, set) == 1) then
-                                if (advective) then
-                                    v = flux_rs_vf(${IX}$1, ${IX}$2, ${IX}$3, eq)
-                                else if (icap > 0 .and. eq + doff >= icap .and. eq + doff < icap + num_dims) then
-                                    v = f_capillary_face_mom(id, ${IX}$1, ${IX}$2, ${IX}$3, eq - eqn_idx%mom%beg + 1)
-                                else
-                                    v = flux_src_rs_vf(${IX}$1, ${IX}$2, ${IX}$3, eq)
+                                @:FACE_FLUX(v, ${IX}$, eq)
+                                if (rot) then
+                                    if (eq == ivr .or. eq == ivt) then
+                                        ! the child's pair in Cartesian components (cy, cz), then in the parent's basis
+                                        ip = ivt; if (eq == ivt) ip = ivr
+                                        @:FACE_FLUX(vp, ${IX}$, ip)
+                                        dl = (real(t2, wp) + 0.5_wp)*dthp/real(rr, wp)
+                                        if (id == 1) then
+                                            ! x faces: the child's pair mapped to the parent's basis as restriction does
+                                            dl = dl - (real(t2/rr, wp) + 0.5_wp)*dthp
+                                            if (eq == ivr) then
+                                                v = v - tan(0.5_wp*dl)*vp
+                                            else
+                                                v = v + tan(0.5_wp*dl)*vp
+                                            end if
+                                        else
+                                            if (eq == ivr) then
+                                                cy = v*sin(dl) + vp*cos(dl); cz = v*cos(dl) - vp*sin(dl)
+                                            else
+                                                cy = vp*sin(dl) + v*cos(dl); cz = vp*cos(dl) - v*sin(dl)
+                                            end if
+                                            cy = freg_ring(ivr, t1, slot, ${SD}$) + scl*(cy - freg_ring(ivr, t1, slot, ${SD}$))
+                                            cz = freg_ring(ivt, t1, slot, ${SD}$) + scl*(cz - freg_ring(ivt, t1, slot, ${SD}$))
+                                            dl = (real(t2/rr, wp) + 0.5_wp)*dthp
+                                            if (eq == ivr) then
+                                                v = cy*sin(dl) + cz*cos(dl)
+                                            else
+                                                v = cy*cos(dl) - cz*sin(dl)
+                                            end if
+                                        end if
+                                    else if (id == 2) then
+                                        v = freg_ring(eq, t1, slot, ${SD}$) + scl*(v - freg_ring(eq, t1, slot, ${SD}$))
+                                    end if
                                 end if
                                 if (fine) then
                                     freg(id)%${SIDE}$(eq + doff, t1, t2, slot) = merge(freg(id)%${SIDE}$(eq + doff, t1, t2, &
@@ -1202,6 +1309,9 @@ contains
         end do
         call s_mem_note_reg_slot(slot_bytes)
         @:DEALLOCATE(bcap, aint, areal)
+        if (allocated(freg_ring)) then
+            @:DEALLOCATE(freg_ring)
+        end if
         if (allocated(amr_reg_of)) deallocate (amr_reg_of)
         if (allocated(amr_rk_w)) deallocate (amr_rk_w, amr_rk_c)
         amr_reg_n = 0; amr_reg_cur = 0

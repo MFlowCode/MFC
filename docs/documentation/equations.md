@@ -420,7 +420,7 @@ mixture conductivity, defined as
 
 The direction-split, face-centered flux is a two-point difference of \f$T\f$ across each face and is exact for this term, since the term has no cross-derivatives. In cylindrical coordinates, an axis-cell correction applies (see the limitation below). The closure is implemented for the stiffened-gas and ideal-gas equations of state only, and for `model_eqns = 2` (5-equation) or `model_eqns = 3` (6-equation). Both of these models carry the volume fractions \f$\alpha_i\f$ that weight \f$k\f$, whereas `model_eqns = 1` (gamma law) does not. Heat conduction is independent of `viscous` and can be active in an otherwise inviscid simulation. It is not supported together with `igr` or `chemistry`. See @ref sec-fluid-materials in the case documentation for the full set of input constraints.
 
-A thermal diffusion CFL limit (`TCFL`) is added to the adaptive time-step candidates alongside `ICFL`/`VCFL`/`CCFL`.
+A thermal diffusion CFL limit (`TCFL`), \f$k\,\Delta t\sum_d \Delta x_d^{-2}/(\rho c_v) \le\f$ `cfl_target`, is added to the adaptive time-step candidates alongside `ICFL`/`VCFL`/`CCFL`.
 
 **Known limitation:** in cylindrical coordinates, the cell adjacent to the axis has a non-converging error of about 1-3% in the conduction term. The error is inherited from the two-point face-gradient that every MFC diffusive flux uses, applied across the coordinate singularity at the axis in the same pattern as the two-point gradient in the chemistry diffusion flux (`src/common/m_chemistry.fpp`).
 
@@ -437,7 +437,39 @@ Additional geometric source terms appear with \f$1/r\f$ factors in the continuit
 \f[\tau_{yy} = \mu\left(\frac{4}{3}\frac{\partial v}{\partial r} - \frac{2}{3}\frac{\partial u}{\partial x} - \frac{2}{3}\frac{v}{r}\right)\f]
 
 - **Azimuthal direction (3D):** Because \f$z\f$ is \f$\theta\f$ in radians, every \f$\theta\f$ derivative has a factor \f$1/r\f$ that appears once in the face gradient of a diffusive flux and once in its divergence, \f$(1/r)\,\partial F_\theta/\partial\theta\f$ (verified in @ref validation_coordinates)
-- **Axis singularity:** axis placed at cell boundary with spectral filtering in the azimuthal direction
+- **Axis singularity:** the axis is a cell face, and the rings next to it are filtered in the azimuthal direction (@ref sec-cyl-axis)
+
+### 5.1 The radial direction and the axis in 3D {#sec-cyl-axis}
+
+The grid is \f$(x_i, r_j, \theta_k)\f$ with \f$y = r\f$ and \f$z = \theta\f$ in radians. The Cartesian position of a cell is \f$(x, r\sin\theta, r\cos\theta)\f$. The velocity is stored in the local basis, \f$(u_x, u_r, u_\theta)\f$.
+
+**Radial faces.** The radial faces are at \f$r_{j+1/2} = (j+1)\,\Delta r\f$ for a uniform grid, so the axis \f$r = 0\f$ is the inner face of ring \f$j = 0\f$ and no cell centre lies on it. That face has zero area and carries no flux. The radial part of the divergence is written as a flux difference plus a geometric source,
+
+\f[-\frac{F_{j+1/2} - F_{j-1/2}}{\Delta r} - \frac{F_{j+1/2} + F_{j-1/2}}{2\,r_j},\f]
+
+which equals the finite-volume form \f$-(r_{j+1/2}F_{j+1/2} - r_{j-1/2}F_{j-1/2})/(r_j\,\Delta r)\f$ because \f$r_{j\pm1/2} = r_j \pm \Delta r/2\f$. The radial momentum equation also has the pressure term \f$p/r\f$ and, in 3D, the terms from the rotation of the basis (\f$\rho u_\theta^2/r\f$ in the radial equation and \f$-\rho u_r u_\theta/r\f$ in the azimuthal one).
+
+**Ghost cells across the axis** (`bc_y%%beg = -14`). The radial stencil of a cell near the axis continues on the other side of it. Ghost cell \f$(i, -j, k)\f$ takes the state of cell \f$(i, j-1, k + N_\theta/2)\f$, the cell at the same radius half a turn away, where \f$N_\theta\f$ is the (even) number of azimuthal cells. Scalars and \f$u_x\f$ are copied. \f$u_r\f$ and \f$u_\theta\f$ change sign, because the basis vectors half a turn away point the opposite way.
+
+**Azimuthal faces.** A cell's two azimuthal faces are planes through the axis at \f$\theta_k \pm \Delta\theta/2\f$, and their normals differ by the angle \f$\Delta\theta\f$. Summing the fluxes through the two faces in the cell's own basis gives, for a scalar equation,
+
+\f[-\frac{F_{k+1/2} - F_{k-1/2}}{2\,r_j\sin(\Delta\theta/2)},\f]
+
+and for the \f$r\f$ and \f$\theta\f$ momentum equations the same difference over \f$2\,r_j\tan(\Delta\theta/2)\f$. The small-angle width \f$r_j\,\Delta\theta\f$ is not used: with it a uniform flow across the axis is not a steady state of the scheme. The advective (Riemann) fluxes use this form; the viscous and other diffusive fluxes keep \f$r_j\,\Delta\theta\f$, which differs at second order in \f$\Delta\theta\f$. The viscous stress is differenced in the polar components, so with viscosity a uniform flow across the axis is kept only to second order in \f$\Delta\theta\f$.
+
+**Azimuthal reconstruction.** \f$u_r\f$ and \f$u_\theta\f$ of a uniform flow vary around a ring as \f$\sin\theta\f$ and \f$\cos\theta\f$, so reconstructing them directly has an error that grows toward the axis, where a ring has few cells per unit length. Before the azimuthal reconstruction, each ring's azimuthal mean of \f$(u_r, u_\theta)\f$ is set aside and the remainder is turned into Cartesian components, \f$(u_Y, u_Z) = (u_r\sin\theta + u_\theta\cos\theta,\; u_r\cos\theta - u_\theta\sin\theta)\f$. The face values are reconstructed from the remainder, turned into the face's basis, and the mean is added back. An axisymmetric flow (swirl included) is all mean, and a uniform flow across the axis is a constant remainder, so both are reconstructed exactly.
+
+**Azimuthal filter.** The arc length of a cell, \f$r_j\,\Delta\theta\f$, goes to zero at the axis and would set the time step. After every Runge-Kutta stage the conservative variables on rings \f$j = 0, \dots, 5\f$ are transformed in \f$\theta\f$ and only the lowest Fourier coefficients are kept: 3 on ring 0 and \f$\min(\lfloor 2\pi j\rfloor,\, N_\theta/2 + 1)\f$ on ring \f$j \ge 1\f$. That leaves features about \f$\Delta r\f$ wide and removes finer ones. The time step then uses the width \f$2\pi\,r_{j-1/2}/N_{f}\f$ on those rings, with \f$N_f\f$ the number of coefficients kept (\f$2\pi\,\Delta r/3\f$ on ring 0), in place of \f$r_j\,\Delta\theta\f$. The momentum is filtered in Cartesian components \f$(m_Y, m_Z)\f$, for the reason given for the reconstruction. Only the rank that holds the axis filters.
+
+**Limiter on the filter.** Truncating the Fourier series of a ring that holds a jump over- and undershoots, which can leave a negative density or a pressure below \f$-p_\infty\f$. Each filtered line (one ring at one \f$x\f$) is therefore pulled back toward a target \f$T\f$,
+
+\f[q \leftarrow T + t\,(q - T), \qquad 0 \le t \le 1,\f]
+
+with one \f$t\f$ per line for all variables. \f$T\f$ is the unfiltered line averaged over chunks of cells about \f$\Delta r\f$ wide (at least 4 chunks per ring, each a power-of-two number of cells where that divides the ring evenly). It has the same sum as the line, so the limiter is conservative, and as a local average it cannot overshoot. \f$t\f$ is the largest value for which every partial density and volume fraction stays in the range it had on the line before filtering, and the energy \f$g = E - |\mathbf m|^2/(2\rho) - \Pi_\infty - q_v + \Gamma\,p_\infty = \Gamma\,(p + p_\infty)\f$ stays above its smallest value there, with \f$p_\infty\f$ of the stiffest fluid; for ideal gases \f$g\f$ is the internal energy. This form holds for stiffened-gas and ideal-gas fluids. With a state-dependent equation of state (`mie_gruneisen`, `jwl`, `vinet`), whose pressure is not linear in the volume fractions, \f$g\f$ is the internal energy \f$E - |\mathbf m|^2/(2\rho)\f$: the filter then creates no new minimum of the internal energy, which does not by itself bound the pressure of such a fluid. \f$g\f$ is concave in the conservative variables, so the bound holds along the whole segment from \f$T\f$. Each bound is widened by \f$10^{-4}\f$ of the line's smallest value (for a volume fraction, of its distance to the nearer of 0 and 1) and by \f$0.05\,(\min/\max)^2\f$ of its range: 5% of the range on a nearly uniform line, where truncating a smooth profile slightly overshoots its extremes, and nothing across a strong jump. A line whose truncation stays within the bounds has \f$t = 1\f$ and keeps the plain filter, which is the case in smooth flow.
+
+**Refined blocks** (@ref amr). In 3D cylindrical coordinates a block spans the whole azimuth, and a block on the axis filters its own fine rings. Because the \f$(r, \theta)\f$ basis of a parent cell differs from that of its children, coarse-to-fine interpolation, fine-to-coarse averaging and the flux correction treat the momentum pair \f$(m_r, m_\theta)\f$ as a vector. A pair \f$\mathbf v\f$ of a cell at the angle \f$\varphi\f$ from the cell that receives it is mapped by \f$\mathbf v + \tan(\varphi/2)\,J\mathbf v\f$, with \f$J\f$ a quarter turn. That is the turn of the basis by \f$\varphi\f$ to second order, and with it both a pair that is the same around the ring and a uniform vector are transferred exactly, and a parent's children average to the parent. On a block's radial faces the fine fluxes are also scaled so that their sum matches the parent face under the azimuthal metric above, with their mean around the ring unchanged.
+
+**What is exact, and what is not.** Without viscosity, a uniform flow in any direction, and a uniform flow through a refined block on the axis, are kept to round-off (tested by `Convergence -> Cylindrical -> uniform flow across the axis` and `Convergence -> 3D -> Cylindrical -> AMR -> uniform flow across the axis`). An axisymmetric flow with radial and swirl velocity stays axisymmetric to round-off, with or without a block (`Convergence -> 3D -> Cylindrical -> AMR -> axisymmetric radial and swirl flow`). Smooth flow across the axis converges at the order of the scheme away from the filtered rings; on them the accuracy is that of the retained modes. A strong shock (about Mach 10 and above) that grazes the axis can still fail in the reconstruction; `face_bound` limits the face states, and its option 2 checks the azimuthal sweep's states in the Cartesian form above, where its bound is approximate if the ring mean of \f$(u_r, u_\theta)\f$ is not zero.
 
 ---
 
@@ -1055,6 +1087,48 @@ Finite differences are used for viscous fluxes and velocity gradients.
 \f[f'_i\big|_\text{left} = \frac{-3f_i + 4f_{i+1} - f_{i+2}}{x_{i+2} - x_i}\f]
 
 \f[f'_i\big|_\text{right} = \frac{3f_i - 4f_{i-1} + f_{i-2}}{x_i - x_{i-2}}\f]
+
+### 15.6 All-Mach Pressure Projection (`proj_method = .true.`)
+
+**Source:** `src/simulation/m_projection.fpp`, `src/simulation/m_projection_helpers.fpp` (projection); `src/simulation/m_multigrid.fpp`, `src/simulation/m_multigrid_levels.fpp`, `src/simulation/m_multigrid_exchange.fpp`, `src/simulation/m_multigrid_bottom.fpp` (multigrid pressure solve)
+
+Following \cite Fuster18, the five-equation (`model_eqns = 2`) or six-equation (`model_eqns = 3`) model is advanced with the pressure implicit, so the time step is limited by the flow speed rather than the sound speed. Each Runge-Kutta stage, of effective step \f$\tau\f$, has four parts.
+
+**Advection.** Partial densities, volume fractions and momentum are transported by a face velocity \f$u_f\f$ kept between stages and upwinded on its sign; the momentum flux is the summed mass flux times the upwind velocity. The pressure is advected, \f$\partial_t p = -\mathbf{u}_f\cdot\nabla p\f$, giving \f$p_\text{adv}\f$. Energy is not transported.
+
+**Face predictor.** From the advected (star) state,
+
+\f[u^*_f = \frac{1}{2}\left[\left(\frac{\rho u}{\rho}\right)_L + \left(\frac{\rho u}{\rho}\right)_R\right] + \tau\,a_f\f]
+
+where \f$a_f\f$ is the body-force and, with `surface_tension_model = 2`, capillary acceleration on the face.
+
+**Pressure equation.**
+
+\f[p - \rho c^2\tau^2\,\nabla\cdot\left(\frac{1}{\rho_f}\nabla p\right) = p_\text{adv} - \rho c^2\tau\,\nabla\cdot\mathbf{u}^*_f\f]
+
+discretized as a symmetric positive-definite seven-point system with face conductances \f$A_f/(\rho_f d_f)\f$, \f$\rho_f\f$ the arithmetic face density. It is solved by flexible preconditioned CG, with one V- or K-cycle (\cite Notay08) of geometric multigrid per iteration; see @ref sec-projection-solve-tuning.
+
+**Correction.** The faces take the solved pressure gradient,
+
+\f[u_f = u^*_f - \frac{\tau}{\rho_f}\frac{p_R - p_L}{d_f}\f]
+
+so \f$\nabla\cdot u_f\f$ matches the solved pressure exactly. Each cell's momentum gains \f$\rho\f$ times the mean of its faces' net acceleration (body force and capillary force less the pressure gradient, zero on walls), so a hydrostatic balance on the faces leaves the cells at rest. The energy is rebuilt from the solved pressure, \f$\rho E = \Gamma p + \Pi_\infty + \rho q_v + \frac{1}{2}\rho|\mathbf{u}|^2\f$. With `proj_lag_corr` the transported variables are then moved by \f$u_f - u^\text{old}_f\f$, the change of the face velocity they were transported with.
+
+Viscous stresses, capillary stresses and heat conduction are explicit; conduction enters the pressure equation as \f$\partial_t p \mathrel{+}= -\nabla\cdot\mathbf{q}/\Gamma\f$. Viscous heating does not: the kinetic energy that viscosity removes is not returned to the pressure as heat.
+
+**Six-equation model.** The same four parts apply, with \f$\rho c^2\f$ in the pressure equation replaced by a mixture modulus built from the phase moduli \f$K_k = \rho_k c_k^2\f$ at the stage's starting pressure: the frozen modulus by default, or Wood's with `proj_woods_modulus`,
+
+\f[K_\text{frozen} = \sum_k \alpha_k K_k, \qquad \frac{1}{K_\text{Wood}} = \sum_k \frac{\alpha_k}{K_k}\f]
+
+The phase internal energies are not transported. Each is rebuilt from the equation of state of its phase at the phase pressure
+
+\f[p_k = p + (K - K_k)\,\tau\,\nabla\cdot u_f\f]
+
+the solved pressure plus that phase's share of the stage's compression, and the total energy is their sum plus the kinetic energy. With the frozen modulus the phase pressures average back to the solved one, \f$\sum_k \alpha_k p_k = p\f$. The stage then ends with the usual pressure relaxation of the six-equation model. Interface compression (`int_comp`) is allowed here, because no phase energy is transported.
+
+**Time step.** `ICFL` becomes the advective \f$\Delta t\max_d |u_d|/\Delta x_d\f$ (reported as `AdvCFL`), and `proj_max_acfl` optionally caps the acoustic CFL (`AcCFL`); the viscous, capillary and thermal limits are unchanged.
+
+**Limitations:** `model_eqns = 2` or `3`, stiffened- or ideal-gas fluids, Cartesian coordinates; no AMR, immersed boundaries, chemistry, bubbles, elasticity or MHD. With the five-equation model a mixed interface cell compresses with the advected mixture's modulus, so gas bubbles barely expand or contract with pressure; the six-equation model captures that volume change.
 
 ---
 

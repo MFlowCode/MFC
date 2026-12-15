@@ -175,7 +175,7 @@ module m_amr_state
     integer :: amr_maxc_fit(3) = 1
 
     !> Swap contract (s_amr_swap_to_fine / s_amr_restore_coarse): the fine advance swaps these coarse globals to the block's values
-    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz) and, with amr_cyl, bc_y%beg;
+    !! and restores after: m/n/p, idwint/idwbuff, the nine coordinate arrays (sw_x_cb..sw_dz) and the six face codes bc_x..bc_z;
     !! WENO/hypoelastic/IGR spacing coefficients are recomputed instead. Any new module-level state derived from
     !! m/n/p/idwint/idwbuff/coords that a kernel reads on the fine grid must be swapped here or refreshed per fine call, including
     !! its device copy (a stale device copy reads out of range under CCE OpenACC; cv_int is refreshed by a per-call GPU_UPDATE in
@@ -183,7 +183,7 @@ module m_amr_state
     !> Saved coarse-level global state for swap/restore
     integer               :: sw_m, sw_n, sw_p
     type(int_bounds_info) :: sw_idwint(3), sw_idwbuff(3)
-    integer               :: sw_bc_y_beg  !< axisymmetric frames re-read bc_y%beg per block (s_amr_cyl_frame)
+    integer               :: sw_bc(3, 2)  !< the rank's face codes: a fine frame installs its block's own (s_amr_domain_frame)
 
     !> IGR sigma-state bounce: the fine solve reuses jac/jac_old at fine indices, so the coarse contents (jac_old is the Jacobi warm
     !! start) are saved here across the fine advance.
@@ -212,15 +212,25 @@ module m_amr_state
     !! the local coarse read bitwise. Sized to the largest block. amr_slab_tab: device-resident slab table for the shell/ghost
     !! kernels, rows lo(1:3),hi(1:3),soff,scnt over <= 6 slabs, refreshed by one GPU_UPDATE per launch.
     integer, allocatable            :: amr_slab_tab(:,:)
-    integer                         :: amr_slab_n = 0  !< rows queued in amr_slab_tab (s_amr_slab_add)
-    integer                         :: amr_cg_np = 1  !< patches amr_cg holds, stacked along dim 3 (s_amr_cg_reserve)
-    integer                         :: amr_cg_nuse = 0  !< patches the level-1 pool gather filled (s_amr_l1_pool_gather)
-    integer, allocatable            :: amr_cg_pz(:)  !< dim-3 offset of each owned level-1 box's patch in the pool
+    integer                         :: amr_slab_n = 0    !< rows queued in amr_slab_tab (s_amr_slab_add)
+    integer                         :: amr_cg_np = 1     !< patches amr_cg holds, stacked along dim 3 (s_amr_cg_reserve)
+    integer                         :: amr_cg_nuse = 0   !< patches the level-1 pool gather filled (s_amr_l1_pool_gather)
+    integer, allocatable            :: amr_cg_pz(:)      !< dim-3 offset of each owned level-1 box's patch in the pool
     type(scalar_field), allocatable :: amr_cg(:)
     integer                         :: amr_cpat_mar = 0  !< coarse-cell stencil reach (f_amr_cpat_mar)
-    integer                         :: amr_cpat_hi(3) = 0  !< amr_cg upper local bounds per dim (0 in collapsed dims)
-    integer                         :: amr_cpat_off(3) = 0  !< global coarse index of amr_cg local cell 0 (region_lo - amr_cpat_mar)
-    integer                         :: amr_wcur = 1  !< consume cursor into the open fill wave's receive transfers (box-major)
+    !> Domain faces a block may rest on: (d, 1) low, (d, 2) high hold the face's BC code (reflective or ghost extrapolation), 0
+    !! where a block must stay buff_size inside (s_amr_init_domain_faces)
+    integer :: amr_dom_bc(3, 2) = 0
+    !> A Dirichlet (bc = -17) face's coarse conserved ghost data over the whole face, (variable, transverse indices, side): the
+    !! conserved state of its boundary data at rest, with the velocity (not the momentum) in the momentum slots, so the ghost fill
+    !! applies the face's velocity ramp (AMR_BC_GHOST). Built by s_amr_init_dirichlet.
+    real(wp), allocatable, dimension(:,:,:,:) :: amr_dcx, amr_dcy, amr_dcz
+    $:GPU_DECLARE(create='[amr_dcx, amr_dcy, amr_dcz]')
+    !> This rank's own face codes (bc_x..bc_z at init), read where the coarse grid's faces matter whatever frame is installed
+    integer :: amr_rank_bc(3, 2) = 0
+    integer :: amr_cpat_hi(3) = 0   !< amr_cg upper local bounds per dim (0 in collapsed dims)
+    integer :: amr_cpat_off(3) = 0  !< global coarse index of amr_cg local cell 0 (region_lo - amr_cpat_mar)
+    integer :: amr_wcur = 1         !< consume cursor into the open fill wave's receive transfers (box-major)
 
     !> Subcycling patch cache: the pooled level-1 patches (amr_cg, amr_cg_nuse patches) at the step start (time level 0) then the
     !! step end (1), each flat with g1 fastest, then g2, g3, variable.
@@ -272,6 +282,29 @@ contains
                     & amr_dim)
 
     end subroutine s_amr_patch_box
+
+    !> A domain face of this code may hold a block resting on it (s_amr_init_domain_faces): the fine advance fills the block's
+    !! ghosts there with the solver's own fill, and AMR_BC_GHOST the coarse conserved ghosts past it.
+    pure logical function f_amr_open_code(code)
+
+        integer, intent(in) :: code
+
+        ! reflective, ghost extrapolation, Riemann extrapolation, slip and no-slip walls, Dirichlet, and the characteristic codes
+
+        f_amr_open_code = any(code == [BC_REFLECTIVE, BC_GHOST_EXTRAP, BC_RIEMANN_EXTRAP, BC_SLIP_WALL, BC_NO_SLIP_WALL, &
+                              & BC_DIRICHLET]) .or. (code <= BC_CHAR_SLIP_WALL .and. code >= BC_CHAR_SUP_OUTFLOW)
+
+    end function f_amr_open_code
+
+    !> Block k rests on a domain face it may touch (amr_dom_bc): its ghosts there are filled from its own cells.
+    pure logical function f_amr_on_open_face(k) result(on)
+
+        integer, intent(in) :: k
+
+        on = any(amr_dom_bc(:,1) /= 0 .and. amr_region_lo_all(:,k) == 0) .or. any(amr_dom_bc(:,2) /= 0 .and. amr_region_hi_all(:, &
+                 & k) == [m_glb, n_glb, p_glb])
+
+    end function f_amr_on_open_face
 
     !> How many parent cells inside a child's footprint the ghost prolongation reads: 1 for limited linear, 2 for the quartic.
     pure integer function f_amr_prolong_reach()
@@ -544,6 +577,66 @@ contains
         v = u0 + minmod(xp - u0, u0 - xm)*xix + minmod(yp - u0, u0 - ym)*xiy + minmod(zp - u0, u0 - zm)*xiz
 
     end function f_amr_lin
+
+    !> 3D cylindrical: one component of the (r, theta) momentum pair of a cell at the angle ang from a reference cell, mapped to the
+    !! reference cell's basis. second = .false. returns the r component, .true. the theta component. The (r, theta) basis turns with
+    !! theta, so the components of one vector differ between a cell and its azimuthal neighbours, and between a parent and its
+    !! children. The map is I + tan(ang/2) J, with J a quarter turn: a turn by ang/2 over cos(ang/2), not the turn by ang. With it,
+    !! a pair that is the same around the ring (axisymmetric flow) maps to v + tan(ang/2) J v and a uniform vector maps to u -
+    !! tan(ang/2) J u: both are a constant plus tan(ang/2) times a constant. The coarse-fine transfers are exact for such data, so
+    !! they keep an axisymmetric flow and a uniform flow across the axis, and the children's maps average to the parent.
+    pure real(wp) function f_amr_cyl3_turn(vr, vt, ang, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: vr, vt, ang
+        logical, intent(in)  :: second
+
+        if (second) then
+            v = vt + tan(0.5_wp*ang)*vr
+        else
+            v = vr - tan(0.5_wp*ang)*vt
+        end if
+
+    end function f_amr_cyl3_turn
+
+    !> Inverse of f_amr_cyl3_turn: a pair given in the reference cell's basis, as the pair of the cell at the angle ang from it.
+    pure real(wp) function f_amr_cyl3_unturn(vr, vt, ang, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: vr, vt, ang
+        logical, intent(in)  :: second
+        real(wp)             :: t
+
+        t = tan(0.5_wp*ang)
+        if (second) then
+            v = (vt - t*vr)/(1._wp + t*t)
+        else
+            v = (vr + t*vt)/(1._wp + t*t)
+        end if
+
+    end function f_amr_cyl3_unturn
+
+    !> 3D cylindrical, limited-linear prolongation: what to add to one component of a child's (r, theta) momentum pair after the
+    !! pair was interpolated component by component as any other variable. (rm, tm), (r0, t0), (rp, tp) are the pair of the parent's
+    !! lower neighbour in theta, of the parent and of its upper neighbour, xiz is the child's offset in theta and dth the parent's
+    !! width. The theta slope of the components is taken out and replaced by that of the mapped pair (f_amr_cyl3_turn), mapped to
+    !! the child's basis. The mapped pair of an axisymmetric pair and of a uniform vector is linear in tan(k dth/2), not in k, so
+    !! its slope is evaluated at tan(xiz dth/2)/tan(dth/2). Both fields then come out exact, the x and r slopes stay as
+    !! interpolated, and the corrections of the two children in theta, mapped to the parent's basis, average to zero.
+    pure real(wp) function f_amr_cyl3_lin_fix(rm, r0, rp, tm, t0, tp, xiz, dth, second) result(v)
+        $:GPU_ROUTINE(parallelism='[seq]')
+        real(wp), intent(in) :: rm, r0, rp, tm, t0, tp, xiz, dth
+        logical, intent(in)  :: second
+        real(wp)             :: xil, cr, ct
+
+        xil = tan(0.5_wp*xiz*dth)/tan(0.5_wp*dth)
+        cr = r0 + minmod(f_amr_cyl3_turn(rp, tp, dth, .false.) - r0, r0 - f_amr_cyl3_turn(rm, tm, -dth, .false.))*xil
+        ct = t0 + minmod(f_amr_cyl3_turn(rp, tp, dth, .true.) - t0, t0 - f_amr_cyl3_turn(rm, tm, -dth, .true.))*xil
+        if (second) then
+            v = f_amr_cyl3_unturn(cr, ct, xiz*dth, .true.) - (t0 + minmod(tp - t0, t0 - tm)*xiz)
+        else
+            v = f_amr_cyl3_unturn(cr, ct, xiz*dth, .false.) - (r0 + minmod(rp - r0, r0 - rm)*xiz)
+        end if
+
+    end function f_amr_cyl3_lin_fix
 
     !> Admissible fine cell: positive density and (except model 4) positive internal energy; a NaN state is inadmissible.
     pure logical function f_amr_cons_ok(fi, fj, fk, loc) result(ok)

@@ -421,10 +421,12 @@ contains
         g = my(i)
         amr_bat_n = 1; amr_bat_blk(1) = g
         if (f_lag_fp(g)) return  ! a block carrying Lagrangian kernels advances alone (its frame locates them)
+        ! a block resting on a domain face advances alone: the solver fills that face's ghosts at the frame's edge, not a member's
+        if (f_amr_on_open_face(g)) return
         do j = i + 1, amr_n_my
             if (amr_bat_n == amr_bat_lim) exit
             h = my(j)
-            if (done(j) .or. amr_block_level(h) /= amr_block_level(g) .or. f_lag_fp(h)) cycle
+            if (done(j) .or. amr_block_level(h) /= amr_block_level(g) .or. f_lag_fp(h) .or. f_amr_on_open_face(h)) cycle
             ! padded membership: no larger than the leader in any dim, wasting <= amr_bat_pad of the member's cells
             if (amr_slots(h)%m > amr_slots(g)%m .or. amr_slots(h)%n > amr_slots(g)%n .or. amr_slots(h)%p > amr_slots(g)%p) cycle
             if (real((amr_slots(g)%m + 1)*(amr_slots(g)%n + 1)*(amr_slots(g)%p + 1) - (amr_slots(h)%m + 1)*(amr_slots(h)%n + 1) &
