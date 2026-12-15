@@ -2,7 +2,7 @@
 
 # All-Mach projection: Taylor-Green vortex and conservation
 
-**Status:** partially validated (energy and enstrophy at 512^3 agree with a spectral DNS to 1.4 % and 2.2 %; total energy is not conserved, cause partly open). **Code:** `allMachProjectionCore` at d7622eb1 (#2098). **Examples:** `examples/3D_TaylorGreenVortex_projection`, `examples/2D_TaylorGreenVortex`. **Last run:** 2026-12-05. See also @ref validation.
+**Status:** partially validated (energy and enstrophy at 512^3 agree with a spectral DNS to 1.4 % and 2.2 %; total energy is not conserved, cause partly unexplained). **Code:** `allMachProjectionCore` at d7622eb1 (#2098). **Examples:** `examples/3D_TaylorGreenVortex_projection`, `examples/2D_TaylorGreenVortex`. **Last run:** 2026-12-05. See also @ref validation.
 
 ## Purpose
 
