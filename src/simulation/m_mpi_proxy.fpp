@@ -458,40 +458,6 @@ contains
 
     end subroutine s_add_lag_entities_to_transfer_list
 
-    !> Adds every entity within one cell of a face shared with a neighbor rank to the send list of each neighbor sharing that face,
-    !! including edge and corner neighbors. Builds the four-way collision halo.
-    impure subroutine s_add_lag_entities_to_halo_list(n_loc, pos)
-
-        integer, intent(in)                  :: n_loc
-        real(wp), dimension(:,:), intent(in) :: pos
-        integer, dimension(3)                :: near_face  !< -1 or 1 within one cell of the beg or end face, else 0
-        integer                              :: k, l, dir
-
-        call s_reserve_lag_send_list(n_loc)
-        p_send_counts = 0
-
-        do k = 1, n_loc
-            near_face = 0
-            do dir = 1, num_dims
-                if (nidx(dir)%beg == -1) then
-                    if (f_within_cell_of_face(pos(k, dir), dir, -1)) near_face(dir) = -1
-                end if
-                if (nidx(dir)%end == 1) then
-                    if (f_within_cell_of_face(pos(k, dir), dir, 1)) near_face(dir) = 1
-                end if
-            end do
-            if (all(near_face == 0)) cycle
-
-            ! a neighbor shares the near faces when each of its offsets is zero or points toward a near face
-            do l = 1, n_neighbors
-                if (all(neighbor_list(l,:) == 0 .or. neighbor_list(l,:) == near_face)) then
-                    call s_add_lag_entity_to_direction(k, neighbor_list(l, 1), neighbor_list(l, 2), neighbor_list(l, 3))
-                end if
-            end do
-        end do
-
-    end subroutine s_add_lag_entities_to_halo_list
-
     !> True if coordinate x along dir lies in this rank's first (side = -1) or last (side = 1) cell
     logical function f_within_cell_of_face(x, dir, side) result(near_face)
 
@@ -636,6 +602,52 @@ contains
 #endif
 
     end subroutine s_exchange_lag_entities
+
+    !> Exchange entity slots with the neighbor ranks, p_send_counts and p_recv_counts per neighbor in neighbor_list order: each slot
+    !! is one column of reals and one of 64-bit integers (host data).
+    impure subroutine s_exchange_lag_entity_slots(send_reals, send_ints, recv_reals, recv_ints)
+
+        real(wp), contiguous, dimension(:,:), intent(in) :: send_reals
+        integer(kind=8), contiguous, dimension(:,:), intent(in) :: send_ints
+        real(wp), contiguous, dimension(:,:), intent(inout) :: recv_reals
+        integer(kind=8), contiguous, dimension(:,:), intent(inout) :: recv_ints
+        integer :: requests(4*MAX_NEIGHBORS)
+        integer :: i, j, k, l, n_requests, n_slots, n_reals, n_ints, send_slot, recv_slot, ierr
+
+#ifdef MFC_MPI
+        n_reals = size(send_reals, 1)
+        n_ints = size(send_ints, 1)
+        n_requests = 0
+        send_slot = 1
+        recv_slot = 1
+        do l = 1, n_neighbors
+            i = neighbor_list(l, 1)
+            j = neighbor_list(l, 2)
+            k = neighbor_list(l, 3)
+            n_slots = p_recv_counts(i, j, k)
+            if (n_slots > 0) then
+                call MPI_Irecv(recv_reals(1, recv_slot), n_slots*n_reals, mpi_p, neighbor_ranks(i, j, k), neighbor_tag(i, j, k), &
+                               & MPI_COMM_WORLD, requests(n_requests + 1), ierr)
+                call MPI_Irecv(recv_ints(1, recv_slot), n_slots*n_ints, MPI_INTEGER8, neighbor_ranks(i, j, k), &
+                               & MAX_NEIGHBORS + neighbor_tag(i, j, k), MPI_COMM_WORLD, requests(n_requests + 2), ierr)
+                n_requests = n_requests + 2
+                recv_slot = recv_slot + n_slots
+            end if
+            n_slots = p_send_counts(i, j, k)
+            if (n_slots > 0) then
+                call MPI_Isend(send_reals(1, send_slot), n_slots*n_reals, mpi_p, neighbor_ranks(i, j, k), neighbor_tag(-i, -j, &
+                               & -k), MPI_COMM_WORLD, requests(n_requests + 1), ierr)
+                call MPI_Isend(send_ints(1, send_slot), n_slots*n_ints, MPI_INTEGER8, neighbor_ranks(i, j, k), &
+                               & MAX_NEIGHBORS + neighbor_tag(-i, -j, -k), MPI_COMM_WORLD, requests(n_requests + 2), ierr)
+                n_requests = n_requests + 2
+                send_slot = send_slot + n_slots
+            end if
+        end do
+
+        call MPI_Waitall(n_requests, requests, MPI_STATUSES_IGNORE, ierr)
+#endif
+
+    end subroutine s_exchange_lag_entity_slots
 
     !> Return a unique tag for each neighbor based on its position relative to the current process.
     integer function neighbor_tag(i, j, k) result(tag)
