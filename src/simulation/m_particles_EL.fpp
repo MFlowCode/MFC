@@ -1167,6 +1167,7 @@ contains
             bc_faces = [bc_x%beg, bc_x%end]
             if (dir == 2) bc_faces = [bc_y%beg, bc_y%end]
             if (dir == 3) bc_faces = [bc_z%beg, bc_z%end]
+            if (.not. any(bc_faces == BC_PERIODIC .or. bc_faces == BC_REFLECTIVE)) cycle
             face_coords = [pcomm_coords(dir)%beg, pcomm_coords(dir)%end]
             length = glb_bounds(dir)%end - glb_bounds(dir)%beg
 
