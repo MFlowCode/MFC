@@ -365,7 +365,7 @@ contains
         integer, intent(inout)  :: keep
         integer, intent(out)    :: wrap_loc
         integer                 :: bc_beg, bc_end
-        real(wp)                :: lo, hi
+        real(wp)                :: lo, hi, inside_hi  !< inside_hi: just below hi, which is itself outside the domain
 
         if (dir == 1) then
             bc_beg = bc_x%beg; bc_end = bc_x%end
@@ -376,16 +376,20 @@ contains
         end if
         lo = pcomm_coords(dir)%beg
         hi = pcomm_coords(dir)%end
+        inside_hi = hi - epsilon(hi)*max(abs(lo), abs(hi))
 
         wrap_loc = 0
         if (f_is_lag_entity_wall(bc_beg) .and. pos < lo + offset) then
             pos = lo + offset
-        else if (f_is_lag_entity_wall(bc_end) .and. pos > hi - offset) then
-            pos = hi - offset
+        else if (f_is_lag_entity_wall(bc_end) .and. pos >= hi - offset) then
+            pos = min(hi - offset, inside_hi)
         else if (bc_beg == BC_PERIODIC .and. pos < lo .and. pos_prev >= lo) then
             wrap_loc = -1
-        else if (bc_end == BC_PERIODIC .and. pos > hi .and. pos_prev <= hi) then
+        else if (bc_end == BC_PERIODIC .and. pos >= hi .and. pos_prev <= hi) then
             wrap_loc = 1
+        else if (pos == hi .and. pos_prev >= hi) then
+            ! received from just below the lower periodic face: the shift by the domain length rounded up to hi
+            pos = inside_hi
         else if (.not. (pos >= lo .and. pos < hi)) then
             keep = 0
         end if

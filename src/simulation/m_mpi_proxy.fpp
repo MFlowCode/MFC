@@ -451,7 +451,7 @@ contains
                 end if
 
                 f_crosses_boundary = (posPrev(particle_id, dir) <= pcomm_coords(dir)%end .and. pos(particle_id, &
-                                      & dir) > pcomm_coords(dir)%end)
+                                      & dir) >= pcomm_coords(dir)%end)
             end if
 
         end function f_crosses_boundary

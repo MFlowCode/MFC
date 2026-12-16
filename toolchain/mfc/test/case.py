@@ -668,6 +668,8 @@ def input_particles(self):
         create_input_wall_particles(self.get_dirpath())
     elif "Dense Lattice" in trace:
         create_input_lattice_particles(self.get_dirpath())
+    elif "Landing on Faces" in trace:
+        create_input_face_particles(self.get_dirpath())
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
     elif "cloud under block" in trace:
@@ -766,6 +768,19 @@ def create_input_collision_particles(path_test: str):
         ((0.71, 0.0105, 0.0), (0.0, -0.5, 0.0)),
     ]
     write_input_particles(path_test, rows, rp)
+
+
+# Number of particles create_input_face_particles writes
+PARTICLE_FACE_TEST_COUNT = 4
+
+
+def create_input_face_particles(path_test: str):
+    """Write PARTICLE_FACE_TEST_COUNT 2D particles one step of dt = 2^-8 at speed 2 before a face. These powers of two are exact, so
+    three land to the last bit on the x = 0.5 rank face, the x = 1 periodic face and the y = 1 wall; the fourth lands 2^-60 below
+    x = 0, which the shift by the domain length rounds to x = 1."""
+    step = 2.0**-7
+    rows = [(0.5 - step, 0.2, 2.0, 0.0), (1.0 - step, 0.4, 2.0, 0.0), (0.7, 1.0 - step, 0.0, 2.0), (step - 2.0**-60, 0.6, -2.0, 0.0)]
+    write_input_file(path_test, "particles.dat", "".join(f"{x!r} {y!r} 0.0 {u!r} {v!r} 0.0 5.0e-3\n" for x, y, u, v in rows))
 
 
 # Number of particles create_input_lattice_particles writes

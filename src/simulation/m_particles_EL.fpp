@@ -1195,7 +1195,7 @@ contains
                  & 2) < pcomm_coords(dir)%beg) then
             side = -1
         else if (has_end .and. particle_posPrev(k, dir, 2) <= pcomm_coords(dir)%end .and. particle_pos(k, dir, &
-                 & 2) > pcomm_coords(dir)%end) then
+                 & 2) >= pcomm_coords(dir)%end) then
             side = 1
         end if
 
