@@ -973,6 +973,7 @@ Intel GPU builds use ifx OpenMP offload (`--gpu mp`), tested on ALCF Aurora (PVC
   without an `enter`/`to` clause.
 - **Don't call `matmul` in a device routine.** Inlined into a target region, it crashes ifx 2026.1
   at `-O1` and above (internal compiler error, segfault). Write the product out (`s_rotate` in `m_compute_levelset`).
+  The source lint flags `matmul` in a `GPU_ROUTINE`; in a kernel body it compiles.
 - **Host-only code reached from a kernel** (list-directed I/O, an abort routine) compiles cleanly,
   then fails at the device link: ``UnsupportedVarArgFunction ... error running 'llvm-spirv'``, with no
   source location.
@@ -1034,7 +1035,10 @@ the answer is wrong, or one backend diverges from all the others.
   The link prints `VLA has been detected, the private memory size is set to ...`. Raising
   `IGC_ForcePerThreadPrivateMemorySize` does not help. This is why Intel GPU builds take the
   `FIXED_BOUNDS` path. A new helper with a runtime-sized local that is not under a `FIXED_BOUNDS`
-  guard reproduces it, and no CI job runs on Intel GPUs.
+  guard reproduces it, and no CI job runs on Intel GPUs. The source lint
+  (`check_intel_gpu_device_vlas` in `toolchain/mfc/lint_source.py`) catches it instead. It reads the
+  fypp branches as a non-case-optimized Intel GPU build would, and flags a `GPU_ROUTINE` local, or a
+  local in a kernel's `private` list, whose extent is not a literal, a parameter or a fypp constant.
 - **The `FIXED_BOUNDS` fypp guards are load-bearing for performance.** They swap a
   device-global array bound for a literal in `src/common/include/shared_parallel_macros.fpp`
   and its use sites. On PVC they also halve grind time (the runtime-sized locals go to scratch).

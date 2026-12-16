@@ -706,6 +706,58 @@ def _procedures(lines: list[str]):
             yield name, own, device, looped
 
 
+def _kernel_lines(lines: list[str]) -> set[int]:
+    """Line numbers inside a `GPU_PARALLEL_LOOP` ... `END_GPU_PARALLEL_LOOP` kernel.
+
+    Kernels don't nest, so this tracks in/out rather than depth: fypp alternatives that each open the
+    same kernel (`#:if ...` / `#:else` around two `GPU_PARALLEL_LOOP` lines) share one END.
+    """
+    inside, out = False, set()
+    for i, line in enumerate(lines, 1):
+        if "END_GPU_PARALLEL_LOOP" in line:
+            inside = False
+        elif "GPU_PARALLEL_LOOP(" in line:
+            inside = True
+        elif inside:
+            out.add(i)
+    return out
+
+
+# The build whose device code IGC miscompiles: Intel GPU, no case optimization.
+INTEL_GPU_FYPP = {"FIXED_BOUNDS": True, "MFC_CASE_OPTIMIZATION": False, "USING_INTEL_GPU": True, "USING_AMD": False, "MFC_OMP_OFFLOAD": True}
+
+
+def _fypp_live_lines(lines: list[str], env: dict[str, bool]) -> set[int]:
+    """Line numbers fypp may emit when the names in `env` hold.
+
+    A condition naming anything else (a case parameter, a loop variable) could go either way, so its
+    branch counts as live, and so do the branches after it.
+    """
+
+    def value(cond: str):
+        try:
+            return bool(eval(cond, {"__builtins__": {}}, env))  # noqa: S307 -- fypp conditions are Python
+        except Exception:
+            return None
+
+    stack, live = [], set()  # per open #:if: [this branch live, an earlier branch surely taken]
+    for i, line in enumerate(lines, 1):
+        s = line.strip()
+        if s.startswith("#:if"):
+            v = value(s[4:].strip())
+            stack.append([v is not False, v is True])
+        elif s.startswith("#:elif") and stack:
+            v, top = value(s[6:].strip()), stack[-1]
+            top[0], top[1] = not top[1] and v is not False, top[1] or v is True
+        elif s.startswith("#:else") and stack:
+            stack[-1][0] = not stack[-1][1]
+        elif s.startswith("#:endif") and stack:
+            stack.pop()
+        elif all(live_branch for live_branch, _ in stack):
+            live.add(i)
+    return live
+
+
 def check_device_routine_element_args(repo_root: Path) -> list[str]:
     """Flag an array element passed to a device routine that runs a seq loop.
 
@@ -746,17 +798,12 @@ def check_device_routine_element_args(repo_root: Path) -> list[str]:
     errors: list[str] = []
     for src, lines in files.items():
         rel = src.relative_to(repo_root)
-        device_lines = set()
+        device_lines = _kernel_lines(lines)
         for name, own, is_device, _ in _procedures(lines):
             if is_device:
                 device_lines |= own
-        kernel_depth = 0
         for line_no, stmt in _statements(lines):
-            if "END_GPU_PARALLEL_LOOP" in stmt:
-                kernel_depth = max(0, kernel_depth - 1)
-            elif "GPU_PARALLEL_LOOP(" in stmt:
-                kernel_depth += 1
-            if kernel_depth == 0 and line_no not in device_lines:
+            if line_no not in device_lines:
                 continue  # host code passes elements freely
             for m in site_re.finditer(stmt):
                 name = m.group(1).lower()
@@ -842,6 +889,95 @@ def check_no_using_amd_size_guards(repo_root: Path) -> list[str]:
     return errors
 
 
+_LOCAL_DECL = re.compile(r"^(?:real|integer|logical|complex|type\s*\()[^:]*::\s*(.*)$", re.IGNORECASE)
+_NOT_AUTOMATIC = re.compile(r"\b(?:intent|allocatable|pointer|parameter|value)\b", re.IGNORECASE)
+
+
+def _integer_parameters(files: dict[Path, list[str]]) -> set[str]:
+    """Names of integer parameters in src, plus num_species (a parameter in the generated m_thermochem)."""
+    names = {"num_species"}
+    for lines in files.values():
+        for _, stmt in _statements(lines):
+            if re.match(r"^integer\b[^:]*\bparameter\b", stmt, re.IGNORECASE):
+                names |= {m.group(1).lower() for m in re.finditer(r"(\w+)\s*=", stmt.split("::", 1)[1])}
+    return names
+
+
+def _runtime_sized_locals(stmts, params: set[str]) -> dict[str, tuple[int, str]]:
+    """Local arrays sized by something other than a literal, a parameter or a fypp constant: lowercase name -> (line, name)."""
+    found = {}
+    for line_no, stmt in stmts:
+        m = _LOCAL_DECL.match(stmt)
+        if not m or _NOT_AUTOMATIC.search(stmt.split("::", 1)[0]):
+            continue
+        shared = re.search(r"dimension\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", stmt.split("::", 1)[0], re.IGNORECASE)
+        for entity in _split_top_level(m.group(1)):
+            e = re.match(r"(\w+)\s*(?:\((.*)\))?", entity)
+            dims = e.group(2) or (shared.group(1) if shared else None)
+            if not dims or any(x.strip().endswith(":") for x in _split_top_level(dims)):
+                continue  # scalar, or assumed/deferred shape
+            names = {x.lower() for x in re.findall(r"[A-Za-z_]\w*", re.sub(r"\$\{.*?\}\$", "1", dims))}
+            if names - params:
+                found[e.group(1).lower()] = (line_no, e.group(1))
+    return found
+
+
+def check_intel_gpu_device_vlas(repo_root: Path) -> list[str]:
+    """Flag runtime-sized arrays that reach the device in an Intel GPU build.
+
+    IGC (oneAPI 2026.1) miscompiles a runtime-sized automatic array in device code: results come out
+    Inf, NaN or slightly wrong, silently, and no CI job runs on Intel GPUs. FIXED_BOUNDS gives Intel
+    GPU builds constant extents; this checks nothing new escapes it. It evaluates the fypp branches as
+    a non-case-optimized Intel GPU build would and flags a local of a GPU_ROUTINE, or a local named in
+    a kernel's private list, sized by a runtime value such as num_fluids. Give it a FIXED_BOUNDS
+    branch (see docs/documentation/gpuParallelization.md, Intel ifx Notes).
+    """
+    files = {s: s.read_text(encoding="utf-8").splitlines() for s in _fortran_fpp_files(repo_root / SRC_DIR) if not {"pre_process", "post_process"} & set(s.parts)}
+    params = _integer_parameters(files)
+    errors: list[str] = []
+    for src, lines in files.items():
+        rel = src.relative_to(repo_root)
+        live = _fypp_live_lines(lines, INTEL_GPU_FYPP)
+        stmts = [(n, s) for n, s in _statements(lines) if n in live]
+        for name, own, is_device, _ in _procedures(lines):
+            body = [(n, s) for n, s in stmts if n in own]
+            sized = _runtime_sized_locals(body, params)
+            reported = set()
+            if is_device:
+                reported = set(sized)
+                errors += [f"{rel}:{n}: `{v}` in device routine {name} has a runtime extent; IGC miscompiles it on Intel GPUs, give it a FIXED_BOUNDS branch" for n, v in sized.values()]
+            for n, stmt in body:
+                for items in re.findall(r"private\s*=\s*'\[(.*?)\]'", stmt):
+                    for v in (x.strip().lower() for x in _split_top_level(items)):
+                        if v in sized and v not in reported:
+                            reported.add(v)
+                            errors.append(
+                                f"{rel}:{sized[v][0]}: `{sized[v][1]}` is private in the kernel at line {n} and has a runtime extent; IGC miscompiles it on Intel GPUs, give it a FIXED_BOUNDS branch"
+                            )
+    return errors
+
+
+def check_device_routine_matmul(repo_root: Path) -> list[str]:
+    """Flag matmul in a GPU_ROUTINE.
+
+    Inlined into a target region, it crashes ifx 2026.1 at -O1 and above (internal compiler error,
+    no source location). matmul written directly in a kernel compiles. Write the product out.
+    """
+    errors: list[str] = []
+    for src in _fortran_fpp_files(repo_root / SRC_DIR):
+        lines = src.read_text(encoding="utf-8").splitlines()
+        rel = src.relative_to(repo_root)
+        stmts = list(_statements(lines))
+        for name, own, is_device, _ in _procedures(lines):
+            if is_device:
+                errors += [
+                    f"{rel}:{n}: matmul in device routine {name} crashes ifx when inlined into a kernel; write the product out"
+                    for n, s in stmts
+                    if n in own and re.search(r"\bmatmul\s*\(", s, re.IGNORECASE)
+                ]
+    return errors
+
+
 def check_cluster_menu_slugs(repo_root: Path) -> list[str]:
     """Keep the ``./mfc.sh load`` cluster menu in sync with toolchain/modules.
 
@@ -908,6 +1044,8 @@ def main():
     all_errors.extend(check_no_using_amd_size_guards(repo_root))
     all_errors.extend(check_cluster_menu_slugs(repo_root))
     all_errors.extend(check_device_routine_element_args(repo_root))
+    all_errors.extend(check_intel_gpu_device_vlas(repo_root))
+    all_errors.extend(check_device_routine_matmul(repo_root))
 
     if all_errors:
         print("Source lint failed:")

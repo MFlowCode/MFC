@@ -73,7 +73,7 @@ def closest_three_factors(n):
 
 def nxyz_from_ncells_weak(ncells: float) -> typing.Tuple[int, int, int]:
     s = math.floor(ncells ** (1 / 3))
-    ND = closest_three_factors(nranks)
+    ND = tuple(sorted(closest_three_factors(nranks), reverse=True))  # largest along x: the shock patch needs Lx >= 2
     if any(N < 4 for N in ND) and nranks > 64:
         raise RuntimeError(f"Cannot represent {nranks} ranks with at least 4 partitions in each direction.")
     N1 = ND[0] * s - 1
