@@ -195,13 +195,62 @@ def production_io_cases(paths, operation):
     return "\n".join(cases), len(cases)
 
 
+# Starts 2 ranks and fails unless MPI sees both: a launcher from another MPI starts two 1-rank jobs instead.
+PROBE = """
+program probe
+    use mpi
+    integer :: ierr, nranks
+    call MPI_Init(ierr)
+    call MPI_Comm_size(MPI_COMM_WORLD, nranks, ierr)
+    call MPI_Finalize(ierr)
+    if (nranks /= 2) error stop 1
+end program probe
+"""
+
+
+def _two_rank_launchers():
+    """Commands that may start 2 ranks here. srun, jsrun and flux only inside their own allocation:
+    on a login node they would submit a job and wait in the queue."""
+    if os.environ.get("SLURM_JOB_ID"):
+        yield ["srun", "-n", "2"]
+    if os.environ.get("LSB_JOBID"):
+        yield ["jsrun", "-n", "2"]
+    if os.environ.get("FLUX_URI"):
+        yield ["flux", "run", "-n", "2"]
+    yield ["mpiexec", "-n", "2"]
+    yield ["mpirun", "-np", "2"]
+
+
+def _working_launcher(compiler: str, tmp_path: Path, env: dict) -> list[str]:
+    """The first launcher that runs a 2-rank job, or skip: many login nodes can't run MPI at all."""
+    (tmp_path / "probe.f90").write_text(PROBE)
+    compiled = subprocess.run([compiler, "probe.f90", "-o", "probe"], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    tried = []
+    for command in _two_rank_launchers():
+        if shutil.which(command[0]) is None:
+            continue
+        try:
+            probe = subprocess.run([*command, "./probe"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            tried.append(f"{' '.join(command)}: timed out")
+            continue
+        if probe.returncode == 0:
+            return command
+        tried.append(f"{' '.join(command)}: exit {probe.returncode}")
+    pytest.skip("no MPI launcher here runs a 2-rank job (" + ("; ".join(tried) or "none found") + ")")
+
+
 def test_mixed_parallel_file_views(tmp_path):
     if os.environ.get("MFC_SKIP_COMPILER_TESTS", "") == "1":
         pytest.skip("MFC_SKIP_COMPILER_TESTS=1 — skipping tests that compile Fortran")
     compiler = shutil.which("mpifort") or shutil.which("mpif90")
-    launcher = shutil.which("mpiexec") or shutil.which("mpirun")
-    if compiler is None or launcher is None:
-        pytest.skip("an MPI Fortran compiler and MPI launcher are required")
+    if compiler is None:
+        pytest.skip("an MPI Fortran compiler is required")
+    env = os.environ.copy()
+    # Open MPI otherwise rejects container CI users and two ranks on one slot.
+    env.update(OMPI_ALLOW_RUN_AS_ROOT="1", OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1", OMPI_MCA_rmaps_base_oversubscribe="1")
+    launcher = _working_launcher(compiler, tmp_path, env)
 
     writers = ["src/pre_process/m_data_output.fpp", "src/simulation/m_data_output.fpp"]
     readers = ["src/pre_process/m_start_up.fpp", "src/simulation/m_start_up.fpp", "src/post_process/m_data_input.f90"]
@@ -219,10 +268,7 @@ def test_mixed_parallel_file_views(tmp_path):
     # Three fields on a 3x6 grid, split into two 3x3 (odd-sized) blocks.
     expected = b"".join(struct.pack("=h", field * 1000 + cell) for field in range(1, 4) for cell in range(1, 19))
     (tmp_path / "serial.dat").write_bytes(expected)
-    env = os.environ.copy()
-    # Open MPI otherwise rejects container CI users and two ranks on one slot.
-    env.update(OMPI_ALLOW_RUN_AS_ROOT="1", OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1", OMPI_MCA_rmaps_base_oversubscribe="1")
-    result = subprocess.run([launcher, "-n", "2", str(executable)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+    result = subprocess.run([*launcher, str(executable)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     for writer in range(1, writer_count + 1):
         assert (tmp_path / f"writer{writer}.dat").read_bytes() == expected, f"writer {writer} disagrees with the serial reference"

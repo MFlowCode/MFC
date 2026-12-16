@@ -553,18 +553,29 @@ contains
 
     !> The coarse conserved ghost layers at the domain faces a block may rest on (amr_dom_bc) that this rank holds, filled as the
     !! solver fills the primitive ones, one cell at a time (AMR_BC_GHOST). A patch reaching past the face prolongs from these rows.
-    !! One direction at a time over the whole transverse buffer, so the corners compose as the solver's do.
+    !! One direction at a time over the transverse rows a rank ships (s_amr_rank_coarse_range), so the corners compose as the
+    !! solver's do. Skipped: a later direction's rows this routine fills (it overwrites them) and those past a rank interface; at
+    !! start-up both are still 0, and the wall fill's 0/0 there trapped.
     impure subroutine s_amr_domain_ghost_cons(q)
 
         type(scalar_field), dimension(amr_nst), intent(inout) :: q
         integer                                               :: i, j, a, b, c, g, sr, s0, e, code, dd
         integer                                               :: ka, kb, oa, ob, na, nb  !< global transverse (Dirichlet)
+        integer                                               :: alo, ahi, blo, bhi, tlo(3), thi(3)  !< transverse ranges
         real(wp)                                              :: rhob, rhom, keb, keg, ub, ug, vw(3)
 
         #:set GLB = ['m_glb', 'n_glb', 'p_glb']
         #:for D, X, E, TA, TB, IG, IS, I0 in [(1, 'x', 'm', 2, 3, 'g, a, b', 'sr, a, b', 's0, a, b'), &
                                               & (2, 'y', 'n', 1, 3, 'a, g, b', 'a, sr, b', 'a, s0, b'), &
                                               & (3, 'z', 'p', 1, 2, 'a, b, g', 'a, b, sr', 'a, b, s0')]
+            tlo = idwbuff(:)%beg; thi = idwbuff(:)%end
+            #:for T, ET in [(1, 'm'), (2, 'n'), (3, 'p')]
+                #:if T != D
+                    if (amr_rank_bc(${T}$, 1) >= 0${(' .or. amr_dom_bc(%d, 1) /= 0' % T) if T > D else ''}$) tlo(${T}$) = 0
+                    if (amr_rank_bc(${T}$, 2) >= 0${(' .or. amr_dom_bc(%d, 2) /= 0' % T) if T > D else ''}$) thi(${T}$) = ${ET}$
+                #:endif
+            #:endfor
+            alo = tlo(${TA}$); ahi = thi(${TA}$); blo = tlo(${TB}$); bhi = thi(${TB}$)
             #:for SIDE, LOC, VW in [(1, 'beg', 'vb'), (2, 'end', 've')]
                 if (amr_dom_bc(${D}$, ${SIDE}$) /= 0 .and. amr_rank_bc(${D}$, ${SIDE}$) < 0) then
                     code = amr_dom_bc(${D}$, ${SIDE}$); dd = ${D}$; e = ${E}$
@@ -573,10 +584,10 @@ contains
                     ! the repeated boundary row as one kernel over (i, b, a, j): nvfortran 26.11's OpenMP offload miscompiled it as
                     ! a (b, a, j) kernel with the per-variable loop inside (wrong ghost values; OpenACC was exact)
                     if (${AMR_BC_FAM_COND['copy']}$) then
-                        $:GPU_PARALLEL_LOOP(collapse=4, private='[g, s0]', firstprivate='[e]')
+                        $:GPU_PARALLEL_LOOP(collapse=4, private='[g, s0]', firstprivate='[e, alo, ahi, blo, bhi]')
                         do i = 1, amr_nst
-                            do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
-                                do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
+                            do b = blo, bhi
+                                do a = alo, ahi
                                     do j = 1, buff_size
                                         #:if SIDE == 1
                                             g = -j; s0 = 0
@@ -593,9 +604,9 @@ contains
                     #:for FAM in ['dir', 'wall', 'refl']
                         if (${AMR_BC_FAM_COND[FAM]}$) then
                             $:GPU_PARALLEL_LOOP(collapse=3, private='[i, c, g, sr, s0, ka, kb, rhob, rhom, keb, keg, ub, ug]', &
-                                                & firstprivate='[code, dd, e, vw, oa, ob, na, nb]')
-                            do b = idwbuff(${TB}$)%beg, idwbuff(${TB}$)%end
-                                do a = idwbuff(${TA}$)%beg, idwbuff(${TA}$)%end
+                                                & firstprivate='[code, dd, e, vw, oa, ob, na, nb, alo, ahi, blo, bhi]')
+                            do b = blo, bhi
+                                do a = alo, ahi
                                     do j = 1, buff_size
                                         #:if SIDE == 1
                                             g = -j; sr = j - 1; s0 = 0
@@ -625,10 +636,17 @@ contains
         integer             :: i, c, g1, g2, g3, o, mp, rp, lo, hi, sr, s0, code, dd
         integer             :: ka, kb, oa, ob, na, nb  !< level-0 transverse (Dirichlet)
         integer             :: b1, e1, b2, e2, b3, e3  !< the slab past the face, whole patch transversely
+        integer             :: tlo(3), thi(3)  !< the rows inside the faces filled here (a later direction's are overwritten)
         real(wp)            :: rhob, rhom, keb, keg, ub, ug, vw(3)
 
         rp = amr_ref_ratio**amr_block_level(pblk)
         #:set GLB = ['m_glb', 'n_glb', 'p_glb']
+        tlo = 0; thi = [w1, w2, w3]
+        #:for D in [1, 2, 3]
+            if (amr_dom_bc(${D}$, 1) /= 0 .and. amr_region_lo_all(${D}$, pblk) == 0) tlo(${D}$) = max(0, -amr_cpat_off(${D}$))
+            if (amr_dom_bc(${D}$, 2) /= 0 .and. amr_region_hi_all(${D}$, pblk) == ${GLB[D - 1]}$) thi(${D}$) = min(thi(${D}$), &
+                & rp*(amr_region_hi_all(${D}$, pblk) - amr_region_lo_all(${D}$, pblk) + 1) - 1 - amr_cpat_off(${D}$))
+        #:endfor
         #:set GV = ['g1', 'g2', 'g3']
         #:for D, X, W, IS, I0, TA, TB in [(1, 'x', 'w1', 'sr, g2, g3', 's0, g2, g3', 2, 3), &
                                          & (2, 'y', 'w2', 'g1, sr, g3', 'g1, s0, g3', 1, 3), &
@@ -642,6 +660,9 @@ contains
                 mp = rp*(amr_region_hi_all(${D}$, pblk) - amr_region_lo_all(${D}$, pblk) + 1) - 1  ! the parent's last row
                 #:for SIDE, VW in [(1, 'vb'), (2, 've')]
                     b1 = 0; e1 = w1; b2 = 0; e2 = w2; b3 = 0; e3 = w3
+                    #:for T in range(D + 1, 4)
+                        b${T}$ = tlo(${T}$); e${T}$ = thi(${T}$)
+                    #:endfor
                     code = amr_dom_bc(${D}$, ${SIDE}$)
                     vw = [bc_${X}$%${VW}$1, bc_${X}$%${VW}$2, bc_${X}$%${VW}$3]
                     #:if SIDE == 1
@@ -1091,22 +1112,34 @@ contains
 
     end subroutine s_amr_patch_width
 
-    !> Parent-fill transfer list of a child with padded patch (w1, w2, w3), patch-local: the whole patch (full) or its hollow shell.
-    !! Send, receive and consume share it.
-    impure subroutine s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+    !> Parent-fill transfer list of child k with padded patch (w1, w2, w3), patch-local: the whole patch (full) or its hollow shell,
+    !! plus the rows the domain-face and axis mirrors read (s_amr_domain_mirror_patch, s_amr_axis_mirror_patch). Send, receive and
+    !! consume share it, after s_amr_parent_frame(k).
+    impure subroutine s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
 
-        integer, intent(in)  :: w1, w2, w3
+        integer, intent(in)  :: k, w1, w2, w3
         logical, intent(in)  :: full
         integer, intent(out) :: msl, tb(3, 6), te(3, 6)
-        integer              :: clo(3), chi(3), scells
+        integer              :: clo(3), chi(3), scells, pblk, d, ib, w(3), glb(3)
+        logical              :: mlo, mhi
 
+        w = [w1, w2, w3]
         if (full) then
-            msl = 1; tb(:,1) = 0; te(:,1) = [w1, w2, w3]
+            msl = 1; tb(:,1) = 0; te(:,1) = w
             return
         end if
         clo = merge(amr_cpat_mar + f_amr_prolong_reach(), 0, amr_dim)
-        chi = merge([w1, w2, w3] - amr_cpat_mar - f_amr_prolong_reach(), 0, amr_dim)
-        call s_amr_shell_slabs([0, 0, 0], [w1, w2, w3], clo, chi, msl, tb, te, scells)
+        chi = merge(w - amr_cpat_mar - f_amr_prolong_reach(), 0, amr_dim)
+        pblk = amr_parent_blk(k); glb = [m_glb, n_glb, p_glb]
+        do d = 1, num_dims
+            ! the mirror sources past the parent's faces: patch rows -o..-1-2o (low), 2(ib-o)+1-w..ib-o (high; ib its last row)
+            mlo = amr_region_lo_all(d, pblk) == 0 .and. (amr_dom_bc(d, 1) /= 0 .or. (d == 2 .and. amr_axis_bc /= 0))
+            mhi = amr_region_hi_all(d, pblk) == glb(d) .and. amr_dom_bc(d, 2) /= 0
+            ib = amr_ref_ratio**amr_block_level(pblk)*(amr_region_hi_all(d, pblk) - amr_region_lo_all(d, pblk) + 1) - 1
+            if (mlo) clo(d) = max(clo(d), -2*amr_cpat_off(d))
+            if (mhi) chi(d) = min(chi(d), 2*(ib - amr_cpat_off(d)) - w(d))
+        end do
+        call s_amr_shell_slabs([0, 0, 0], w, clo, chi, msl, tb, te, scells)
 
     end subroutine s_amr_parent_slabs
 
@@ -1157,7 +1190,7 @@ contains
             powner = amr_block_owner(pblk); cowner = amr_block_owner(k)
             if (powner == cowner .or. powner /= proc_rank) cycle
             call s_amr_parent_frame(k, plo, phi, w1, w2, w3)
-            call s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+            call s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
             call s_amr_wave_add_slabs(amr_wsend, cowner, k, msl, tb, te)
         end do
         call s_amr_wave_close(amr_wsend, amr_fw_sq, amr_fw_dev)
@@ -1171,7 +1204,7 @@ contains
             powner = amr_block_owner(pblk)
             if (powner == proc_rank) cycle
             call s_amr_parent_frame(k, plo, phi, w1, w2, w3)
-            call s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+            call s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
             call s_amr_wave_add_slabs(amr_wrecv, powner, k, msl, tb, te)
         end do
         call s_amr_wave_close(amr_wrecv, amr_fw_rq, amr_fw_dev)
@@ -1221,7 +1254,7 @@ contains
         call s_amr_poison_patch_device(w1, w2, w3)
 #endif
         if (amr_block_owner(pblk) == proc_rank) then
-            call s_amr_parent_slabs(w1, w2, w3, full, msl, tb, te)
+            call s_amr_parent_slabs(k, w1, w2, w3, full, msl, tb, te)
             do isl = 1, msl
                 loc_pblk = amr_loc_of(pblk)
                 call s_amr_copy_parent_box(loc_pblk, tb(:,isl), te(:,isl))

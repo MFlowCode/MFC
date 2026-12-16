@@ -60,6 +60,9 @@ contains
 #if !defined(MFC_OpenACC) && !defined(MFC_OpenMP) && !(defined(__PGI) || defined(_CRAYFTN))
         @:PROHIBIT(rdma_mpi, "Unsupported value of rdma_mpi for the current compiler")
 #endif
+#ifdef MFC_MIXED_PRECISION
+        @:PROHIBIT(proj_method, "proj_method needs stp = wp; mixed precision is not supported")
+#endif
 
     end subroutine s_check_inputs_compilers
 
