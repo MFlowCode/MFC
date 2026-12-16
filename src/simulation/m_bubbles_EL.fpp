@@ -755,7 +755,7 @@ contains
         real(wp), intent(out)                               :: f_pinfl
         integer, dimension(3), intent(out)                  :: cell
         real(wp), intent(out), optional                     :: preterm1, term2, Romega
-        real(wp), dimension(3)                              :: scoord, psi_pos, psi_x, psi_y, psi_z
+        real(wp), dimension(3)                              :: scoord, psi_pos, psi_x, psi_y, psi_z, pos_loc
         real(wp)                                            :: xi, eta, zeta
         real(wp)                                            :: dc, vol, aux
         real(wp)                                            :: volgas, term1, Rbeq, denom
@@ -767,8 +767,10 @@ contains
         f_pinfl = 0._wp
 
         if (moving_lag_bubbles) then
-            call s_locate_cell(mtn_pos(bub_id,1:3,2), cell, mtn_s(bub_id,1:3,2))
-            scoord = mtn_s(bub_id,1:3,2)
+            ! through contiguous locals: amdflang passes zeros for strided array-section actuals in device code
+            pos_loc = mtn_pos(bub_id,1:3,2)
+            call s_locate_cell(pos_loc, cell, scoord)
+            mtn_s(bub_id,1:3,2) = scoord
         else
             scoord = mtn_s(bub_id,1:3,2)
             call s_get_cell(scoord, cell)
