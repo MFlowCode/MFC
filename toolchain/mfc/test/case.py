@@ -666,6 +666,8 @@ def input_particles(self):
         subprocess.run([sys.executable, gen, self.get_dirpath()], check=True)
     elif "Wall Layer" in trace:
         create_input_wall_particles(self.get_dirpath())
+    elif "Outflow" in trace:
+        create_input_outflow_particles(self.get_dirpath())
     elif "Dense Lattice" in trace:
         create_input_lattice_particles(self.get_dirpath())
     elif "Landing on Faces" in trace:
@@ -749,6 +751,23 @@ def create_input_wall_particles(path_test: str):
     rows = [((x, rp, 0.0), (0.0, -v, 0.0)) for x in (0.305, 0.309, 0.313)]
     rows += [((rp, y, 0.0), (-v, 0.0, 0.0)) for y in (0.5075, 0.5115, 0.5155)]
     write_input_particles(path_test, rows, rp)
+
+
+# Number of particles create_input_outflow_particles writes
+PARTICLE_OUTFLOW_TEST_COUNT = 18
+
+
+def create_input_outflow_particles(path_test: str):
+    """Write PARTICLE_OUTFLOW_TEST_COUNT 2D particles of different sizes: 8 leave through the four outflow faces, 6 cross the
+    x = 0.5 rank face in the same steps (about 8 and 20 of the test dt) and 4 stay. The leaving ones come first, so their slots
+    are gaps to fill. Opposite crossings pass close by, for a granular temperature that drives the fluctuating force."""
+    v, near, far = 0.5, 0.0021, 0.0051  # no face is reached close to the end of a stage
+    rows = [(near, 0.1125, -v, 0.0), (far, 0.2125, -v, 0.0), (near, 0.3125, -v, 0.0), (0.2125, 1.0 - far, 0.0, v)]
+    rows += [(1.0 - near, 0.1125, v, 0.0), (1.0 - far, 0.2125, v, 0.0), (1.0 - near, 0.3125, v, 0.0), (0.7125, near, 0.0, -v)]
+    rows += [(0.5 + s * d, y + 0.01 * s, -s * v, 0.0) for s in (-1, 1) for d, y in ((near, 0.3125), (far, 0.5125), (near, 0.7125))]
+    rows += [(0.2625, 0.6125, 0.3, 0.1), (0.3125, 0.8125, -0.2, 0.4), (0.7625, 0.6125, -0.3, 0.2), (0.8125, 0.8125, 0.1, -0.4)]
+    text = "".join(f"{x:.6e} {y:.6e} 0.0 {u} {w} 0.0 {4.0e-3 + 1.0e-4 * k:.6e}\n" for k, (x, y, u, w) in enumerate(rows))
+    write_input_file(path_test, "particles.dat", text)
 
 
 # Number of particles create_input_collision_particles writes

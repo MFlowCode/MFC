@@ -13,6 +13,7 @@ from .case import (
     PARTICLE_COLLISION_TEST_COUNT,
     PARTICLE_FACE_TEST_COUNT,
     PARTICLE_LATTICE_TEST_COUNT,
+    PARTICLE_OUTFLOW_TEST_COUNT,
     PARTICLE_TEST_COUNT,
     PARTICLE_WALL_TEST_COUNT,
     CaseGeneratorStack,
@@ -4130,6 +4131,11 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # Particles pressed against two walls: wall ghost-cell deposits, the wall clamp, and cells at the void limit
             wall_layer = {"particle_params%nparticles_glb": PARTICLE_WALL_TEST_COUNT, "particle_params%valmaxvoid": 0.1}
             cases.append(define_case_d(stack, ["Two-way Coupling", "Closed Box", "Wall Layer"], {**uniform, **walls, **wall_layer}))
+            # Particles leaving through outflow faces while others change rank: the arrivals and the last kept ones fill the gaps
+            outflow = {f"bc_{d}%{e}": -3 for d in "xy" for e in ("beg", "end")}
+            outflow = {**uniform, **fluct, **outflow, "particle_params%nparticles_glb": PARTICLE_OUTFLOW_TEST_COUNT}
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Outflow"], outflow))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Outflow", "2 MPI Ranks"], outflow, ppn=2))
             # Contacts with periodic x and a reflective y wall: a head-on pair on the rank face, a pair across the periodic
             # seam and a wall bounce, with the halo, periodic images and mirror images each on one or two ranks
             four_way = {
