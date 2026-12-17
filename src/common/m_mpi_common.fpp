@@ -48,6 +48,14 @@ module m_mpi_common
     logical, private :: exchange_all_chemistry_temperatures = .false.
     logical, private :: use_rdma_transport = .false.
 
+    !> GPU-aware MPI pads device-resident messages to a multiple of this many words (64 KiB; see f_rdma_padded_count). Only Intel
+    !! GPUs (Aurora's MPICH) need it; 0 turns padding off.
+    #:if USING_INTEL_GPU
+        integer, parameter, private :: rdma_pad_words = 65536/(storage_size(0._wp)/8)
+    #:else
+        integer, parameter, private :: rdma_pad_words = 0
+    #:endif
+
 contains
 
     !> Initialize the module.
@@ -102,6 +110,9 @@ contains
             beta_halo_size = 2*(mapCells + 1)*num_beta_vars*beta_face - 1
             halo_size = max(halo_size, beta_halo_size)
         end if
+
+        ! Room for the padding f_rdma_padded_count adds to each of the two messages
+        if (use_rdma_transport) halo_size = halo_size + rdma_pad_words
 
         $:GPU_UPDATE(device='[halo_size, v_size]')
 
@@ -769,7 +780,7 @@ contains
 
         $:GPU_UPDATE(device='[v_size]')
 
-        buffer_count = buffer_counts(mpi_dir)
+        buffer_count = f_rdma_padded_count(buffer_counts(mpi_dir))
         boundary_conditions = (/bc_x, bc_y, bc_z/)
         beg_end = (/boundary_conditions(mpi_dir)%beg, boundary_conditions(mpi_dir)%end/)
         beg_end_geq_0 = beg_end(max(pbc_loc, 0) - pbc_loc + 1) >= 0
@@ -1255,6 +1266,21 @@ contains
 
     end subroutine s_mpi_sendrecv_variables_buffers
 
+    !> Words to send for a device-resident message of cnt words: with GPU-aware MPI on Intel GPUs, cnt rounded up to a multiple of
+    !! rdma_pad_words. Aurora's MPICH (5.0, OFI pipeline) stages device buffers through the NIC in 1 MiB chunks and crashes
+    !! (ofi_pipeline.c assertion, GPU copy-engine page faults) when the last chunk is only a few KiB; padded, the last chunk is
+    !! empty or at least 64 KiB. Both sides of an exchange compute the same cnt, so they pad alike; the padding is sent but never
+    !! packed or unpacked. Public for m_amr_wave's device-resident messages.
+    pure integer function f_rdma_padded_count(cnt) result(padded)
+
+        integer, intent(in) :: cnt
+
+        padded = cnt
+        if (.not. use_rdma_transport .or. rdma_pad_words == 0) return
+        padded = (cnt + rdma_pad_words - 1)/rdma_pad_words*rdma_pad_words
+
+    end function f_rdma_padded_count
+
     !> Post every receive, then every send, of one halo exchange (side t uses buffer elements (t-1)*cnt onward) and wait
     impure subroutine s_mpi_halo_transfer(sbuf, rbuf, nt, cnt, dsts, srcs, stags, rtags)
 
@@ -1327,7 +1353,7 @@ contains
 
         $:GPU_UPDATE(device='[v_size, comm_coords, comm_size]')
 
-        buffer_count = buffer_counts(mpi_dir)
+        buffer_count = f_rdma_padded_count(buffer_counts(mpi_dir))
         boundary_conditions = (/bc_x, bc_y, bc_z/)
         beg_end = (/boundary_conditions(mpi_dir)%beg, boundary_conditions(mpi_dir)%end/)
         grid_dims = (/m, n, p/)
