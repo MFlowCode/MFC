@@ -1516,6 +1516,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             inflow = {"bc_x%beg": -17, "bc_x%end": -3, "bc_y%beg": -16, "bc_y%end": -16, "bc_x%pres_out": 0.1, "bc_x%vel_in_ramp": 1e-3, "patch_icpp(1)%vel(1)": 0.5}
             cases.append(define_case_d(stack, "Dirichlet inflow", inflow))
         if len(dim_info[0]) > 1:
+            # A stationary body at mid-domain, on the rank seam of the two-rank case, with its force written
+            body = {"ib": "T", "num_ibs": 1, "fd_order": 2, "ib_force_wrt": "T", "patch_ib(1)%x_centroid": 0.5, "patch_ib(1)%y_centroid": 0.5, "patch_ib(1)%radius": 0.1}
+            body.update({"patch_ib(1)%geometry": 2} if len(dim_info[0]) == 2 else {"patch_ib(1)%geometry": 8, "patch_ib(1)%z_centroid": 0.5, "m": 29, "n": 29, "p": 49})
+            for d in range(len(dim_info[0])):
+                body.update({f"patch_icpp({i})%vel({d + 1})": 0.1 for i in range(1, 4)})
+            cases.append(define_case_d(stack, "IBM", {**body, **viscous_mods, "patch_ib(1)%slip": "F"}))
+            cases.append(define_case_d(stack, ["IBM", "slip", "2 MPI Ranks"], {**body, **get_bc_mods(-2, dim_info), "patch_ib(1)%slip": "T"}, ppn=2))
+        if len(dim_info[0]) > 1:
             capillary = {"patch_icpp(1)%cf_val": 1, "patch_icpp(2)%cf_val": 0, "patch_icpp(3)%cf_val": 1, "sigma": 0.1, "surface_tension": "T"}
             cases.append(define_case_d(stack, "capillary=T", capillary))
             cases.append(define_case_d(stack, ["capillary=T", "surface_tension_model=2"], {**capillary, "surface_tension_model": 2}))

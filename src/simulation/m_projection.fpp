@@ -22,11 +22,12 @@ module m_projection
     use m_multigrid_levels, only: mg_lev, f_seam_rank
     use m_nvtx
     use m_constants
+    use m_ibm, only: ib_markers
 
     implicit none
 
     private; public :: s_initialize_projection_module, s_projection_rhs, s_projection_face_props, s_projection_heat, &
-        & s_projection_apply, s_projection_dt_begin, s_finalize_projection_module
+        & s_projection_apply, s_projection_dt_begin, s_projection_body_flux, s_finalize_projection_module
 
     real(wp), allocatable, dimension(:,:,:,:) :: u_face             !< face velocity; index j is the face between cells j and j+1
     real(wp), allocatable, dimension(:,:,:,:) :: u0_face            !< the face velocity that transported the current stage
@@ -58,6 +59,11 @@ module m_projection
     real(wp), dimension(3) :: pres_out
     logical, dimension(3)  :: seam_lo, seam_hi  !< that side couples to another rank or, periodically, to this one
     $:GPU_DECLARE(create='[has_pres_out, pres_out, seam_lo, seam_hi]')
+    !> Nonzero in immersed-boundary cells, ghosts included (body_faces: there are any). A face touching one is a wall to the
+    !! projection (f_face_code); the ghost-cell method sets the velocity condition at the true surface
+    integer, allocatable, dimension(:,:,:) :: body_cell
+    logical                                :: body_faces
+    $:GPU_DECLARE(create='[body_cell]')
     logical :: faces_ready       !< u_face has been seeded from the cell velocities
     logical :: well_balanced_st  !< well-balanced surface tension
     $:GPU_DECLARE(create='[well_balanced_st]')
@@ -104,6 +110,11 @@ contains
         @:ALLOCATE(bc_face_x(0:n, 0:p, 1:2), bc_face_y(0:merge(m, 0, n > 0), 0:p, 1:2), bc_face_z(0:merge(m, 0, p > 0), &
                    & 0:merge(n, 0, p > 0), 1:2))
         faces_ready = .false.
+        body_faces = ib
+        ! Zero without bodies. Kernels read it and pass the values on: a device routine reading it saw no bodies (NVHPC)
+        @:ALLOCATE(body_cell(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
+        body_cell = 0
+        $:GPU_UPDATE(device='[body_cell]')
         do n_ghost = 1, 2
             ghost_bounds(:,n_ghost)%beg = 0
             ghost_bounds(1, n_ghost)%end = m
@@ -182,8 +193,17 @@ contains
             if (num_dims > 2) bc_face_z(:,:,side) = int(bc_type(3, side)%sf(0:m,0:n,0))
         end do
         $:GPU_UPDATE(device='[bc_face_x, bc_face_y, bc_face_z]')
+        if (body_faces) call s_projection_body_cells()
 
     end subroutine s_projection_face_codes
+
+    !> Copy the immersed-boundary markers, from the host where the placement left them
+    impure subroutine s_projection_body_cells()
+
+        body_cell = ib_markers%sf(idwbuff(1)%beg:idwbuff(1)%end,idwbuff(2)%beg:idwbuff(2)%end,idwbuff(3)%beg:idwbuff(3)%end)
+        $:GPU_UPDATE(device='[body_cell]')
+
+    end subroutine s_projection_body_cells
 
     !> Face velocity from the average of the cell velocities either side (primitive velocities, with ghosts)
     subroutine s_projection_init_faces(q_prim_vf)
@@ -205,7 +225,8 @@ contains
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
                             u_face(j, k, l, ${NORM_DIR}$) = 0.5_wp*(real(q_prim_vf(mom_idx)%sf(j, k, l), &
                                    & wp) + real(q_prim_vf(mom_idx)%sf(${SF(' + 1')}$), wp))
-                            if (f_wall_face(f_face_bc(${NORM_DIR}$, j, k, l))) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
+                            if (f_wall_face(f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), &
+                                & body_cell(${SF(' + 1')}$)))) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                         end do
                     end do
                 end do
@@ -281,8 +302,8 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         real(wp) :: u_f, alpha_up, alpha_rho_up, mass_flux
-        logical :: upwind_l
-        integer :: i, j, k, l
+        logical :: upwind_l, body_stencil, near_body
+        integer :: i, j, k, l, offs, n_recon
 
         if (id == 1) then
             if (.not. faces_ready) then
@@ -313,6 +334,11 @@ contains
             call s_dirichlet_faces(q_prim_vf)
         end if
 
+        ! With several fluids, a cell whose reconstruction stencil reaches an immersed boundary sends its own partial densities
+        ! and volume fractions through its outflow faces: face states built from the ghost cells can drain a phase past empty
+        body_stencil = body_faces .and. num_fluids > 1
+        n_recon = merge(weno_polyn, muscl_polyn, recon_type == recon_type_weno)
+
         #:for NORM_DIR, XYZ, STENCIL_VAR, COORDS in &
                 [(1, 'x', 'j', '{STENCIL_IDX}, k, l'), &
                  (2, 'y', 'k', 'j, {STENCIL_IDX}, l'), &
@@ -321,18 +347,36 @@ contains
             #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
             if (id == ${NORM_DIR}$) then
                 ! Face fluxes. Left state of a face is the right edge of the cell before it, right state the left edge of the next
-                $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, u_f, alpha_up, alpha_rho_up, mass_flux, upwind_l]')
+                $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, offs, u_f, alpha_up, alpha_rho_up, mass_flux, upwind_l, &
+                                    & near_body]', firstprivate='[body_stencil, n_recon]')
                 do l = face_bounds(3, ${NORM_DIR}$)%beg, face_bounds(3, ${NORM_DIR}$)%end
                     do k = face_bounds(2, ${NORM_DIR}$)%beg, face_bounds(2, ${NORM_DIR}$)%end
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
                             u_f = u_face(j, k, l, ${NORM_DIR}$)
                             upwind_l = u_f >= 0._wp
+                            near_body = .false.
+                            if (body_stencil) then
+                                $:GPU_LOOP(parallelism='[seq]')
+                                do offs = -n_recon, n_recon
+                                    if (upwind_l) then
+                                        near_body = near_body .or. body_cell(${SF(' + offs')}$) /= 0
+                                    else
+                                        near_body = near_body .or. body_cell(${SF(' + 1 + offs')}$) /= 0
+                                    end if
+                                end do
+                            end if
                             mass_flux = 0._wp
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, num_fluids
                                 ! Upwind the partial densities directly: alpha_rho/alpha is a ratio of round-off where a phase
                                 ! vanishes, and injects mass
-                                if (upwind_l) then
+                                if (near_body .and. upwind_l) then
+                                    alpha_up = real(q_prim_vf(eqn_idx%adv%beg + i - 1)%sf(j, k, l), wp)
+                                    alpha_rho_up = real(q_prim_vf(i)%sf(j, k, l), wp)
+                                else if (near_body) then
+                                    alpha_up = real(q_prim_vf(eqn_idx%adv%beg + i - 1)%sf(${SF(' + 1')}$), wp)
+                                    alpha_rho_up = real(q_prim_vf(i)%sf(${SF(' + 1')}$), wp)
+                                else if (upwind_l) then
                                     alpha_up = qL_prim_rs_vf(j, k, l, eqn_idx%adv%beg + i - 1)
                                     alpha_rho_up = qL_prim_rs_vf(j, k, l, i)
                                 else
@@ -394,6 +438,40 @@ contains
         #:endfor
 
     end subroutine s_projection_rhs
+
+    !> The faces between an immersed boundary and the fluid carry their fluid cell's pressure as normal-momentum flux, the wall flux
+    !! of a Riemann solve, for the IB force sums. Runs after s_projection_rhs has differenced the sweep's fluxes
+    subroutine s_projection_body_flux(id, q_prim_vf)
+
+        integer, intent(in)                                 :: id
+        type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
+        integer                                             :: j, k, l
+
+        #:for NORM_DIR, STENCIL_VAR, COORDS in &
+                [(1, 'j', '{STENCIL_IDX}, k, l'), &
+                 (2, 'k', 'j, {STENCIL_IDX}, l'), &
+                 (3, 'l', 'j, k, {STENCIL_IDX}')]
+            #:set SV = STENCIL_VAR
+            #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
+            if (id == ${NORM_DIR}$) then
+                $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
+                do l = face_bounds(3, ${NORM_DIR}$)%beg, face_bounds(3, ${NORM_DIR}$)%end
+                    do k = face_bounds(2, ${NORM_DIR}$)%beg, face_bounds(2, ${NORM_DIR}$)%end
+                        do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
+                            if (body_cell(j, k, l) == 0 .and. body_cell(${SF(' + 1')}$) /= 0) then
+                                flux_rs_vf(j, k, l, eqn_idx%mom%beg + ${NORM_DIR - 1}$) = real(q_prim_vf(eqn_idx%E)%sf(j, k, l), wp)
+                            else if (body_cell(j, k, l) /= 0 .and. body_cell(${SF(' + 1')}$) == 0) then
+                                flux_rs_vf(j, k, l, &
+                                           & eqn_idx%mom%beg + ${NORM_DIR - 1}$) = real(q_prim_vf(eqn_idx%E)%sf(${SF(' + 1')}$), wp)
+                            end if
+                        end do
+                    end do
+                end do
+                $:END_GPU_PARALLEL_LOOP()
+            end if
+        #:endfor
+
+    end subroutine s_projection_body_flux
 
     !> Face data that the viscous and capillary source fluxes otherwise take from a Riemann solve: interface Reynolds numbers, the
     !! mean face velocity, and for surface tension the face velocity whose divergence makes the color function advect
@@ -710,7 +788,7 @@ contains
                 do l = face_bounds(3, ${NORM_DIR}$)%beg, face_bounds(3, ${NORM_DIR}$)%end
                     do k = face_bounds(2, ${NORM_DIR}$)%beg, face_bounds(2, ${NORM_DIR}$)%end
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
-                            bc_code = f_face_bc(${NORM_DIR}$, j, k, l)
+                            bc_code = f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), body_cell(${SF(' + 1')}$))
                             if (f_wall_face(bc_code)) then
                                 u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                             else if (bc_code /= BC_DIRICHLET) then
@@ -808,7 +886,7 @@ contains
                             face_flux(j, k, l) = dvel_bf - dvel_p
                             if (well_balanced_st) face_flux(j, k, l) = face_flux(j, k, l) + tau*f_face_capillary(j, k, l, &
                                 & ${SF(' + 1')}$, 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), q_cons_vf)
-                            bc_code = f_face_bc(${NORM_DIR}$, j, k, l)
+                            bc_code = f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), body_cell(${SF(' + 1')}$))
                             if (f_wall_face(bc_code)) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                             if (f_wall_face(bc_code) .or. bc_code == BC_DIRICHLET) face_flux(j, k, l) = 0._wp
                         end do
@@ -924,7 +1002,8 @@ contains
                                 if (mom) u_f = u_f - f_face_dvel_p(rhostar(j, k, l), rhostar(${SF(' + 1')}$), &
                                     & 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), real(p_solved(j, k, l), wp), &
                                     & real(p_solved(${SF(' + 1')}$), wp), tau)
-                                if (f_wall_face(f_face_bc(${NORM_DIR}$, j, k, l))) u_f = 0._wp
+                                if (f_wall_face(f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), &
+                                    & body_cell(${SF(' + 1')}$)))) u_f = 0._wp
                                 du_face = u_f - u0_face(j, k, l, ${NORM_DIR}$)
                                 lag_div_q = lag_div_q + du_face*real(merge(q_cons_vf(q_idx)%sf(j, k, l), &
                                                                      & q_cons_vf(q_idx)%sf(${SF(' + 1')}$), u_f >= 0._wp), &
@@ -935,7 +1014,8 @@ contains
                                 if (mom) u_f = u_f - f_face_dvel_p(rhostar(${SF(' - 1')}$), rhostar(j, k, l), &
                                     & 0.5_wp*(d${XYZ}$(${SV}$ - 1) + d${XYZ}$(${SV}$)), real(p_solved(${SF(' - 1')}$), wp), &
                                     & real(p_solved(j, k, l), wp), tau)
-                                if (f_wall_face(f_face_bc(${NORM_DIR}$, ${SF(' - 1')}$))) u_f = 0._wp
+                                if (f_wall_face(f_face_code(f_face_bc(${NORM_DIR}$, ${SF(' - 1')}$), body_cell(${SF(' - 1')}$), &
+                                    & body_cell(j, k, l)))) u_f = 0._wp
                                 du_face = u_f - u0_face(${SF(' - 1')}$, ${NORM_DIR}$)
                                 lag_div_q = lag_div_q - du_face*real(merge(q_cons_vf(q_idx)%sf(${SF(' - 1')}$), &
                                                                      & q_cons_vf(q_idx)%sf(j, k, l), u_f >= 0._wp), &
@@ -988,6 +1068,7 @@ contains
                                 & .and. bc_face_${XYZ}$(${BC_COORDS}$, 1) == BC_GHOST_EXTRAP)
                             if (${SV}$ == ${LAST}$) coupled = seam_hi(${NORM_DIR}$) .or. (has_pres_out(${NORM_DIR}$) &
                                 & .and. bc_face_${XYZ}$(${BC_COORDS}$, 2) == BC_GHOST_EXTRAP)
+                            if (body_cell(j, k, l) /= 0 .or. body_cell(${SF(' + 1')}$) /= 0) coupled = .false.
                             ! The face between this cell and the next is the next cell's low face
                             mg_lev(1)%cond_${XYZ}$(${SF(' + 1')}$) = 0._wp
                             if (coupled) then
@@ -1103,7 +1184,7 @@ contains
 
         $:GPU_EXIT_DATA(detach='[p_solved_sf(1)%sf]')
         @:DEALLOCATE(u_face, u0_face, divu_face, p_rate, p_stage, p_step0, face_flux, rhostar, p_sys_rhs, p_guess)
-        @:DEALLOCATE(p_solved, curv, grad_alpha, bc_face_x, bc_face_y, bc_face_z)
+        @:DEALLOCATE(p_solved, curv, grad_alpha, bc_face_x, bc_face_y, bc_face_z, body_cell)
         call s_finalize_multigrid_module()
 
     end subroutine s_finalize_projection_module
