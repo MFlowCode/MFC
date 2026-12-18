@@ -674,6 +674,8 @@ def input_particles(self):
         create_input_lattice_particles(self.get_dirpath())
     elif "Landing on Faces" in trace:
         create_input_face_particles(self.get_dirpath(), self.params["x_domain%beg"])
+    elif "4 MPI Ranks" in trace:
+        create_input_corner_particles(self.get_dirpath())
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
     elif "cloud under block" in trace:
@@ -815,6 +817,22 @@ def create_input_face_bubbles(path_test: str, x_beg: float):
     step = 2.0**-20
     rows = [(x_beg + 0.5 * (1.0 - x_beg) - step, 0.2, 1.0), (1.0 - step, 0.4, 1.0), (x_beg + step - 2.0**-55, 0.6, -1.0)]
     write_input_file(path_test, "lag_bubbles.dat", "".join(f"{x!r} {y!r} 0.0 {u!r} 0.0 0.0 8.0e-3 0.0\n" for x, y, u in rows))
+
+
+# Number of particles create_input_corner_particles writes
+PARTICLE_CORNER_TEST_COUNT = 5
+
+
+def create_input_corner_particles(path_test: str):
+    """Write PARTICLE_CORNER_TEST_COUNT 2D particles for a 2x2 rank split of the periodic unit square: one crosses the x = y = 0.5
+    rank corner within one stage, a head-on pair meets across the corner of the domain, and another pair across the x = 0.5, y = 0
+    corner. Each pair lies on a diagonal, so a contact needs the copy from the diagonal neighbor."""
+    rp = 5.0e-3
+    rows = [((0.4969, 0.4969, 0.0), (0.5, 0.5, 0.0))]
+    for x in (0.0, 0.5):
+        for s in (-1, 1):
+            rows.append((((x + s * 0.0052) % 1.0, (s * 0.0052) % 1.0, 0.0), (-s * 0.5, -s * 0.5, 0.0)))
+    write_input_particles(path_test, rows, rp)
 
 
 # Number of particles create_input_lattice_particles writes

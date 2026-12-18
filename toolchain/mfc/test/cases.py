@@ -12,6 +12,7 @@ from .case import (
     LAG_CLOUD_BLOCK,
     LAG_CLOUD_COUNT,
     PARTICLE_COLLISION_TEST_COUNT,
+    PARTICLE_CORNER_TEST_COUNT,
     PARTICLE_FACE_TEST_COUNT,
     PARTICLE_LATTICE_TEST_COUNT,
     PARTICLE_OUTFLOW_TEST_COUNT,
@@ -4164,6 +4165,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             shifted = {**faces, **SHIFTED_X_DOMAIN}
             cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "Shifted Domain"], shifted))
             cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "Shifted Domain", "2 MPI Ranks"], shifted, ppn=2))
+            # A 2x2 rank split: a particle and contacts across rank corners
+            corner = {**uniform, **four_way, "particle_params%nparticles_glb": PARTICLE_CORNER_TEST_COUNT, "bc_y%beg": -1, "bc_y%end": -1, "m": 63, "n": 63}
+            cases.append(define_case_d(stack, ["Four-way Coupling", "4 MPI Ranks"], corner, ppn=4))
         if ndims == 3:
             # Two jittered FCC blocks at rest in still gas with periodic boundaries, up to 12 contacts per particle: on 2 ranks one
             # block crosses the rank face and the other the periodic corner, and their spread makes the bin cap bind
