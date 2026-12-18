@@ -388,9 +388,8 @@ contains
 
         integer, intent(in)                  :: nBub
         real(wp), dimension(:,:), intent(in) :: pos, posPrev
-        integer                              :: bubID
-        integer                              :: i, j, k
-        integer                              :: dx, dy, dz
+        integer                              :: i, j, k, dir
+        integer, dimension(3)                :: side
 
         call s_reserve_lag_send_list(nBub)
 
@@ -402,97 +401,58 @@ contains
             end do
         end do
 
-        do k = 1, nbub
-            dx = 0; dy = 0; dz = 0
-            if (f_crosses_boundary(k, 1, -1, pos, posPrev)) then
-                dx = -1
-            else if (f_crosses_boundary(k, 1, 1, pos, posPrev)) then
-                dx = 1
-            end if
-            if (n > 0) then
-                if (f_crosses_boundary(k, 2, -1, pos, posPrev)) then
-                    dy = -1
-                else if (f_crosses_boundary(k, 2, 1, pos, posPrev)) then
-                    dy = 1
+        do k = 1, nBub
+            side = 0
+            do dir = 1, num_dims
+                if (nidx(dir)%beg == -1 .and. f_crosses_rank_face(posPrev(k, dir), pos(k, dir), dir, -1)) then
+                    side(dir) = -1
+                else if (nidx(dir)%end == 1 .and. f_crosses_rank_face(posPrev(k, dir), pos(k, dir), dir, 1)) then
+                    side(dir) = 1
                 end if
-            end if
-            if (p > 0) then
-                if (f_crosses_boundary(k, 3, -1, pos, posPrev)) then
-                    dz = -1
-                else if (f_crosses_boundary(k, 3, 1, pos, posPrev)) then
-                    dz = 1
-                end if
-            end if
-            if (abs(dx) + abs(dy) + abs(dz) /= 0) then
-                call s_add_lag_entity_to_direction(k, dx, dy, dz)
-            end if
+            end do
+            if (any(side /= 0)) call s_add_lag_entity_to_direction(k, side(1), side(2), side(3))
         end do
-
-    contains
-
-        logical function f_crosses_boundary(particle_id, dir, loc, pos, posPrev)
-
-            integer, intent(in)                            :: particle_id, dir, loc
-            real(wp), dimension(:,:), intent(in)           :: pos
-            real(wp), dimension(:,:), optional, intent(in) :: posPrev
-
-            if (loc == -1) then  ! Beginning of the domain
-                if (nidx(dir)%beg == 0) then
-                    f_crosses_boundary = .false.
-                    return
-                end if
-
-                f_crosses_boundary = (posPrev(particle_id, dir) >= pcomm_coords(dir)%beg .and. pos(particle_id, &
-                                      & dir) < pcomm_coords(dir)%beg)
-            else if (loc == 1) then  ! End of the domain
-                if (nidx(dir)%end == 0) then
-                    f_crosses_boundary = .false.
-                    return
-                end if
-
-                f_crosses_boundary = (posPrev(particle_id, dir) <= pcomm_coords(dir)%end .and. pos(particle_id, &
-                                      & dir) > pcomm_coords(dir)%end)
-            end if
-
-        end function f_crosses_boundary
 
     end subroutine s_add_lag_entities_to_transfer_list
 
-    !> Adds every entity within one cell of a face shared with a neighbor rank to the send list of each neighbor sharing that face,
-    !! including edge and corner neighbors. Builds the four-way collision halo.
-    impure subroutine s_add_lag_entities_to_halo_list(n_loc, pos)
+    !> True if an entity that moved from pos_prev to pos along dir crossed this rank's lower (side = -1) or upper (side = 1) face;
+    !! the upper face itself belongs to the next rank.
+    logical function f_crosses_rank_face(pos_prev, pos, dir, side) result(crosses)
 
-        integer, intent(in)                  :: n_loc
-        real(wp), dimension(:,:), intent(in) :: pos
-        integer, dimension(3)                :: near_face  !< -1 or 1 within one cell of the beg or end face, else 0
-        integer                              :: k, l, dir
+        $:GPU_ROUTINE(parallelism='[seq]')
 
-        call s_reserve_lag_send_list(n_loc)
-        p_send_counts = 0
+        real(wp), intent(in) :: pos_prev, pos
+        integer, intent(in)  :: dir, side
 
-        do k = 1, n_loc
-            near_face = 0
-            do dir = 1, num_dims
-                if (nidx(dir)%beg == -1) then
-                    if (f_within_cell_of_face(pos(k, dir), dir, -1)) near_face(dir) = -1
-                end if
-                if (nidx(dir)%end == 1) then
-                    if (f_within_cell_of_face(pos(k, dir), dir, 1)) near_face(dir) = 1
-                end if
-            end do
+        if (side == -1) then
+            crosses = pos_prev >= pcomm_coords(dir)%beg .and. pos < pcomm_coords(dir)%beg
+        else
+            crosses = pos_prev <= pcomm_coords(dir)%end .and. pos >= pcomm_coords(dir)%end
+        end if
 
-            ! a neighbor shares the near faces when each of its offsets is zero or points toward a near face
-            do l = 1, n_neighbors
-                if (all(neighbor_list(l,:) == 0 .or. neighbor_list(l,:) == near_face)) then
-                    call s_add_lag_entity_to_direction(k, neighbor_list(l, 1), neighbor_list(l, 2), neighbor_list(l, 3))
-                end if
-            end do
-        end do
+    end function f_crosses_rank_face
 
-    end subroutine s_add_lag_entities_to_halo_list
+    !> Coordinate pos along dir shifted by the domain length, down from the upper periodic face (side = 1) or up from the lower one
+    !! (side = -1). An entity that crossed that face is kept inside the domain, which rounding of the shift could put it out of.
+    real(wp) function f_shift_periodic(pos, dir, side) result(shifted)
+        $:GPU_ROUTINE(parallelism='[seq]')
+
+        real(wp), intent(in) :: pos
+        integer, intent(in)  :: dir, side
+        real(wp)             :: lo, hi
+
+        lo = glb_bounds(dir)%beg
+        hi = glb_bounds(dir)%end
+        shifted = pos - real(side, wp)*(hi - lo)
+        if (side == 1 .and. pos >= hi) shifted = max(shifted, lo)
+        if (side == -1 .and. pos < lo) shifted = min(shifted, hi - epsilon(hi)*max(abs(lo), abs(hi)))
+
+    end function f_shift_periodic
 
     !> True if coordinate x along dir lies in this rank's first (side = -1) or last (side = 1) cell
     logical function f_within_cell_of_face(x, dir, side) result(near_face)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
 
         real(wp), intent(in) :: x
         integer, intent(in)  :: dir, side
@@ -634,6 +594,52 @@ contains
 
     end subroutine s_exchange_lag_entities
 
+    !> Exchange entity slots with the neighbor ranks, p_send_counts and p_recv_counts per neighbor in neighbor_list order: each slot
+    !! is one column of reals and one of 64-bit integers (host data).
+    impure subroutine s_exchange_lag_entity_slots(send_reals, send_ints, recv_reals, recv_ints)
+
+        real(wp), contiguous, dimension(:,:), intent(in) :: send_reals
+        integer(kind=8), contiguous, dimension(:,:), intent(in) :: send_ints
+        real(wp), contiguous, dimension(:,:), intent(inout) :: recv_reals
+        integer(kind=8), contiguous, dimension(:,:), intent(inout) :: recv_ints
+        integer :: requests(4*MAX_NEIGHBORS)
+        integer :: i, j, k, l, n_requests, n_slots, n_reals, n_ints, send_slot, recv_slot, ierr
+
+#ifdef MFC_MPI
+        n_reals = size(send_reals, 1)
+        n_ints = size(send_ints, 1)
+        n_requests = 0
+        send_slot = 1
+        recv_slot = 1
+        do l = 1, n_neighbors
+            i = neighbor_list(l, 1)
+            j = neighbor_list(l, 2)
+            k = neighbor_list(l, 3)
+            n_slots = p_recv_counts(i, j, k)
+            if (n_slots > 0) then
+                call MPI_Irecv(recv_reals(1, recv_slot), n_slots*n_reals, mpi_p, neighbor_ranks(i, j, k), neighbor_tag(i, j, k), &
+                               & MPI_COMM_WORLD, requests(n_requests + 1), ierr)
+                call MPI_Irecv(recv_ints(1, recv_slot), n_slots*n_ints, MPI_INTEGER8, neighbor_ranks(i, j, k), &
+                               & MAX_NEIGHBORS + neighbor_tag(i, j, k), MPI_COMM_WORLD, requests(n_requests + 2), ierr)
+                n_requests = n_requests + 2
+                recv_slot = recv_slot + n_slots
+            end if
+            n_slots = p_send_counts(i, j, k)
+            if (n_slots > 0) then
+                call MPI_Isend(send_reals(1, send_slot), n_slots*n_reals, mpi_p, neighbor_ranks(i, j, k), neighbor_tag(-i, -j, &
+                               & -k), MPI_COMM_WORLD, requests(n_requests + 1), ierr)
+                call MPI_Isend(send_ints(1, send_slot), n_slots*n_ints, MPI_INTEGER8, neighbor_ranks(i, j, k), &
+                               & MAX_NEIGHBORS + neighbor_tag(-i, -j, -k), MPI_COMM_WORLD, requests(n_requests + 2), ierr)
+                n_requests = n_requests + 2
+                send_slot = send_slot + n_slots
+            end if
+        end do
+
+        call MPI_Waitall(n_requests, requests, MPI_STATUSES_IGNORE, ierr)
+#endif
+
+    end subroutine s_exchange_lag_entity_slots
+
     !> Return a unique tag for each neighbor based on its position relative to the current process.
     integer function neighbor_tag(i, j, k) result(tag)
 
@@ -647,57 +653,22 @@ contains
 
         real(wp), dimension(:,:,:) :: pos, posPrev
         integer                    :: nbubs, dest
-        integer                    :: i, q
-        real(wp)                   :: offset
+        integer                    :: i, q, side
 
         do i = 1, nbubs
-            if (periodic_bc(1)) then
-                offset = glb_bounds(1)%end - glb_bounds(1)%beg
-                if (pos(i, 1, dest) > x_cb(m + buff_size)) then
-                    do q = 1, 2
-                        pos(i, 1, q) = pos(i, 1, q) - offset
-                        posPrev(i, 1, q) = posPrev(i, 1, q) - offset
-                    end do
+            #:for D, CB, N in [(1, 'x_cb', 'm'), (2, 'y_cb', 'n'), (3, 'z_cb', 'p')]
+                if (periodic_bc(${D}$)) then
+                    side = 0
+                    if (pos(i, ${D}$, dest) > ${CB}$(${N}$ + buff_size)) side = 1
+                    if (pos(i, ${D}$, dest) < ${CB}$(-1 - buff_size)) side = -1
+                    if (side /= 0) then
+                        do q = 1, 2
+                            pos(i, ${D}$, q) = f_shift_periodic(pos(i, ${D}$, q), ${D}$, side)
+                            posPrev(i, ${D}$, q) = f_shift_periodic(posPrev(i, ${D}$, q), ${D}$, side)
+                        end do
+                    end if
                 end if
-                if (pos(i, 1, dest) < x_cb(-1 - buff_size)) then
-                    do q = 1, 2
-                        pos(i, 1, q) = pos(i, 1, q) + offset
-                        posPrev(i, 1, q) = posPrev(i, 1, q) + offset
-                    end do
-                end if
-            end if
-
-            if (periodic_bc(2)) then
-                offset = glb_bounds(2)%end - glb_bounds(2)%beg
-                if (pos(i, 2, dest) > y_cb(n + buff_size)) then
-                    do q = 1, 2
-                        pos(i, 2, q) = pos(i, 2, q) - offset
-                        posPrev(i, 2, q) = posPrev(i, 2, q) - offset
-                    end do
-                end if
-                if (pos(i, 2, dest) < y_cb(-buff_size - 1)) then
-                    do q = 1, 2
-                        pos(i, 2, q) = pos(i, 2, q) + offset
-                        posPrev(i, 2, q) = posPrev(i, 2, q) + offset
-                    end do
-                end if
-            end if
-
-            if (periodic_bc(3)) then
-                offset = glb_bounds(3)%end - glb_bounds(3)%beg
-                if (pos(i, 3, dest) > z_cb(p + buff_size)) then
-                    do q = 1, 2
-                        pos(i, 3, q) = pos(i, 3, q) - offset
-                        posPrev(i, 3, q) = posPrev(i, 3, q) - offset
-                    end do
-                end if
-                if (pos(i, 3, dest) < z_cb(-1 - buff_size)) then
-                    do q = 1, 2
-                        pos(i, 3, q) = pos(i, 3, q) + offset
-                        posPrev(i, 3, q) = posPrev(i, 3, q) + offset
-                    end do
-                end if
-            end if
+            #:endfor
         end do
 
     end subroutine s_wrap_lag_entity_positions

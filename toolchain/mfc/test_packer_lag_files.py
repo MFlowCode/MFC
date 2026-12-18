@@ -6,7 +6,7 @@ nothing else, which a one-rank run never produces: with one bubble on two ranks,
 the packer failed on that file and the test could not be run.
 """
 
-from mfc.packer import pack
+from mfc.packer import pack, tol
 
 
 def _case(tmp_path, files):
@@ -41,3 +41,25 @@ def test_an_empty_entry_survives_a_golden_round_trip(tmp_path):
     loaded = pack.load(str(golden))
     assert loaded.find("D/lag_bubble_evol_0.dat").doubles == []
     assert loaded.find("D/lag_bubble_evol_1.dat").doubles == [0.1, 1.0, 0.5, 0.5, 0.0]
+
+
+def _particle_pack(rows):
+    """A particle evolution file with one 16-column row per (time, ID, x)."""
+    return pack.Pack([pack.PackEntry("D/lag_particle_evol_0.dat", [v for time, pid, x in rows for v in (time, pid, x, *[0.5] * 13)])])
+
+
+GOLDEN_ROWS = [(0.0, 1.0, 0.1), (0.0, 2.0, 0.2), (0.1, 1.0, 0.3), (0.1, 2.0, 0.4)]
+
+
+def test_the_order_of_a_ranks_particles_is_not_compared():
+    candidate = _particle_pack([GOLDEN_ROWS[i] for i in (1, 0, 3, 2)])
+    _, msg = tol.compare(candidate, _particle_pack(GOLDEN_ROWS), tol.Tolerance(1e-10, 1e-10))
+    assert msg is None, msg
+
+
+def test_a_changed_particle_still_fails():
+    wrong_value = GOLDEN_ROWS[:3] + [(0.1, 2.0, 0.41)]
+    swapped_particles = GOLDEN_ROWS[:2] + [(0.1, 2.0, 0.3), (0.1, 1.0, 0.4)]
+    for rows in (wrong_value, swapped_particles):
+        _, msg = tol.compare(_particle_pack(rows), _particle_pack(GOLDEN_ROWS), tol.Tolerance(1e-10, 1e-10))
+        assert msg is not None

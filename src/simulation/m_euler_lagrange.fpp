@@ -365,7 +365,7 @@ contains
         integer, intent(inout)  :: keep
         integer, intent(out)    :: wrap_loc
         integer                 :: bc_beg, bc_end
-        real(wp)                :: lo, hi
+        real(wp)                :: lo, hi, inside_hi  !< inside_hi: just below hi, which is itself outside the domain
 
         if (dir == 1) then
             bc_beg = bc_x%beg; bc_end = bc_x%end
@@ -376,15 +376,16 @@ contains
         end if
         lo = pcomm_coords(dir)%beg
         hi = pcomm_coords(dir)%end
+        inside_hi = hi - epsilon(hi)*max(abs(lo), abs(hi))
 
         wrap_loc = 0
         if (f_is_lag_entity_wall(bc_beg) .and. pos < lo + offset) then
             pos = lo + offset
-        else if (f_is_lag_entity_wall(bc_end) .and. pos > hi - offset) then
-            pos = hi - offset
+        else if (f_is_lag_entity_wall(bc_end) .and. pos >= hi - offset) then
+            pos = min(hi - offset, inside_hi)
         else if (bc_beg == BC_PERIODIC .and. pos < lo .and. pos_prev >= lo) then
             wrap_loc = -1
-        else if (bc_end == BC_PERIODIC .and. pos > hi .and. pos_prev <= hi) then
+        else if (bc_end == BC_PERIODIC .and. pos >= hi .and. pos_prev <= hi) then
             wrap_loc = 1
         else if (.not. (pos >= lo .and. pos < hi)) then
             keep = 0
@@ -392,8 +393,10 @@ contains
 
     end subroutine s_apply_lag_entity_domain_bc
 
-    !> Mirror an entity whose center crossed a wall back inside along dir and point its velocity away from the wall (host data)
-    impure subroutine s_reflect_lag_entity_at_wall(dir, pos, vel)
+    !> Mirror an entity whose center crossed a wall back inside along dir and point its velocity away from the wall.
+    subroutine s_reflect_lag_entity_at_wall(dir, pos, vel)
+
+        $:GPU_ROUTINE(function_name='s_reflect_lag_entity_at_wall',parallelism='[seq]', cray_inline=True)
 
         integer, intent(in)     :: dir
         real(wp), intent(inout) :: pos, vel
@@ -434,15 +437,15 @@ contains
         integer, intent(in)                       :: n_loc
         integer, dimension(:,:), intent(in)       :: wrap_loc
         real(wp), dimension(:,:,:), intent(inout) :: pos, pos_prev
-        real(wp)                                  :: offset
-        integer                                   :: k, i
+        integer                                   :: k, i, q
 
         do k = 1, n_loc
             do i = 1, num_dims
                 if (wrap_loc(k, i) /= 0) then
-                    offset = real(wrap_loc(k, i), wp)*(glb_bounds(i)%end - glb_bounds(i)%beg)
-                    pos(k, i,1:2) = pos(k, i,1:2) - offset
-                    pos_prev(k, i,1:2) = pos_prev(k, i,1:2) - offset
+                    do q = 1, 2
+                        pos(k, i, q) = f_shift_periodic(pos(k, i, q), i, wrap_loc(k, i))
+                        pos_prev(k, i, q) = f_shift_periodic(pos_prev(k, i, q), i, wrap_loc(k, i))
+                    end do
                 end if
             end do
         end do

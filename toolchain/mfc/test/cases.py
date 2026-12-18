@@ -8,10 +8,14 @@ from mfc import common
 from ..state import ARG
 from .case import (
     BASE_CFG,
+    BUBBLE_FACE_TEST_COUNT,
     LAG_CLOUD_BLOCK,
     LAG_CLOUD_COUNT,
     PARTICLE_COLLISION_TEST_COUNT,
+    PARTICLE_CORNER_TEST_COUNT,
+    PARTICLE_FACE_TEST_COUNT,
     PARTICLE_LATTICE_TEST_COUNT,
+    PARTICLE_OUTFLOW_TEST_COUNT,
     PARTICLE_TEST_COUNT,
     PARTICLE_WALL_TEST_COUNT,
     CaseGeneratorStack,
@@ -63,6 +67,9 @@ from .convergence import (
 # Fractions of a cell that move a body off the grid's faces, centre lines and mirror lines: a body placed on one makes
 # round-off pick a branch (stencil, upwind side, contact direction), so compilers differ by far more than round-off.
 _OFF_X, _OFF_Y = 0.1371, 0.2913
+
+# x in [0.2, 1] for the 2D tests: its length rounds up in double precision
+SHIFTED_X_DOMAIN = {"x_domain%beg": 0.2, **{f"patch_icpp({i})%{v}": val for i in (1, 2, 3) for v, val in (("x_centroid", 0.6), ("length_x", 0.8))}}
 
 
 def _ib_off_grid(case: dict) -> None:
@@ -4129,6 +4136,11 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             # Particles pressed against two walls: wall ghost-cell deposits, the wall clamp, and cells at the void limit
             wall_layer = {"particle_params%nparticles_glb": PARTICLE_WALL_TEST_COUNT, "particle_params%valmaxvoid": 0.1}
             cases.append(define_case_d(stack, ["Two-way Coupling", "Closed Box", "Wall Layer"], {**uniform, **walls, **wall_layer}))
+            # Particles leaving through outflow faces while others change rank: the arrivals and the last kept ones fill the gaps
+            outflow = {f"bc_{d}%{e}": -3 for d in "xy" for e in ("beg", "end")}
+            outflow = {**uniform, **fluct, **outflow, "particle_params%nparticles_glb": PARTICLE_OUTFLOW_TEST_COUNT}
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Outflow"], outflow))
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Outflow", "2 MPI Ranks"], outflow, ppn=2))
             # Contacts with periodic x and a reflective y wall: a head-on pair on the rank face, a pair across the periodic
             # seam and a wall bounce, with the halo, periodic images and mirror images each on one or two ranks
             four_way = {
@@ -4144,6 +4156,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             }
             cases.append(define_case_d(stack, "Four-way Coupling", four_way))
             cases.append(define_case_d(stack, ["Four-way Coupling", "2 MPI Ranks"], four_way, ppn=2))
+            # Particles landing exactly on a rank face, a periodic face and a wall, and one a rounding below the lower periodic face
+            faces = {**uniform, **four_way, "particle_params%nparticles_glb": PARTICLE_FACE_TEST_COUNT, "particle_params%qs_force": 0}
+            faces.update({"particle_params%added_mass_force": 0, "m": 63, "n": 31, "dt": 2.0**-8, "t_step_stop": 5, "t_step_save": 5})
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces"], faces))
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "2 MPI Ranks"], faces, ppn=2))
+            # The length of [0.2, 1] rounds up, so a shift by it takes a particle on the upper face below the lower one
+            shifted = {**faces, **SHIFTED_X_DOMAIN}
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "Shifted Domain"], shifted))
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "Shifted Domain", "2 MPI Ranks"], shifted, ppn=2))
+            # A 2x2 rank split: a particle and contacts across rank corners
+            corner = {**uniform, **four_way, "particle_params%nparticles_glb": PARTICLE_CORNER_TEST_COUNT, "bc_y%beg": -1, "bc_y%end": -1, "m": 63, "n": 63}
+            cases.append(define_case_d(stack, ["Four-way Coupling", "4 MPI Ranks"], corner, ppn=4))
         if ndims == 3:
             # Two jittered FCC blocks at rest in still gas with periodic boundaries, up to 12 contacts per particle: on 2 ranks one
             # block crosses the rank face and the other the periodic corner, and their spread makes the bin cap bind
@@ -4263,6 +4287,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         stack.push("adap_dt=T", {"adap_dt": "T"})
 
                     cases.append(define_case_d(stack, "", {}))
+                    if len(dim_info[0]) == 2 and coupling_method == 1 and adap_dt == "F":
+                        # Bubbles landing on a rank face and both periodic faces, also of a domain whose length rounds up
+                        faces = {"lag_params%nBubs_glb": BUBBLE_FACE_TEST_COUNT, "lag_params%vel_model": 2, "fd_order": 2}
+                        faces.update({f"bc_{d}%{e}": -1 for d in "xy" for e in ("beg", "end")})
+                        faces.update({"acoustic_source": "F", "m": 63, "n": 31, "dt": 2.0**-20, "t_step_stop": 5, "t_step_save": 5})
+                        cases.append(define_case_d(stack, "Landing on Faces -> 2 MPI Ranks", faces, ppn=2))
+                        faces.update(SHIFTED_X_DOMAIN)
+                        cases.append(define_case_d(stack, "Landing on Faces -> Shifted Domain", faces))
+                        cases.append(define_case_d(stack, "Landing on Faces -> Shifted Domain -> 2 MPI Ranks", faces, ppn=2))
                     # AMR block clear of the bubble cloud; EL alphas prolong without the sum-to-one closure.
                     # Known: post-detected NaN on the NVHPC 24.1/24.3 compat lanes only (non-gating).
                     if len(dim_info[0]) == 2 and coupling_method == 2:

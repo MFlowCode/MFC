@@ -653,6 +653,8 @@ def input_bubbles_lagrange(self):
         copy_input_lagrange("/3D_lagrange_shbubcollapse", f"{self.get_dirpath()}")
     elif "cloud under block" in self.trace:
         write_input_file(self.get_dirpath(), "lag_bubbles.dat", lag_cloud_bubbles())
+    elif "Landing on Faces" in self.trace:
+        create_input_face_bubbles(self.get_dirpath(), self.params["x_domain%beg"])
     else:
         create_input_lagrange(f"{self.get_dirpath()}")
 
@@ -666,8 +668,14 @@ def input_particles(self):
         subprocess.run([sys.executable, gen, self.get_dirpath()], check=True)
     elif "Wall Layer" in trace:
         create_input_wall_particles(self.get_dirpath())
+    elif "Outflow" in trace:
+        create_input_outflow_particles(self.get_dirpath())
     elif "Dense Lattice" in trace:
         create_input_lattice_particles(self.get_dirpath())
+    elif "Landing on Faces" in trace:
+        create_input_face_particles(self.get_dirpath(), self.params["x_domain%beg"])
+    elif "4 MPI Ranks" in trace:
+        create_input_corner_particles(self.get_dirpath())
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
     elif "cloud under block" in trace:
@@ -749,6 +757,23 @@ def create_input_wall_particles(path_test: str):
     write_input_particles(path_test, rows, rp)
 
 
+# Number of particles create_input_outflow_particles writes
+PARTICLE_OUTFLOW_TEST_COUNT = 18
+
+
+def create_input_outflow_particles(path_test: str):
+    """Write PARTICLE_OUTFLOW_TEST_COUNT 2D particles of different sizes: 8 leave through the four outflow faces, 6 cross the
+    x = 0.5 rank face in the same steps (about 8 and 20 of the test dt) and 4 stay. The leaving ones come first, so their slots
+    are gaps to fill. Opposite crossings pass close by, for a granular temperature that drives the fluctuating force."""
+    v, near, far = 0.5, 0.0021, 0.0051  # no face is reached close to the end of a stage
+    rows = [(near, 0.1125, -v, 0.0), (far, 0.2125, -v, 0.0), (near, 0.3125, -v, 0.0), (0.2125, 1.0 - far, 0.0, v)]
+    rows += [(1.0 - near, 0.1125, v, 0.0), (1.0 - far, 0.2125, v, 0.0), (1.0 - near, 0.3125, v, 0.0), (0.7125, near, 0.0, -v)]
+    rows += [(0.5 + s * d, y + 0.01 * s, -s * v, 0.0) for s in (-1, 1) for d, y in ((near, 0.3125), (far, 0.5125), (near, 0.7125))]
+    rows += [(0.2625, 0.6125, 0.3, 0.1), (0.3125, 0.8125, -0.2, 0.4), (0.7625, 0.6125, -0.3, 0.2), (0.8125, 0.8125, 0.1, -0.4)]
+    text = "".join(f"{x:.6e} {y:.6e} 0.0 {u} {w} 0.0 {4.0e-3 + 1.0e-4 * k:.6e}\n" for k, (x, y, u, w) in enumerate(rows))
+    write_input_file(path_test, "particles.dat", text)
+
+
 # Number of particles create_input_collision_particles writes
 PARTICLE_COLLISION_TEST_COUNT = 5
 
@@ -765,6 +790,48 @@ def create_input_collision_particles(path_test: str):
         ((0.008, 0.3125, 0.0), (0.4, 0.0, 0.0)),
         ((0.71, 0.0105, 0.0), (0.0, -0.5, 0.0)),
     ]
+    write_input_particles(path_test, rows, rp)
+
+
+# Number of particles create_input_face_particles writes
+PARTICLE_FACE_TEST_COUNT = 4
+
+
+def create_input_face_particles(path_test: str, x_beg: float):
+    """Write PARTICLE_FACE_TEST_COUNT 2D particles one step of dt = 2^-8 at speed 2 before a face. These powers of two are exact, so
+    three land to the last bit on the x = 1 periodic face, the y = 1 wall and, for x_beg = 0, the rank face in the middle; the fourth
+    lands 2^-55 below x_beg, which the shift by the domain length rounds to x = 1."""
+    step = 2.0**-7
+    rows = [(x_beg + 0.5 * (1.0 - x_beg) - step, 0.2, 2.0, 0.0), (1.0 - step, 0.4, 2.0, 0.0)]
+    rows += [(x_beg + 0.7 * (1.0 - x_beg), 1.0 - step, 0.0, 2.0), (x_beg + step - 2.0**-55, 0.6, -2.0, 0.0)]
+    write_input_file(path_test, "particles.dat", "".join(f"{x!r} {y!r} 0.0 {u!r} {v!r} 0.0 5.0e-3\n" for x, y, u, v in rows))
+
+
+# Number of bubbles create_input_face_bubbles writes
+BUBBLE_FACE_TEST_COUNT = 3
+
+
+def create_input_face_bubbles(path_test: str, x_beg: float):
+    """Write BUBBLE_FACE_TEST_COUNT 2D bubbles one step of dt = 2^-20 at speed 1 before a face: they land on the rank face in the
+    middle (to the last bit for x_beg = 0), on the x = 1 periodic face and 2^-55 below x_beg."""
+    step = 2.0**-20
+    rows = [(x_beg + 0.5 * (1.0 - x_beg) - step, 0.2, 1.0), (1.0 - step, 0.4, 1.0), (x_beg + step - 2.0**-55, 0.6, -1.0)]
+    write_input_file(path_test, "lag_bubbles.dat", "".join(f"{x!r} {y!r} 0.0 {u!r} 0.0 0.0 8.0e-3 0.0\n" for x, y, u in rows))
+
+
+# Number of particles create_input_corner_particles writes
+PARTICLE_CORNER_TEST_COUNT = 5
+
+
+def create_input_corner_particles(path_test: str):
+    """Write PARTICLE_CORNER_TEST_COUNT 2D particles for a 2x2 rank split of the periodic unit square: one crosses the x = y = 0.5
+    rank corner within one stage, a head-on pair meets across the corner of the domain, and another pair across the x = 0.5, y = 0
+    corner. Each pair lies on a diagonal, so a contact needs the copy from the diagonal neighbor."""
+    rp = 5.0e-3
+    rows = [((0.4969, 0.4969, 0.0), (0.5, 0.5, 0.0))]
+    for x in (0.0, 0.5):
+        for s in (-1, 1):
+            rows.append((((x + s * 0.0052) % 1.0, (s * 0.0052) % 1.0, 0.0), (-s * 0.5, -s * 0.5, 0.0)))
     write_input_particles(path_test, rows, rp)
 
 
