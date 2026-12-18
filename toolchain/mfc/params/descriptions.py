@@ -333,6 +333,7 @@ DESCRIPTIONS = {
     "lag_betaT_wrt": "Write bubble heat transfer coefficient",
     "lag_betaC_wrt": "Write bubble mass transfer coefficient",
     "lag_voidfrac_wrt": "Write Lagrangian particle volume fraction in the host cell",
+    "lag_temp_wrt": "Write Lagrangian particle temperature in K",
     # Interfacial flow parameters
     "interface_file": "Path to interface geometry data file",
     "normFac": "Offset added to the interface data (hcid 304/305)",
@@ -677,6 +678,10 @@ PATTERNS = [
     (r"lag_params%kahan_summation", "Use Kahan summation for void fraction accumulation"),
     (r"lag_params%(\w+)", "Lagrangian tracking parameter: {0}"),
     # particle_params / particle_pp patterns (Euler-Lagrange solid particles)
+    (r"particle_pp%cp_particle", "Particle specific heat in J/(kg K)"),
+    (r"particle_pp%T0_particle", "Initial particle temperature in K"),
+    (r"particle_params%Pr", "Gas Prandtl number for particle heat transfer (default 0.7)"),
+    (r"particle_params%heat_transfer", "Particle heat transfer: 0 off, 1 Stokes, 2 Ranz-Marshall, 3 Gunn, 4 Fox, 5 Sun"),
     (r"particle_pp%rho0ref_particle", "Particle material density"),
     (r"particle_params%nparticles_glb", "Global number of Lagrangian particles"),
     (r"particle_params%coupling", "Particle-fluid coupling"),

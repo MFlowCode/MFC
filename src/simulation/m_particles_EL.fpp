@@ -7,6 +7,7 @@
 !> Real fields of a particle MPI slot, as (names, indices, count) in pack order. Used by both pack and unpack routines to ensure
 ! consistent ordering of the fields.
 #:set LAG_PARTICLE_REALS = [(['particle_mass', 'particle_rad'], '(k)', '1'), &
+                          & (['particle_temp'], '(k, 1:2)', '2'), &
                           & (['f_p', 'fqs_fluct'], '(k, 1:3)', '3'), &
                           & (['particle_pos', 'particle_posPrev', 'particle_vel', 'particle_s'], '(k, 1:3, 1:2)', '6')]
 
@@ -14,11 +15,12 @@
 ! scratch is recomputed every stage.
 #:set PARTICLE_STATE = [('lag_part_id', 'integer', ['1:2']), ('particle_mass', 'real(wp)', []), &
                       & ('particle_seed', 'integer(seed_kind)', []), ('particle_rad', 'real(wp)', []), &
+                      & ('particle_temp', 'real(wp)', ['1:2']), &
                       & ('particle_pos', 'real(wp)', ['1:3', '1:2']), &
                       & ('particle_posPrev', 'real(wp)', ['1:3', '1:2']), ('particle_vel', 'real(wp)', ['1:3', '1:2']), &
                       & ('particle_s', 'real(wp)', ['1:3', '1:2']), ('f_p', 'real(wp)', ['1:3']), &
                       & ('fqs_fluct', 'real(wp)', ['1:3'])]
-#:set PARTICLE_SCRATCH = [('p_AM', 'real(wp)', []), ('particle_dposdt', 'real(wp)', ['1:3']), &
+#:set PARTICLE_SCRATCH = [('heat_rate', 'real(wp)', []), ('p_AM', 'real(wp)', []), ('particle_dposdt', 'real(wp)', ['1:3']), &
                         & ('particle_dveldt', 'real(wp)', ['1:3']), ('gSum', 'real(wp)', []), &
                         & ('fluid_vel_at_particle', 'real(wp)', ['1:3']), ('density_at_particle', 'real(wp)', []), &
                         & ('pres_at_particle', 'real(wp)', []), ('force_status', 'integer', []), &
@@ -54,9 +56,9 @@ module m_particles_EL
     public :: s_initialize_particles_EL_module, s_finalize_particles_EL_module, s_compute_particles_EL_dynamics, &
         & s_compute_particle_gradients, s_compute_particles_EL_source, s_update_lagrange_particles_tdv_rk, &
         & s_sync_particles_for_save, q_particles, lag_part_id, particle_pos, particle_posPrev, particle_vel, particle_rad, &
-        & particle_mass, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle, s_lag_particle_bbox_local, &
-        & s_particles_EL_rhs_frame, s_particles_EL_frame_smear, s_particles_EL_resmear, s_particles_EL_ship_guests, &
-        & s_particles_EL_return_guests
+        & particle_mass, particle_temp, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle, &
+        & s_lag_particle_bbox_local, s_particles_EL_rhs_frame, s_particles_EL_frame_smear, s_particles_EL_resmear, &
+        & s_particles_EL_ship_guests, s_particles_EL_return_guests
 
     integer                              :: particle_cap  !< Allocated length of the per-particle arrays
     integer, allocatable, dimension(:,:) :: lag_part_id   !< Global and local IDs
@@ -64,6 +66,10 @@ module m_particles_EL
 
     real(wp), allocatable, dimension(:) :: particle_mass  !< Particle Mass
     $:GPU_DECLARE(create='[particle_mass]')
+
+    real(wp), allocatable, dimension(:,:) :: particle_temp  !< Committed and stage temperatures [K]
+    real(wp), allocatable, dimension(:)   :: heat_rate      !< Power transferred from the gas to a particle [W]
+    $:GPU_DECLARE(create='[particle_temp, heat_rate]')
     real(wp), allocatable, dimension(:) :: p_AM  !< Particle Added Mass
     $:GPU_DECLARE(create='[p_AM]')
 
@@ -190,8 +196,8 @@ contains
             @:ACC_SETUP_SFs(weights_z_interp(i))
         end do
 
-        ! Particle MPI slot: 8 constants and the RNG state and 12 values per time level (s_pack_lag_particle)
-        if (num_procs > 1) call s_initialize_lag_entity_mpi(8 + 12*2, 1, particle_params%nparticles_glb)
+        ! Particle MPI slot: 8 constants and the RNG state and 13 values per time level (s_pack_lag_particle)
+        if (num_procs > 1) call s_initialize_lag_entity_mpi(8 + 13*2, 1, particle_params%nparticles_glb)
 
         call s_load_particles(rows, ids, n_loc)
 
@@ -274,6 +280,7 @@ contains
         real(wp)                           :: volparticle
         integer, dimension(3)              :: cell
 
+        particle_temp(part_id,1:2) = particle_pp%T0_particle
         particle_rad(part_id) = inputPart(7)
         particle_pos(part_id,1:3,1) = inputPart(1:3)
         particle_posPrev(part_id,1:3,1) = particle_pos(part_id,1:3,1)
@@ -322,6 +329,11 @@ contains
             particle_posPrev(i,1:3,1) = io_data(i,5:7)
             particle_vel(i,1:3,1) = io_data(i,8:10)
             particle_rad(i) = io_data(i, 11)
+            particle_temp(i,1:2) = particle_pp%T0_particle
+            if (particle_params%heat_transfer > 0) then
+                if (io_data(i, 15) /= -1._wp) call s_mpi_abort("Particle restart has no temperature")
+                particle_temp(i,1:2) = io_data(i, 14)
+            end if
             ! rhs_old (fluid acceleration for the added mass) is not saved: the first stage after a restart uses zero
             fqs_fluct(i,1:3) = io_data(i,16:18)
             particle_mass(i) = io_data(i, 19)
@@ -360,7 +372,7 @@ contains
         integer(seed_kind)     :: mySeed, new_seed
         integer                :: k, l, i, i_c, j_c, k_c
         integer                :: my_status, max_status
-        real(wp)               :: my_re_p, my_mach_p
+        real(wp)               :: my_re_p, my_mach_p, solids, gas_temp, conductivity, nu, power
 
         call nvtxStartRange("LAGRANGE-PARTICLE-DYNAMICS")
 
@@ -368,7 +380,7 @@ contains
         $:GPU_PARALLEL_LOOP(private='[i, k, l, cell, s_cell, myMass, myR, myPos, myVel, mySeed, my_fqs_fluct, new_fqs_fluct, &
                             & force_vec, rmass_add, new_seed, myFluidVel, myFluidRho, myPres, qv, pi_inf, gamma, myGamma, &
                             & vel_sum, vel, alpha, alpha_rho, Re, my_mu, pres, rho, i_c, j_c, k_c, c, my_status, my_re_p, &
-                            & my_mach_p]', copyin='[stage]')
+                            & my_mach_p, solids, gas_temp, conductivity, nu, power]', copyin='[stage]')
         do k = 1, n_el_particles_loc + n_lag_guest
             if (lag_own(k) /= lag_frame) then
                 force_status(k) = 0  ! another frame's particle: checked there
@@ -413,7 +425,19 @@ contains
             call s_get_particle_force(myPos, myR, myVel, my_mu, myGamma, mySeed, my_fqs_fluct, stage == 1, cell, q_particles, &
                                       & field_vars, rhs_old, weights_x_interp, weights_y_interp, weights_z_interp, force_vec, &
                                       & rmass_add, new_seed, new_fqs_fluct, myFluidVel, myFluidRho, c, my_status, my_re_p, &
-                                      & my_mach_p)
+                                      & my_mach_p, solids)
+
+            if (particle_params%heat_transfer > 0) then
+                ! Stored gamma is 1/(gamma_gas - 1). The Fox Mach/Re ratio stays finite at zero slip.
+                gas_temp = myPres*gamma/(myFluidRho*cvs(1))
+                conductivity = my_mu*myGamma*cvs(1)/particle_params%Pr
+                nu = f_particle_nusselt(particle_params%heat_transfer, my_re_p, my_mach_p, my_mu/(myFluidRho*c*2._wp*myR), &
+                                        & particle_params%Pr, solids)
+                power = 2._wp*pi*myR*conductivity*nu*(gas_temp - particle_temp(k, 2))
+                if (my_status == 0 .and. (.not. f_is_finite_gpu(power) .or. gas_temp <= 0._wp .or. particle_temp(k, &
+                    & 2) <= 0._wp)) my_status = 5
+                heat_rate(k) = power
+            end if
             force_status(k) = my_status
             force_re_mach(k, 1) = my_re_p
             force_re_mach(k, 2) = my_mach_p
@@ -501,6 +525,8 @@ contains
                 print '(A)', &
                     & '     where to look     s_compute_qs_fluctuations: granular temperature, particle volume ' &
                     & // 'fraction, fluctuating force of the previous step'
+            case (5)
+                print '(A)', '     where to look     particle and gas temperatures, transport properties and time step'
             end select
             print '(A,3ES14.6)', '     particle force    ', f_p(k,1:3)
             print '(A,3ES14.6)', '     position          ', particle_pos(k,1:3,2)
@@ -626,7 +652,7 @@ contains
         integer, intent(in)    :: ind_start, ind_end
         logical, intent(in)    :: recompute_gSum
         integer                :: i, j, k, l
-        real(wp)               :: myR, func_sum
+        real(wp)               :: myR, func_sum, power
         real(wp), dimension(3) :: myVel, myPos, s_cell, myForce
         integer, dimension(3)  :: cell
 
@@ -645,7 +671,7 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        $:GPU_PARALLEL_LOOP(private='[i, k, cell, s_cell, myR, myPos, myVel, myForce, func_sum]')
+        $:GPU_PARALLEL_LOOP(private='[i, k, cell, s_cell, myR, myPos, myVel, myForce, func_sum, power]')
         do k = 1, n_el_particles_loc + n_lag_guest
             if (lag_own(k) /= lag_frame) cycle
             myR = particle_rad(k)
@@ -654,6 +680,8 @@ contains
             ! The gas receives the particle momentum change m du/dt; f_p excludes the -m_a du/dt solved implicitly
             myForce = f_p(k,:)*particle_mass(k)/(particle_mass(k) + p_AM(k))
 
+            power = 0._wp
+            if (particle_params%heat_transfer > 0 .and. ind_end == part_q_idx%SE) power = heat_rate(k)
             if (recompute_gSum) then
                 ! Private actuals: OpenMP offload shares the temporary for a strided section across threads
                 call s_locate_cell(myPos, cell, s_cell)
@@ -668,7 +696,7 @@ contains
                 func_sum = gSum(k)
             end if
 
-            call s_gaussian_atomic(myR, myVel, myPos, myForce, func_sum, cell, q_particles, ind_start, ind_end)
+            call s_gaussian_atomic(myR, myVel, myPos, myForce, power, func_sum, cell, q_particles, ind_start, ind_end)
         end do
         $:END_GPU_PARALLEL_LOOP()
 
@@ -825,9 +853,21 @@ contains
         integer, intent(in)                                        :: stage
         real(wp), dimension(4), intent(in)                         :: coef
         integer                                                    :: k, q, cur
+        real(wp)                                                   :: cp
+
+        cur = merge(1, 2, stage == 1)
+        if (particle_params%heat_transfer > 0) then
+            ! Fixed particles exchange heat too. Only the material mass contributes to heat capacity.
+            cp = particle_pp%cp_particle
+            $:GPU_PARALLEL_LOOP(private='[k]', copyin='[coef, cur, cp]')
+            do k = 1, n_el_particles_loc
+                particle_temp(k, 2) = f_lag_rk_stage(particle_temp(k, cur), particle_temp(k, 1), &
+                              & heat_rate(k)/(particle_mass(k)*cp), coef)
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
 
         if (particle_params%vel_model > 0) then
-            cur = merge(1, 2, stage == 1)  ! Stage 1 starts from the committed level, later stages from the stage level
             $:GPU_PARALLEL_LOOP(private='[k, q]', copyin='[coef, cur, stage]')
             do k = 1, n_el_particles_loc
                 do q = 1, 3
@@ -928,6 +968,7 @@ contains
             particle_pos(k,1:3,ld) = particle_pos(k,1:3,ls)
             particle_posPrev(k,1:3,ld) = particle_posPrev(k,1:3,ls)
             particle_vel(k,1:3,ld) = particle_vel(k,1:3,ls)
+            particle_temp(k, ld) = particle_temp(k, ls)
             particle_s(k,1:3,ld) = particle_s(k,1:3,ls)
         end do
         $:END_GPU_PARALLEL_LOOP()
@@ -1074,7 +1115,7 @@ contains
         integer :: k
 
         $:GPU_UPDATE(host='[lag_part_id, particle_pos, particle_posPrev, particle_vel, particle_rad, particle_mass, &
-                     & particle_seed, fqs_fluct]')
+                     & particle_seed, fqs_fluct, particle_temp]')
         $:GPU_UPDATE(host='[q_particles(part_q_idx%alphaf)%sf]')
 
         do k = 1, n_el_particles_loc
@@ -1259,7 +1300,8 @@ contains
         integer, allocatable :: dest(:), tag(:,:), src(:), tin(:,:)
 
         if (num_procs == 1) return
-        $:GPU_UPDATE(host='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, fluid_vel_at_particle, density_at_particle]')
+        $:GPU_UPDATE(host='[heat_rate, particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, &
+                     & fluid_vel_at_particle, density_at_particle]')
         call s_lag_reserve_send(n_lag_guest)
         allocate (dest(max(n_lag_guest, 1)), tag(2, max(n_lag_guest, 1)))
 #ifdef MFC_MPI
@@ -1274,6 +1316,8 @@ contains
             call MPI_Pack(fqs_fluct(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
             call MPI_Pack(fluid_vel_at_particle(k,1:3), 3, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
             call MPI_Pack(density_at_particle(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, MPI_COMM_WORLD, ierr)
+            if (particle_params%heat_transfer > 0) call MPI_Pack(heat_rate(k), 1, mpi_p, p_send_buff(offset), p_var_size, pos, &
+                & MPI_COMM_WORLD, ierr)
             ! tracers: the committed velocity is the fluid's (a guest's own committed state is stale on a step's last stage)
             if (particle_params%vel_model == 1) call MPI_Pack(particle_vel(k,1:3,1), 3, mpi_p, p_send_buff(offset), p_var_size, &
                 & pos, MPI_COMM_WORLD, ierr)
@@ -1291,12 +1335,14 @@ contains
             call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, fqs_fluct(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
             call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, fluid_vel_at_particle(k,1:3), 3, mpi_p, MPI_COMM_WORLD, ierr)
             call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, density_at_particle(k), 1, mpi_p, MPI_COMM_WORLD, ierr)
+            if (particle_params%heat_transfer > 0) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, heat_rate(k), 1, mpi_p, &
+                & MPI_COMM_WORLD, ierr)
             if (particle_params%vel_model == 1) call MPI_Unpack(p_recv_buff(offset), p_var_size, pos, particle_vel(k,1:3,1), 3, &
                 & mpi_p, MPI_COMM_WORLD, ierr)
         end do
 #endif
         n_lag_guest = 0
-        $:GPU_UPDATE(device='[particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, &
+        $:GPU_UPDATE(device='[heat_rate, particle_dposdt, particle_dveldt, particle_vel, f_p, fqs_fluct, particle_seed, &
                      & fluid_vel_at_particle, density_at_particle]')
 
     end subroutine s_particles_EL_return_guests

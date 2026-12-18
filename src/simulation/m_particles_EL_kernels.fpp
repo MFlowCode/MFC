@@ -74,11 +74,11 @@ contains
     end subroutine s_compute_gaussian_contribution
 
     !> Add one particle's contribution to the projected fields ind_start:ind_end with atomic updates.
-    subroutine s_gaussian_atomic(rad, vel, pos, force_p, gauSum, cell, updatedvar, ind_start, ind_end)
+    subroutine s_gaussian_atomic(rad, vel, pos, force_p, heat_rate, gauSum, cell, updatedvar, ind_start, ind_end)
 
         $:GPU_ROUTINE(function_name='s_gaussian_atomic',parallelism='[seq]', cray_inline=True)
 
-        real(wp), intent(in) :: rad, gauSum
+        real(wp), intent(in) :: rad, heat_rate, gauSum
         real(wp), intent(in), dimension(3) :: pos, vel, force_p
         integer, intent(in), dimension(3) :: cell
         type(scalar_field), dimension(:), intent(inout) :: updatedvar
@@ -150,7 +150,7 @@ contains
                         else if (field_ind == part_q_idx%SE) then
                             ! Work done on the particle leaves the gas (fp is the force on the gas): -F.u_p, so drag
                             ! dissipation stays in the gas as heat
-                            addFun = weight*(fp_x*vp_x + fp_y*vp_y + fp_z*vp_z)
+                            addFun = weight*(fp_x*vp_x + fp_y*vp_y + fp_z*vp_z - heat_rate)
                         end if
 
                         $:GPU_ATOMIC(atomic='update')
@@ -211,12 +211,54 @@ contains
 
     end subroutine s_interp_fluid_properties
 
+    !> Quasi-steady Nusselt number for a sphere. Gunn and Sun use the superficial Reynolds number.
+    function f_particle_nusselt(model, re_p, mach_p, mach_over_re, pr, solids) result(nu)
+
+        $:GPU_ROUTINE(parallelism='[seq]')
+        integer, intent(in)  :: model
+        real(wp), intent(in) :: re_p, mach_p, mach_over_re, pr, solids
+        real(wp)             :: nu, pr_third, phi, gas, re_mean, theta, blend, ratio
+
+        pr_third = pr**(1._wp/3._wp)
+        ! Rocflu limits the local solids fraction to 0.62 before forming Re_m.
+        phi = max(0._wp, min(solids, 0.62_wp))
+        gas = 1._wp - phi
+        re_mean = gas*re_p
+        select case (model)
+        case (1)  ! Stokes
+            nu = 2._wp
+        case (2)  ! Ranz-Marshall (1952)
+            nu = 2._wp + 0.6_wp*sqrt(re_p)*pr_third
+        case (3)  ! Gunn (1978)
+            nu = (7._wp - 10._wp*gas + 5._wp*gas**2)*(1._wp + 0.7_wp*re_mean**0.2_wp*pr_third) + (1.33_wp - 2.4_wp*gas &
+                  & + 1.2_wp*gas**2)*re_mean**0.7_wp*pr_third
+        case (4)  ! Fox, Rackett and Nicholls (1978)
+            nu = 2._wp*exp(-mach_p)/(1._wp + 17._wp*mach_over_re) + 0.495_wp*pr_third*re_p**0.55_wp*(1._wp &
+                           & + 0.5_wp*exp(-17._wp*mach_over_re))/1.5_wp
+        case (5)  ! Sun et al. (2015), equations 27 and 30
+            ! Below the fit range, hold the solids fraction at 0.1 but retain the local Re_m.
+            ratio = min(1._wp, phi/0.1_wp)
+            phi = max(phi, 0.1_wp)
+            gas = 1._wp - phi
+            nu = (-0.46_wp + 1.77_wp*gas + 0.69_wp*gas**2)/gas**3 + (1.37_wp - 2.4_wp*gas + 1.2_wp*gas**2)*re_mean**0.7_wp*pr_third
+            theta = 1._wp - 1.6_wp*phi*gas - 3._wp*phi*gas**4*exp(-re_mean**0.4_wp*phi)
+            nu = (pi/4._wp)*nu/theta
+            if (ratio < 1._wp) then
+                blend = ratio**2*(3._wp - 2._wp*ratio)
+                nu = blend*nu + (1._wp - blend)*(2._wp + 0.6_wp*sqrt(re_p)*pr_third)
+            end if
+        case default
+            nu = 0._wp
+        end select
+
+    end function f_particle_nusselt
+
     !> Force on one particle from quasi-steady drag, pressure gradient, added mass and drag fluctuations, and the added mass
     !! rmass_add that joins the particle inertia. The fluctuating force advances by a full time step only when advance_fluct (first
     !! RK stage); the other stages reuse it.
     subroutine s_get_particle_force(pos, rad, vel_p, mu_fluid, gamm, seed, fqsfluct, advance_fluct, cell, q_particles, fieldvars, &
                                     & rhs_old, wx, wy, wz, force, rmass_add, new_seed, new_fqsfluct, fluid_vel, fluid_rho, cson, &
-                                    & force_status, re_p, mach_p)
+                                    & force_status, re_p, mach_p, vol_frac)
         $:GPU_ROUTINE(parallelism='[seq]')
         real(wp), intent(in)                         :: rad, mu_fluid, gamm, fluid_rho, cson
         real(wp), dimension(3), intent(in)           :: pos
@@ -238,7 +280,7 @@ contains
         real(wp), dimension(3)                       :: v_rel, dp
         real(wp)                                     :: particle_diam, gas_mu, vmag
         real(wp)                                     :: slip_velocity_x, slip_velocity_y, slip_velocity_z, beta
-        real(wp)                                     :: vol_frac
+        real(wp), intent(out)                        :: vol_frac
         integer                                      :: dir, l
 
         ! Added pass params
@@ -298,7 +340,7 @@ contains
 
         v_rel = vel_p - fluid_vel
 
-        if (particle_params%qs_force > 0 .or. particle_params%added_mass_force > 0) then
+        if (particle_params%qs_force > 0 .or. particle_params%added_mass_force > 0 .or. particle_params%heat_transfer > 0) then
             ! Quasi-steady Drag Force Parameters
             slip_velocity_x = fluid_vel(1) - vel_p(1)
             slip_velocity_y = fluid_vel(2) - vel_p(2)

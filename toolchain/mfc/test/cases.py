@@ -4090,6 +4090,23 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # The only force that reads the projected velocity-squared fields
         cases.append(define_case_d(stack, ["Two-way Coupling", "qs_fluct_force"], fluct))
         cases.append(define_case_d(stack, ["Two-way Coupling", "qs_fluct_force", "2 MPI Ranks"], {**fluct, **mpi_grid}, ppn=2))
+        thermal = {
+            "fluid_pp(1)%eos": "ideal_gas",
+            "fluid_pp(1)%pi_inf": None,
+            "fluid_pp(1)%cv": 2.5,
+            "particle_pp%cp_particle": 4.0,
+            "particle_pp%T0_particle": 0.5,
+            "particle_params%added_mass_force": 0,
+            "particle_params%qs_force": 0,
+        }
+        if ndims == 2:
+            for model in range(1, 6):
+                params = {**thermal, "particle_params%heat_transfer": model}
+                if model == 1:
+                    params.update({**one_way, "particle_params%vel_model": 0})
+                cases.append(define_case_d(stack, ["Heat Transfer", f"model={model}"], params, restart_check=model == 3))
+        else:
+            cases.append(define_case_d(stack, ["Heat Transfer", "2 MPI Ranks"], {**thermal, **mpi_grid, "particle_params%heat_transfer": 2}, ppn=2))
         # Widest particle halo, and the widest interpolation stencil fd_order = 2 allows, across a rank boundary
         cases.append(define_case_d(stack, ["Two-way Coupling", "fd_order=4", "2 MPI Ranks"], {"fd_order": 4, **mpi_grid}, ppn=2))
         interp6 = {"particle_params%interpolation_order": 6, **mpi_grid}
