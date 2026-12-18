@@ -977,6 +977,7 @@ contains
                     if (lag_betaT_wrt) write (lag_unit, '(A17)', advance='no') 'betaT, '
                     if (lag_betaC_wrt) write (lag_unit, '(A17)', advance='no') 'betaC, '
                     if (lag_voidfrac_wrt) write (lag_unit, '(A17)', advance='no') 'voidFraction, '
+                    if (lag_temp_wrt) write (lag_unit, '(A17)', advance='no') 'temperature, '
                     write (lag_unit, '(A15)') 'time'
                 end if
 
@@ -1005,6 +1006,7 @@ contains
                         if (lag_betaC_wrt) write (lag_unit, '(E15.7, A)', advance='no') inputvals(20), ', '
                         ! Column 12: bubble radial velocity, or particle volume fraction for particles
                         if (lag_voidfrac_wrt) write (lag_unit, '(E15.7, A)', advance='no') inputvals(11), ', '
+                        if (lag_temp_wrt) write (lag_unit, '(E15.7, A)', advance='no') inputvals(13), ', '
                         write (lag_unit, '(E15.7)') time_real
                     end if
                 end do
@@ -1160,6 +1162,7 @@ contains
             if (lag_betaC_wrt) call s_write_lag_variable_to_formatted_database_file('part_betaC', t_step, betaC, nBub)
             ! Column 12 (rvel) holds the particle volume fraction for Lagrangian particles
             if (lag_voidfrac_wrt) call s_write_lag_variable_to_formatted_database_file('part_voidFraction', t_step, rvel, nBub)
+            if (lag_temp_wrt) call s_write_lag_variable_to_formatted_database_file('part_temperature', t_step, rmax, nBub)
 
             deallocate (bub_id, px, py, pz, ppx, ppy, ppz, vx, vy, vz, radius, rvel, rnot, rmax, rmin, dphidt, pressure, mv, mg, &
                         & betaT, betaC)
@@ -1212,6 +1215,7 @@ contains
             if (lag_betaT_wrt) call s_write_lag_variable_to_formatted_database_file('part_betaT', t_step)
             if (lag_betaC_wrt) call s_write_lag_variable_to_formatted_database_file('part_betaC', t_step)
             if (lag_voidfrac_wrt) call s_write_lag_variable_to_formatted_database_file('part_voidFraction', t_step)
+            if (lag_temp_wrt) call s_write_lag_variable_to_formatted_database_file('part_temperature', t_step)
         end if
 #endif
 

@@ -983,6 +983,7 @@ To newly start the simulation, set `n_start = 0`. To restart the simulation from
 | `lag_mg_wrt`            | Logical | Add the bubble gas mass to the database file |
 | `lag_betaT_wrt`         | Logical | Add the bubble heat flux model coefficient to the database file |
 | `lag_betaC_wrt`         | Logical | Add the bubble mass flux model coefficient to the database file |
+| `lag_temp_wrt`          | Logical | Write particle temperature in K when heat transfer is enabled |
 | `lag_voidfrac_wrt`      | Logical | Add the particle volume fraction in the host cell to the database file (`particles_lagrange` only) |
 
 The table lists formatted database output parameters, which define the output variables, the output file types and data formats, and the options for post-processing.
@@ -1326,6 +1327,10 @@ where `thermal = 1`, `2`, and `3` correspond to no heat transfer (adiabatic gas 
 | Parameter                                 | Type    | Description                                                         |
 | ---:                                      | :---:   | :---                                                                |
 | `particles_lagrange`                      | Logical | Lagrangian solid particle model switch                              |
+| `particle_pp%%cp_particle`                | Real    | Particle specific heat in J/(kg K)                                  |
+| `particle_pp%%T0_particle`                | Real    | Initial temperature of every particle in K                          |
+| `particle_params%%heat_transfer`          | Integer | 0 off (default), 1 Stokes, 2 Ranz-Marshall, 3 Gunn, 4 Fox, 5 Sun    |
+| `particle_params%%Pr`                     | Real    | Gas Prandtl number (default 0.70)                                   |
 | `particle_pp%%rho0ref_particle`           | Real    | Particle material density                                           |
 | `particle_params%%nparticles_glb`         | Integer | Global number of particles                                          |
 | `particle_params%%input_path`             | String  | Path to the particle input file (default: `input/particles.dat`)    |
@@ -1354,6 +1359,14 @@ where `thermal = 1`, `2`, and `3` correspond to no heat transfer (adiabatic gas 
 - `input_path` Path to the particle input file, in which each row specifies one particle, with columns `x  y  z  u  v  w  radius`. Any extra columns are ignored.
 
 - `qs_force` selects the quasi-steady drag correlation: Gidaspow \cite Gidaspow1994, Parmar et al. \cite Parmar2010 with the volume-fraction correction of \cite Sangani1991, or Osnes et al. \cite Osnes2023, whose Loth et al. \cite Loth2021 single-particle drag uses the continuous reformulation of \cite Daoud2026. In inviscid cases without chemistry, the drag viscosity of fluid $i$ is `mu_ref(i)`, corrected with Sutherland's law when `suth(i)` is given.
+
+- For quasi-steady heat exchange, set `particle_params%%heat_transfer` to a nonzero model and supply positive `particle_pp%%cp_particle` and `particle_pp%%T0_particle`. The seven columns of the particle file stay unchanged. Use one nonreacting gas with `fluid_pp(1)%%eos = "ideal_gas"`, positive `cv` and the usual MFC input \f$1/(\gamma-1)\f$ for `gamma`. The model uses the drag viscosity even when drag is off. Set `mu_ref(1)` for inviscid cases.
+
+- A particle gains power \f$Q_p=\pi d_p (\mu_f \gamma c_{v,f}/Pr) Nu (T_f-T_p)\f$ and evolves according to \f$m_p c_{p,p} dT_p/dt=Q_p\f$, including at zero slip and with fixed positions. Two-way and four-way coupling deposit \f$-Q_p\f$ in the gas. Collisions do not exchange heat. Resolve the thermal relaxation time \f$m_p c_{p,p}/(\pi d_p k_f Nu)\f$ with the explicit time step.
+
+- Choose Stokes (\f$Nu=2\f$), Ranz-Marshall \cite RanzMarshall1952, Gunn \cite Gunn1978, Fox \cite Fox1978 or Sun \cite Sun2015. Following Rocflu, Gunn and Sun use \f$Re_m=(1-\alpha_p)Re_p\f$ with the solids fraction limited to 0.62. Below 0.1, Sun blends smoothly into Ranz-Marshall. The Sun fit covers \f$0.1\leq\alpha_p\leq0.5\f$ and \f$1\leq Re_m\leq100\f$.
+
+- With heat transfer on, `write_particles` appends temperature in K to the evolution file. Set `lag_temp_wrt = T` for temperature in Lagrangian text or Silo output. A thermal restart requires a checkpoint written with heat transfer enabled.
 
 - `qs_fluct_force` adds the stochastic quasi-steady force fluctuations of \cite Osnes2023 and \cite Lattanzi2022, which are advanced once per time step as an Ornstein-Uhlenbeck process whose relaxation rate uses the radial distribution function of \cite MaAhmadi1986. `qs_fluct_force` needs a quasi-steady drag model (`qs_force > 0`).
 

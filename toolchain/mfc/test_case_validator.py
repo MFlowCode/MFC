@@ -1513,6 +1513,18 @@ class TestParticlesLagrange(ConstraintTestCase):
             self.assertRejects({**PARTICLES, flag: "T"}, f"{flag} is a bubble output")
         self.assertAccepts({**PARTICLES, "lag_rad_wrt": "T", "lag_vel_wrt": "T", "lag_voidfrac_wrt": "T"})
 
+    def test_particle_heat_transfer(self):
+        params = {**PARTICLES, "particle_pp%cp_particle": 840.0, "particle_pp%T0_particle": 296.4, "fluid_pp(1)%cv": 717.5, "particle_params%qs_force": 0}
+        params.pop("fluid_pp(1)%pi_inf")
+        params["fluid_pp(1)%eos"] = CONSTRAINTS["fluid_pp(1)%eos"]["names"]["ideal_gas"]
+        for model in range(1, 6):
+            params["particle_params%heat_transfer"] = model
+            self.assertAccepts(params)
+        for key in ("particle_pp%cp_particle", "particle_pp%T0_particle", "fluid_pp(1)%cv", "particle_params%Pr", "particle_params%mu_ref(1)"):
+            self.assertRejects({**params, key: 0.0}, "must be positive")
+        self.assertRejects({**params, "particle_params%heat_transfer": 6}, "heat_transfer must be")
+        self.assertRejects({**params, "num_fluids": 2}, "one nonreacting ideal gas")
+
     def test_rho0ref_particle_positive(self):
         params = {k: v for k, v in PARTICLES.items() if k != "particle_pp%rho0ref_particle"}
         self.assertRejects(params, "rho0ref_particle must be positive")

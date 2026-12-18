@@ -558,6 +558,8 @@ module m_derived_types
 
     !> Physical parameters for Lagrangian solid particles
     type subgrid_particle_physical_parameters
+        real(wp) :: cp_particle       !< Particle specific heat [J/(kg K)]
+        real(wp) :: T0_particle       !< Initial particle temperature [K]
         real(wp) :: rho0ref_particle  !< Reference particle density
     end type subgrid_particle_physical_parameters
 
@@ -711,6 +713,8 @@ module m_derived_types
         logical                             :: write_particles  !< Write files to track the particle evolution each time step
         integer                             :: nparticles_glb  !< Global number of particles
         integer                             :: vel_model  !< Particle motion. 0: fixed in space, 1: tracer, 2: Newton's second law
+        integer                             :: heat_transfer  !< Quasi-steady heat transfer model (0 disables exchange)
+        real(wp)                            :: Pr  !< Gas Prandtl number
         integer                             :: qs_force  !< Quasi-steady drag. 0: off, 1: Gidaspow, 2: Parmar, 3: Osnes
         logical                             :: qs_fluct_force  !< Quasi-steady fluctuation force
         logical                             :: pressure_gradient_force  !< Pressure gradient force
