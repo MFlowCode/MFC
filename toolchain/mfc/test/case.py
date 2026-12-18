@@ -653,6 +653,8 @@ def input_bubbles_lagrange(self):
         copy_input_lagrange("/3D_lagrange_shbubcollapse", f"{self.get_dirpath()}")
     elif "cloud under block" in self.trace:
         write_input_file(self.get_dirpath(), "lag_bubbles.dat", lag_cloud_bubbles())
+    elif "Landing on Faces" in self.trace:
+        create_input_face_bubbles(self.get_dirpath(), self.params["x_domain%beg"])
     else:
         create_input_lagrange(f"{self.get_dirpath()}")
 
@@ -671,7 +673,7 @@ def input_particles(self):
     elif "Dense Lattice" in trace:
         create_input_lattice_particles(self.get_dirpath())
     elif "Landing on Faces" in trace:
-        create_input_face_particles(self.get_dirpath())
+        create_input_face_particles(self.get_dirpath(), self.params["x_domain%beg"])
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
     elif "cloud under block" in trace:
@@ -793,13 +795,26 @@ def create_input_collision_particles(path_test: str):
 PARTICLE_FACE_TEST_COUNT = 4
 
 
-def create_input_face_particles(path_test: str):
+def create_input_face_particles(path_test: str, x_beg: float):
     """Write PARTICLE_FACE_TEST_COUNT 2D particles one step of dt = 2^-8 at speed 2 before a face. These powers of two are exact, so
-    three land to the last bit on the x = 0.5 rank face, the x = 1 periodic face and the y = 1 wall; the fourth lands 2^-60 below
-    x = 0, which the shift by the domain length rounds to x = 1."""
+    three land to the last bit on the x = 1 periodic face, the y = 1 wall and, for x_beg = 0, the rank face in the middle; the fourth
+    lands 2^-55 below x_beg, which the shift by the domain length rounds to x = 1."""
     step = 2.0**-7
-    rows = [(0.5 - step, 0.2, 2.0, 0.0), (1.0 - step, 0.4, 2.0, 0.0), (0.7, 1.0 - step, 0.0, 2.0), (step - 2.0**-60, 0.6, -2.0, 0.0)]
+    rows = [(x_beg + 0.5 * (1.0 - x_beg) - step, 0.2, 2.0, 0.0), (1.0 - step, 0.4, 2.0, 0.0)]
+    rows += [(x_beg + 0.7 * (1.0 - x_beg), 1.0 - step, 0.0, 2.0), (x_beg + step - 2.0**-55, 0.6, -2.0, 0.0)]
     write_input_file(path_test, "particles.dat", "".join(f"{x!r} {y!r} 0.0 {u!r} {v!r} 0.0 5.0e-3\n" for x, y, u, v in rows))
+
+
+# Number of bubbles create_input_face_bubbles writes
+BUBBLE_FACE_TEST_COUNT = 3
+
+
+def create_input_face_bubbles(path_test: str, x_beg: float):
+    """Write BUBBLE_FACE_TEST_COUNT 2D bubbles one step of dt = 2^-20 at speed 1 before a face: they land on the rank face in the
+    middle (to the last bit for x_beg = 0), on the x = 1 periodic face and 2^-55 below x_beg."""
+    step = 2.0**-20
+    rows = [(x_beg + 0.5 * (1.0 - x_beg) - step, 0.2, 1.0), (1.0 - step, 0.4, 1.0), (x_beg + step - 2.0**-55, 0.6, -1.0)]
+    write_input_file(path_test, "lag_bubbles.dat", "".join(f"{x!r} {y!r} 0.0 {u!r} 0.0 0.0 8.0e-3 0.0\n" for x, y, u in rows))
 
 
 # Number of particles create_input_lattice_particles writes

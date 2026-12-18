@@ -387,9 +387,6 @@ contains
             wrap_loc = -1
         else if (bc_end == BC_PERIODIC .and. pos >= hi .and. pos_prev <= hi) then
             wrap_loc = 1
-        else if (pos == hi .and. pos_prev >= hi) then
-            ! received from just below the lower periodic face: the shift by the domain length rounded up to hi
-            pos = inside_hi
         else if (.not. (pos >= lo .and. pos < hi)) then
             keep = 0
         end if
@@ -440,15 +437,15 @@ contains
         integer, intent(in)                       :: n_loc
         integer, dimension(:,:), intent(in)       :: wrap_loc
         real(wp), dimension(:,:,:), intent(inout) :: pos, pos_prev
-        real(wp)                                  :: offset
-        integer                                   :: k, i
+        integer                                   :: k, i, q
 
         do k = 1, n_loc
             do i = 1, num_dims
                 if (wrap_loc(k, i) /= 0) then
-                    offset = real(wrap_loc(k, i), wp)*(glb_bounds(i)%end - glb_bounds(i)%beg)
-                    pos(k, i,1:2) = pos(k, i,1:2) - offset
-                    pos_prev(k, i,1:2) = pos_prev(k, i,1:2) - offset
+                    do q = 1, 2
+                        pos(k, i, q) = f_shift_periodic(pos(k, i, q), i, wrap_loc(k, i))
+                        pos_prev(k, i, q) = f_shift_periodic(pos_prev(k, i, q), i, wrap_loc(k, i))
+                    end do
                 end if
             end do
         end do

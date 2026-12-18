@@ -898,7 +898,7 @@ contains
         integer, intent(in)  :: k
         integer, intent(out) :: keep
         integer              :: dir, q, wrap_loc
-        real(wp)             :: shift, wall_offset
+        real(wp)             :: wall_offset
 
         keep = 1
         ! with contacts the mirror force pushes the particle back, which needs overlap, so only mirror a crossed center
@@ -910,10 +910,9 @@ contains
                                               & wrap_loc)
             ! a periodic face this rank spans alone: move the particle to the opposite side on both time levels
             if (wrap_loc /= 0) then
-                shift = real(wrap_loc, wp)*(glb_bounds(dir)%end - glb_bounds(dir)%beg)
                 do q = 1, 2
-                    particle_pos(k, dir, q) = particle_pos(k, dir, q) - shift
-                    particle_posPrev(k, dir, q) = particle_posPrev(k, dir, q) - shift
+                    particle_pos(k, dir, q) = f_shift_periodic(particle_pos(k, dir, q), dir, wrap_loc)
+                    particle_posPrev(k, dir, q) = f_shift_periodic(particle_posPrev(k, dir, q), dir, wrap_loc)
                 end do
             end if
         end do
@@ -1191,12 +1190,9 @@ contains
         if (halo) then
             if (has_beg .and. f_within_cell_of_face(particle_pos(k, dir, 2), dir, -1)) side = -1
             if (has_end .and. f_within_cell_of_face(particle_pos(k, dir, 2), dir, 1)) side = 1
-        else if (has_beg .and. particle_posPrev(k, dir, 2) >= pcomm_coords(dir)%beg .and. particle_pos(k, dir, &
-                 & 2) < pcomm_coords(dir)%beg) then
-            side = -1
-        else if (has_end .and. particle_posPrev(k, dir, 2) <= pcomm_coords(dir)%end .and. particle_pos(k, dir, &
-                 & 2) >= pcomm_coords(dir)%end) then
-            side = 1
+        else
+            if (has_beg .and. f_crosses_rank_face(particle_posPrev(k, dir, 2), particle_pos(k, dir, 2), dir, -1)) side = -1
+            if (has_end .and. f_crosses_rank_face(particle_posPrev(k, dir, 2), particle_pos(k, dir, 2), dir, 1)) side = 1
         end if
 
     end function f_send_side
@@ -1224,11 +1220,11 @@ contains
 
         logical, intent(in)                  :: halo
         integer, intent(out)                 :: n_recv
-        integer                              :: k, l, q, slot, dir, sx, sy, sz, n_send, n_stored
+        integer                              :: k, l, q, slot, dir, side, sx, sy, sz, n_send, n_stored
         integer, dimension(MAX_NEIGHBORS)    :: counts, next_slot
         integer, dimension(MAX_NEIGHBORS, 3) :: offsets
         logical, dimension(3)                :: has_beg, has_end
-        real(wp), dimension(3)               :: wrap_lo, wrap_hi, wrap_length
+        real(wp), dimension(3)               :: wrap_lo, wrap_hi
 
         offsets = neighbor_list
         has_beg = nidx(:)%beg == -1
@@ -1303,16 +1299,14 @@ contains
         ! a particle from across a periodic boundary arrives a domain length away
         wrap_lo = -huge(1._wp)
         wrap_hi = huge(1._wp)
-        wrap_length = 0._wp
         #:for D, CB, N in [(1, 'x_cb', 'm'), (2, 'y_cb', 'n'), (3, 'z_cb', 'p')]
             if (num_dims >= ${D}$ .and. periodic_bc(${D}$)) then
                 wrap_lo(${D}$) = ${CB}$(-1 - buff_size)
                 wrap_hi(${D}$) = ${CB}$(${N}$ + buff_size)
-                wrap_length(${D}$) = glb_bounds(${D}$)%end - glb_bounds(${D}$)%beg
             end if
         #:endfor
 
-        $:GPU_PARALLEL_LOOP(private='[k, q, slot, dir]', copyin='[n_stored, wrap_lo, wrap_hi, wrap_length]')
+        $:GPU_PARALLEL_LOOP(private='[k, q, slot, dir, side]', copyin='[n_stored, wrap_lo, wrap_hi]')
         do slot = 1, n_recv
             k = n_stored + slot
             #:for C, VAR in enumerate(PARTICLE_REALS, 1)
@@ -1322,17 +1316,14 @@ contains
             lag_part_id(k, 2) = k
             particle_seed(k) = recv_ints(2, slot)
             do dir = 1, num_dims
-                if (particle_pos(k, dir, 2) > wrap_hi(dir)) then
-                    do q = 1, 2
-                        particle_pos(k, dir, q) = particle_pos(k, dir, q) - wrap_length(dir)
-                        particle_posPrev(k, dir, q) = particle_posPrev(k, dir, q) - wrap_length(dir)
-                    end do
-                else if (particle_pos(k, dir, 2) < wrap_lo(dir)) then
-                    do q = 1, 2
-                        particle_pos(k, dir, q) = particle_pos(k, dir, q) + wrap_length(dir)
-                        particle_posPrev(k, dir, q) = particle_posPrev(k, dir, q) + wrap_length(dir)
-                    end do
-                end if
+                side = 0
+                if (particle_pos(k, dir, 2) > wrap_hi(dir)) side = 1
+                if (particle_pos(k, dir, 2) < wrap_lo(dir)) side = -1
+                if (side == 0) cycle
+                do q = 1, 2
+                    particle_pos(k, dir, q) = f_shift_periodic(particle_pos(k, dir, q), dir, side)
+                    particle_posPrev(k, dir, q) = f_shift_periodic(particle_posPrev(k, dir, q), dir, side)
+                end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()

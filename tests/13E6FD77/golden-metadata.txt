@@ -1,44 +1,10 @@
-This file was created on 2026-12-16 10:24:50.429497.
+This file was created on 2026-12-18 11:36:00.760470.
 
 mfc.sh:
 
-    Invocation: test --generate -j 4 --only 13E6FD77 55B1A758
+    Invocation: test -j 2 --no-build --generate --only 13E6FD77
     Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        d1c7b9f9233fc960b0d25b0f0e6c09a02f8fcf8b on el-boundary-transfer (dirty)
-
-post_process:
-
-    CMake Configuration:
-    
-        CMake v4.4.4 on MAE-RYX75DJ.local
-    
-        C       : AppleClang v21.0.0.21000101 (/usr/bin/cc)
-        Fortran : GNU v16.2.0 (/opt/homebrew/bin/gfortran)
-    
-        PRE_PROCESS   : OFF
-        SIMULATION    : OFF
-        POST_PROCESS  : ON
-        SYSCHECK      : OFF
-        DOCUMENTATION : OFF
-        ALL           : OFF
-    
-        MPI     : ON
-        OpenACC : OFF
-        OpenMP  : OFF
-    
-        Fypp    : /Users/TDAOUD/code_merge/MFC-el-boundary/build/venv/bin/fypp
-        Doxygen : 
-    
-        Build Type : Release
-    
-    Configuration Environment:
-    
-        CC       : 
-        CXX      : 
-        FC       : 
-        OMPI_CC  : 
-        OMPI_CXX : 
-        OMPI_FC  : 
+    Git:        8d164629fd4663dab49b360bf5100d4abd745dbf on HEAD (dirty)
 
 syscheck:
 
@@ -60,16 +26,16 @@ syscheck:
         OpenACC : OFF
         OpenMP  : OFF
     
-        Fypp    : /Users/TDAOUD/code_merge/MFC-el-boundary/build/venv/bin/fypp
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
     
     Configuration Environment:
     
-        CC       : 
-        CXX      : 
-        FC       : 
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
@@ -94,16 +60,16 @@ pre_process:
         OpenACC : OFF
         OpenMP  : OFF
     
-        Fypp    : /Users/TDAOUD/code_merge/MFC-el-boundary/build/venv/bin/fypp
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
     
     Configuration Environment:
     
-        CC       : 
-        CXX      : 
-        FC       : 
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 
@@ -128,16 +94,50 @@ simulation:
         OpenACC : OFF
         OpenMP  : OFF
     
-        Fypp    : /Users/TDAOUD/code_merge/MFC-el-boundary/build/venv/bin/fypp
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
         Doxygen : 
     
         Build Type : Release
     
     Configuration Environment:
     
-        CC       : 
-        CXX      : 
-        FC       : 
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+post_process:
+
+    CMake Configuration:
+    
+        CMake v4.4.4 on MAE-RYX75DJ.local
+    
+        C       : AppleClang v21.0.0.21000101 (/usr/bin/cc)
+        Fortran : GNU v16.2.0 (/opt/homebrew/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : ON
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
         OMPI_CC  : 
         OMPI_CXX : 
         OMPI_FC  : 

@@ -8,6 +8,7 @@ from mfc import common
 from ..state import ARG
 from .case import (
     BASE_CFG,
+    BUBBLE_FACE_TEST_COUNT,
     LAG_CLOUD_BLOCK,
     LAG_CLOUD_COUNT,
     PARTICLE_COLLISION_TEST_COUNT,
@@ -65,6 +66,9 @@ from .convergence import (
 # Fractions of a cell that move a body off the grid's faces, centre lines and mirror lines: a body placed on one makes
 # round-off pick a branch (stencil, upwind side, contact direction), so compilers differ by far more than round-off.
 _OFF_X, _OFF_Y = 0.1371, 0.2913
+
+# x in [0.2, 1] for the 2D tests: its length rounds up in double precision
+SHIFTED_X_DOMAIN = {"x_domain%beg": 0.2, **{f"patch_icpp({i})%{v}": val for i in (1, 2, 3) for v, val in (("x_centroid", 0.6), ("length_x", 0.8))}}
 
 
 def _ib_off_grid(case: dict) -> None:
@@ -4156,6 +4160,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             faces.update({"particle_params%added_mass_force": 0, "m": 63, "n": 31, "dt": 2.0**-8, "t_step_stop": 5, "t_step_save": 5})
             cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces"], faces))
             cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "2 MPI Ranks"], faces, ppn=2))
+            # The length of [0.2, 1] rounds up, so a shift by it takes a particle on the upper face below the lower one
+            shifted = {**faces, **SHIFTED_X_DOMAIN}
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "Shifted Domain"], shifted))
+            cases.append(define_case_d(stack, ["Four-way Coupling", "Landing on Faces", "Shifted Domain", "2 MPI Ranks"], shifted, ppn=2))
         if ndims == 3:
             # Two jittered FCC blocks at rest in still gas with periodic boundaries, up to 12 contacts per particle: on 2 ranks one
             # block crosses the rank face and the other the periodic corner, and their spread makes the bin cap bind
@@ -4275,6 +4283,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         stack.push("adap_dt=T", {"adap_dt": "T"})
 
                     cases.append(define_case_d(stack, "", {}))
+                    if len(dim_info[0]) == 2 and coupling_method == 1 and adap_dt == "F":
+                        # Bubbles landing on a rank face and both periodic faces, also of a domain whose length rounds up
+                        faces = {"lag_params%nBubs_glb": BUBBLE_FACE_TEST_COUNT, "lag_params%vel_model": 2, "fd_order": 2}
+                        faces.update({f"bc_{d}%{e}": -1 for d in "xy" for e in ("beg", "end")})
+                        faces.update({"acoustic_source": "F", "m": 63, "n": 31, "dt": 2.0**-20, "t_step_stop": 5, "t_step_save": 5})
+                        cases.append(define_case_d(stack, "Landing on Faces -> 2 MPI Ranks", faces, ppn=2))
+                        faces.update(SHIFTED_X_DOMAIN)
+                        cases.append(define_case_d(stack, "Landing on Faces -> Shifted Domain", faces))
+                        cases.append(define_case_d(stack, "Landing on Faces -> Shifted Domain -> 2 MPI Ranks", faces, ppn=2))
                     # AMR block clear of the bubble cloud; EL alphas prolong without the sum-to-one closure.
                     # Known: post-detected NaN on the NVHPC 24.1/24.3 compat lanes only (non-gating).
                     if len(dim_info[0]) == 2 and coupling_method == 2:
