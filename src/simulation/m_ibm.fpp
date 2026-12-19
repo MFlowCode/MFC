@@ -687,23 +687,26 @@ contains
 
     end subroutine s_compute_ghost_point_pressure
 
-    subroutine s_compute_ghost_point_velocity(gp, gp_patch_id, radial_vector, vel_IP, pres_IP, dh, vel_GP, q_prim_vf, wf)
+    subroutine s_compute_ghost_point_velocity(gp, gp_patch_id, radial_vector, vel_IP, pres_IP, dh, vel_stefan, vel_GP, q_prim_vf, &
+        & wf)
 
         $:GPU_ROUTINE(parallelism='[seq]')
 
-        type(ghost_point), intent(in) :: gp
-        integer, intent(in) :: gp_patch_id
+        type(ghost_point), intent(in)      :: gp
+        integer, intent(in)                :: gp_patch_id
         real(wp), dimension(3), intent(in) :: radial_vector, vel_IP
-        real(wp), intent(in) :: pres_IP
-        real(wp), intent(in) :: dh  !< h_IP - h_GP of a slip ghost (ib_slip_ccst); 0 where it does not apply
-        real(wp), dimension(3), intent(out) :: vel_GP
-        type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf  !< Probed by the quadratic fill
-        type(wall_fill), intent(in) :: wf
-        real(wp), dimension(3) :: norm, vel_norm_IP, vel_w, u_t
-        real(wp), dimension(3) :: vel_1, vel_2  !< Velocity at the wall fill's two probes
-        real(wp) :: ut2, ut2_g
-        real(wp) :: buf
-        integer :: q  !< Iterator variable
+        real(wp), intent(in)               :: pres_IP
+        real(wp), intent(in)               :: dh  !< h_IP - h_GP of a slip ghost (ib_slip_ccst); 0 where it does not apply
+        !> Gas velocity at the wall from a reacting surface's net mass flux, mdot/rho_s along the outward normal; zero elsewhere
+        real(wp), dimension(3), intent(in)                  :: vel_stefan
+        real(wp), dimension(3), intent(out)                 :: vel_GP
+        type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf     !< Probed by the quadratic fill
+        type(wall_fill), intent(in)                         :: wf
+        real(wp), dimension(3)                              :: norm, vel_norm_IP, vel_w, u_t
+        real(wp), dimension(3)                              :: vel_1, vel_2  !< Velocity at the wall fill's two probes
+        real(wp)                                            :: ut2, ut2_g
+        real(wp)                                            :: buf
+        integer                                             :: q             !< Iterator variable
 
         ! Calculate velocity of ghost cell; the body's motion is evaluated at the wall point, not the ghost point
         vel_w = f_wall_velocity(gp_patch_id, f_wall_point(gp, radial_vector))
@@ -731,6 +734,8 @@ contains
         ! Burning/injecting surface: superimpose wall-normal (outward) blowing on the
         ! ghost velocity so the immersed surface transpires/injects gas into the flow.
         vel_GP = vel_GP + f_blowing_velocity(gp, gp_patch_id, radial_vector, pres_IP)
+        ! Reacting surface: the Stefan velocity is part of the wall value, so the fills below pass through it
+        vel_GP = vel_GP + vel_stefan
 
         if (wf%tier < 3) then
             ! Quadratic profile through the wall value and the two probes. The ghost value is what enforces no-slip in the solve,
@@ -799,6 +804,7 @@ contains
         ! Primitive variables at the image point associated with a ghost point, interpolated from surrounding fluid cells.
 
         real(wp), dimension(3) :: vel_g  !< Velocity of GP
+        real(wp), dimension(3) :: vel_sw  !< Stefan velocity at the wall of a converged reacting surface; zero elsewhere
         real(wp), dimension(3) :: vel_b  !< injection port's blowing velocity; 3D cylindrical: Cartesian velocity before rotation
         real(wp), dimension(3) :: radial_vector  !< vector from centroid to ghost point
         real(wp)               :: nbub
@@ -860,8 +866,8 @@ contains
                                 & norm, buf, radial_vector, j, k, l, q, qv_K, c_IP, nbub, patch_id, Ys_IP, W_species, T_IP, &
                                 & mw_IP, e_IP, Ys_g, Ys_s, T_s, T_g, T_adv, mw_s, mw_g, rho_s, rho_g, mdot_s, v_stefan, d, &
                                 & surface_converged, vel_sum_g, E_ghost, alpha_q, alpha_rho_q, e_q, mdot_k, h_w, e_s, nrm_l, wf, &
-                                & h_IP, dh_ccst, p_ratio, use_ccst, inj_gp]', reduction='[[nf1, nf2, nf3]]', reductionOp='[+]', &
-                                & copy='[n_not_converged, n_ill_posed]', firstprivate='[cv, nc]', present='[ghost_points]')
+                                & h_IP, dh_ccst, p_ratio, use_ccst, inj_gp, vel_sw]', reduction='[[nf1, nf2, nf3]]', &
+                                & reductionOp='[+]', copy='[n_not_converged, n_ill_posed]', firstprivate='[cv, nc]', present='[ghost_points]')
             do i = 1, num_gps
                 if (record_surface) gp_surf(1, i) = 0._wp
                 ghost_points(i)%T_cond = T_cond_unset
@@ -1077,14 +1083,17 @@ contains
                     if (wf%tier == 2) nf2 = nf2 + 1
                     if (wf%tier == 3) nf3 = nf3 + 1
                 end if
-                call s_compute_ghost_point_velocity(gp, patch_id, radial_vector, vel_IP, pres_IP, dh_ccst, vel_g, q_prim_vf, wf)
-
+                ! The Stefan velocity enters as part of the wall value, before the quadratic or linear fill, as an injection port's
+                ! blowing does. Added after the fill, it would imply a wall velocity of S/L0, L0 being the fill's wall weight.
+                vel_sw = 0._wp
                 if (chemistry .and. patch_ib(patch_id)%inj_species == 0 .and. patch_ib(patch_id)%surface_reaction == 1 &
                     & .and. surface_converged) then
                     norm(1:3) = gp%levelset_norm
                     buf = sqrt(sum(norm**2))
-                    if (buf > 0._wp) vel_g = vel_g + v_stefan*norm/buf
+                    if (buf > 0._wp) vel_sw = v_stefan*norm/buf
                 end if
+                call s_compute_ghost_point_velocity(gp, patch_id, radial_vector, vel_IP, pres_IP, dh_ccst, vel_sw, vel_g, &
+                                                    & q_prim_vf, wf)
 
                 ! ib_flux_wall without chemistry: an injection port's faces carry the injected fluid, at their Riemann velocity
                 ! (m_riemann_solver_hllc), with the enthalpy of the ghost state and the wall's blowing velocity; every other wall
