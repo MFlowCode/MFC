@@ -37,6 +37,7 @@ module m_start_up
     use m_bubbles_EL
     use m_particles_EL
     use m_euler_lagrange
+    use m_load_balance, only: s_balance_rank_cuts
     use ieee_arithmetic
     use m_helper_basic
     use m_helper
@@ -884,6 +885,9 @@ contains
         logical                               :: amr_restored
 
         call s_initialize_global_parameters_module()
+        @:PROHIBIT((bubbles_lagrange .or. particles_lagrange) .and. num_procs > 1 .and. (minval([m, &
+                   & n]) + 1 < buff_size .or. (num_dims == 3 .and. p + 1 < buff_size)), &
+                   & "A rank is narrower than the halo: use fewer ranks")
         ! Start time; a CFL-mode restart replaces the nominal t_save*n_start with the saved time (IB runs: s_read_ib_restart_data)
         if (cfl_dt) then
             mytime = t_save*n_start
@@ -1070,7 +1074,8 @@ contains
     !> Set up the MPI execution environment, bind GPUs, and decompose the computational domain
     impure subroutine s_initialize_mpi_domain
 
-        integer :: ierr
+        integer              :: ierr
+        integer, allocatable :: cuts_x(:), cuts_y(:), cuts_z(:)
 
 #ifdef MFC_GPU
         real(wp) :: starttime, endtime
@@ -1141,11 +1146,60 @@ contains
 
         call s_initialize_parallel_io()
 
-        call s_mpi_decompose_computational_domain(write_silo_ghost_offsets=.false., adjust_local_domains=.false.)
+        call s_read_rank_cuts(cuts_x, cuts_y, cuts_z)
+        if (particles_lagrange .and. .not. allocated(cuts_x) .and. merge(n_start, t_step_start, &
+            & cfl_dt) == 0 .and. num_procs > 1 .and. parallel_io .and. .not. (amr .or. bc_io .or. file_per_process &
+            & .or. proj_method)) then
+            call s_balance_rank_cuts(cuts_x, cuts_y, cuts_z)
+        end if
+        call s_mpi_decompose_computational_domain(write_silo_ghost_offsets=.false., adjust_local_domains=.false., cuts_x=cuts_x, &
+            & cuts_y=cuts_y, cuts_z=cuts_z)
 
         bc = bc_xyz_info(bc_x, bc_y, bc_z)
 
     end subroutine s_initialize_mpi_domain
+
+    !> Read the first cell of each rank along x, y and z for a Lagrangian run: from rank_cuts.dat on a fresh start, and from the
+    !! file s_write_rank_cuts saved on a restart. One line of rank counts, then one line of cuts per direction, from 0 to the number
+    !! of cells. The cuts stay unallocated if the file does not exist.
+    impure subroutine s_read_rank_cuts(cuts_x, cuts_y, cuts_z)
+
+        integer, allocatable, dimension(:), intent(out) :: cuts_x, cuts_y, cuts_z
+        character(LEN=path_len + 2*name_len)            :: file_loc
+        integer                                         :: iunit, save_count, n_ranks(3), n_cells(3)
+        real(wp)                                        :: qtime
+        logical                                         :: file_exist
+
+        if (.not. (bubbles_lagrange .or. particles_lagrange)) return
+
+        call s_get_lag_restart_point(save_count, qtime)
+        if (save_count == 0) then
+            file_loc = trim(case_dir) // '/rank_cuts.dat'
+        else
+            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data' // trim(mpiiofs) // 'rank_cuts_', save_count, '.dat'
+        end if
+        inquire (FILE=trim(file_loc), EXIST=file_exist)
+        if (.not. file_exist) return
+
+        @:PROHIBIT(amr .or. bc_io .or. file_per_process .or. .not. parallel_io, &
+                   & "Rank cuts from a file need parallel_io, and no AMR, boundary patches or file_per_process")
+
+        open (newunit=iunit, file=trim(file_loc), status='old', action='read')
+        read (iunit, *) n_ranks
+        @:PROHIBIT(product(n_ranks) /= num_procs, "The rank cuts file is for another number of ranks")
+        allocate (cuts_x(0:n_ranks(1)), cuts_y(0:n_ranks(2)), cuts_z(0:n_ranks(3)))
+        read (iunit, *) cuts_x
+        read (iunit, *) cuts_y
+        read (iunit, *) cuts_z
+        close (iunit)
+
+        n_cells = [m_glb, n_glb, p_glb] + 1
+        #:for D, CUTS in [(1, 'cuts_x'), (2, 'cuts_y'), (3, 'cuts_z')]
+            @:PROHIBIT(${CUTS}$(0) /= 0 .or. ${CUTS}$(n_ranks(${D}$)) /= n_cells(${D}$), &
+                       & "${CUTS}$ must run from 0 to the number of cells")
+        #:endfor
+
+    end subroutine s_read_rank_cuts
 
     !> Transfer initial conservative variable and model parameter data to the GPU device
     subroutine s_initialize_gpu_vars

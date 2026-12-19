@@ -2521,9 +2521,46 @@ contains
 
         call MPI_FILE_CLOSE(ifile, ierr)
         call MPI_TYPE_FREE(view, ierr)
+
+        call s_write_rank_cuts(t_step)
 #endif
 
     end subroutine s_write_lag_restart
+
+    !> Write restart_data/rank_cuts_<t_step>.dat, the first cell of each rank along x, y and z, for s_read_rank_cuts.
+    impure subroutine s_write_rank_cuts(t_step)
+
+        integer, intent(in) :: t_step
+
+#ifdef MFC_MPI
+        character(LEN=path_len + 2*name_len)  :: file_loc
+        integer                               :: n_ranks(3), first_cell(3), iunit, i, ierr
+        integer, dimension(3,0:num_procs - 1) :: first_cells
+
+        if (amr .or. bc_io .or. file_per_process .or. .not. parallel_io) return
+
+        first_cell = 0
+        first_cell(1:num_dims) = start_idx
+        call MPI_GATHER(first_cell, 3, MPI_INTEGER, first_cells, 3, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
+        if (proc_rank /= 0) return
+
+        n_ranks = 1
+        if (num_procs > 1) then
+            n_ranks(1:2) = [num_procs_x, num_procs_y]
+            if (num_dims == 3) n_ranks(3) = num_procs_z
+        end if
+
+        write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data' // trim(mpiiofs) // 'rank_cuts_', t_step, '.dat'
+        open (newunit=iunit, file=trim(file_loc), status='replace', action='write')
+        write (iunit, '(*(I0,1X))') n_ranks
+        ! Ranks are numbered with z fastest, then y, then x
+        write (iunit, '(*(I0,1X))') (first_cells(1, i*n_ranks(2)*n_ranks(3)), i=0, n_ranks(1) - 1), m_glb + 1
+        write (iunit, '(*(I0,1X))') (first_cells(2, i*n_ranks(3)), i=0, n_ranks(2) - 1), n_glb + 1
+        write (iunit, '(*(I0,1X))') (first_cells(3, i), i=0, n_ranks(3) - 1), p_glb + 1
+        close (iunit)
+#endif
+
+    end subroutine s_write_rank_cuts
 
     !> Half-open ownership lo < v <= hi, so a probe on a rank face is sampled once, by the rank holding the cell the serial code
     !! samples (left of the face); the first rank in a direction also owns its lower face.

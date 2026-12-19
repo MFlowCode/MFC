@@ -1555,36 +1555,17 @@ contains
 
     end subroutine s_mpi_reduce_beta_variables_buffers
 
-    !> The purpose of this procedure is to optimally decompose the computational domain among the available processors. This is
-    !! performed by attempting to award each processor, in each of the coordinate directions, approximately the same number of
-    !! cells, and then recomputing the affected global parameters.
-    subroutine s_mpi_decompose_computational_domain(write_silo_ghost_offsets, adjust_local_domains, output_offsets, local_domains)
+    !> Choose the number of processors in each direction that makes their shares of an equal split closest to square. ierr is -1 if
+    !! no choice gives every processor enough cells.
+    impure subroutine s_choose_rank_grid(ierr)
 
-        logical, intent(in)                                          :: write_silo_ghost_offsets
-        logical, intent(in)                                          :: adjust_local_domains
-        type(int_bounds_info), dimension(3), intent(inout), optional :: output_offsets
-        type(bounds_info), dimension(3), intent(inout), optional     :: local_domains
+        integer, intent(out) :: ierr
 
-#ifdef MFC_MPI
         !> Non-optimal number of processors in the x-, y- and z-directions
         real(wp) :: tmp_num_procs_x, tmp_num_procs_y, tmp_num_procs_z
-        real(wp) :: fct_min        !< Processor factorization (fct) minimization parameter
-        integer  :: MPI_COMM_CART  !< Cartesian processor topology communicator
-        integer  :: rem_cells      !< Remaining cells after distribution among processors
-        integer  :: rem_cells_by_dim(3)
-        integer  :: recon_order    !< WENO or MUSCL reconstruction order
-        integer  :: i, j, k        !< Generic loop iterators
-        integer  :: ierr           !< Generic flag used to identify and report MPI errors
-
-        ! temp array to store neighbor rank coordinates
-        integer, dimension(1:num_dims) :: neighbor_coords
-
-        rem_cells_by_dim = 0
-
-        ! Zeroing out communication needs for moving EL bubbles/particles
-        nidx(1)%beg = 0; nidx(1)%end = 0
-        nidx(2)%beg = 0; nidx(2)%end = 0
-        nidx(3)%beg = 0; nidx(3)%end = 0
+        real(wp) :: fct_min      !< Processor factorization (fct) minimization parameter
+        integer  :: recon_order  !< WENO or MUSCL reconstruction order
+        integer  :: i, j         !< Generic loop iterators
 
         if (recon_type == recon_type_weno) then
             recon_order = weno_order
@@ -1592,18 +1573,10 @@ contains
             recon_order = muscl_order
         end if
 
-        if (num_procs == 1) then
-            do i = 1, num_dims
-                start_idx(i) = 0
-            end do
-            return
-        end if
-
         if (igr) then
             recon_order = igr_order
         end if
 
-        ! 3D Cartesian Processor Topology
         if (n > 0) then
             if (p > 0) then
                 if (fft_wrt) then
@@ -1703,7 +1676,88 @@ contains
                         end do
                     end if
                 end if
+            else
+                ! Initial estimate of optimal processor topology
+                num_procs_x = 1
+                num_procs_y = num_procs
+                ierr = -1
 
+                ! Benchmarking the quality of this initial guess
+                tmp_num_procs_x = num_procs_x
+                tmp_num_procs_y = num_procs_y
+                fct_min = 10._wp*abs((m + 1)/tmp_num_procs_x - (n + 1)/tmp_num_procs_y)
+
+                ! Optimization of the initial processor topology
+                do i = 1, num_procs
+                    if (mod(num_procs, i) == 0 .and. (m + 1)/i >= num_stcls_min*recon_order) then
+                        tmp_num_procs_x = i
+                        tmp_num_procs_y = num_procs/i
+
+                        if (fct_min >= abs((m + 1)/tmp_num_procs_x - (n + 1)/tmp_num_procs_y) .and. (n + 1) &
+                            & /tmp_num_procs_y >= num_stcls_min*recon_order) then
+                            num_procs_x = i
+                            num_procs_y = num_procs/i
+                            fct_min = abs((m + 1)/tmp_num_procs_x - (n + 1)/tmp_num_procs_y)
+                            ierr = 0
+                        end if
+                    end if
+                end do
+            end if
+        else
+            ierr = 0
+            num_procs_x = num_procs
+        end if
+
+    end subroutine s_choose_rank_grid
+
+    !> The purpose of this procedure is to optimally decompose the computational domain among the available processors. This is
+    !! performed by attempting to award each processor, in each of the coordinate directions, approximately the same number of
+    !! cells, and then recomputing the affected global parameters. If cuts_x, cuts_y and cuts_z are given, they set the number of
+    !! processors and the first cell of each one instead.
+    subroutine s_mpi_decompose_computational_domain(write_silo_ghost_offsets, adjust_local_domains, output_offsets, &
+        & local_domains, cuts_x, cuts_y, cuts_z)
+
+        logical, intent(in)                                          :: write_silo_ghost_offsets
+        logical, intent(in)                                          :: adjust_local_domains
+        type(int_bounds_info), dimension(3), intent(inout), optional :: output_offsets
+        type(bounds_info), dimension(3), intent(inout), optional     :: local_domains
+        integer, dimension(0:), intent(in), optional                 :: cuts_x, cuts_y, cuts_z
+
+#ifdef MFC_MPI
+        integer :: MPI_COMM_CART  !< Cartesian processor topology communicator
+        integer :: rem_cells      !< Remaining cells after distribution among processors
+        integer :: rem_cells_by_dim(3)
+        integer :: i, j, k        !< Generic loop iterators
+        integer :: ierr           !< Generic flag used to identify and report MPI errors
+
+        ! temp array to store neighbor rank coordinates
+        integer, dimension(1:num_dims) :: neighbor_coords
+
+        rem_cells_by_dim = 0
+
+        ! Zeroing out communication needs for moving EL bubbles/particles
+        nidx(1)%beg = 0; nidx(1)%end = 0
+        nidx(2)%beg = 0; nidx(2)%end = 0
+        nidx(3)%beg = 0; nidx(3)%end = 0
+
+        if (num_procs == 1) then
+            do i = 1, num_dims
+                start_idx(i) = 0
+            end do
+            return
+        end if
+
+        call s_choose_rank_grid(ierr)
+        if (present(cuts_x)) then
+            num_procs_x = size(cuts_x) - 1
+            num_procs_y = size(cuts_y) - 1
+            num_procs_z = size(cuts_z) - 1
+            ierr = 0
+        end if
+
+        ! 3D Cartesian Processor Topology
+        if (n > 0) then
+            if (p > 0) then
                 ! Verifying that a valid decomposition of the computational domain has been established. If not, the simulation
                 ! exits.
                 if (proc_rank == 0 .and. ierr == -1) then
@@ -1752,32 +1806,6 @@ contains
 
                 ! 2D Cartesian Processor Topology
             else
-                ! Initial estimate of optimal processor topology
-                num_procs_x = 1
-                num_procs_y = num_procs
-                ierr = -1
-
-                ! Benchmarking the quality of this initial guess
-                tmp_num_procs_x = num_procs_x
-                tmp_num_procs_y = num_procs_y
-                fct_min = 10._wp*abs((m + 1)/tmp_num_procs_x - (n + 1)/tmp_num_procs_y)
-
-                ! Optimization of the initial processor topology
-                do i = 1, num_procs
-                    if (mod(num_procs, i) == 0 .and. (m + 1)/i >= num_stcls_min*recon_order) then
-                        tmp_num_procs_x = i
-                        tmp_num_procs_y = num_procs/i
-
-                        if (fct_min >= abs((m + 1)/tmp_num_procs_x - (n + 1)/tmp_num_procs_y) .and. (n + 1) &
-                            & /tmp_num_procs_y >= num_stcls_min*recon_order) then
-                            num_procs_x = i
-                            num_procs_y = num_procs/i
-                            fct_min = abs((m + 1)/tmp_num_procs_x - (n + 1)/tmp_num_procs_y)
-                            ierr = 0
-                        end if
-                    end if
-                end do
-
                 ! Verifying that a valid decomposition of the computational domain has been established. If not, the simulation
                 ! exits.
                 if (proc_rank == 0 .and. ierr == -1) then
@@ -1827,9 +1855,6 @@ contains
 
             ! 1D Cartesian Processor Topology
         else
-            ! Optimal processor topology
-            num_procs_x = num_procs
-
             ! Creating new communicator using the Cartesian topology
             call MPI_CART_CREATE(MPI_COMM_WORLD, 1, (/num_procs_x/), (/.true./), .false., MPI_COMM_CART, ierr)
 
@@ -1854,6 +1879,11 @@ contains
                 allocate (off_z(0:num_procs_z)); off_z = f_equal_splits(p_glb + 1, num_procs_z)
             else
                 allocate (off_z(0:1)); off_z = [integer::0,1]
+            end if
+            if (present(cuts_x)) then
+                off_x = cuts_x
+                off_y = cuts_y
+                if (p_glb > 0) off_z = cuts_z
             end if
             coords3 = 0
             coords3(1:num_dims) = proc_coords
