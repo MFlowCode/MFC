@@ -23,6 +23,7 @@ module m_load_balance
 
     integer, parameter  :: min_width = 10          !< Fewest cells between two cuts
     real(dp), parameter :: particle_cost = 6.6_dp  !< Cost of a particle in units of a cell's (3D, four-way, MI300A)
+    real(dp), parameter :: face_cost = 18._dp      !< Cost of a cell on a face with another rank, in the same units
     real(dp), parameter :: min_gain = 0.95_dp      !< Keep the equal split unless the busiest rank's load falls below this share
     integer, parameter  :: chunk_size = 16777216   !< Bytes of the particle file read at once
 
@@ -218,25 +219,38 @@ contains
 
     end subroutine s_fill_blocks
 
-    !> Load of the busiest block, counting half the cost of a particle for each copy a neighbor holds
+    !> Load of the busiest block, counting its faces with other ranks and half the cost of a particle for each copy a neighbor holds
     impure real(dp) function f_busiest_load(cuts) result(busiest)
         type(cuts_info), intent(in) :: cuts(3)
         real(dp), allocatable       :: loads(:,:)
-        integer                     :: n_e, b, k, lb(3), width(3)
+        integer                     :: n_ranks(3), coords(3), width(3), n_faces(3), b, k, d
+        logical                     :: periodic(3)
         real(dp)                    :: n_cells_block, load
 
         call s_sum_loads(cuts, 1, loads)
-        n_e = size(cuts(2)%at) - 1
-        lb = [lbound(cuts(1)%at, 1), lbound(cuts(2)%at, 1), lbound(cuts(3)%at, 1)]
+        periodic = [bc_x%beg, bc_y%beg, bc_z%beg] == BC_PERIODIC
+        do d = 1, 3
+            n_ranks(d) = size(cuts(d)%at) - 1
+        end do
+
         busiest = 0._dp
         do b = 0, ubound(loads, 2)
-            width(2) = cuts(2)%at(lb(2) + mod(b, n_e) + 1) - cuts(2)%at(lb(2) + mod(b, n_e))
-            width(3) = cuts(3)%at(lb(3) + b/n_e + 1) - cuts(3)%at(lb(3) + b/n_e)
-            do k = lb(1), ubound(cuts(1)%at, 1) - 1
-                width(1) = cuts(1)%at(k + 1) - cuts(1)%at(k)
+            do k = 0, n_ranks(1) - 1
+                coords = [k, mod(b, n_ranks(2)), b/n_ranks(2)]
+                do d = 1, 3
+                    associate (at => cuts(d)%at, first => lbound(cuts(d)%at, 1) + coords(d))
+                        width(d) = at(first + 1) - at(first)
+                    end associate
+                    n_faces(d) = 0
+                    if (n_ranks(d) > 1) n_faces(d) = count([coords(d) > 0 .or. periodic(d), &
+                        & coords(d) < n_ranks(d) - 1 .or. periodic(d)])
+                end do
                 n_cells_block = product(real(width, dp))
-                load = loads(cuts(1)%at(k + 1), b) - loads(cuts(1)%at(k), b)
-                load = load + (load - n_cells_block)*sum(1._dp/width, [size(cuts(1)%at), size(cuts(2)%at), size(cuts(3)%at)] > 2)
+                associate (at => cuts(1)%at, first => lbound(cuts(1)%at, 1) + k)
+                    load = loads(at(first + 1), b) - loads(at(first), b)
+                end associate
+                load = load + (load - n_cells_block)*sum(1._dp/width, &
+                               & n_ranks > 1) + face_cost*n_cells_block*sum(n_faces/real(width, dp))
                 busiest = max(busiest, load)
             end do
         end do
