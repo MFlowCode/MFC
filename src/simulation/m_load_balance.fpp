@@ -26,19 +26,19 @@ module m_load_balance
     real(dp), parameter :: face_cost = 18._dp        !< Cost of a cell on a face with another rank, in the same units
     real(dp), parameter :: min_gain = 0.95_dp        !< Keep the equal split unless the busiest rank's load falls below this share
     integer, parameter  :: chunk_size = 16777216     !< Bytes of the particle file read at once
-    real(wp), parameter :: slowdown_limit = 1.25_wp  !< Look for new cuts when a step takes this many times fastest_step
+    real(wp), parameter :: slowdown_limit = 1.25_wp  !< Look for new cuts when the step time is this many times fastest_step
     real(dp), parameter :: recut_gain = 0.9_dp       !< Move the cuts only if the busiest rank's load falls below this share
-    integer, parameter  :: n_average = 50            !< Number of steps a step time is averaged over
+    integer, parameter  :: n_recent = 50             !< Number of recent steps whose median is the step time
 
     type cuts_info
         integer, allocatable :: at(:)  !< First cell of each rank, then the number of cells
     end type cuts_info
 
-    integer, allocatable :: cells(:,:)                       !< Cells of the particles in this rank's share of the file
-    integer              :: n_share                          !< Number of those particles
-    real(wp)             :: recent_steps(n_average) = 0._wp  !< Wall times of the last steps
-    integer              :: n_steps = 0                      !< Steps recorded since the start of the run
-    real(wp)             :: fastest_step = huge(1._wp)       !< Fastest average step time since the cuts were placed
+    integer, allocatable :: cells(:,:)                      !< Cells of the particles in this rank's share of the file
+    integer              :: n_share                         !< Number of those particles
+    real(wp)             :: recent_steps(n_recent) = 0._wp  !< Wall times of the last steps
+    integer              :: n_steps = 0                     !< Steps recorded since the start of the run
+    real(wp)             :: fastest_step = huge(1._wp)      !< Fastest step time since the cuts were placed
 
 contains
 
@@ -81,11 +81,31 @@ contains
     !> Store the wall time of the step that just ended
     impure subroutine s_record_step_time()
 
-        recent_steps(mod(n_steps, n_average) + 1) = wall_time
+        recent_steps(mod(n_steps, n_recent) + 1) = wall_time
         n_steps = n_steps + 1
-        if (n_steps >= n_average) fastest_step = min(fastest_step, sum(recent_steps)/n_average)
+        if (n_steps >= n_recent) fastest_step = min(fastest_step, f_median_step())
 
     end subroutine s_record_step_time
+
+    !> Median wall time of the last steps, so a few slow steps do not count as a slowdown
+    pure real(wp) function f_median_step() result(median)
+        real(wp) :: sorted(n_recent), held
+        integer  :: i, j
+
+        sorted = recent_steps
+        do i = 2, n_recent
+            held = sorted(i)
+            j = i - 1
+            do while (j >= 1)
+                if (sorted(j) <= held) exit
+                sorted(j + 1) = sorted(j)
+                j = j - 1
+            end do
+            sorted(j + 1) = held
+        end do
+        median = 0.5_wp*(sorted(n_recent/2) + sorted(n_recent/2 + 1))
+
+    end function f_median_step
 
     !> Whether steps have become slow enough since the cuts were placed to look for new ones. The launcher sets MFC_RECUT=1 if it
     !! restarts a run that stops to move its cuts.
@@ -100,7 +120,7 @@ contains
             & .or. proj_method) return
         if (proc_rank == 0) then
             call get_environment_variable('MFC_RECUT', recut_env)
-            slowed = recut_env == '1' .and. n_steps >= n_average .and. sum(recent_steps)/n_average > slowdown_limit*fastest_step
+            slowed = recut_env == '1' .and. n_steps >= n_recent .and. f_median_step() > slowdown_limit*fastest_step
         end if
         call MPI_BCAST(slowed, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
 #endif
@@ -127,7 +147,7 @@ contains
         call s_search_cuts([m_glb, n_glb, p_glb] + 1, best, best_load, moved)
         if (proc_rank /= 0) return
 
-        print '(A,F6.2,A)', ' Steps take ', sum(recent_steps)/n_average/fastest_step, ' times the fastest since the last rank cuts'
+        print '(A,F6.2,A)', ' Steps take ', f_median_step()/fastest_step, ' times the fastest since the last rank cuts'
         if (.not. moved) then
             print '(A)', ' No better rank cuts found, the run goes on'
             return
