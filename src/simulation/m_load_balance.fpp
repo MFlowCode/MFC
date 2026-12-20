@@ -108,7 +108,7 @@ contains
     end function f_steps_slowed
 
     !> Choose new cuts from the cells of this rank's particles at save save_count. If they lower the busiest load enough, write them
-    !! for the restart and name the save in recut_save.dat.
+    !! for the restart and the input line that restarts from this save in recut_save.dat.
     impure subroutine s_move_rank_cuts(particle_cells, save_count, moved)
 
         integer, intent(in)  :: particle_cells(:,:), save_count
@@ -137,7 +137,7 @@ contains
             & ' of now. Stopping to restart from save ', save_count
         call s_write_rank_cuts('rank_cuts_new_', save_count, best, .false.)
         open (newunit=iunit, file=trim(case_dir) // '/recut_save.dat', status='replace', action='write')
-        write (iunit, '(I0)') save_count
+        write (iunit, '(A,I0)') trim(merge('n_start     ', 't_step_start', cfl_dt)) // ' = ', save_count
         close (iunit)
 #endif
 
