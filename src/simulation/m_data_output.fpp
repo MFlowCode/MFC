@@ -241,6 +241,7 @@ contains
                                                   & k, l)
                         call s_compute_cell_diffusivity(alpha, alpha_rho, Dth)
 
+                        call s_compute_cfl_gamma(q_prim_vf, j, k, l, pres, rho, gamma)
                         call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
 
                         ! How close each Mie-Gruneisen phase is to the compression its Hugoniot fit can represent.
@@ -433,6 +434,7 @@ contains
                     end if
 
                     call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, vel_sum, qv, j, k, l)
+                    call s_compute_cfl_gamma(q_prim_vf, j, k, l, pres, rho, gamma)
                     call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
                     if (proj_method) c = 0._wp
 
