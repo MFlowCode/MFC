@@ -19,20 +19,26 @@ module m_load_balance
     implicit none
 
     private
-    public :: s_balance_rank_cuts
+    public :: s_balance_rank_cuts, s_save_rank_cuts, s_record_step_time, f_steps_slowed, s_move_rank_cuts, f_cuts_path, fastest_step
 
-    integer, parameter  :: min_width = 10          !< Fewest cells between two cuts
-    real(dp), parameter :: particle_cost = 6.6_dp  !< Cost of a particle in units of a cell's (3D, four-way, MI300A)
-    real(dp), parameter :: face_cost = 18._dp      !< Cost of a cell on a face with another rank, in the same units
-    real(dp), parameter :: min_gain = 0.95_dp      !< Keep the equal split unless the busiest rank's load falls below this share
-    integer, parameter  :: chunk_size = 16777216   !< Bytes of the particle file read at once
+    integer, parameter  :: min_width = 10            !< Fewest cells between two cuts
+    real(dp), parameter :: particle_cost = 6.6_dp    !< Cost of a particle in units of a cell's (3D, four-way, MI300A)
+    real(dp), parameter :: face_cost = 18._dp        !< Cost of a cell on a face with another rank, in the same units
+    real(dp), parameter :: min_gain = 0.95_dp        !< Keep the equal split unless the busiest rank's load falls below this share
+    integer, parameter  :: chunk_size = 16777216     !< Bytes of the particle file read at once
+    real(wp), parameter :: slowdown_limit = 1.25_wp  !< Look for new cuts when a step takes this many times fastest_step
+    real(dp), parameter :: recut_gain = 0.9_dp       !< Move the cuts only if the busiest rank's load falls below this share
+    integer, parameter  :: n_average = 50            !< Number of steps a step time is averaged over
 
     type cuts_info
         integer, allocatable :: at(:)  !< First cell of each rank, then the number of cells
     end type cuts_info
 
-    integer, allocatable :: cells(:,:)  !< Cells of the particles in this rank's share of the file
-    integer              :: n_share     !< Number of those particles
+    integer, allocatable :: cells(:,:)                       !< Cells of the particles in this rank's share of the file
+    integer              :: n_share                          !< Number of those particles
+    real(wp)             :: recent_steps(n_average) = 0._wp  !< Wall times of the last steps
+    integer              :: n_steps = 0                      !< Steps recorded since the start of the run
+    real(wp)             :: fastest_step = huge(1._wp)       !< Fastest average step time since the cuts were placed
 
 contains
 
@@ -41,8 +47,8 @@ contains
 
         integer, allocatable, dimension(:), intent(out) :: cuts_x, cuts_y, cuts_z
         type(cuts_info)                                 :: cuts(3), best(3)
-        integer                                         :: n_cells(3), n_ranks(3), px, py, d, sweep
-        real(dp)                                        :: load, best_load, equal_load
+        integer                                         :: n_cells(3), n_ranks(3), d
+        real(dp)                                        :: best_load, equal_load
         logical                                         :: improved
         integer                                         :: ierr
 
@@ -58,8 +64,175 @@ contains
         end do
         equal_load = f_busiest_load(cuts)
         best_load = min_gain*equal_load
-        improved = .false.
+        call s_search_cuts(n_cells, best, best_load, improved)
+        if (.not. improved) return
 
+        cuts_x = best(1)%at
+        cuts_y = best(2)%at
+        cuts_z = best(3)%at
+        if (proc_rank == 0) then
+            print '(A,I0,A,I0,A,I0,A,F6.2,A)', ' Rank cuts follow the particles: ', size(cuts_x) - 1, 'x', size(cuts_y) - 1, 'x', &
+                & size(cuts_z) - 1, ' ranks, estimated load on the busiest ', best_load/equal_load, ' of the equal split'
+        end if
+#endif
+
+    end subroutine s_balance_rank_cuts
+
+    !> Store the wall time of the step that just ended
+    impure subroutine s_record_step_time()
+
+        recent_steps(mod(n_steps, n_average) + 1) = wall_time
+        n_steps = n_steps + 1
+        if (n_steps >= n_average) fastest_step = min(fastest_step, sum(recent_steps)/n_average)
+
+    end subroutine s_record_step_time
+
+    !> Whether steps have become slow enough since the cuts were placed to look for new ones. The launcher sets MFC_RECUT=1 if it
+    !! restarts a run that stops to move its cuts.
+    impure logical function f_steps_slowed() result(slowed)
+
+        character(len=8) :: recut_env
+        integer          :: ierr
+
+        slowed = .false.
+#ifdef MFC_MPI
+        if (.not. particles_lagrange .or. num_procs == 1 .or. .not. parallel_io .or. amr .or. bc_io .or. file_per_process &
+            & .or. proj_method) return
+        if (proc_rank == 0) then
+            call get_environment_variable('MFC_RECUT', recut_env)
+            slowed = recut_env == '1' .and. n_steps >= n_average .and. sum(recent_steps)/n_average > slowdown_limit*fastest_step
+        end if
+        call MPI_BCAST(slowed, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD, ierr)
+#endif
+
+    end function f_steps_slowed
+
+    !> Choose new cuts from the cells of this rank's particles at save save_count. If they lower the busiest load enough, write them
+    !! for the restart and name the save in recut_save.dat.
+    impure subroutine s_move_rank_cuts(particle_cells, save_count, moved)
+
+        integer, intent(in)  :: particle_cells(:,:), save_count
+        logical, intent(out) :: moved
+        type(cuts_info)      :: cuts(3), best(3)
+        real(dp)             :: load, best_load
+        integer              :: iunit
+
+        moved = .false.
+#ifdef MFC_MPI
+        cells = particle_cells
+        n_share = size(cells, 2)
+        call s_gather_rank_cuts(cuts)
+        load = f_busiest_load(cuts)
+        best_load = recut_gain*load
+        call s_search_cuts([m_glb, n_glb, p_glb] + 1, best, best_load, moved)
+        if (proc_rank /= 0) return
+
+        print '(A,F6.2,A)', ' Steps take ', sum(recent_steps)/n_average/fastest_step, ' times the fastest since the last rank cuts'
+        if (.not. moved) then
+            print '(A)', ' No better rank cuts found, the run goes on'
+            return
+        end if
+        print '(A,I0,A,I0,A,I0,A,F6.2,A,I0)', ' New rank cuts: ', size(best(1)%at) - 1, 'x', size(best(2)%at) - 1, 'x', &
+            & size(best(3)%at) - 1, ' ranks, estimated load on the busiest ', best_load/load, &
+            & ' of now. Stopping to restart from save ', save_count
+        call s_write_rank_cuts('rank_cuts_new_', save_count, best, .false.)
+        open (newunit=iunit, file=trim(case_dir) // '/recut_save.dat', status='replace', action='write')
+        write (iunit, '(I0)') save_count
+        close (iunit)
+#endif
+
+    end subroutine s_move_rank_cuts
+
+    !> Write restart_data/rank_cuts_<save_count>.dat, the cuts this run uses and its fastest step, for a restart, and delete new
+    !! cuts an earlier run left for this save
+    impure subroutine s_save_rank_cuts(save_count)
+
+        integer, intent(in) :: save_count
+        type(cuts_info)     :: cuts(3)
+        integer             :: iunit, ios
+
+#ifdef MFC_MPI
+        if (amr .or. bc_io .or. file_per_process .or. .not. parallel_io) return
+        call s_gather_rank_cuts(cuts)
+        if (proc_rank /= 0) return
+        call s_write_rank_cuts('rank_cuts_', save_count, cuts, fastest_step < huge(1._wp))
+        open (newunit=iunit, file=f_cuts_path('rank_cuts_new_', save_count), status='old', iostat=ios)
+        if (ios == 0) close (iunit, status='delete')
+#endif
+
+    end subroutine s_save_rank_cuts
+
+    !> Path of restart_data/<prefix><save_count>.dat
+    impure function f_cuts_path(prefix, save_count) result(path)
+
+        character(len=*), intent(in)  :: prefix
+        integer, intent(in)           :: save_count
+        character(len=:), allocatable :: path
+        character(len=12)             :: digits
+
+        write (digits, '(I0)') save_count
+        path = trim(case_dir) // '/restart_data' // trim(mpiiofs) // prefix // trim(digits) // '.dat'
+
+    end function f_cuts_path
+
+#ifdef MFC_MPI
+    !> Cuts this run uses
+    impure subroutine s_gather_rank_cuts(cuts)
+
+        type(cuts_info), intent(out)          :: cuts(3)
+        integer                               :: n_ranks(3), first_cell(3), i, ierr
+        integer, dimension(3,0:num_procs - 1) :: first_cells
+
+        first_cell = 0
+        first_cell(1:num_dims) = start_idx
+        call MPI_ALLGATHER(first_cell, 3, MPI_INTEGER, first_cells, 3, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+
+        n_ranks = 1
+        if (num_procs > 1) then
+            n_ranks(1:2) = [num_procs_x, num_procs_y]
+            if (num_dims == 3) n_ranks(3) = num_procs_z
+        end if
+
+        ! Ranks are numbered with z fastest, then y, then x
+        cuts(1)%at = [(first_cells(1, i*n_ranks(2)*n_ranks(3)), i=0, n_ranks(1) - 1), m_glb + 1]
+        cuts(2)%at = [(first_cells(2, i*n_ranks(3)), i=0, n_ranks(2) - 1), n_glb + 1]
+        cuts(3)%at = [(first_cells(3, i), i=0, n_ranks(3) - 1), p_glb + 1]
+
+    end subroutine s_gather_rank_cuts
+
+    !> Write restart_data/<prefix><save_count>.dat for s_read_rank_cuts: the rank counts, the cuts along x, y and z, and the fastest
+    !! step if with_step
+    impure subroutine s_write_rank_cuts(prefix, save_count, cuts, with_step)
+
+        character(len=*), intent(in) :: prefix
+        integer, intent(in)          :: save_count
+        type(cuts_info), intent(in)  :: cuts(3)
+        logical, intent(in)          :: with_step
+        integer                      :: iunit, d
+
+        open (newunit=iunit, file=f_cuts_path(prefix, save_count), status='replace', action='write')
+        write (iunit, '(*(I0,1X))') (size(cuts(d)%at) - 1, d=1, 3)
+        do d = 1, 3
+            write (iunit, '(*(I0,1X))') cuts(d)%at
+        end do
+        if (with_step) write (iunit, '(ES12.5)') fastest_step
+        close (iunit)
+
+    end subroutine s_write_rank_cuts
+
+    !> Try every number of ranks along x, y and z and return the cuts whose busiest load is smallest, if it is below best_load.
+    !! Frees the particle cells.
+    impure subroutine s_search_cuts(n_cells, found, best_load, improved)
+
+        integer, intent(in)          :: n_cells(3)
+        type(cuts_info), intent(out) :: found(3)
+        real(dp), intent(inout)      :: best_load
+        logical, intent(out)         :: improved
+        type(cuts_info)              :: cuts(3), first(3)
+        integer                      :: n_ranks(3), px, py, d, sweep
+        real(dp)                     :: load
+
+        improved = .false.
         do px = 1, num_procs
             if (mod(num_procs, px) /= 0) cycle
             do py = 1, num_procs/px
@@ -76,31 +249,22 @@ contains
                             cuts(3)%at = [0, n_cells(3)]
                         end if
                         call s_cut_direction(cuts, d, n_ranks(d))
-                        if (sweep == 0) best(d)%at = cuts(d)%at
+                        if (sweep == 0) first(d)%at = cuts(d)%at
                     end do
-                    if (sweep == 0) cuts = best
+                    if (sweep == 0) cuts = first
                     load = f_busiest_load(cuts)
                     if (load < best_load) then
                         best_load = load
                         improved = .true.
-                        cuts_x = cuts(1)%at
-                        cuts_y = cuts(2)%at
-                        cuts_z = cuts(3)%at
+                        found = cuts
                     end if
                 end do
             end do
         end do
         deallocate (cells)
 
-        if (proc_rank == 0 .and. improved) then
-            print '(A,I0,A,I0,A,I0,A,F6.2,A)', ' Rank cuts follow the particles: ', size(cuts_x) - 1, 'x', size(cuts_y) - 1, 'x', &
-                & size(cuts_z) - 1, ' ranks, estimated load on the busiest ', best_load/equal_load, ' of the equal split'
-        end if
-#endif
+    end subroutine s_search_cuts
 
-    end subroutine s_balance_rank_cuts
-
-#ifdef MFC_MPI
     !> Load between two cuts along direction d, as running sums over its cells, for each block of the other two directions
     impure subroutine s_sum_loads(cuts, d, loads)
 

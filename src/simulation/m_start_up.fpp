@@ -37,7 +37,7 @@ module m_start_up
     use m_bubbles_EL
     use m_particles_EL
     use m_euler_lagrange
-    use m_load_balance, only: s_balance_rank_cuts
+    use m_load_balance, only: s_balance_rank_cuts, s_record_step_time, f_steps_slowed, s_move_rank_cuts, f_cuts_path, fastest_step
     use ieee_arithmetic
     use m_helper_basic
     use m_helper
@@ -72,7 +72,7 @@ module m_start_up
     private; public :: s_read_input_file, s_check_input_file, s_read_data_files, s_read_serial_data_files, &
         & s_read_parallel_data_files, s_initialize_internal_energy_equations, s_initialize_modules, s_initialize_gpu_vars, &
         & s_amr_start_fresh_blocks, s_initialize_mpi_domain, s_finalize_modules, s_perform_time_step, s_save_data, &
-        & s_save_performance_metrics
+        & s_save_performance_metrics, s_try_recut
 
     type(scalar_field), allocatable, dimension(:) :: q_cons_temp
     real(wp)                                      :: dt_init
@@ -80,6 +80,7 @@ module m_start_up
     !> AMR: the fine level was prolonged from level 0 at start-up (no restart file), so the first step regrids onto the initial
     !! features
     logical :: amr_fresh_start = .false.
+    logical :: new_rank_cuts = .false.  !< The restart uses other rank cuts than the run that wrote the save
 
 contains
 
@@ -711,8 +712,38 @@ contains
         end if
 
         call s_phase_step_toc()
+        call s_record_step_time()
 
     end subroutine s_perform_time_step
+
+    !> After a save: if steps have become slow, choose new rank cuts. recut is true if the run should stop and restart from the save
+    !! to use them.
+    impure subroutine s_try_recut(t_step, recut)
+
+        integer, intent(in)    :: t_step
+        logical, intent(out)   :: recut
+        integer, allocatable   :: cells(:,:)
+        integer                :: k, n_own, save_count, cell(3)
+        real(wp), dimension(3) :: s_loc
+
+        recut = .false.
+        if (merge(mytime >= t_stop, t_step == t_step_stop, cfl_dt)) return
+        if (.not. f_steps_slowed()) return
+
+        allocate (cells(3, n_el_particles_loc))
+        n_own = 0
+        do k = 1, n_el_particles_loc
+            if (.not. f_lag_entity_in_physical_domain(particle_pos(k,1:3,1))) cycle
+            call s_locate_cell(particle_pos(k,1:3,1), cell, s_loc)
+            n_own = n_own + 1
+            cells(:,n_own) = 0
+            cells(1:num_dims,n_own) = start_idx + cell(1:num_dims)
+        end do
+        save_count = t_step
+        if (cfl_dt) save_count = int(mytime/t_save)
+        call s_move_rank_cuts(cells(:,1:n_own), save_count, recut)
+
+    end subroutine s_try_recut
 
     !> Collect per-process wall-clock times and write aggregate performance metrics to file
     impure subroutine s_save_performance_metrics(time_avg, time_final, io_time_avg, io_time_final, proc_time, io_proc_time, &
@@ -1159,15 +1190,15 @@ contains
 
     end subroutine s_initialize_mpi_domain
 
-    !> Read the first cell of each rank along x, y and z for a Lagrangian run: from rank_cuts.dat on a fresh start, and from the
-    !! file s_write_rank_cuts saved on a restart. One line of rank counts, then one line of cuts per direction, from 0 to the number
-    !! of cells. The cuts stay unallocated if the file does not exist.
+    !> Read the first cell of each rank along x, y and z for a Lagrangian run: from rank_cuts.dat on a fresh start, and on a restart
+    !! from the new cuts s_move_rank_cuts chose at that save, or else those the save was written with. One line of rank counts, then
+    !! one line of cuts per direction, from 0 to the number of cells. The cuts stay unallocated if the file does not exist.
     impure subroutine s_read_rank_cuts(cuts_x, cuts_y, cuts_z)
 
         integer, allocatable, dimension(:), intent(out) :: cuts_x, cuts_y, cuts_z
         character(LEN=path_len + 2*name_len)            :: file_loc
-        integer                                         :: iunit, save_count, n_ranks(3), n_cells(3)
-        real(wp)                                        :: qtime
+        integer                                         :: iunit, save_count, n_ranks(3), n_cells(3), ios
+        real(wp)                                        :: qtime, saved_step
         logical                                         :: file_exist
 
         if (.not. (bubbles_lagrange .or. particles_lagrange)) return
@@ -1176,7 +1207,9 @@ contains
         if (save_count == 0) then
             file_loc = trim(case_dir) // '/rank_cuts.dat'
         else
-            write (file_loc, '(A,I0,A)') trim(case_dir) // '/restart_data' // trim(mpiiofs) // 'rank_cuts_', save_count, '.dat'
+            file_loc = f_cuts_path('rank_cuts_new_', save_count)
+            inquire (FILE=trim(file_loc), EXIST=new_rank_cuts)
+            if (.not. new_rank_cuts) file_loc = f_cuts_path('rank_cuts_', save_count)
         end if
         inquire (FILE=trim(file_loc), EXIST=file_exist)
         if (.not. file_exist) return
@@ -1191,6 +1224,8 @@ contains
         read (iunit, *) cuts_x
         read (iunit, *) cuts_y
         read (iunit, *) cuts_z
+        read (iunit, *, iostat=ios) saved_step
+        if (ios == 0) fastest_step = saved_step
         close (iunit)
 
         n_cells = [m_glb, n_glb, p_glb] + 1
@@ -1375,8 +1410,9 @@ contains
     end subroutine s_read_lag_input
 
     !> Read restart_data/lag_<lag_kind>_<save_count>.dat written by s_write_lag_restart: set mytime and dt from the header and
-    !! return this rank's n_loc rows in io_data(1:n_loc, 1:lag_io_vars). Each rank reads what the same rank wrote, so the run must
-    !! use the same number of ranks as the one that wrote the file.
+    !! return this rank's n_loc rows in io_data(1:n_loc, 1:lag_io_vars). Each rank reads what the same rank wrote, or an equal share
+    !! that it then sends to the owners if the rank cuts are new. The run must use the same number of ranks as the one that wrote
+    !! the file.
     impure subroutine s_read_lag_restart(lag_kind, save_count, io_data, n_loc)
 
         character(len=*), intent(in)                       :: lag_kind
@@ -1449,6 +1485,10 @@ contains
         do i = 1, proc_rank
             start_idx_part(1) = start_idx_part(1) + proc_counts(i)
         end do
+        if (new_rank_cuts) then
+            start_idx_part(1) = int(int(file_tot_part, 8)*proc_rank/num_procs)
+            n_loc = int(int(file_tot_part, 8)*(proc_rank + 1)/num_procs) - start_idx_part(1)
+        end if
         start_idx_part(2) = 0
         lsizes(1) = n_loc
         lsizes(2) = lag_io_vars
@@ -1481,6 +1521,7 @@ contains
         call MPI_FILE_CLOSE(ifile, ierr)
         call MPI_TYPE_FREE(view, ierr)
         deallocate (proc_counts)
+        if (new_rank_cuts) call s_send_lag_to_owners(io_data, n_loc)
 
         if (proc_rank == 0) then
             write (*, '(A,I0,A,A,A,I0)') 'Read ', file_tot_part, ' Lagrangian ', lag_kind, ' from restart file at t_step = ', &
@@ -1490,6 +1531,71 @@ contains
 #endif
 
     end subroutine s_read_lag_restart
+
+#ifdef MFC_MPI
+    !> Send each of the n_loc restart rows to the rank whose physical domain holds its position, columns 2 to 4
+    impure subroutine s_send_lag_to_owners(io_data, n_loc)
+
+        real(wp), allocatable, intent(inout) :: io_data(:,:)
+        integer, intent(inout)               :: n_loc
+        real(wp), allocatable                :: send_rows(:,:), recv_rows(:,:)
+        real(wp)                             :: first_edge(3), first_edges(3,0:num_procs - 1)
+        integer, dimension(0:num_procs - 1)  :: n_send, n_recv, send_start, recv_start, n_packed
+        integer                              :: stride(3), row_type, i, d, r, ierr
+        integer, allocatable                 :: owner(:)
+
+        first_edge = 0._wp
+        first_edge(1:2) = [x_cb(-1), y_cb(-1)]
+        stride = [num_procs_y, 1, 0]
+        if (num_dims == 3) then
+            first_edge(3) = z_cb(-1)
+            stride = [num_procs_y*num_procs_z, num_procs_z, 1]
+        end if
+        call MPI_ALLGATHER(first_edge, 3, mpi_p, first_edges, 3, mpi_p, MPI_COMM_WORLD, ierr)
+
+        allocate (owner(n_loc))
+        owner = 0
+        n_send = 0
+        do i = 1, n_loc
+            ! Along each direction, the last rank that starts at or before the position
+            do d = 1, num_dims
+                r = merge(num_procs_x, merge(num_procs_y, num_procs_z, d == 2), d == 1)
+                owner(i) = owner(i) + stride(d)*(count(first_edges(d,0:(r - 1)*stride(d):stride(d)) <= io_data(i, d + 1)) - 1)
+            end do
+            n_send(owner(i)) = n_send(owner(i)) + 1
+        end do
+
+        call MPI_ALLTOALL(n_send, 1, MPI_INTEGER, n_recv, 1, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+        send_start(0) = 0
+        recv_start(0) = 0
+        do r = 1, num_procs - 1
+            send_start(r) = send_start(r - 1) + n_send(r - 1)
+            recv_start(r) = recv_start(r - 1) + n_recv(r - 1)
+        end do
+
+        allocate (send_rows(lag_io_vars, n_loc))
+        n_packed = 0
+        do i = 1, n_loc
+            n_packed(owner(i)) = n_packed(owner(i)) + 1
+            send_rows(:,send_start(owner(i)) + n_packed(owner(i))) = io_data(i,:)
+        end do
+        deallocate (io_data)
+
+        n_loc = sum(n_recv)
+        allocate (recv_rows(lag_io_vars, n_loc))
+        call MPI_TYPE_CONTIGUOUS(lag_io_vars, mpi_p, row_type, ierr)
+        call MPI_TYPE_COMMIT(row_type, ierr)
+        call MPI_ALLTOALLV(send_rows, n_send, send_start, row_type, recv_rows, n_recv, recv_start, row_type, MPI_COMM_WORLD, ierr)
+        call MPI_TYPE_FREE(row_type, ierr)
+        deallocate (send_rows)
+
+        allocate (io_data(max(1, n_loc), lag_io_vars))
+        do i = 1, n_loc
+            io_data(i,:) = recv_rows(:,i)
+        end do
+
+    end subroutine s_send_lag_to_owners
+#endif
 
     !> Finalize and deallocate all simulation sub-modules in reverse initialization order
     impure subroutine s_finalize_modules
