@@ -2,7 +2,7 @@ import math
 import typing
 
 from .errors import AverageError, Error, compute_error
-from .pack import Pack
+from .pack import Pack, PackEntry
 
 Tolerance = Error
 
@@ -105,7 +105,26 @@ def _format_error_diagnostics(max_abs_info, max_rel_info) -> str:
     return diagnostic_msg
 
 
+#: Columns of D/lag_particle_evol_<rank>.dat: time, global ID, position, velocity, force, radius, fluid velocity and density
+_PARTICLE_EVOL_COLUMNS = 16
+
+
+def _sort_particle_rows(pack: Pack) -> Pack:
+    """A copy of the pack with the rows of each particle evolution file sorted by time and ID: the order of a rank's
+    particles carries no meaning and can change from run to run on GPUs."""
+    entries = []
+    for filepath, entry in pack.entries.items():
+        doubles = entry.doubles
+        if "lag_particle_evol" in filepath and len(doubles) % _PARTICLE_EVOL_COLUMNS == 0:
+            rows = [doubles[i : i + _PARTICLE_EVOL_COLUMNS] for i in range(0, len(doubles), _PARTICLE_EVOL_COLUMNS)]
+            doubles = [value for row in sorted(rows, key=lambda row: (row[0], row[1])) for value in row]
+        entries.append(PackEntry(filepath, doubles))
+    return Pack(entries)
+
+
 def compare(candidate: Pack, golden: Pack, tol: Tolerance) -> typing.Tuple[Error, str]:
+    candidate, golden = _sort_particle_rows(candidate), _sort_particle_rows(golden)
+
     # Keep track of the average error
     avg_err = AverageError()
 
