@@ -253,8 +253,8 @@ contains
         ! Every thermal_bc goes through the one species-solve call site of s_solve_surface_energy. With a second, direct call
         ! here for a fixed T_s, NVHPC OpenACC (whose cross-file IPO inlines both into this routine) returned non-converged
         ! species solves at ghost points the CPU build solved, and the wall fell back to inert.
-        call s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, thermal_bc == 2, emissivity, T_rad, &
-                                    & Ys_s, T_s, mdot_s, converged)
+        call s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, thermal_bc == 2, emissivity, T_rad, Ys_s, T_s, mdot_s, &
+                                    & converged)
 
     end subroutine s_solve_surface
 
@@ -380,8 +380,8 @@ contains
     !! the bracket. A kinetic root closer than one 5% step to its unstable partner, that is near the ignition turning point,
     !! can be stepped over. A root pair inside a stretch where |F| grows would need F to turn and cross zero twice within one
     !! step of up to 20%. No root before T_surface_min or T_surface_max is reported as not converged.
-    subroutine s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, solve_temperature, emissivity, T_rad, &
-                                      & Ys_s, T_s, mdot_s, converged)
+    subroutine s_solve_surface_energy(pres, T_IP, d, Ys_IP, W_species, solve_temperature, emissivity, T_rad, Ys_s, T_s, mdot_s, &
+                                      & converged)
 
         $:GPU_ROUTINE(parallelism='[seq]')
 

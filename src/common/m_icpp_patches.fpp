@@ -168,11 +168,11 @@ contains
 
     end subroutine s_apply_icpp_patches
 
-    !> Start the gas around each circle/sphere IB with a positive thermal layer in the conduction solution for a wall impulsively brought
-    !! to Twall a time t0 ago, T = T_inf + (Twall - T_inf)*(R/r)^((d-1)/2)*erfc((r - R)/delta), delta = 2*sqrt(alpha*t0). Exact for
-    !! a sphere and the leading-order term for a cylinder (Carslaw & Jaeger). Pressure and composition are kept, so density scales
-    !! as T_inf/T. Where layers overlap, the IB with the largest temperature change sets the cell. On the cells of frame g; span is
-    !! the domain's extent per direction (periodic images).
+    !> Start the gas around each circle/sphere IB with a positive thermal layer in the conduction solution for a wall impulsively
+    !! brought to Twall a time t0 ago, T = T_inf + (Twall - T_inf)*(R/r)^((d-1)/2)*erfc((r - R)/delta), delta = 2*sqrt(alpha*t0).
+    !! Exact for a sphere and the leading-order term for a cylinder (Carslaw & Jaeger). Pressure and composition are kept, so
+    !! density scales as T_inf/T. Where layers overlap, the IB with the largest temperature change sets the cell. On the cells of
+    !! frame g; span is the domain's extent per direction (periodic images).
     impure subroutine s_apply_ib_thermal_layers(q_prim_vf, q_T_sf, g, span)
 
         type(scalar_field), dimension(sys_size), intent(inout) :: q_prim_vf

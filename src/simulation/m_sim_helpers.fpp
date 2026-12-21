@@ -192,11 +192,11 @@ contains
         $:GPU_ROUTINE(function_name='s_compute_cfl_gamma', parallelism='[seq]', cray_inline=True)
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
-        integer, intent(in) :: j, k, l
-        real(wp), intent(in) :: pres, rho
-        real(wp), intent(inout) :: gamma
-        real(wp) :: Ys(num_species), R_mix, T_cell, cv_mix
-        integer :: i
+        integer, intent(in)                                 :: j, k, l
+        real(wp), intent(in)                                :: pres, rho
+        real(wp), intent(inout)                             :: gamma
+        real(wp)                                            :: Ys(num_species), R_mix, T_cell, cv_mix
+        integer                                             :: i
 
         if (chemistry .and. .not. igr .and. model_eqns == model_eqns_5eq) then
             $:GPU_LOOP(parallelism='[seq]')

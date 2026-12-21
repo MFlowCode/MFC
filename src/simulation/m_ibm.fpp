@@ -2449,11 +2449,11 @@ contains
     !! thermal_bc = 3), in patch_ib%mdot, %mdot_face and %qdot.
     impure subroutine s_update_ib_temperatures(dt_step, q_cons_vf)
 
-        real(wp), intent(in) :: dt_step
+        real(wp), intent(in)                                :: dt_step
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
-        real(wp), parameter :: T_ref = 298.15_wp
-        real(wp) :: q_in, bank, rel
-        integer :: i, g, n_relax
+        real(wp), parameter                                 :: T_ref = 298.15_wp
+        real(wp)                                            :: q_in, bank, rel
+        integer                                             :: i, g, n_relax
 
         ! Area and gasification rate from the surface records of the last stage
 
