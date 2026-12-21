@@ -1199,7 +1199,7 @@ class CaseValidator:
                     f"patch_ib({i})%T_rad must be > 0 when emissivity > 0 and must be finite",
                 )
                 self.prohibit(
-                    thermal_bc == 2 and emissivity > 0 and T_rad > math.sqrt(math.sqrt(3.4e38)),
+                    emissivity > 0 and T_rad > math.sqrt(math.sqrt(3.4e38)),
                     f"patch_ib({i})%T_rad**4 must fit in single precision",
                 )
 

@@ -85,9 +85,12 @@ contains
         call get_surface_reaction_heat_flux(rho_s, T_s, Ys_s, q_rxn)
 
         R_energy = k_s*(T_s - T_IP)/d - q_rxn
+        ! With radiation the scale also takes the conduction and radiation terms, so a tiny emissivity converges to a slightly
+        ! looser tolerance than zero emissivity; the root agrees to within that tolerance, but not bit for bit.
         flux_scale = max(abs(q_rxn), 1._wp)
         if (emissivity > 0._wp) then
-            q_rad = emissivity*sigma_sb*(T_s**4 - T_rad**4)
+            ! T_s^4 - T_rad^4 factored, so the difference keeps its digits when T_s is close to T_rad
+            q_rad = emissivity*sigma_sb*(T_s - T_rad)*(T_s + T_rad)*(T_s*T_s + T_rad*T_rad)
             flux_scale = max(flux_scale, abs(q_rad), abs(k_s*(T_s - T_IP)/d))
             R_energy = R_energy + q_rad
         end if
@@ -441,7 +444,8 @@ contains
                 dir = merge(1._wp, -1._wp, F_c < 0._wp)
                 T_a = T_c; F_a = F_c
                 T_p = T_c*(1._wp + fd_eps_T)
-                if (emissivity > 0._wp .and. T_p > T_surface_max) T_p = T_c*(1._wp - fd_eps_T)
+                ! Keep the slope probe inside the surface window: at T_c = T_surface_max probe below instead
+                if (T_p > T_surface_max) T_p = T_c*(1._wp - fd_eps_T)
                 call s_surface_energy_residual(pres, T_IP, T_p, d, Ys_s, emissivity, T_rad, F_p, flux_scale)
             else if (.not. bracketed) then
                 if ((F_c < 0._wp) .neqv. (F_a < 0._wp)) then
@@ -465,8 +469,11 @@ contains
                 T_b = T_c; F_b = F_c
                 nslow = merge(nslow + 1, 0, abs(T_b - T_a) > 0.5_wp*width)
                 width = abs(T_b - T_a)
-                if (width <= merge(spacing(T_b), 100._wp*epsilon(1._wp)*T_b, emissivity > 0._wp)) then
-                    converged = emissivity <= 0._wp
+                ! A bracket this narrow holds the root to roundoff; |F| above tolerance here is noise from the nested species
+                ! solve, not a missing root, so it is accepted with or without radiation. Rejecting it would make the wall
+                ! inert for a numerical stall.
+                if (width <= 100._wp*epsilon(1._wp)*T_b) then
+                    converged = .true.
                     return
                 end if
             end if

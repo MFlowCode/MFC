@@ -1231,6 +1231,7 @@ class TestImmersedBoundarySurfaceChemistry(ConstraintTestCase):
         self.assertRejects({**body, "patch_ib(1)%emissivity": 0.9}, "T_rad must be > 0 when emissivity > 0")
         self.assertRejects({**body, "patch_ib(1)%emissivity": 1.5, "patch_ib(1)%T_rad": 300.0}, "emissivity must be in [0, 1]")
         self.assertAccepts({**body, "patch_ib(1)%emissivity": 0.9, "patch_ib(1)%T_rad": 300.0, "patch_ib(1)%heat_power": 5.0})
+        self.assertRejects({**body, "patch_ib(1)%emissivity": 0.9, "patch_ib(1)%T_rad": 1e10}, "T_rad**4 must fit in single precision")
 
     def test_a_reacting_surface_radiates_only_with_valid_inputs(self):
         body = {**self.case(thermal_bc=2, surface_reaction=1), "chemistry": "T", "surface_cantera_file": "surface.yaml", "surface_phase": "surface"}
