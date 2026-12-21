@@ -191,6 +191,7 @@ PHYSICS_DOCS = {
             "collision_model needs ib or four_way particles; added_mass_force needs coupling = two_way or four_way; qs_fluct_force needs qs_force > 0; "
             "lag_voidfrac_wrt needs particles_lagrange; rho0ref_particle > 0. "
             "lag_db_wrt needs parallel_io = T. "
+            "load_balance needs particles_lagrange and parallel_io = T, and is not supported with amr, proj_method, file_per_process, boundary patches or Dirichlet (-17) boundaries. "
             "coupling in {one_way, two_way, four_way}, qs_force in {0..3}, added_mass_force in {0, 1}, even interpolation_order > 0, "
             "fd_order = 2 or 4 (centered gradient stencil and halo width), interpolation_order/2 <= 4 (<= 2 + fd_order/2 with the "
             "pressure-gradient or added-mass force), charwidth > 0 in 2D, 0 < valmaxvoid < 1. "
@@ -2852,6 +2853,16 @@ class CaseValidator:
             (self.get("collision_model") or 0) > 0 and self.get("ib", "F") != "T" and not four_way_particles,
             "collision_model requires ib = T or particle_params%coupling = four_way",
         )
+        load_balance = self.get("particle_params%load_balance", "F") == "T"
+        self.prohibit(load_balance and self.get("particles_lagrange", "F") != "T", "particle_params%load_balance requires particles_lagrange = T")
+        if load_balance:
+            self.prohibit(self.get("parallel_io", "F") != "T", "particle_params%load_balance requires parallel_io = T")
+            for flag in ("amr", "proj_method", "file_per_process"):
+                self.prohibit(self.get(flag, "F") == "T", f"particle_params%load_balance is not supported with {flag} = T")
+            self.prohibit(
+                (self.get("num_bc_patches", 0) or 0) > 0 or any(self.get(f"bc_{d}%{e}", 0) == -17 for d in "xyz" for e in ("beg", "end")),
+                "particle_params%load_balance is not supported with boundary patches or Dirichlet (-17) boundaries: their boundary files assume the equal split",
+            )
         if self.get("particles_lagrange", "F") != "T":
             return
 

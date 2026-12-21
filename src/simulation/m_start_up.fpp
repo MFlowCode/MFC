@@ -37,7 +37,8 @@ module m_start_up
     use m_bubbles_EL
     use m_particles_EL
     use m_euler_lagrange
-    use m_load_balance, only: s_balance_rank_cuts, s_record_step_time, f_steps_slowed, s_move_rank_cuts, f_cuts_path, fastest_step
+    use m_load_balance, only: f_load_balance_on, s_balance_rank_cuts, s_record_step_time, f_steps_slowed, s_move_rank_cuts, &
+        & f_cuts_path, fastest_step
     use ieee_arithmetic
     use m_helper_basic
     use m_helper
@@ -1178,9 +1179,7 @@ contains
         call s_initialize_parallel_io()
 
         call s_read_rank_cuts(cuts_x, cuts_y, cuts_z)
-        if (particles_lagrange .and. .not. allocated(cuts_x) .and. merge(n_start, t_step_start, &
-            & cfl_dt) == 0 .and. num_procs > 1 .and. parallel_io .and. .not. (amr .or. bc_io .or. file_per_process &
-            & .or. proj_method)) then
+        if (f_load_balance_on() .and. .not. allocated(cuts_x) .and. merge(n_start, t_step_start, cfl_dt) == 0) then
             call s_balance_rank_cuts(cuts_x, cuts_y, cuts_z)
         end if
         call s_mpi_decompose_computational_domain(write_silo_ghost_offsets=.false., adjust_local_domains=.false., cuts_x=cuts_x, &
@@ -1190,9 +1189,10 @@ contains
 
     end subroutine s_initialize_mpi_domain
 
-    !> Read the first cell of each rank along x, y and z for a Lagrangian run: from rank_cuts.dat on a fresh start, and on a restart
-    !! from the new cuts s_move_rank_cuts chose at that save, or else those the save was written with. One line of rank counts, then
-    !! one line of cuts per direction, from 0 to the number of cells. The cuts stay unallocated if the file does not exist.
+    !> Read the first cell of each rank along x, y and z for a balanced particle run: from rank_cuts.dat on a fresh start, and on a
+    !! restart from the new cuts s_move_rank_cuts chose at that save, or else those the save was written with. One line of rank
+    !! counts, then one line of cuts per direction, from 0 to the number of cells. The cuts stay unallocated if the file does not
+    !! exist.
     impure subroutine s_read_rank_cuts(cuts_x, cuts_y, cuts_z)
 
         integer, allocatable, dimension(:), intent(out) :: cuts_x, cuts_y, cuts_z
@@ -1201,10 +1201,11 @@ contains
         real(wp)                                        :: qtime, saved_step
         logical                                         :: file_exist
 
-        if (.not. (bubbles_lagrange .or. particles_lagrange)) return
+        if (.not. particles_lagrange) return
 
         call s_get_lag_restart_point(save_count, qtime)
         if (save_count == 0) then
+            if (.not. f_load_balance_on()) return
             file_loc = trim(case_dir) // '/rank_cuts.dat'
         else
             file_loc = f_cuts_path('rank_cuts_new_', save_count)
@@ -1214,8 +1215,8 @@ contains
         inquire (FILE=trim(file_loc), EXIST=file_exist)
         if (.not. file_exist) return
 
-        @:PROHIBIT(amr .or. bc_io .or. file_per_process .or. .not. parallel_io, &
-                   & "Rank cuts from a file need parallel_io, and no AMR, boundary patches or file_per_process")
+        @:PROHIBIT(.not. particle_params%load_balance, &
+                   & "This save was written with particle_params%load_balance = T: restart with it on")
 
         open (newunit=iunit, file=trim(file_loc), status='old', action='read')
         read (iunit, *) n_ranks

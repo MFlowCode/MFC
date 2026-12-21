@@ -1342,6 +1342,7 @@ where `thermal = 1`, `2`, and `3` correspond to no heat transfer (adiabatic gas 
 | `particle_params%%valmaxvoid`             | Real    | Maximum particle volume fraction permitted                          |
 | `particle_params%%write_particles`        | Logical | Write the particle evolution to `D/lag_particle_evol_<rank>.dat`    |
 | `particle_params%%write_void_evol`        | Logical | Write the volume fraction evolution over time                       |
+| `particle_params%%load_balance`           | Logical | Place and move the rank cuts by the particle load (default F)       |
 
 - `particles_lagrange` activates the Euler-Lagrange solid particle model, which individually tracks rigid spherical particles inside the fluid domain.
 

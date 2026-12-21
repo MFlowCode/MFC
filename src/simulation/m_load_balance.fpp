@@ -19,7 +19,8 @@ module m_load_balance
     implicit none
 
     private
-    public :: s_balance_rank_cuts, s_save_rank_cuts, s_record_step_time, f_steps_slowed, s_move_rank_cuts, f_cuts_path, fastest_step
+    public :: f_load_balance_on, s_balance_rank_cuts, s_save_rank_cuts, s_record_step_time, f_steps_slowed, s_move_rank_cuts, &
+        & f_cuts_path, fastest_step
 
     integer, parameter  :: min_width = 10            !< Fewest cells between two cuts
     real(dp), parameter :: particle_cost = 6.6_dp    !< Cost of a particle in units of a cell's (3D, four-way, MI300A)
@@ -41,6 +42,13 @@ module m_load_balance
     real(wp)             :: fastest_step = huge(1._wp)      !< Fastest step time since the cuts were placed
 
 contains
+
+    !> Whether the rank cuts follow the Lagrangian particles
+    pure logical function f_load_balance_on()
+
+        f_load_balance_on = particles_lagrange .and. particle_params%load_balance .and. num_procs > 1
+
+    end function f_load_balance_on
 
     !> Choose the cuts along x, y and z from the particles in the input file. They stay unallocated if the equal split is as good.
     impure subroutine s_balance_rank_cuts(cuts_x, cuts_y, cuts_z)
@@ -116,8 +124,7 @@ contains
 
         slowed = .false.
 #ifdef MFC_MPI
-        if (.not. particles_lagrange .or. num_procs == 1 .or. .not. parallel_io .or. amr .or. bc_io .or. file_per_process &
-            & .or. proj_method) return
+        if (.not. f_load_balance_on()) return
         if (proc_rank == 0) then
             call get_environment_variable('MFC_RECUT', recut_env)
             slowed = recut_env == '1' .and. n_steps >= n_recent .and. f_median_step() > slowdown_limit*fastest_step
@@ -172,7 +179,7 @@ contains
         integer             :: iunit, ios
 
 #ifdef MFC_MPI
-        if (amr .or. bc_io .or. file_per_process .or. .not. parallel_io) return
+        if (.not. f_load_balance_on()) return
         call s_gather_rank_cuts(cuts)
         if (proc_rank /= 0) return
         call s_write_rank_cuts('rank_cuts_', save_count, cuts, fastest_step < huge(1._wp))

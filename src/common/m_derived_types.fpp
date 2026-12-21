@@ -721,6 +721,7 @@ module m_derived_types
         character(LEN=pathlen_max)          :: input_path  !< Path to the particle input file
         real(wp)                            :: charwidth  !< Domain virtual depth (z direction, for 2D simulations)
         real(wp)                            :: valmaxvoid  !< Maximum void fraction permitted
+        logical                             :: load_balance  !< Place and move the rank cuts by the particle load
     end type particle_lagrange_parameters
 
     !> Max and min number of cells in a direction of each combination of x-,y-, and z-

@@ -4162,7 +4162,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             cases.append(define_case_d(stack, ["Four-way Coupling", "Dense Lattice", "2 MPI Ranks"], {**lattice, **mpi_grid}, ppn=2))
             # A bed thinning out along x on 4 ranks: the rank cuts follow the particles (they need parallel_io); the golden keeps
             # only the cuts, for the Python search's test
-            graded = {"m": 119, "n": 24, "p": 24, "particle_params%nparticles_glb": PARTICLE_GRADED_TEST_COUNT, "parallel_io": "T"}
+            graded = {"m": 119, "n": 24, "p": 24, "particle_params%nparticles_glb": PARTICLE_GRADED_TEST_COUNT, "parallel_io": "T", "particle_params%load_balance": "T"}
             graded["particle_params%write_particles"] = "F"
             cases.append(define_case_d(stack, ["Two-way Coupling", "Rank Cuts", "4 MPI Ranks"], graded, ppn=4, honor_io_keys=True))
 

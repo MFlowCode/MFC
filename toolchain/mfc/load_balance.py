@@ -354,17 +354,16 @@ def _slots(cells, count, held, lo, hi, cuts, n_ranks, n_dims, params):
 
 def _estimate(params, num_procs, cells, count, n_dims, case_dir):
     hand = os.path.join(case_dir, "rank_cuts.dat")
-    if os.path.isfile(hand):
+    on = num_procs > 1 and _flag(params, "particle_params%load_balance")
+    if on and os.path.isfile(hand):
         lines = open(hand).read().split("\n")
         cuts, balanced = [np.array(lines[k].split(), int) for k in (1, 2, 3)], True
+    elif on:
+        cuts, balanced, _ = rank_cuts(params, num_procs, cells, count)
     else:
-        on = num_procs > 1 and _flag(params, "parallel_io") and not any(_flag(params, k) for k in ("amr", "bc_io", "file_per_process", "proj_method"))
-        if on:
-            cuts, balanced, _ = rank_cuts(params, num_procs, cells, count)
-        else:
-            grid = choose_rank_grid(params, num_procs)
-            n_cells = [params["m"] + 1, params.get("n", 0) + 1, params.get("p", 0) + 1]
-            cuts, balanced = (None if grid is None else [equal_splits(c, r) for c, r in zip(n_cells, grid)]), False
+        grid = choose_rank_grid(params, num_procs)
+        n_cells = [params["m"] + 1, params.get("n", 0) + 1, params.get("p", 0) + 1]
+        cuts, balanced = (None if grid is None else [equal_splits(c, r) for c, r in zip(n_cells, grid)]), False
     return (cuts, balanced, rank_memory(params, cuts, cells, count, n_dims)) if cuts is not None else (None, False, None)
 
 
