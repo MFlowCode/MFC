@@ -668,6 +668,8 @@ def input_particles(self):
         create_input_wall_particles(self.get_dirpath())
     elif "Dense Lattice" in trace:
         create_input_lattice_particles(self.get_dirpath())
+    elif "Rank Cuts" in trace:
+        create_input_graded_particles(self.get_dirpath())
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
     elif "cloud under block" in trace:
@@ -788,6 +790,22 @@ def create_input_lattice_particles(path_test: str):
                 pos = tuple((c + (n + o - 2.0) * a + rng.uniform(-1.5e-5, 1.5e-5)) % 1.0 for c, n, o in zip(centre, cell, b))
                 rows.append((pos, (0.0, 0.0, 0.0)))
     write_input_particles(path_test, rows, rp)
+
+
+# Number of particles create_input_graded_particles writes
+PARTICLE_GRADED_TEST_COUNT = 10512
+
+
+def create_input_graded_particles(path_test: str):
+    """Write PARTICLE_GRADED_TEST_COUNT 3D particles at rest in 110 slabs along x whose count falls off with x, densest at x = 0,
+    so the 4-rank cuts along x sit near ties and move for a small change of the search's settings. No particle starts on a
+    cell face of the 120x25x25 grid."""
+    rows = []
+    for i in range(110):
+        x = (i + 0.37) / 110.0
+        for k in range(1000 if i < 4 else round(500 * math.exp(-x / 0.15))):
+            rows.append(((x, (k % 29 + 0.43) / 29.0, ((7 * k) % 37 + 0.29) / 37.0), (0.0, 0.0, 0.0)))
+    write_input_particles(path_test, rows, 1.0e-3)
 
 
 def write_input_particles(path_test: str, rows: list, rp: float):
