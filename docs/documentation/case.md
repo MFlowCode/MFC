@@ -1354,6 +1354,8 @@ where `thermal = 1`, `2`, and `3` correspond to no heat transfer (adiabatic gas 
 
 - `input_path` Path to the particle input file, in which each row specifies one particle, with columns `x  y  z  u  v  w  radius`. Any extra columns are ignored.
 
+- `load_balance` places the cuts between ranks by the particle load (see @ref running "Running", Load Balancing Lagrangian Particles).
+
 - `qs_force` selects the quasi-steady drag correlation: Gidaspow \cite Gidaspow1994, Parmar et al. \cite Parmar2010 with the volume-fraction correction of \cite Sangani1991, or Osnes et al. \cite Osnes2023, whose Loth et al. \cite Loth2021 single-particle drag uses the continuous reformulation of \cite Daoud2026. In inviscid cases without chemistry, the drag viscosity of fluid $i$ is `mu_ref(i)`, corrected with Sutherland's law when `suth(i)` is given.
 
 - `qs_fluct_force` adds the stochastic quasi-steady force fluctuations of \cite Osnes2023 and \cite Lattanzi2022, which are advanced once per time step as an Ornstein-Uhlenbeck process whose relaxation rate uses the radial distribution function of \cite MaAhmadi1986. `qs_fluct_force` needs a quasi-steady drag model (`qs_force > 0`).
