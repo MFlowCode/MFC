@@ -1,10 +1,112 @@
-This file was created on 2026-12-21 11:53:17.527363.
+This file was created on 2026-12-21 10:23:45.400708.
 
 mfc.sh:
 
-    Invocation: test -j 8 --generate -o 041D5CC9 24A56389 2FB9269F 2FC0ED41 32E38F77 3C5B4542 3F5FE078 40A4A5B8 48CC6F65 4B574EE6 63832F49 641CC3F0 7E50FFE6 8A352EC4 8B2A7F3E 92C38C91 9D509B5E A74B7381 A7851281 ADE01F8F B1263247 B5CAD86E B92B0FBF C02C399E C184D2BD C1F0BCB1 CD32DCEC D5EAC17E F0F0C6CB F389CE57 F7A6649D F8D466BD FAF04D7A
-    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        36cc85fc789c804e27b561cc06cac3d6453249c2 on carbon-integrated (dirty)
+    Invocation: test --no-mpi -o 041D5CC9 24A56389 2FB9269F 2FC0ED41 32E38F77 3C5B4542 3F5FE078 40A4A5B8 48CC6F65 4B574EE6 63832F49 641CC3F0 7E50FFE6 8A352EC4 8B2A7F3E 92C38C91 9D509B5E A74B7381 A7851281 ADE01F8F B1263247 B5CAD86E B92B0FBF C02C399E C184D2BD C1F0BCB1 CD32DCEC D5EAC17E F0F0C6CB F389CE57 F7A6649D F8D466BD FAF04D7A -j 2 --generate
+    Lock:       mpi=No & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        0ad1ff1770905af829fa2290463b0989cb34a01c on HEAD (dirty)
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on vm
+    
+        C       : GNU v13.3.0 (/usr/bin/cc)
+        Fortran : GNU v13.3.0 (/usr/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /home/claude/src/wt_int/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /usr/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+simulation:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on vm
+    
+        C       : GNU v13.3.0 (/usr/bin/cc)
+        Fortran : GNU v13.3.0 (/usr/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /home/claude/src/wt_int/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /usr/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on vm
+    
+        C       : GNU v13.3.0 (/usr/bin/cc)
+        Fortran : GNU v13.3.0 (/usr/bin/gfortran)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : OFF
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /home/claude/src/wt_int/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /usr/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
 
 CPU:
 
@@ -12,39 +114,30 @@ CPU:
     From lscpu
     Architecture:                            x86_64
     CPU op-mode(s):                          32-bit, 64-bit
-    Address sizes:                           48 bits physical, 48 bits virtual
+    Address sizes:                           52 bits physical, 57 bits virtual
     Byte Order:                              Little Endian
-    CPU(s):                                  64
-    On-line CPU(s) list:                     0-63
-    Vendor ID:                               AuthenticAMD
-    Model name:                              AMD EPYC 75F3 32-Core Processor
-    CPU family:                              25
-    Model:                                   1
+    CPU(s):                                  2
+    On-line CPU(s) list:                     0,1
+    Vendor ID:                               GenuineIntel
+    Model name:                              Intel(R) Xeon(R) Processor @ 2.10GHz
+    CPU family:                              6
+    Model:                                   207
     Thread(s) per core:                      1
-    Core(s) per socket:                      32
-    Socket(s):                               2
-    Stepping:                                1
-    Frequency boost:                         enabled
-    CPU(s) scaling MHz:                      89%
-    CPU max MHz:                             4043.2151
-    CPU min MHz:                             1500.0000
-    BogoMIPS:                                5888.84
-    Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 hw_pstate ssbd mba ibrs ibpb stibp vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local user_shstk clzero irperf xsaveerptr rdpru wbnoinvd amd_ppin brs arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold v_vmsave_vmload vgif v_spec_ctrl umip pku ospke vaes vpclmulqdq rdpid overflow_recov succor smca fsrm debug_swap
-    Virtualization:                          AMD-V
-    L1d cache:                               2 MiB (64 instances)
-    L1i cache:                               2 MiB (64 instances)
-    L2 cache:                                32 MiB (64 instances)
-    L3 cache:                                512 MiB (16 instances)
-    NUMA node(s):                            8
-    NUMA node0 CPU(s):                       0-7
-    NUMA node1 CPU(s):                       8-15
-    NUMA node2 CPU(s):                       16-23
-    NUMA node3 CPU(s):                       24-31
-    NUMA node4 CPU(s):                       32-39
-    NUMA node5 CPU(s):                       40-47
-    NUMA node6 CPU(s):                       48-55
-    NUMA node7 CPU(s):                       56-63
+    Core(s) per socket:                      2
+    Socket(s):                               1
+    Stepping:                                2
+    BogoMIPS:                                4200.00
+    Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves avx_vnni avx512_bf16 wbnoinvd arat avx512vbmi umip avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid cldemote movdiri movdir64b fsrm md_clear serialize tsxldtrk amx_bf16 avx512_fp16 amx_tile amx_int8 arch_capabilities
+    Hypervisor vendor:                       KVM
+    Virtualization type:                     full
+    L1d cache:                               96 KiB (2 instances)
+    L1i cache:                               64 KiB (2 instances)
+    L2 cache:                                4 MiB (2 instances)
+    L3 cache:                                260 MiB (1 instance)
+    NUMA node(s):                            1
+    NUMA node0 CPU(s):                       0,1
     Vulnerability Gather data sampling:      Not affected
+    Vulnerability Ghostwrite:                Not affected
     Vulnerability Indirect target selection: Not affected
     Vulnerability Itlb multihit:             Not affected
     Vulnerability L1tf:                      Not affected
@@ -54,12 +147,12 @@ CPU:
     Vulnerability Old microcode:             Not affected
     Vulnerability Reg file data sampling:    Not affected
     Vulnerability Retbleed:                  Not affected
-    Vulnerability Spec rstack overflow:      Vulnerable
-    Vulnerability Spec store bypass:         Vulnerable
-    Vulnerability Spectre v1:                Vulnerable: __user pointer sanitization and usercopy barriers only; no swapgs barriers
-    Vulnerability Spectre v2:                Vulnerable; IBPB: disabled; STIBP: disabled; PBRSB-eIBRS: Not affected; BHI: Not affected
+    Vulnerability Spec rstack overflow:      Not affected
+    Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+    Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+    Vulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI Vulnerable
     Vulnerability Srbds:                     Not affected
-    Vulnerability Tsa:                       Vulnerable
+    Vulnerability Tsa:                       Not affected
     Vulnerability Tsx async abort:           Not affected
-    Vulnerability Vmscape:                   Vulnerable
+    Vulnerability Vmscape:                   Not affected
 
