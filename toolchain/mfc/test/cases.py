@@ -6327,6 +6327,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "examples/2D_ibm_reacting_surface/case.py",
             args=["--bc2"],
             mods={"m": 47, "n": 35, "parallel_io": "F", "t_stop": 1.0e-5, "t_save": 1.0e-5},
+            # Its surface solves converge to about 1e-6 (energy residual); a -O1 gcov build moves the result by up to 1.3e-6
+            override_tol=1e-5,
         )
     )
     # The same wall inside a static AMR block (extrapolated inflow: AMR does not take the characteristic one), the body centred so
