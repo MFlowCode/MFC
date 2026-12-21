@@ -1705,6 +1705,7 @@ contains
                     end if
 
                     ! Compute mixture sound Speed
+                    if (chemistry) call s_compute_cfl_gamma_from_partials(rhoYks, pres, rho, gamma)
                     call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
                     if (hypoelasticity) c = sqrt(c*c + (4._wp/3._wp)*G_damaged/rho)
 
@@ -1797,6 +1798,7 @@ contains
                             Rdot(:) = nRdot(:)/nbub
                         end if
                         ! Compute mixture sound speed
+                        if (chemistry) call s_compute_cfl_gamma_from_partials(rhoYks, pres, rho, gamma)
                         call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
                         if (hypoelasticity) c = sqrt(c*c + (4._wp/3._wp)*G_damaged/rho)
                     end if
@@ -1875,6 +1877,7 @@ contains
                             end if
 
                             ! Compute mixture sound speed
+                            if (chemistry) call s_compute_cfl_gamma_from_partials(rhoYks, pres, rho, gamma)
                             call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
                             if (hypoelasticity) c = sqrt(c*c + (4._wp/3._wp)*G_damaged/rho)
 
