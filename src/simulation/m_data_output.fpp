@@ -16,6 +16,7 @@ module m_data_output
     use m_helper
     use m_helper_basic
     use m_sim_helpers
+    use m_chemistry, only: s_compute_frozen_gamma
     use m_delay_file_access
     use m_ibm
     use m_boundary_common
@@ -1529,6 +1530,7 @@ contains
         ! The cell-averaged partial densities, density, velocity, pressure, volume fractions, specific heat ratio function, liquid
         ! stiffness function, and sound speed.
         real(wp)                        :: lit_gamma, nbub
+        real(wp)                        :: gamma_c                !< gamma for the probe sound speed
         real(wp)                        :: rho
         real(wp), dimension(num_vels)   :: vel
         real(wp)                        :: pres
@@ -1705,7 +1707,6 @@ contains
                     end if
 
                     ! Compute mixture sound Speed
-                    if (chemistry) call s_compute_cfl_gamma_from_partials(rhoYks, pres, rho, gamma)
                     call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
                     if (hypoelasticity) c = sqrt(c*c + (4._wp/3._wp)*G_damaged/rho)
 
@@ -1798,7 +1799,6 @@ contains
                             Rdot(:) = nRdot(:)/nbub
                         end if
                         ! Compute mixture sound speed
-                        if (chemistry) call s_compute_cfl_gamma_from_partials(rhoYks, pres, rho, gamma)
                         call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
                         if (hypoelasticity) c = sqrt(c*c + (4._wp/3._wp)*G_damaged/rho)
                     end if
@@ -1877,8 +1877,13 @@ contains
                             end if
 
                             ! Compute mixture sound speed
-                            if (chemistry) call s_compute_cfl_gamma_from_partials(rhoYks, pres, rho, gamma)
-                            call s_compute_speed_of_sound(pres, rho, gamma, pi_inf, alpha, c, alpha_rho)
+                            ! Reacting mixture: the sound speed takes the local frozen gamma; the written gamma stays the mixture
+                            ! variable
+                            gamma_c = gamma
+                            if (chemistry .and. model_eqns == model_eqns_5eq .and. .not. igr .and. rho > 0._wp) then
+                                call s_compute_frozen_gamma(rhoYks/rho, pres, rho, gamma_c)
+                            end if
+                            call s_compute_speed_of_sound(pres, rho, gamma_c, pi_inf, alpha, c, alpha_rho)
                             if (hypoelasticity) c = sqrt(c*c + (4._wp/3._wp)*G_damaged/rho)
 
                             accel = accel_mag(j - 2, k - 2, l - 2)

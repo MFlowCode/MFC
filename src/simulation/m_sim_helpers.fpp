@@ -17,8 +17,7 @@ module m_sim_helpers
     implicit none
 
     private; public :: s_compute_cell_state, s_compute_cell_diffusivity, s_compute_stability_from_dt, s_compute_dt_from_cfl, &
-        & s_compute_cfl_gamma, s_compute_cfl_gamma_from_partials, s_amr_scale_stability, f_amr_cyl3_fine_tlim, dt_limiter, &
-        & dt_limiter_names
+        & s_compute_cfl_gamma, s_amr_scale_stability, f_amr_cyl3_fine_tlim, dt_limiter, dt_limiter_names
 
     !> Criterion currently limiting the adaptive time step (ICFL, VCFL, CCFL, TCFL, the collision cap, or the ramp limiter)
     character(len=4)                          :: dt_limiter = 'none'
@@ -214,24 +213,6 @@ contains
         end if
 
     end subroutine s_compute_cfl_gamma
-
-    !> s_compute_cfl_gamma for a state given by its species partial densities rho*Y_k, as the probes hold it
-    subroutine s_compute_cfl_gamma_from_partials(rhoYks, pres, rho, gamma)
-
-        real(wp), intent(in)    :: rhoYks(num_species)
-        real(wp), intent(in)    :: pres, rho
-        real(wp), intent(inout) :: gamma
-        real(wp)                :: Ys(num_species), R_mix, T_cell, cv_mix
-
-        if (chemistry .and. .not. igr .and. model_eqns == model_eqns_5eq .and. rho > 0._wp) then
-            Ys = rhoYks/rho
-            call get_specific_gas_constant(Ys, R_mix)
-            T_cell = pres/rho/R_mix
-            call get_mixture_specific_heat_cv_mass(T_cell, Ys, cv_mix)
-            gamma = cv_mix/R_mix
-        end if
-
-    end subroutine s_compute_cfl_gamma_from_partials
 
     !> Thermal diffusivity k/(rho cv) of cell state (alpha, alpha_rho) for the explicit conduction step limit, zero without it
     subroutine s_compute_cell_diffusivity(alpha, alpha_rho, Dth)
