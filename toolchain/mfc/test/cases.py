@@ -4165,6 +4165,9 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             graded = {"m": 119, "n": 24, "p": 24, "particle_params%nparticles_glb": PARTICLE_GRADED_TEST_COUNT, "parallel_io": "T", "particle_params%load_balance": "T"}
             graded["particle_params%write_particles"] = "F"
             cases.append(define_case_d(stack, ["Two-way Coupling", "Rank Cuts", "4 MPI Ranks"], graded, ppn=4, honor_io_keys=True))
+            # Hand-placed uneven cuts (rank_cuts.dat, written by the test harness); the golden matches the same case on one rank
+            uneven = {**mpi_grid, "m": 59, "parallel_io": "T", "particle_params%load_balance": "T"}
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Uneven Cuts", "4 MPI Ranks"], uneven, ppn=4, honor_io_keys=True))
 
         stack.pop()
 

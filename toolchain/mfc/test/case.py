@@ -676,6 +676,9 @@ def input_particles(self):
         write_input_file(self.get_dirpath(), "particles.dat", lag_cloud_particles())
     else:
         create_input_particles(self.get_dirpath(), int(self.params["p"]) > 0)
+    if "Uneven Cuts" in trace:
+        # 2x1x2 ranks on the 60x30x50 grid: x cut through the moving particles, a 6-cell z block holding the pressure jump
+        common.file_write(os.path.join(self.get_dirpath(), "rank_cuts.dat"), "2 1 2\n0 30 60\n0 30\n0 6 50\n")
 
 
 def create_input_lagrange(path_test):
