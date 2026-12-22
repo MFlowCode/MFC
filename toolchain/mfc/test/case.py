@@ -409,6 +409,7 @@ class TestCase(case.Case):
             common.delete_directory(os.path.join(dirpath, "lag_bubbles_post_process"))
         if self.params.get("particles_lagrange", "F") == "T":
             common.delete_directory(os.path.join(dirpath, "input"))
+            common.delete_directory(os.path.join(dirpath, "lag_particles_post_process"))
 
         for f in ["pack", "pre_process", "simulation", "post_process"]:
             common.delete_file(os.path.join(dirpath, f"{f}.txt"))
@@ -452,6 +453,9 @@ if "post_process" in ARGS["mfc"]["targets"]:
     if not ARGS["mfc"].get("mpi", True):
         # parallel_io = T requires an MPI build; a --no-mpi lane reads post_process input from the serial files.
         mods["parallel_io"] = "F"
+    elif case.get("lag_temp_wrt") == "T":
+        # Particle text and Silo output read the MPI restart file.
+        mods.update(lag_txt_wrt="T", lag_db_wrt="T", lag_header="T")
     if case['p'] != 0:
         mods.update({json.dumps(POST_PROCESS_3D_PARAMS)})
         # Particles need fd_order 2 or 4, which also suits the vorticity output

@@ -24,7 +24,7 @@ module m_data_output
     use m_bubbles_EL, only: q_beta, lag_id, mtn_pos, mtn_posPrev, mtn_vel, intfc_rad, intfc_vel, bub_R0, Rmax_stats, Rmin_stats, &
         & bub_dphidt, gas_p, gas_mv, gas_mg, gas_betaT, gas_betaC, Rmax_glb, Rmin_glb
     use m_particles_EL, only: q_particles, lag_part_id, particle_pos, particle_posPrev, particle_vel, particle_rad, &
-        & particle_mass, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle
+        & particle_mass, particle_temp, particle_seed, f_p, fqs_fluct, fluid_vel_at_particle, density_at_particle
     use m_constants, only: model_eqns_5eq, precision_single, ib_state_nfields
     use m_amr_state, only: f_amr_mg_mu_frac_max, s_get_amr_num_cells
 
@@ -2075,8 +2075,11 @@ contains
     !> Create D/, open the Lagrangian output files, and write the initial output, from the restart point (save_count, qtime).
     impure subroutine s_initialize_lag_output(save_count, qtime)
 
-        integer, intent(in)  :: save_count
-        real(wp), intent(in) :: qtime
+        integer, intent(in)          :: save_count
+        real(wp), intent(in)         :: qtime
+        character(len=11), parameter :: particle_headers(17) = [character(len=11)::'currentTime','particleID', 'x', 'y', 'z', &
+                  & 'Vx', 'Vy', 'Vz', 'Fp_x', 'Fp_y', 'Fp_z', 'radius', 'vFx_at_p', 'vFy_at_p', 'vFz_at_p', 'rhoF_at_p', &
+                  & 'temperature']
 
         call s_create_D_dir()
 
@@ -2099,9 +2102,8 @@ contains
             if (save_count > 0 .and. t_save > 0._wp) next_write_time = t_save*ceiling(qtime/t_save)
             if (particle_params%write_void_evol) call s_open_void_evol
             if (particle_params%write_particles) then
-                call s_open_lag_evol('particle', merge(17, 25, precision == 1), [character(len=11)::'currentTime','particleID', &
-                                     & 'x', 'y', 'z', 'Vx', 'Vy', 'Vz', 'Fp_x', 'Fp_y', 'Fp_z', 'radius', 'vFx_at_p', 'vFy_at_p', &
-                                     & 'vFz_at_p', 'rhoF_at_p'])
+                call s_open_lag_evol('particle', merge(17, 25, precision == 1), particle_headers(1:merge(17, 16, &
+                                     & particle_params%heat_transfer > 0)))
             end if
             ! Particles are smeared onto the grid by now
             if (save_count == 0 .and. particle_params%write_void_evol) call s_write_void_evol(qtime, &
@@ -2283,11 +2285,14 @@ contains
         character(LEN=32)    :: FMT
 
         if (precision == 1) then
-            FMT = "(ES17.8E3,I14,14ES17.8E3)"
+            FMT = "(ES17.8E3,I14,15ES17.8E3)"
         else
-            FMT = "(ES25.16E3,I14,14ES25.16E3)"
+            FMT = "(ES25.16E3,I14,15ES25.16E3)"
         end if
 
+        if (particle_params%heat_transfer > 0) then
+            $:GPU_UPDATE(host='[particle_temp]')
+        end if
         $:GPU_UPDATE(host='[lag_part_id, particle_pos, particle_vel, f_p, particle_rad, fluid_vel_at_particle, density_at_particle]')
 
         ! Cycle through list
@@ -2295,7 +2300,7 @@ contains
             write (lag_evol_unit, FMT) qtime, lag_part_id(k, 1), particle_pos(k, 1, 1), particle_pos(k, 2, 1), particle_pos(k, 3, &
                    & 1), particle_vel(k, 1, 1), particle_vel(k, 2, 1), particle_vel(k, 3, 1), f_p(k, 1), f_p(k, 2), f_p(k, 3), &
                    & particle_rad(k), fluid_vel_at_particle(k, 1), fluid_vel_at_particle(k, 2), fluid_vel_at_particle(k, 3), &
-                   & density_at_particle(k)
+                   & density_at_particle(k), particle_temp(k,1:merge(1, 0, particle_params%heat_transfer > 0))
         end do
 
     end subroutine s_write_lag_particle_evol
@@ -2393,6 +2398,11 @@ contains
             ! Bubble column layout: R0 is the (constant) radius and the radius-ratio extremes are 1
             io_data(i, 13) = particle_rad(k)
             io_data(i,14:15) = 1._wp
+            ! Reuse the two bubble radius extrema. A negative marker distinguishes legacy particle records.
+            if (particle_params%heat_transfer > 0) then
+                io_data(i, 14) = particle_temp(k, 1)
+                io_data(i, 15) = -1._wp
+            end if
             io_data(i,16:18) = fqs_fluct(k,1:3)  ! Drag-fluctuation state
             io_data(i, 19) = particle_mass(k)
             ! Seed as two 16-bit halves, exact in single and double precision

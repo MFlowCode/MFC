@@ -185,8 +185,8 @@ PHYSICS_DOCS = {
         "title": "Euler-Lagrange Particle Model",
         "category": "Particle Physics",
         "explanation": (
-            "2D/3D only, 5-equation model, stiffened-gas EOS; not with bubbles_lagrange, bubbles_euler, ib, igr, cyl_coord, body forces, "
-            "or bubble-only lag_*_wrt outputs. "
+            "2D/3D only, 5-equation model, stiffened-gas or ideal-gas EOS; not with bubbles_lagrange, bubbles_euler, ib, igr, "
+            "cyl_coord, body forces, or bubble-only lag_*_wrt outputs. "
             "two_way and four_way coupling need pressure_gradient_force = T; four_way needs vel_model = 2 and collision_model > 0; "
             "collision_model needs ib or four_way particles; added_mass_force needs coupling = two_way or four_way; qs_fluct_force needs qs_force > 0; "
             "lag_voidfrac_wrt needs particles_lagrange; rho0ref_particle > 0. "
@@ -194,7 +194,9 @@ PHYSICS_DOCS = {
             "coupling in {one_way, two_way, four_way}, qs_force in {0..3}, added_mass_force in {0, 1}, even interpolation_order > 0, "
             "fd_order = 2 or 4 (centered gradient stencil and halo width), interpolation_order/2 <= 4 (<= 2 + fd_order/2 with the "
             "pressure-gradient or added-mass force), charwidth > 0 in 2D, 0 < valmaxvoid < 1. "
-            "Inviscid, non-chemistry QS drag needs mu_ref(l) > 0 per fluid; suth(l) is optional but positive if given."
+            "heat_transfer in {0..5} (0 disables heat transfer). Heat transfer requires one nonreacting ideal gas and positive "
+            "cp_particle, T0_particle, cv, gamma and Pr. lag_temp_wrt requires heat transfer. "
+            "Inviscid, non-chemistry QS drag or particle heat transfer needs mu_ref(l) > 0 per fluid; suth(l) is optional but positive if given."
         ),
     },
     "check_reactive_burn": {
@@ -2847,6 +2849,10 @@ class CaseValidator:
             self.get("lag_voidfrac_wrt", "F") == "T" and self.get("particles_lagrange", "F") != "T",
             "lag_voidfrac_wrt requires particles_lagrange (it writes the particle volume fraction)",
         )
+        self.prohibit(
+            self.get("lag_temp_wrt", "F") == "T" and (self.get("particles_lagrange", "F") != "T" or not self.get("particle_params%heat_transfer")),
+            "lag_temp_wrt requires particles_lagrange and particle heat transfer",
+        )
         four_way_particles = self.get("particles_lagrange", "F") == "T" and self.get("particle_params%coupling") == CONSTRAINTS["particle_params%coupling"]["names"]["four_way"]
         self.prohibit(
             (self.get("collision_model") or 0) > 0 and self.get("ib", "F") != "T" and not four_way_particles,
@@ -2932,12 +2938,24 @@ class CaseValidator:
         valmaxvoid = self.get(f"{pp}valmaxvoid")
         self.prohibit(valmaxvoid is None or not 0 < valmaxvoid < 1, f"{pp}valmaxvoid must be in (0, 1)")
 
-        # Drag viscosity for inviscid, non-chemistry cases: constant mu_ref, optionally corrected by Sutherland's law
-        if qs_force > 0 and self.get("viscous", "F") != "T" and self.get("chemistry", "F") != "T":
+        heat = self.get(f"{pp}heat_transfer", 0)
+        self.prohibit(heat not in range(6), f"{pp}heat_transfer must be in 0..5")
+        if heat:
+            ideal = CONSTRAINTS["fluid_pp(1)%eos"]["names"]["ideal_gas"]
+            self.prohibit(
+                self.get("num_fluids") != 1 or self.get("fluid_pp(1)%eos") != ideal or self.get("chemistry", "F") == "T",
+                "Particle heat transfer requires one nonreacting ideal gas",
+            )
+            for key in ("particle_pp%cp_particle", "particle_pp%T0_particle", "fluid_pp(1)%cv", "fluid_pp(1)%gamma", "particle_params%Pr"):
+                value = self.get(key, 0.7 if key == "particle_params%Pr" else None)
+                self.prohibit(value is None or not math.isfinite(value) or value <= 0, f"{key} must be positive for particle heat transfer")
+
+        # Heat transfer also uses the drag viscosity when the drag force is disabled.
+        if (qs_force > 0 or heat) and self.get("viscous", "F") != "T" and self.get("chemistry", "F") != "T":
             for fluid in range(1, self.get("num_fluids", 1) + 1):
                 mu_ref = self.get(f"{pp}mu_ref({fluid})")
                 suth = self.get(f"{pp}suth({fluid})")
-                self.prohibit(mu_ref is None or mu_ref <= 0, f"{pp}mu_ref({fluid}) must be positive for QS drag in an inviscid case")
+                self.prohibit(mu_ref is None or mu_ref <= 0, f"{pp}mu_ref({fluid}) must be positive for QS drag in an inviscid case or for particle heat transfer")
                 self.prohibit(suth is not None and suth <= 0, f"{pp}suth({fluid}) must be positive if given")
                 cv = self.get(f"fluid_pp({fluid})%cv")
                 self.prohibit(

@@ -777,6 +777,22 @@ def _print_test_summary(passed: int, failed: int, skipped: int, minutes: int, se
     cons.print()
 
 
+def _assert_particle_temperature(case: TestCase):
+    """Check that the initial particle temperatures survive the MPI restart and text output."""
+    path = os.path.join(case.get_dirpath(), "lag_particles_post_process", "lag_particles_post_process_0.dat")
+    if not os.path.isfile(path):
+        raise MFCException(f"Test {case}: missing {path}")
+    with open(path, encoding="utf-8") as data:
+        header = [field.strip() for field in data.readline().split(",")]
+        if "temperature" not in header:
+            raise MFCException(f"Test {case}: missing temperature column in {path}")
+        column = header.index("temperature")
+        temperatures = [float(row.split(",")[column]) for row in data if row.strip()]
+    expected = case.params["particle_pp%T0_particle"]
+    if len(temperatures) != case.params["particle_params%nparticles_glb"] or any(not math.isclose(t, expected, rel_tol=1e-6) for t in temperatures):
+        raise MFCException(f"Test {case}: expected {expected} K for every particle in {path}")
+
+
 def _process_silo_file(silo_filepath: str, case: TestCase, out_filepath: str):
     """Process a single silo file with h5dump and check for NaNs/Infinities."""
     h5dump = f"{HDF5.get_install_dirpath(case.to_input_file())}/bin/h5dump"
@@ -815,6 +831,9 @@ def _process_silo_file(silo_filepath: str, case: TestCase, out_filepath: str):
                 f"Case dictionary: {case.get_filepath()}."
             )
         )
+
+    if case.params.get("lag_temp_wrt") == "T" and ARG("mpi") and "part_temperature" not in output:
+        raise MFCException(f"Test {case}: missing part_temperature in {silo_filepath}")
 
     if "nan," in output:
         raise MFCException(f"Test {case}: Post Process has detected a NaN. You can find the run's output in {out_filepath}, and the case dictionary in {case.get_filepath()}.")
@@ -1021,6 +1040,11 @@ def _handle_case(case: TestCase, devices: typing.Set[int]):
             if cmd.returncode != 0:
                 cons.print(cmd.stdout)
                 raise MFCException(f"Test {case}: post_process failed to execute.")
+
+            if case.params.get("lag_temp_wrt") == "T" and ARG("mpi"):
+                _assert_particle_temperature(case)
+                if not os.path.isfile(os.path.join(case.get_dirpath(), "silo_hdf5", "p0", "0.silo")):
+                    raise MFCException(f"Test {case}: missing initial particle Silo file")
 
             # glob, not isdir+listdir: no window for the directory to vanish in between.
             for silo_filepath in glob.glob(os.path.join(case.get_dirpath(), "silo_hdf5", "p0", "*")):

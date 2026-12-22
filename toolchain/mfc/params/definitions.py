@@ -824,6 +824,7 @@ def _load():
         "lag_betaT_wrt",
         "lag_betaC_wrt",
         "lag_voidfrac_wrt",
+        "lag_temp_wrt",
     ]:
         _r(v, LOG, {"bubbles", "output"})
 
@@ -1083,11 +1084,14 @@ def _load():
         _r(f"bub_pp%{a}", REAL, {"bubbles"}, math=sym)
     # particle_pp (particle properties)
     _r("particle_pp%rho0ref_particle", REAL, {"particles"})
+    _r("particle_pp%cp_particle", REAL, {"particles"})
+    _r("particle_pp%T0_particle", REAL, {"particles"})
+    _r("particle_params%Pr", REAL, {"particles"})
 
     # particle_params (Lagrangian particle solver settings)
     for a in ["write_void_evol", "write_particles", "qs_fluct_force", "pressure_gradient_force"]:
         _r(f"particle_params%{a}", LOG, {"particles"})
-    for a in ["coupling", "nparticles_glb", "vel_model", "qs_force", "added_mass_force", "interpolation_order"]:
+    for a in ["coupling", "nparticles_glb", "vel_model", "qs_force", "heat_transfer", "added_mass_force", "interpolation_order"]:
         _r(f"particle_params%{a}", INT, {"particles"})
     for a in ["charwidth", "valmaxvoid"]:
         _r(f"particle_params%{a}", REAL, {"particles"})
@@ -1779,6 +1783,7 @@ _nv(
     "lag_betaT_wrt",
     "lag_betaC_wrt",
     "lag_voidfrac_wrt",
+    "lag_temp_wrt",
 )
 
 # Case-optimization params appear in the sim namelist under #:if not MFC_CASE_OPTIMIZATION.
