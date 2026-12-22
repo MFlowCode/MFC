@@ -836,6 +836,7 @@ contains
                                 else
                                     call s_compute_cell_state(q_prim_vf, pres, rho, gamma, pi_inf, Re, alpha, alpha_rho, vel, &
                                                               & vel_sum, qv, j, k, l)
+                                    call s_compute_cfl_gamma(q_prim_vf, j, k, l, pres, rho, gamma)
                                 end if
 
                                 ! Compute mixture sound speed; the projection solves the acoustics implicitly and scales it.

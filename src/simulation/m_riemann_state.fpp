@@ -148,23 +148,30 @@ contains
     end function f_low_Mach_pcorr_hllc
 
     !> The alternative low-Mach treatment of Thornber et al. JCP (2008) selected by low_Mach == 2: rather than correct the flux,
-    !! blend the wave-normal velocities towards their mean before the wave speeds are computed, which is why this mutates its
-    !! arguments and must be called ahead of s_L, s_R and s_S. The tangential velocities and vel_L/R_rms are deliberately left
-    !! untouched.
-    subroutine s_apply_low_Mach_velocity(vel_L_rms, vel_R_rms, c_L, c_R, vel_L_norm, vel_R_norm)
+    !! blend the wave-normal velocities towards their mean and correct side energy and enthalpy before forming the acoustic average
+    !! and wave speeds. The tangential velocities and vel_L/R_rms are deliberately left untouched.
+    subroutine s_apply_low_Mach_velocity(vel_L_rms, vel_R_rms, c_L, c_R, vel_L_norm, vel_R_norm, rho_L, rho_R, E_L, E_R, H_L, H_R)
 
         $:GPU_ROUTINE(function_name='s_apply_low_Mach_velocity', parallelism='[seq]', cray_inline=True)
 
         real(wp), intent(in)    :: vel_L_rms, vel_R_rms    !< Left and right squared velocity magnitudes
-        real(wp), intent(in)    :: c_L, c_R                !< Left and right sound speeds
+        real(wp), intent(in)    :: c_L, c_R, rho_L, rho_R  !< Left and right sound speeds and densities
         real(wp), intent(inout) :: vel_L_norm, vel_R_norm  !< Left and right wave-normal velocities, blended in place
-        real(wp)                :: zcoef, vel_L_tmp, vel_R_tmp
+        real(wp), intent(inout) :: E_L, E_R, H_L, H_R
+        real(wp)                :: zcoef, vel_L_tmp, vel_R_tmp, delta_k
 
         zcoef = f_low_Mach_zcoef(vel_L_rms, vel_R_rms, c_L, c_R)
+        if (zcoef == 1._wp) return
 
         vel_L_tmp = 5.e-1_wp*((vel_L_norm + vel_R_norm) + zcoef*(vel_L_norm - vel_R_norm))
         vel_R_tmp = 5.e-1_wp*((vel_L_norm + vel_R_norm) + zcoef*(vel_R_norm - vel_L_norm))
 
+        delta_k = 5.e-1_wp*(vel_L_tmp - vel_L_norm)*(vel_L_tmp + vel_L_norm)
+        E_L = E_L + rho_L*delta_k
+        H_L = H_L + delta_k
+        delta_k = 5.e-1_wp*(vel_R_tmp - vel_R_norm)*(vel_R_tmp + vel_R_norm)
+        E_R = E_R + rho_R*delta_k
+        H_R = H_R + delta_k
         vel_L_norm = vel_L_tmp
         vel_R_norm = vel_R_tmp
 
