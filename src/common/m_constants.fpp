@@ -122,8 +122,8 @@ module m_constants
     !> Volume-fraction cap in the radial distribution, below its singularity at 0.64356
     real(wp), parameter :: phi_chi_max = 0.64_wp
     !> Force terms reported when a particle force is not finite, indexed by the force_status of s_get_particle_force
-    character(len=*), parameter :: force_term_names(4) = [character(len=24)::'quasi-steady drag','pressure gradient', &
-              & 'added mass', 'drag fluctuation']
+    character(len=*), parameter :: force_term_names(5) = [character(len=24)::'quasi-steady drag','pressure gradient', &
+              & 'added mass', 'drag fluctuation', 'heat transfer']
 
     ! Strang Splitting constants
     real(wp), parameter :: dflt_adap_dt_tol = 1.e-4_wp   !< Default tolerance for adaptive step size
