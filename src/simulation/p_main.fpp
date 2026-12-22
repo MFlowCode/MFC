@@ -19,6 +19,7 @@ program p_main
     real(wp), allocatable, dimension(:) :: proc_time
     real(wp), allocatable, dimension(:) :: io_proc_time
     logical                             :: file_exists
+    logical                             :: recut      !< Stop to restart with new rank cuts
     real(wp)                            :: start, finish
     integer                             :: nt
     integer                             :: last_save  !< Index of the last CFL-mode save
@@ -66,6 +67,7 @@ program p_main
 
     call nvtxStartRange("SIMULATION-TIME-MARCH")
     ! Time-stepping Loop
+    recut = .false.
     do
         if (cfl_dt) then
             if (mytime >= t_stop) then
@@ -88,12 +90,15 @@ program p_main
             if (int(mytime/t_save) > last_save .or. mytime >= t_stop) then
                 call s_save_data(t_step, start, finish, io_time_avg, nt)
                 last_save = int(mytime/t_save)
+                call s_try_recut(t_step, recut)
             end if
         else
             if (mod(t_step - t_step_start, t_step_save) == 0 .or. t_step == t_step_stop) then
                 call s_save_data(t_step, start, finish, io_time_avg, nt)
+                call s_try_recut(t_step, recut)
             end if
         end if
+        if (recut) exit
 
         call system_clock(cpu_end)
     end do

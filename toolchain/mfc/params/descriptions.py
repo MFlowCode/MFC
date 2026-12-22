@@ -686,6 +686,7 @@ PATTERNS = [
     (r"particle_params%qs_force", "Quasi-steady drag: 0 off, 1 Gidaspow, 2 Parmar, 3 Osnes"),
     (r"particle_params%qs_fluct_force", "Enable quasi-steady drag fluctuation force (needs qs_force > 0)"),
     (r"particle_params%pressure_gradient_force", "Enable pressure-gradient force on particles"),
+    (r"particle_params%load_balance", "Place and move the rank cuts by the particle load (needs parallel_io; not with amr, proj_method, file_per_process, boundary patches or Dirichlet boundaries)"),
     (r"particle_params%added_mass_force", "Added-mass force on particles: 0 off, 1 on (needs two-way coupling)"),
     (r"particle_params%mu_ref\((\d+)\)", "Reference viscosity of fluid {0} for the particle drag (inviscid cases)"),
     (r"particle_params%suth\((\d+)\)", "Sutherland constant of fluid {0} for the particle drag (optional)"),

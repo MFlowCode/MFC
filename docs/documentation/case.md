@@ -1342,6 +1342,7 @@ where `thermal = 1`, `2`, and `3` correspond to no heat transfer (adiabatic gas 
 | `particle_params%%valmaxvoid`             | Real    | Maximum particle volume fraction permitted                          |
 | `particle_params%%write_particles`        | Logical | Write the particle evolution to `D/lag_particle_evol_<rank>.dat`    |
 | `particle_params%%write_void_evol`        | Logical | Write the volume fraction evolution over time                       |
+| `particle_params%%load_balance`           | Logical | Place and move the rank cuts by the particle load (default F)       |
 
 - `particles_lagrange` activates the Euler-Lagrange solid particle model, which individually tracks rigid spherical particles inside the fluid domain.
 
@@ -1352,6 +1353,8 @@ where `thermal = 1`, `2`, and `3` correspond to no heat transfer (adiabatic gas 
 - Particle post-processing output (`lag_db_wrt`) needs ``parallel_io = 'T'``. Restarts work with either I/O mode but need an MPI build because the particle restart file `restart_data/lustre_lag_particles_<step>.dat` is always written with MPI-IO.
 
 - `input_path` Path to the particle input file, in which each row specifies one particle, with columns `x  y  z  u  v  w  radius`. Any extra columns are ignored.
+
+- `load_balance` places the cuts between ranks by the particle load (see @ref running "Running", Load Balancing Lagrangian Particles).
 
 - `qs_force` selects the quasi-steady drag correlation: Gidaspow \cite Gidaspow1994, Parmar et al. \cite Parmar2010 with the volume-fraction correction of \cite Sangani1991, or Osnes et al. \cite Osnes2023, whose Loth et al. \cite Loth2021 single-particle drag uses the continuous reformulation of \cite Daoud2026. In inviscid cases without chemistry, the drag viscosity of fluid $i$ is `mu_ref(i)`, corrected with Sutherland's law when `suth(i)` is given.
 

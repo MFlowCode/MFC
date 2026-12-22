@@ -1508,6 +1508,16 @@ class TestParticlesLagrange(ConstraintTestCase):
     def test_no_body_forces(self):
         self.assertRejects({**PARTICLES, "bf_y": "T"}, "does not support body forces")
 
+    def test_load_balance(self):
+        balanced = {**PARTICLES, "parallel_io": "T", "particle_params%load_balance": "T"}
+        self.assertAccepts(balanced)
+        self.assertRejects({**balanced, "particles_lagrange": "F"}, "load_balance requires particles_lagrange = T")
+        self.assertRejects({**balanced, "parallel_io": "F"}, "load_balance requires parallel_io = T")
+        for flag in ("amr", "proj_method", "file_per_process"):
+            self.assertRejects({**balanced, flag: "T"}, f"load_balance is not supported with {flag} = T")
+        self.assertRejects({**balanced, "num_bc_patches": 1}, "not supported with boundary patches")
+        self.assertRejects({**balanced, "bc_x%beg": -17}, "not supported with boundary patches")
+
     def test_no_bubble_outputs(self):
         for flag in ("lag_rvel_wrt", "lag_mg_wrt", "lag_betaT_wrt", "lag_betaC_wrt"):
             self.assertRejects({**PARTICLES, flag: "T"}, f"{flag} is a bubble output")

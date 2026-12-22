@@ -21,6 +21,7 @@ module m_data_output
     use m_boundary_common
     use m_boundary_io, only: s_write_serial_boundary_condition_files
     use m_euler_lagrange
+    use m_load_balance, only: s_save_rank_cuts
     use m_bubbles_EL, only: q_beta, lag_id, mtn_pos, mtn_posPrev, mtn_vel, intfc_rad, intfc_vel, bub_R0, Rmax_stats, Rmin_stats, &
         & bub_dphidt, gas_p, gas_mv, gas_mg, gas_betaT, gas_betaC, Rmax_glb, Rmin_glb
     use m_particles_EL, only: q_particles, lag_part_id, particle_pos, particle_posPrev, particle_vel, particle_rad, &
@@ -2521,6 +2522,8 @@ contains
 
         call MPI_FILE_CLOSE(ifile, ierr)
         call MPI_TYPE_FREE(view, ierr)
+
+        call s_save_rank_cuts(t_step)
 #endif
 
     end subroutine s_write_lag_restart

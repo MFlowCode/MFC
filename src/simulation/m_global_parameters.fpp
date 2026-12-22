@@ -687,6 +687,7 @@ contains
         particle_params%qs_force = dflt_int
         particle_params%qs_fluct_force = .false.
         particle_params%pressure_gradient_force = .false.
+        particle_params%load_balance = .false.
         particle_params%added_mass_force = dflt_int
         particle_params%mu_ref = dflt_real
         particle_params%suth = dflt_real
