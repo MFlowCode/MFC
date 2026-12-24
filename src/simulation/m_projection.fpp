@@ -22,12 +22,14 @@ module m_projection
     use m_multigrid_levels, only: mg_lev, f_seam_rank
     use m_nvtx
     use m_constants
-    use m_ibm, only: ib_markers
+    use m_ibm, only: ib_markers, ib_pres_ft, f_ib_face_area, f_ib_stage_weight, moving_immersed_boundary_flag
+    use m_ib_patches, only: s_decode_patch_periodicity, s_get_neighborhood_idx
+    use m_helper, only: s_cross_product
 
     implicit none
 
     private; public :: s_initialize_projection_module, s_projection_rhs, s_projection_face_props, s_projection_heat, &
-        & s_projection_apply, s_projection_dt_begin, s_projection_body_flux, s_finalize_projection_module
+        & s_projection_apply, s_projection_dt_begin, s_finalize_projection_module
 
     real(wp), allocatable, dimension(:,:,:,:) :: u_face             !< face velocity; index j is the face between cells j and j+1
     real(wp), allocatable, dimension(:,:,:,:) :: u0_face            !< the face velocity that transported the current stage
@@ -439,40 +441,6 @@ contains
 
     end subroutine s_projection_rhs
 
-    !> The faces between an immersed boundary and the fluid carry their fluid cell's pressure as normal-momentum flux, the wall flux
-    !! of a Riemann solve, for the IB force sums. Runs after s_projection_rhs has differenced the sweep's fluxes
-    subroutine s_projection_body_flux(id, q_prim_vf)
-
-        integer, intent(in)                                 :: id
-        type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
-        integer                                             :: j, k, l
-
-        #:for NORM_DIR, STENCIL_VAR, COORDS in &
-                [(1, 'j', '{STENCIL_IDX}, k, l'), &
-                 (2, 'k', 'j, {STENCIL_IDX}, l'), &
-                 (3, 'l', 'j, k, {STENCIL_IDX}')]
-            #:set SV = STENCIL_VAR
-            #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
-            if (id == ${NORM_DIR}$) then
-                $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
-                do l = face_bounds(3, ${NORM_DIR}$)%beg, face_bounds(3, ${NORM_DIR}$)%end
-                    do k = face_bounds(2, ${NORM_DIR}$)%beg, face_bounds(2, ${NORM_DIR}$)%end
-                        do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
-                            if (body_cell(j, k, l) == 0 .and. body_cell(${SF(' + 1')}$) /= 0) then
-                                flux_rs_vf(j, k, l, eqn_idx%mom%beg + ${NORM_DIR - 1}$) = real(q_prim_vf(eqn_idx%E)%sf(j, k, l), wp)
-                            else if (body_cell(j, k, l) /= 0 .and. body_cell(${SF(' + 1')}$) == 0) then
-                                flux_rs_vf(j, k, l, &
-                                           & eqn_idx%mom%beg + ${NORM_DIR - 1}$) = real(q_prim_vf(eqn_idx%E)%sf(${SF(' + 1')}$), wp)
-                            end if
-                        end do
-                    end do
-                end do
-                $:END_GPU_PARALLEL_LOOP()
-            end if
-        #:endfor
-
-    end subroutine s_projection_body_flux
-
     !> Face data that the viscous and capillary source fluxes otherwise take from a Riemann solve: interface Reynolds numbers, the
     !! mean face velocity, and for surface tension the face velocity whose divergence makes the color function advect
     subroutine s_projection_face_props(id, qL_prim_rs_vf, qR_prim_rs_vf)
@@ -721,6 +689,7 @@ contains
         call nvtxStartRange("PROJ-PCG")
         call s_pressure_solve(bc_type)
         call nvtxEndRange
+        if (body_faces) call s_projection_body_force(stage)
 
         ! Momentum moves before the correction so both sides of a rank seam upwind the same state
         if (proj_lag_corr == 2) call s_mass_lag(q_cons_vf, tau, .true.)
@@ -729,6 +698,93 @@ contains
         call s_rebuild_energy(q_cons_vf, tau)
 
     end subroutine s_projection_apply
+
+    !> Add the pressure solved in RK stage `stage` on the fluid-body faces to each local IB's force and torque (ib_pres_ft) with the
+    !! stage's weight in the step, the impulse that stage's correction took from the fluid (stage 1 starts afresh). The RHS fluxes
+    !! carry no pressure there. Faces and their owner as in s_accumulate_ib_face_fluxes.
+    subroutine s_projection_body_force(stage)
+
+        integer, intent(in)    :: stage
+        real(wp), dimension(3) :: f, r, tq
+        real(wp)               :: w
+        integer                :: i, j, k, l, jn, kn, ln, ci, cj, ck, fj, fk, fl, side, ib_id, ib_tmp, xp, yp, zp, idir, j0, k0, l0
+
+        if (num_ibs == 0 .or. .not. (moving_immersed_boundary_flag .or. ib_state_wrt .or. ib_force_wrt)) return
+        w = f_ib_stage_weight(stage)
+
+        if (stage == 1) then
+            $:GPU_PARALLEL_LOOP(private='[i, l]', collapse=2)
+            do i = 1, num_ibs
+                do l = 1, 6
+                    ib_pres_ft(l, i) = 0._wp
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+
+        do idir = 1, num_dims
+            j0 = 0; k0 = 0; l0 = 0
+            if (idir == 1) j0 = -1
+            if (idir == 2) k0 = -1
+            if (idir == 3) l0 = -1
+
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, jn, kn, ln, ci, cj, ck, fj, fk, fl, side, ib_id, ib_tmp, xp, &
+                                & yp, zp, f, r, tq]', firstprivate='[w, idir]')
+            do l = l0, p
+                do k = k0, n
+                    do j = j0, m
+                        jn = j; kn = k; ln = l
+                        if (idir == 1) jn = j + 1
+                        if (idir == 2) kn = k + 1
+                        if (idir == 3) ln = l + 1
+                        ! side = +1: body on the far side; -1: on the near side. A face counts on the rank owning its fluid cell
+                        side = 0
+                        if (jn <= m .and. kn <= n .and. ln <= p) then
+                            if (body_cell(j, k, l) == 0 .and. body_cell(jn, kn, ln) /= 0) then
+                                if (j >= 0 .and. k >= 0 .and. l >= 0) side = 1
+                            else if (body_cell(j, k, l) /= 0 .and. body_cell(jn, kn, ln) == 0) then
+                                side = -1
+                            end if
+                        else if (body_cell(j, k, l) == 0 .and. body_cell(jn, kn, ln) /= 0) then
+                            side = 1
+                        end if
+                        if (side /= 0) then
+                            ci = jn; cj = kn; ck = ln
+                            fj = j; fk = k; fl = l
+                            if (side == -1) then
+                                ci = j; cj = k; ck = l
+                                fj = jn; fk = kn; fl = ln
+                            end if
+                            call s_decode_patch_periodicity(body_cell(ci, cj, ck), ib_tmp, xp, yp, zp)
+                            call s_get_neighborhood_idx(ib_tmp, ib_id)
+                            if (ib_id > 0) then
+                                ! Lever arm: face centre minus the centroid of the body's periodic image
+                                r = 0._wp
+                                r(1) = merge(x_cb(j), x_cc(j), idir == 1) - (patch_ib(ib_id)%x_centroid + real(xp, &
+                                  & wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
+                                r(2) = merge(y_cb(k), y_cc(k), idir == 2) - (patch_ib(ib_id)%y_centroid + real(yp, &
+                                  & wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
+                                if (num_dims == 3) r(3) = merge(z_cb(l), z_cc(l), &
+                                    & idir == 3) - (patch_ib(ib_id)%z_centroid + real(zp, &
+                                    & wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
+                                f = 0._wp
+                                f(idir) = real(side, wp)*w*f_ib_face_area(idir, j, k, l)*real(p_solved(fj, fk, fl), wp)
+                                call s_cross_product(r, f, tq)
+                                do i = 1, 3
+                                    $:GPU_ATOMIC(atomic='update')
+                                    ib_pres_ft(i, ib_id) = ib_pres_ft(i, ib_id) + f(i)
+                                    $:GPU_ATOMIC(atomic='update')
+                                    ib_pres_ft(i + 3, ib_id) = ib_pres_ft(i + 3, ib_id) + tq(i)
+                                end do
+                            end if
+                        end if
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end do
+
+    end subroutine s_projection_body_force
 
     !> Star density and the face predictor u_face from the star cell velocities, keeping the transport velocity in u0_face
     subroutine s_face_predictor(q_cons_vf, tau, accel)

@@ -263,6 +263,10 @@ module m_ibm
     !> amr_subcycle: the fine levels' impulse less the covered coarse faces' over the step, per local IB (as ib_face_ft)
     real(wp), allocatable, dimension(:,:) :: ib_ft_sub
     $:GPU_DECLARE(create='[ib_ft_sub]')
+    !> proj_method: the step's stage-weighted solved pressure on each local IB's faces (as ib_face_ft), set by
+    !! s_projection_body_force; zero otherwise
+    real(wp), allocatable, dimension(:,:) :: ib_pres_ft
+    $:GPU_DECLARE(create='[ib_pres_ft]')
 
 contains
 
@@ -349,9 +353,9 @@ contains
         if (num_procs > 1) call s_setup_ib_force_comm()
 #endif
 
-        @:ALLOCATE(ib_face_ft(6, num_local_ibs_max), ib_ft_sub(6, num_local_ibs_max))
-        ib_face_ft = 0._wp; ib_ft_sub = 0._wp
-        $:GPU_UPDATE(device='[ib_face_ft, ib_ft_sub]')
+        @:ALLOCATE(ib_face_ft(6, num_local_ibs_max), ib_ft_sub(6, num_local_ibs_max), ib_pres_ft(6, num_local_ibs_max))
+        ib_face_ft = 0._wp; ib_ft_sub = 0._wp; ib_pres_ft = 0._wp
+        $:GPU_UPDATE(device='[ib_face_ft, ib_ft_sub, ib_pres_ft]')
 
         call s_update_ib_lookup()
 
@@ -4643,7 +4647,8 @@ contains
     end subroutine s_wc_book_cut
 
     !> Set each IB's force and torque: the fluid's share from the face fluxes of the last RHS evaluation
-    !! (s_accumulate_ib_face_fluxes), plus collisions and body forces
+    !! (s_accumulate_ib_face_fluxes) and, with proj_method, the solved pressure (ib_pres_ft, s_projection_body_force), plus
+    !! collisions and body forces
     subroutine s_compute_ib_forces()
 
         integer                         :: i, l
@@ -4659,8 +4664,8 @@ contains
             $:GPU_PARALLEL_LOOP(private='[i, l]', copy='[forces, torques]')
             do i = 1, num_ibs
                 do l = 1, 3
-                    forces(i, l) = ib_face_ft(l, i)
-                    torques(i, l) = ib_face_ft(l + 3, i)
+                    forces(i, l) = ib_face_ft(l, i) + ib_pres_ft(l, i)
+                    torques(i, l) = ib_face_ft(l + 3, i) + ib_pres_ft(l + 3, i)
                 end do
             end do
             $:END_GPU_PARALLEL_LOOP()
@@ -5895,7 +5900,7 @@ contains
             end do
             @:DEALLOCATE(ib_wall_theta%sf)
         end if
-        @:DEALLOCATE(ib_face_ft, ib_ft_sub)
+        @:DEALLOCATE(ib_face_ft, ib_ft_sub, ib_pres_ft)
         if (associated(ib_markers_fine%sf)) then
             @:DEALLOCATE(ib_markers_fine%sf)
         end if

@@ -790,7 +790,6 @@ contains
                         call s_projection_rhs(id, qR_rs_vf, qL_rs_vf, q_prim_qp%vf, rhs_vf, bc_type)
                         if (viscous .or. surface_tension .or. heat_conduction) call s_projection_source_rhs(id, q_T_sf, rhs_vf)
                         if (ib) then
-                            call s_projection_body_flux(id, q_prim_qp%vf)
                             call s_accumulate_ib_face_fluxes(id, stage, q_cons_vf, q_prim_qp%vf, rhs_marks)
                         end if
                         cycle

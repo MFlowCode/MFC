@@ -1,10 +1,10 @@
-This file was created on 2026-12-16 21:02:04.892586.
+This file was created on 2026-12-18 19:13:12.147141.
 
 mfc.sh:
 
-    Invocation: test --generate --only 89BEDD78 81DD1342 DB86AF2E 1AEE7F0B --no-gpu -j 4
+    Invocation: test --only 89BEDD78 81DD1342 DB86AF2E 1AEE7F0B --no-gpu -j 4 --generate
     Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
-    Git:        7e75f522df053841d23c867024048b44ea1c855a on projectionIBM (dirty)
+    Git:        d24efebecf8a99ba500057ac9bd64f39e11ea757 on projectionIBM (dirty)
 
 post_process:
 
@@ -160,7 +160,7 @@ CPU:
     Core(s) per socket:                      32
     Socket(s):                               2
     Stepping:                                6
-    CPU(s) scaling MHz:                      38%
+    CPU(s) scaling MHz:                      31%
     CPU max MHz:                             3200.0000
     CPU min MHz:                             800.0000
     BogoMIPS:                                4000.00
