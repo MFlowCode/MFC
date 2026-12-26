@@ -52,6 +52,22 @@ END
     fi
 </%def>
 
+<%def name="run_with_recuts(target)">
+    #> A run with Lagrangian particles may stop to move its rank cuts: start it again from the save named in recut_save.dat.
+    export MFC_RECUT=1
+    rm -f recut_save.dat
+    run_${target.name}; code=$?
+    while [ $code -eq 0 ] && [ -f recut_save.dat ]; do
+        restart_line=$(cat recut_save.dat)
+        restart_key=$(cut -d ' ' -f 1 recut_save.dat)
+        rm recut_save.dat
+        ok ":) Restarting with new rank cuts ($restart_line)\n"
+        sed -i -e "/^$restart_key *=/d" -e "1a $restart_line" simulation.inp
+        run_${target.name}; code=$?
+    done
+    (exit $code)
+</%def>
+
 <%def name="template_epilogue()">
 % if os.name != 'nt':
     #>

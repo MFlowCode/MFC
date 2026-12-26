@@ -27,6 +27,7 @@ from ..gpu_diagnostics import (
 )
 from ..packer import packer
 from ..packer import tol as packtol
+from ..packer.pack import PackEntry
 from ..params.namelist_parser import get_fortran_constants
 from ..printer import cons
 from ..state import ARG
@@ -925,6 +926,10 @@ def _handle_case(case: TestCase, devices: typing.Set[int]):
         pack, err = packer.pack(case.get_dirpath())
         if err is not None:
             raise MFCException(f"Test {case}: {err}")
+
+        if "Rank Cuts" in case.trace:  # toolchain/mfc/test_load_balance.py compares these cuts with the Python search
+            cuts = os.path.join(case.get_dirpath(), "restart_data", "lustre_rank_cuts_0.dat")
+            pack.set(PackEntry("restart_data/lustre_rank_cuts_0.dat", [float(v) for v in common.file_read(cuts).split()]))
 
         if pack.has_bad_values():
             raise MFCException(f"Test {case}: NaN or Inf detected in the case.")
