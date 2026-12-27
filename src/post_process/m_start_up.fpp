@@ -214,12 +214,14 @@ contains
              & -offset_z%beg:p + offset_z%end) :: liutex_mag
         real(wp), dimension(-offset_x%beg:m + offset_x%end,-offset_y%beg:n + offset_y%end,-offset_z%beg:p + offset_z%end, &
              & 3) :: liutex_axis
-        integer                         :: i, j, k, l, kx, ky, kz, kf, j_glb, k_glb, l_glb
-        character(50)                   :: filename
-        logical                         :: file_exists
-        real(wp), dimension(num_fluids) :: alpha_rho
-        real(wp)                        :: T
-        integer                         :: x_beg, x_end, y_beg, y_end, z_beg, z_end
+        integer                          :: i, j, k, l, kx, ky, kz, kf, j_glb, k_glb, l_glb
+        character(50)                    :: filename
+        logical                          :: file_exists
+        real(wp), dimension(num_fluids)  :: alpha_rho
+        real(wp)                         :: T
+        real(wp)                         :: gamma_c  !< gamma for the sound speed (local frozen value for a reacting mixture)
+        real(wp), dimension(num_species) :: Ys
+        integer                          :: x_beg, x_end, y_beg, y_end, z_beg, z_end
 
         if (output_partial_domain) then
             call s_define_output_region
@@ -561,8 +563,16 @@ contains
 
                         pres = q_prim_vf(eqn_idx%E)%sf(i, j, k)
 
-                        call s_compute_speed_of_sound(pres, rho_sf(i, j, k), gamma_sf(i, j, k), pi_inf_sf(i, j, k), adv, c, &
-                                                      & alpha_rho)
+                        ! Reacting mixture: the local frozen gamma, as in the simulation's CFL and probes
+                        gamma_c = gamma_sf(i, j, k)
+                        if (chemistry .and. model_eqns == model_eqns_5eq .and. rho_sf(i, j, k) > 0._wp) then
+                            do l = 1, num_species
+                                Ys(l) = q_prim_vf(eqn_idx%species%beg + l - 1)%sf(i, j, k)
+                            end do
+                            call s_compute_frozen_gamma(Ys, pres, rho_sf(i, j, k), gamma_c)
+                        end if
+
+                        call s_compute_speed_of_sound(pres, rho_sf(i, j, k), gamma_c, pi_inf_sf(i, j, k), adv, c, alpha_rho)
 
                         out%q_sf(i, j, k) = c
                     end do
