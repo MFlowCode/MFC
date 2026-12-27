@@ -1521,8 +1521,30 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             body.update({"patch_ib(1)%geometry": 2} if len(dim_info[0]) == 2 else {"patch_ib(1)%geometry": 8, "patch_ib(1)%z_centroid": 0.5, "m": 29, "n": 29, "p": 49})
             for d in range(len(dim_info[0])):
                 body.update({f"patch_icpp({i})%vel({d + 1})": 0.1 for i in range(1, 4)})
-            cases.append(define_case_d(stack, "IBM", {**body, **viscous_mods, "patch_ib(1)%slip": "F"}))
-            cases.append(define_case_d(stack, ["IBM", "slip", "2 MPI Ranks"], {**body, **get_bc_mods(-2, dim_info), "patch_ib(1)%slip": "T"}, ppn=2))
+            cases.append(define_case_d(stack, "IBM", {**body, **viscous_mods}))
+            cases.append(define_case_d(stack, ["IBM", "2 MPI Ranks"], {**body, **get_bc_mods(-2, dim_info)}, ppn=2))
+        if len(dim_info[0]) == 2:
+            # A body of many concave and convex steps: the letters of Character_IBM.stl, 0.66 wide, about mid-domain. The grid is
+            # stretched in y outside the body: NVHPC's inlined force kernel summed a wrong pressure force on stretched grids only
+            stl = {
+                **body,
+                "m": 99,
+                "n": 79,
+                "stretch_y": "T",
+                "a_y": 2.0,
+                "y_a": 0.3,
+                "y_b": 0.7,
+                "loops_y": 1,
+                **{f"patch_icpp({i})%length_y": 10.0 for i in range(1, 4)},
+                "patch_ib(1)%geometry": 5,
+                "patch_ib(1)%model_id": 1,
+                "num_stl_models": 1,
+                "stl_models(1)%model_threshold": 0.95,
+            }
+            stl["stl_models(1)%model_filepath"] = os.path.join(common.MFC_EXAMPLE_DIRPATH, "2D_ibm_stl_MFCCharacter", "Character_IBM.stl")
+            stl.update({f"stl_models(1)%model_scale({i})": 7.0 for i in (1, 2, 3)})
+            stl.update({"stl_models(1)%model_translate(1)": 0.4530171265, "stl_models(1)%model_translate(2)": 0.49051074})
+            cases.append(define_case_d(stack, ["IBM", "STL"], {**stl, **viscous_mods}))
         if len(dim_info[0]) > 1:
             capillary = {"patch_icpp(1)%cf_val": 1, "patch_icpp(2)%cf_val": 0, "patch_icpp(3)%cf_val": 1, "sigma": 0.1, "surface_tension": "T"}
             cases.append(define_case_d(stack, "capillary=T", capillary))

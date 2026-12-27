@@ -2355,12 +2355,15 @@ class CaseValidator:
         self.prohibit(self.get("ib_flux_wall", "F") == "T", "proj_method does not support ib_flux_wall")
         self.prohibit((self.get("ib_mass_relax") or 0) > 0, "proj_method does not support ib_mass_relax")
         self.prohibit(self.get("ib_heat_wrt", "F") == "T", "proj_method does not support ib_heat_wrt")
+        # Closed staircase faces stall a slip flow in every step of a wall that is not on cell faces
+        self.prohibit(self.get("ib_slip_ccst", "F") == "T", "proj_method does not support ib_slip_ccst")
         for i in range(1, (self.get("num_ibs") or 0) + 1):
             for key in ["moving_ibm", "thermal_bc", "surface_reaction", "inj_species", "inj_fluid"]:
                 self.prohibit((self.get(f"patch_ib({i})%{key}") or 0) != 0, f"proj_method does not support patch_ib({i})%{key}")
             for key in ["v_blow", "inj_tau"]:
                 self.prohibit((self.get(f"patch_ib({i})%{key}") or 0) > 0, f"proj_method does not support patch_ib({i})%{key}")
-            self.prohibit(self.get(f"patch_ib({i})%wall_column", "F") == "T", f"proj_method does not support patch_ib({i})%wall_column")
+            for key in ["wall_column", "slip"]:
+                self.prohibit(self.get(f"patch_ib({i})%{key}", "F") == "T", f"proj_method does not support patch_ib({i})%{key}")
         self.prohibit((self.get("num_particle_clouds") or 0) > 0, "proj_method does not support particle clouds")
 
     def check_igr_simulation(self):
