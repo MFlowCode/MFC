@@ -11,6 +11,7 @@ from .case import (
     LAG_CLOUD_BLOCK,
     LAG_CLOUD_COUNT,
     PARTICLE_COLLISION_TEST_COUNT,
+    PARTICLE_GRADED_TEST_COUNT,
     PARTICLE_LATTICE_TEST_COUNT,
     PARTICLE_TEST_COUNT,
     PARTICLE_WALL_TEST_COUNT,
@@ -1659,7 +1660,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         )
         cases.append(define_case_d(stack, f"{trace_prefix} -> u-interface -> alt_soundspeed", {"riemann_solver": 1, "hll_u_interface": "T", "alt_soundspeed": "T", **(u_interface_mods or {})}))
 
-    def alter_low_Mach_correction():
+    def alter_low_Mach_correction(num_fluids, ndim):
         stack.push("", {"fluid_pp(1)%gamma": 0.16, "fluid_pp(1)%eos": "stiffened_gas", "fluid_pp(1)%pi_inf": 3515.0, "dt": 1e-7})
 
         stack.push("riemann_solver=1", {"riemann_solver": 1})
@@ -1668,6 +1669,15 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         stack.push("riemann_solver=2", {"riemann_solver": 2})
         cases.append(define_case_d(stack, "low_Mach=1", {"low_Mach": 1}))
         cases.append(define_case_d(stack, "low_Mach=2", {"low_Mach": 2}))
+        if num_fluids == 1:
+            # The cases above start at rest, so over their 50 steps the normal-velocity jumps stay too small for the side energy
+            # and enthalpy correction of the low_Mach = 2 blend to reach the tolerance. The patches are stacked along the last
+            # dimension; opposing velocities along it (Mach about 0.03) give the faces between them a finite normal jump, so the
+            # correction and the blend's place before the averaged state are both tested, with direct wave speeds and with the
+            # pressure-based estimate on the Roe average. Without the correction these goldens change by up to about 1e-3.
+            jump = {"low_Mach": 2, **{f"patch_icpp({i})%vel({ndim})": v for i, v in ((1, 5.0), (2, -5.0), (3, 5.0))}}
+            cases.append(define_case_d(stack, ["low_Mach=2", "Velocity Jump"], jump))
+            cases.append(define_case_d(stack, ["low_Mach=2", "Velocity Jump", "Roe Average"], {**jump, "avg_state": 1, "wave_speeds": 2}))
         stack.pop()
 
         stack.pop()
@@ -1860,7 +1870,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 # The existing 2D fluid-only HLL Method-2 row also guards the characteristic-CBC shared-velocity representation.
                 cbc_mods = {"bc_y%end": -6} if len(dim_info[0]) == 2 else None
                 add_hll_u_interface_cases("riemann_solver=1", cbc_mods)
-            alter_low_Mach_correction()
+            alter_low_Mach_correction(num_fluids, len(dim_info[0]))
             if num_fluids == 1:
                 alter_eos()
             alter_ib(dim_info, num_fluids=num_fluids)
@@ -3115,7 +3125,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         "ib_state_wrt": "T",
                         "ib_force_wrt": "T",
                         "n": 49,
-                        "particle_cloud(1)%cloud_geometry": 2,
+                        "particle_cloud(1)%cloud_geometry": 20,
                         "particle_cloud(1)%packing_method": 1,
                         "particle_cloud(1)%x_centroid": 0.5,
                         "particle_cloud(1)%y_centroid": 0.1,
@@ -3213,7 +3223,7 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                         "m": 29,
                         "n": 29,
                         "p": 29,
-                        "particle_cloud(1)%cloud_geometry": 2,
+                        "particle_cloud(1)%cloud_geometry": 20,
                         "particle_cloud(1)%packing_method": 1,
                         "particle_cloud(1)%x_centroid": 0.5,
                         "particle_cloud(1)%y_centroid": 0.5,
@@ -4189,6 +4199,14 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             }
             cases.append(define_case_d(stack, ["Four-way Coupling", "Dense Lattice"], lattice))
             cases.append(define_case_d(stack, ["Four-way Coupling", "Dense Lattice", "2 MPI Ranks"], {**lattice, **mpi_grid}, ppn=2))
+            # A bed thinning out along x on 4 ranks: the rank cuts follow the particles (they need parallel_io); the golden keeps
+            # only the cuts, for the Python search's test
+            graded = {"m": 119, "n": 24, "p": 24, "particle_params%nparticles_glb": PARTICLE_GRADED_TEST_COUNT, "parallel_io": "T", "particle_params%load_balance": "T"}
+            graded["particle_params%write_particles"] = "F"
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Rank Cuts", "4 MPI Ranks"], graded, ppn=4, honor_io_keys=True))
+            # Hand-placed uneven cuts (rank_cuts.dat, written by the test harness); the golden matches the same case on one rank
+            uneven = {**mpi_grid, "m": 59, "parallel_io": "T", "particle_params%load_balance": "T"}
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Uneven Cuts", "4 MPI Ranks"], uneven, ppn=4, honor_io_keys=True))
 
         stack.pop()
 
@@ -5293,6 +5311,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 "3D_IGR_33jet",
                 "1D_multispecies_diffusion",
                 "2D_ibm_stl_MFCCharacter",
+                # Its analytic particle_cloud pdf is codegen'd into case.fpp, costing a full pre_process compile.
+                "2D_ibm_particle_cloud_pdf",
                 "1D_qbmm",  # formatted I/O field overflow on gfortran 12
                 "2D_moving_lag_bubs",  # adap_dt hangs on reduced grid
                 "3D_moving_lag_bubbles",  # adap_dt hangs on reduced grid
@@ -6338,6 +6358,18 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             "2D -> Chemistry -> IBM Reacting Surface -> Surface Output",
             "examples/2D_ibm_reacting_surface/case.py",
             mods={"m": 24, "n": 24, "parallel_io": "F", "t_stop": 2.0e-5, "t_save": 2.0e-5, "ib_surface_wrt": "T"},
+        )
+    )
+    # The Example's --bc2 configuration, the one setup that combines a radiating thermal_bc = 2 wall, the initial thermal layer,
+    # the Stefan velocity fill, low_Mach = 2 and the thermochemical acoustic CFL, on a coarser grid (6 cells per diameter) for 1e-5 s
+    cases.append(
+        define_case_f(
+            "2D -> Chemistry -> IBM Reacting Surface -> BC2 Radiation",
+            "examples/2D_ibm_reacting_surface/case.py",
+            args=["--bc2"],
+            mods={"m": 47, "n": 35, "parallel_io": "F", "t_stop": 1.0e-5, "t_save": 1.0e-5},
+            # Its surface solves converge to about 1e-6 (energy residual); a -O1 gcov build moves the result by up to 1.3e-6
+            override_tol=1e-5,
         )
     )
     # The same wall inside a static AMR block (extrapolated inflow: AMR does not take the characteristic one), the body centred so

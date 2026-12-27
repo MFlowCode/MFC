@@ -37,6 +37,8 @@ module m_start_up
     use m_bubbles_EL
     use m_particles_EL
     use m_euler_lagrange
+    use m_load_balance, only: f_load_balance_on, s_balance_rank_cuts, s_record_step_time, f_steps_slowed, s_move_rank_cuts, &
+        & f_cuts_path, fastest_step
     use ieee_arithmetic
     use m_helper_basic
     use m_helper
@@ -71,7 +73,7 @@ module m_start_up
     private; public :: s_read_input_file, s_check_input_file, s_read_data_files, s_read_serial_data_files, &
         & s_read_parallel_data_files, s_initialize_internal_energy_equations, s_initialize_modules, s_initialize_gpu_vars, &
         & s_amr_start_fresh_blocks, s_initialize_mpi_domain, s_finalize_modules, s_perform_time_step, s_save_data, &
-        & s_save_performance_metrics
+        & s_save_performance_metrics, s_try_recut
 
     type(scalar_field), allocatable, dimension(:) :: q_cons_temp
     real(wp)                                      :: dt_init
@@ -79,6 +81,7 @@ module m_start_up
     !> AMR: the fine level was prolonged from level 0 at start-up (no restart file), so the first step regrids onto the initial
     !! features
     logical :: amr_fresh_start = .false.
+    logical :: new_rank_cuts = .false.  !< The restart uses other rank cuts than the run that wrote the save
 
 contains
 
@@ -710,8 +713,38 @@ contains
         end if
 
         call s_phase_step_toc()
+        call s_record_step_time()
 
     end subroutine s_perform_time_step
+
+    !> After a save: if steps have become slow, choose new rank cuts. recut is true if the run should stop and restart from the save
+    !! to use them.
+    impure subroutine s_try_recut(t_step, recut)
+
+        integer, intent(in)    :: t_step
+        logical, intent(out)   :: recut
+        integer, allocatable   :: cells(:,:)
+        integer                :: k, n_own, save_count, cell(3)
+        real(wp), dimension(3) :: s_loc
+
+        recut = .false.
+        if (merge(mytime >= t_stop, t_step == t_step_stop, cfl_dt)) return
+        if (.not. f_steps_slowed()) return
+
+        allocate (cells(3, n_el_particles_loc))
+        n_own = 0
+        do k = 1, n_el_particles_loc
+            if (.not. f_lag_entity_in_physical_domain(particle_pos(k,1:3,1))) cycle
+            call s_locate_cell(particle_pos(k,1:3,1), cell, s_loc)
+            n_own = n_own + 1
+            cells(:,n_own) = 0
+            cells(1:num_dims,n_own) = start_idx + cell(1:num_dims)
+        end do
+        save_count = t_step
+        if (cfl_dt) save_count = int(mytime/t_save)
+        call s_move_rank_cuts(cells(:,1:n_own), save_count, recut)
+
+    end subroutine s_try_recut
 
     !> Collect per-process wall-clock times and write aggregate performance metrics to file
     impure subroutine s_save_performance_metrics(time_avg, time_final, io_time_avg, io_time_final, proc_time, io_proc_time, &
@@ -884,6 +917,9 @@ contains
         logical                               :: amr_restored
 
         call s_initialize_global_parameters_module()
+        @:PROHIBIT((bubbles_lagrange .or. particles_lagrange) .and. num_procs > 1 .and. (minval([m, &
+                   & n]) + 1 < buff_size .or. (num_dims == 3 .and. p + 1 < buff_size)), &
+                   & "A rank is narrower than the halo: use fewer ranks")
         ! Start time; a CFL-mode restart replaces the nominal t_save*n_start with the saved time (IB runs: s_read_ib_restart_data)
         if (cfl_dt) then
             mytime = t_save*n_start
@@ -1008,7 +1044,6 @@ contains
         if (model_eqns == model_eqns_6eq) call s_initialize_internal_energy_equations(q_cons_ts(1)%vf)
         if (ib) then
             call s_initialize_ib_airfoils()
-            call s_get_neighbor_bounds()
             if (cfl_dt .and. n_start > 0) then
                 call s_read_ib_restart_data(n_start)
             else if (t_step_start > 0) then
@@ -1016,6 +1051,7 @@ contains
             else
                 call s_read_ib_restart_data(0)
             end if
+            call s_get_neighbor_bounds()
             call s_build_ib_neighborhood()
             call s_ibm_setup()
             call s_inj_port_restart(merge(n_start, t_step_start, cfl_dt .and. n_start > 0))
@@ -1070,7 +1106,8 @@ contains
     !> Set up the MPI execution environment, bind GPUs, and decompose the computational domain
     impure subroutine s_initialize_mpi_domain
 
-        integer :: ierr
+        integer              :: ierr
+        integer, allocatable :: cuts_x(:), cuts_y(:), cuts_z(:)
 
 #ifdef MFC_GPU
         real(wp) :: starttime, endtime
@@ -1141,11 +1178,64 @@ contains
 
         call s_initialize_parallel_io()
 
-        call s_mpi_decompose_computational_domain(write_silo_ghost_offsets=.false., adjust_local_domains=.false.)
+        call s_read_rank_cuts(cuts_x, cuts_y, cuts_z)
+        if (f_load_balance_on() .and. .not. allocated(cuts_x) .and. merge(n_start, t_step_start, cfl_dt) == 0) then
+            call s_balance_rank_cuts(cuts_x, cuts_y, cuts_z)
+        end if
+        call s_mpi_decompose_computational_domain(write_silo_ghost_offsets=.false., adjust_local_domains=.false., cuts_x=cuts_x, &
+            & cuts_y=cuts_y, cuts_z=cuts_z)
 
         bc = bc_xyz_info(bc_x, bc_y, bc_z)
 
     end subroutine s_initialize_mpi_domain
+
+    !> Read the first cell of each rank along x, y and z for a balanced particle run: from rank_cuts.dat on a fresh start, and on a
+    !! restart from the new cuts s_move_rank_cuts chose at that save, or else those the save was written with. One line of rank
+    !! counts, then one line of cuts per direction, from 0 to the number of cells. The cuts stay unallocated if the file does not
+    !! exist.
+    impure subroutine s_read_rank_cuts(cuts_x, cuts_y, cuts_z)
+
+        integer, allocatable, dimension(:), intent(out) :: cuts_x, cuts_y, cuts_z
+        character(LEN=path_len + 2*name_len)            :: file_loc
+        integer                                         :: iunit, save_count, n_ranks(3), n_cells(3), ios
+        real(wp)                                        :: qtime, saved_step
+        logical                                         :: file_exist
+
+        if (.not. particles_lagrange) return
+
+        call s_get_lag_restart_point(save_count, qtime)
+        if (save_count == 0) then
+            if (.not. f_load_balance_on()) return
+            file_loc = trim(case_dir) // '/rank_cuts.dat'
+        else
+            file_loc = f_cuts_path('rank_cuts_new_', save_count)
+            inquire (FILE=trim(file_loc), EXIST=new_rank_cuts)
+            if (.not. new_rank_cuts) file_loc = f_cuts_path('rank_cuts_', save_count)
+        end if
+        inquire (FILE=trim(file_loc), EXIST=file_exist)
+        if (.not. file_exist) return
+
+        @:PROHIBIT(.not. particle_params%load_balance, &
+                   & "This save was written with particle_params%load_balance = T: restart with it on")
+
+        open (newunit=iunit, file=trim(file_loc), status='old', action='read')
+        read (iunit, *) n_ranks
+        @:PROHIBIT(product(n_ranks) /= num_procs, "The rank cuts file is for another number of ranks")
+        allocate (cuts_x(0:n_ranks(1)), cuts_y(0:n_ranks(2)), cuts_z(0:n_ranks(3)))
+        read (iunit, *) cuts_x
+        read (iunit, *) cuts_y
+        read (iunit, *) cuts_z
+        read (iunit, *, iostat=ios) saved_step
+        if (ios == 0) fastest_step = saved_step
+        close (iunit)
+
+        n_cells = [m_glb, n_glb, p_glb] + 1
+        #:for D, CUTS in [(1, 'cuts_x'), (2, 'cuts_y'), (3, 'cuts_z')]
+            @:PROHIBIT(${CUTS}$(0) /= 0 .or. ${CUTS}$(n_ranks(${D}$)) /= n_cells(${D}$), &
+                       & "${CUTS}$ must run from 0 to the number of cells")
+        #:endfor
+
+    end subroutine s_read_rank_cuts
 
     !> Transfer initial conservative variable and model parameter data to the GPU device
     subroutine s_initialize_gpu_vars
@@ -1242,8 +1332,9 @@ contains
 
     end subroutine s_amr_start_fresh_blocks
 
-    !> Read the Lagrangian bubbles or particles this rank starts with: the input-file rows (and their global IDs) on a fresh start,
-    !! otherwise the restart-file rows, which also reset mytime and dt.
+    !> Read the Lagrangian bubbles or particles this rank starts with: on a fresh start the rows (and their global IDs) of the
+    !! pre_process EL cloud state file, or of the input file without EL clouds; otherwise the restart-file rows, which also reset
+    !! mytime and dt.
     impure subroutine s_read_lag_entities(save_count, rows, ids, n_loc)
 
         integer, intent(in)                                :: save_count
@@ -1255,13 +1346,18 @@ contains
         integer                                            :: ncols, n_glb, n_read
 
         if (bubbles_lagrange) then
-            lag_kind = 'bubbles'; path = lag_params%input_path; ncols = 8; n_glb = lag_params%nBubs_glb
+            lag_kind = 'bubbles'; path = lag_params%input_path; ncols = num_lag_bubble_input_vars; n_glb = lag_params%nBubs_glb
         else
-            lag_kind = 'particles'; path = particle_params%input_path; ncols = 7; n_glb = particle_params%nParticles_glb
+            lag_kind = 'particles'; path = particle_params%input_path; ncols = num_lag_particle_input_vars
+            n_glb = particle_params%nParticles_glb
         end if
 
         n_read = 0
-        if (save_count == 0) then
+        if (save_count == 0 .and. f_num_cloud_particles(merge(PARTICLE_TYPE_EL_BUBBLE, PARTICLE_TYPE_EL_PARTICLE, &
+            & bubbles_lagrange)) > 0) then
+            if (proc_rank == 0) print *, 'Reading lagrange ' // trim(lag_kind) // ' particle cloud state file.'
+            call s_read_el_state_0(trim(lag_kind), ncols, n_glb, rows, ids, n_loc, n_read)
+        else if (save_count == 0) then
             if (proc_rank == 0) print *, 'Reading lagrange ' // trim(lag_kind) // ' input file.'
             call s_read_lag_input(path, ncols, n_glb, rows, ids, n_loc, n_read)
         else
@@ -1310,19 +1406,69 @@ contains
             n_read = n_read + 1
             if (n_read > n_glb) call s_mpi_abort('More entries in ' // trim(path) // ' than the global count (nBubs_glb or ' &
                 & // 'nParticles_glb)')
-            if (f_lag_entity_in_physical_domain(vals(1:3))) then
-                n_loc = n_loc + 1
-                rows(n_loc,:) = vals
-                ids(n_loc) = n_read
-            end if
+            call s_keep_local_lag_entity(vals, n_read, rows, ids, n_loc)
         end do
         close (iunit)
 
     end subroutine s_read_lag_input
 
+    !> Read restart_data/el_<lag_kind>_0.dat, the EL cloud entities pre_process wrote as raw ncols-value records in generation
+    !! order, and return those in this rank's physical domain with their record numbers as global IDs
+    impure subroutine s_read_el_state_0(lag_kind, ncols, n_glb, rows, ids, n_loc, n_read)
+
+        character(len=*), intent(in)                       :: lag_kind
+        integer, intent(in)                                :: ncols, n_glb
+        real(wp), allocatable, dimension(:,:), intent(out) :: rows
+        integer, allocatable, dimension(:), intent(out)    :: ids
+        integer, intent(out)                               :: n_loc, n_read
+        real(wp), dimension(ncols)                         :: vals
+        character(LEN=path_len + 2*name_len)               :: file_loc
+        integer                                            :: ios, iunit, num_cloud_entities
+        logical                                            :: file_exist
+
+        num_cloud_entities = f_num_cloud_particles(merge(PARTICLE_TYPE_EL_BUBBLE, PARTICLE_TYPE_EL_PARTICLE, bubbles_lagrange))
+        file_loc = trim(case_dir) // '/restart_data/el_' // lag_kind // '_0.dat'
+        call my_inquire(trim(file_loc), file_exist)
+        if (.not. file_exist) call s_mpi_abort('EL particle cloud state file ' // trim(file_loc) // ' does not exist. Run ' &
+            & // 'pre_process.')
+        if (num_cloud_entities > n_glb) call s_mpi_abort('More EL particle cloud entities than the ' &
+            & // 'global count (nBubs_glb or nParticles_glb)')
+
+        allocate (rows(max(1, n_glb), ncols), ids(max(1, n_glb)))
+        n_loc = 0
+        open (newunit=iunit, file=trim(file_loc), form='unformatted', access='stream', status='old', action='read', iostat=ios)
+        if (ios /= 0) call s_mpi_abort('Cannot open the EL particle cloud state file ' // trim(file_loc))
+        do n_read = 1, num_cloud_entities
+            read (iunit, iostat=ios) vals
+            if (ios /= 0) call s_mpi_abort('EL particle cloud state file ' // trim(file_loc) // ' is shorter than the cloud ' &
+                & // 'particle count. Rerun pre_process.')
+            call s_keep_local_lag_entity(vals, n_read, rows, ids, n_loc)
+        end do
+        n_read = num_cloud_entities
+        close (iunit)
+
+    end subroutine s_read_el_state_0
+
+    !> Append an EL entity's input row vals, with global ID glb_id, to rows and ids if it lies in this rank's physical domain
+    subroutine s_keep_local_lag_entity(vals, glb_id, rows, ids, n_loc)
+
+        real(wp), dimension(:), intent(in)      :: vals
+        integer, intent(in)                     :: glb_id
+        real(wp), dimension(:,:), intent(inout) :: rows
+        integer, dimension(:), intent(inout)    :: ids
+        integer, intent(inout)                  :: n_loc
+
+        if (.not. f_lag_entity_in_physical_domain(vals(1:3))) return
+        n_loc = n_loc + 1
+        rows(n_loc,:) = vals
+        ids(n_loc) = glb_id
+
+    end subroutine s_keep_local_lag_entity
+
     !> Read restart_data/lag_<lag_kind>_<save_count>.dat written by s_write_lag_restart: set mytime and dt from the header and
-    !! return this rank's n_loc rows in io_data(1:n_loc, 1:lag_io_vars). Each rank reads what the same rank wrote, so the run must
-    !! use the same number of ranks as the one that wrote the file.
+    !! return this rank's n_loc rows in io_data(1:n_loc, 1:lag_io_vars). Each rank reads what the same rank wrote, or an equal share
+    !! that it then sends to the owners if the rank cuts are new. The run must use the same number of ranks as the one that wrote
+    !! the file.
     impure subroutine s_read_lag_restart(lag_kind, save_count, io_data, n_loc)
 
         character(len=*), intent(in)                       :: lag_kind
@@ -1395,6 +1541,10 @@ contains
         do i = 1, proc_rank
             start_idx_part(1) = start_idx_part(1) + proc_counts(i)
         end do
+        if (new_rank_cuts) then
+            start_idx_part(1) = int(int(file_tot_part, 8)*proc_rank/num_procs)
+            n_loc = int(int(file_tot_part, 8)*(proc_rank + 1)/num_procs) - start_idx_part(1)
+        end if
         start_idx_part(2) = 0
         lsizes(1) = n_loc
         lsizes(2) = lag_io_vars
@@ -1427,6 +1577,7 @@ contains
         call MPI_FILE_CLOSE(ifile, ierr)
         call MPI_TYPE_FREE(view, ierr)
         deallocate (proc_counts)
+        if (new_rank_cuts) call s_send_lag_to_owners(io_data, n_loc)
 
         if (proc_rank == 0) then
             write (*, '(A,I0,A,A,A,I0)') 'Read ', file_tot_part, ' Lagrangian ', lag_kind, ' from restart file at t_step = ', &
@@ -1436,6 +1587,71 @@ contains
 #endif
 
     end subroutine s_read_lag_restart
+
+#ifdef MFC_MPI
+    !> Send each of the n_loc restart rows to the rank whose physical domain holds its position, columns 2 to 4
+    impure subroutine s_send_lag_to_owners(io_data, n_loc)
+
+        real(wp), allocatable, intent(inout) :: io_data(:,:)
+        integer, intent(inout)               :: n_loc
+        real(wp), allocatable                :: send_rows(:,:), recv_rows(:,:)
+        real(wp)                             :: first_edge(3), first_edges(3,0:num_procs - 1)
+        integer, dimension(0:num_procs - 1)  :: n_send, n_recv, send_start, recv_start, n_packed
+        integer                              :: stride(3), row_type, i, d, r, ierr
+        integer, allocatable                 :: owner(:)
+
+        first_edge = 0._wp
+        first_edge(1:2) = [x_cb(-1), y_cb(-1)]
+        stride = [num_procs_y, 1, 0]
+        if (num_dims == 3) then
+            first_edge(3) = z_cb(-1)
+            stride = [num_procs_y*num_procs_z, num_procs_z, 1]
+        end if
+        call MPI_ALLGATHER(first_edge, 3, mpi_p, first_edges, 3, mpi_p, MPI_COMM_WORLD, ierr)
+
+        allocate (owner(n_loc))
+        owner = 0
+        n_send = 0
+        do i = 1, n_loc
+            ! Along each direction, the last rank that starts at or before the position
+            do d = 1, num_dims
+                r = merge(num_procs_x, merge(num_procs_y, num_procs_z, d == 2), d == 1)
+                owner(i) = owner(i) + stride(d)*(count(first_edges(d,0:(r - 1)*stride(d):stride(d)) <= io_data(i, d + 1)) - 1)
+            end do
+            n_send(owner(i)) = n_send(owner(i)) + 1
+        end do
+
+        call MPI_ALLTOALL(n_send, 1, MPI_INTEGER, n_recv, 1, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+        send_start(0) = 0
+        recv_start(0) = 0
+        do r = 1, num_procs - 1
+            send_start(r) = send_start(r - 1) + n_send(r - 1)
+            recv_start(r) = recv_start(r - 1) + n_recv(r - 1)
+        end do
+
+        allocate (send_rows(lag_io_vars, n_loc))
+        n_packed = 0
+        do i = 1, n_loc
+            n_packed(owner(i)) = n_packed(owner(i)) + 1
+            send_rows(:,send_start(owner(i)) + n_packed(owner(i))) = io_data(i,:)
+        end do
+        deallocate (io_data)
+
+        n_loc = sum(n_recv)
+        allocate (recv_rows(lag_io_vars, n_loc))
+        call MPI_TYPE_CONTIGUOUS(lag_io_vars, mpi_p, row_type, ierr)
+        call MPI_TYPE_COMMIT(row_type, ierr)
+        call MPI_ALLTOALLV(send_rows, n_send, send_start, row_type, recv_rows, n_recv, recv_start, row_type, MPI_COMM_WORLD, ierr)
+        call MPI_TYPE_FREE(row_type, ierr)
+        deallocate (send_rows)
+
+        allocate (io_data(max(1, n_loc), lag_io_vars))
+        do i = 1, n_loc
+            io_data(i,:) = recv_rows(:,i)
+        end do
+
+    end subroutine s_send_lag_to_owners
+#endif
 
     !> Finalize and deallocate all simulation sub-modules in reverse initialization order
     impure subroutine s_finalize_modules
@@ -1492,21 +1708,15 @@ contains
 
     end subroutine s_finalize_modules
 
-    !> @brief Fills the properties of a generated particle-cloud IB that the IB state file does not carry (geometry, mass,
-    !! moving_ibm, inert surface, identity rotation matrix, zeroed step state). This is the only place they are set - pre_process
-    !! (s_add_cloud_particle) generates only position, kinematics and radius. cloud_ib_idx is the global patch id minus the number
-    !! of namelist patches; pre_process numbers particles cloud by cloud.
-    subroutine s_assign_particle_cloud_ib_defaults(cloud_ib_idx, ib_patch)
+    !> @brief Sets the cloud IB properties the IB state file lacks; cloud_ib_idx counts IB-cloud particles in generation order
+    subroutine s_assign_particle_cloud_ib_defaults(cloud_ib_idx, radius, ib_patch)
 
         integer, intent(in)                      :: cloud_ib_idx
+        real(wp), intent(in)                     :: radius
         type(ib_patch_parameters), intent(inout) :: ib_patch
-        integer                                  :: cloud_idx, idx_in_cloud
+        integer                                  :: cloud_idx
 
-        idx_in_cloud = cloud_ib_idx
-        do cloud_idx = 1, num_particle_clouds - 1
-            if (idx_in_cloud <= particle_cloud(cloud_idx)%num_particles) exit
-            idx_in_cloud = idx_in_cloud - particle_cloud(cloud_idx)%num_particles
-        end do
+        cloud_idx = f_particle_cloud_index(cloud_ib_idx, PARTICLE_TYPE_IB)
 
         ib_patch%geometry = merge(ib_circle, ib_sphere, num_dims < 3)
         ib_patch%step_x_centroid = 0._wp
@@ -1525,7 +1735,12 @@ contains
         ib_patch%rotation_matrix(2, 2) = 1._wp
         ib_patch%rotation_matrix(3, 3) = 1._wp
         ib_patch%rotation_matrix_inverse = ib_patch%rotation_matrix
-        ib_patch%mass = particle_cloud(cloud_idx)%mass
+        if (f_is_default(particle_cloud(cloud_idx)%density)) then
+            ib_patch%mass = particle_cloud(cloud_idx)%mass
+        else
+            ! per unit depth in 2D, as 2D IB forces are
+            ib_patch%mass = particle_cloud(cloud_idx)%density*merge(pi*radius**2, 4._wp/3._wp*pi*radius**3, num_dims < 3)
+        end if
         ib_patch%moment = dflt_real
         ib_patch%moving_ibm = particle_cloud(cloud_idx)%moving_ibm
         ib_patch%slip = .false.
@@ -1577,13 +1792,14 @@ contains
         character(len=10)                                    :: t_step_string
 
         moving_immersed_boundary_flag = any(patch_ib(1:num_ibs)%moving_ibm /= 0) &
-                                            & .or. any(particle_cloud(1:num_particle_clouds)%moving_ibm /= 0)
+                                            & .or. any(particle_cloud(1:num_particle_clouds)%moving_ibm /= 0 &
+                                            & .and. particle_cloud(1:num_particle_clouds)%particle_type == PARTICLE_TYPE_IB)
 
         call s_resolve_ib_mass_relax()
 
         allocate (namelist_ibs(num_ibs))
         namelist_ibs(:) = patch_ib(1:num_ibs)
-        num_gbl_ibs = num_ibs + sum(particle_cloud(1:num_particle_clouds)%num_particles)
+        num_gbl_ibs = num_ibs + f_num_cloud_particles(PARTICLE_TYPE_IB)
 
         if (file_per_process) then
             call s_int_to_str(t_step, t_step_string)
@@ -1631,7 +1847,7 @@ contains
             if (gbl_id <= size(namelist_ibs)) then
                 patch_ib(num_ibs) = namelist_ibs(gbl_id)
             else
-                call s_assign_particle_cloud_ib_defaults(gbl_id - size(namelist_ibs), patch_ib(num_ibs))
+                call s_assign_particle_cloud_ib_defaults(gbl_id - size(namelist_ibs), ib_buf(20), patch_ib(num_ibs))
             end if
             patch_ib(num_ibs)%gbl_patch_id = gbl_id
             patch_ib(num_ibs)%force = ib_buf(2:4)
@@ -1958,7 +2174,7 @@ contains
 
     subroutine s_get_neighbor_bounds()
 
-        real(wp)           :: beg_val, end_val, recv_val, bound, max_ib_bound, min_rank_width
+        real(wp)           :: beg_val, end_val, recv_val, bound, local_max_ib_bound, max_ib_bound, min_rank_width
         integer            :: k, send_neighbor, recv_neighbor, ierr, hops_auto, hops_min
         character(len=256) :: radius_msg
 
@@ -1976,14 +2192,17 @@ contains
         ! direction with one rank never hops). The radius is a count of rank hops, so the hop that needs the most is the one
         ! across the thinnest rank. The automatic choice adds a 1.1 margin; a radius from the case file must reach the bare count,
         ! or a rank the body covers drops it and silently runs without it.
-        max_ib_bound = -1._wp
+        local_max_ib_bound = -1._wp
         do k = 1, num_ibs
             call s_get_ib_bound(patch_ib(k), bound)
-            max_ib_bound = max(max_ib_bound, bound)
+            local_max_ib_bound = max(local_max_ib_bound, bound)
         end do
         do k = 1, num_particle_clouds
-            max_ib_bound = max(max_ib_bound, particle_cloud(k)%radius)
+            if (particle_cloud(k)%particle_type /= PARTICLE_TYPE_IB) cycle
+            local_max_ib_bound = max(local_max_ib_bound, particle_cloud(k)%radius)
         end do
+        ! patch_ib holds only this rank's bodies, so reduce over every rank
+        call s_mpi_allreduce_max(local_max_ib_bound, max_ib_bound)
 
         hops_auto = 1
         hops_min = 1
