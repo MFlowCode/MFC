@@ -305,7 +305,7 @@ PHYSICS_DOCS = {
             "Walls, periodic, extrapolation (pressure outlets with pres_out) "
             "and Dirichlet (-17) boundaries only; the pressure solve replaces the Riemann solver, so physics that feeds it "
             "(spatial or synthetic forcing, bubbles, elasticity, MHD, chemistry) is not yet supported. Immersed boundaries must be "
-            "stationary, adiabatic and inert, without amr: the solve closes the faces of their cells, a staircase wall, and the "
+            "stationary, no-slip, adiabatic and inert, without amr: the solve closes the faces of their cells, a staircase wall, and the "
             "ghost cells set the velocity at the surface. "
             "Uniform body forces (bf_x/y/z) enter the face predictor, which keeps hydrostatic states at rest; viscosity "
             "(weno_Re_flux = F) and heat conduction are explicit; surface tension is either the capillary stress tensor or, with "
@@ -2355,7 +2355,7 @@ class CaseValidator:
         self.prohibit(self.get("ib_flux_wall", "F") == "T", "proj_method does not support ib_flux_wall")
         self.prohibit((self.get("ib_mass_relax") or 0) > 0, "proj_method does not support ib_mass_relax")
         self.prohibit(self.get("ib_heat_wrt", "F") == "T", "proj_method does not support ib_heat_wrt")
-        # Closed staircase faces stall a slip flow in every step of a wall that is not on cell faces
+        # Closed staircase faces stall slip flow along a wall that does not lie on cell faces
         self.prohibit(self.get("ib_slip_ccst", "F") == "T", "proj_method does not support ib_slip_ccst")
         for i in range(1, (self.get("num_ibs") or 0) + 1):
             for key in ["moving_ibm", "thermal_bc", "surface_reaction", "inj_species", "inj_fluid"]:

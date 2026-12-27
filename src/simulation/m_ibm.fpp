@@ -263,8 +263,7 @@ module m_ibm
     !> amr_subcycle: the fine levels' impulse less the covered coarse faces' over the step, per local IB (as ib_face_ft)
     real(wp), allocatable, dimension(:,:) :: ib_ft_sub
     $:GPU_DECLARE(create='[ib_ft_sub]')
-    !> proj_method: the step's stage-weighted solved pressure on each local IB's faces (as ib_face_ft), set by
-    !! s_projection_body_force; zero otherwise
+    !> proj_method: the step's stage-weighted solved pressure on each local IB's faces (as ib_face_ft); zero otherwise
     real(wp), allocatable, dimension(:,:) :: ib_pres_ft
     $:GPU_DECLARE(create='[ib_pres_ft]')
 

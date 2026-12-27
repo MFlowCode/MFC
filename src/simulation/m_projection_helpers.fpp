@@ -44,8 +44,7 @@ contains
 
     end function f_wall_face
 
-    !> Boundary code of a face from its domain code and the immersed-boundary markers of its two cells: a slip wall where either is
-    !! in a body
+    !> Boundary code of a face: its domain code, or a slip wall where either of its two cells is in a body
     pure function f_face_code(code, body_a, body_b) result(face_code)
 
         $:GPU_ROUTINE(function_name='f_face_code', parallelism='[seq]', cray_inline=True)
