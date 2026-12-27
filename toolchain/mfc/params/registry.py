@@ -79,6 +79,18 @@ def _resolve_family(name: str, families: Dict[str, "IndexedFamily"]) -> Optional
     return entry if entry is not None else None
 
 
+def _family_param_def(name: str, families: Dict[str, "IndexedFamily"]) -> Optional[ParamDef]:
+    """ParamDef of an indexed family parameter, with its attribute's constraints and pattern description, or None."""
+    from .descriptions import get_description  # pylint: disable=import-outside-toplevel
+
+    result = _resolve_family(name, families)
+    if result is None:
+        return None
+    ptype, tags = result
+    base, _, attr = _INDEXED_RE.match(name).groups()
+    return ParamDef(name=name, param_type=ptype, tags=set(tags), constraints=families[base].constraints.get(attr), description=get_description(name))
+
+
 @dataclass(frozen=True)
 class IndexedFamily:
     """
@@ -95,25 +107,20 @@ class IndexedFamily:
         tags: Metadata-only tags for this family (not used in resolution;
               per-attribute tags in ``attrs`` are what get returned).
         max_index: Upper bound on the index (1-based). None = unlimited.
+        constraints: Per-attribute constraints (choices, names, ...) shared by every index.
     """
 
     base_name: str
     attrs: Dict[str, Tuple[ParamType, Set[str]]] = field(default_factory=dict)
     tags: Set[str] = field(default_factory=set)
     max_index: Optional[int] = None
+    constraints: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.base_name or not re.match(r"^[a-zA-Z_]\w*$", self.base_name):
             raise ValueError(f"Invalid base_name: {self.base_name!r}")
         if self.max_index is not None and self.max_index < 1:
             raise ValueError(f"max_index must be >= 1 or None, got {self.max_index}")
-
-
-def _family_param_def(name: str, ptype: ParamType, tags) -> ParamDef:
-    """ParamDef for one member of an indexed family, with its pattern description."""
-    from .descriptions import get_description  # pylint: disable=import-outside-toplevel
-
-    return ParamDef(name=name, param_type=ptype, tags=set(tags), description=get_description(name))
 
 
 class _FamilyAwareMapping(Mapping):
@@ -146,22 +153,14 @@ class _FamilyAwareMapping(Mapping):
         for fam in families.values():
             for attr_name, (ptype, tags) in fam.attrs.items():
                 key = f"{fam.base_name}(1)%{attr_name}"
-                self._examples[key] = _family_param_def(key, ptype, tags)
-
-    def _make_param_def(self, name: str) -> Optional[ParamDef]:
-        """Build a ParamDef from a family match, or return None."""
-        result = _resolve_family(name, self._families)
-        if result is None:
-            return None
-        ptype, tags = result
-        return _family_param_def(name, ptype, tags)
+                self._examples[key] = _family_param_def(key, families)
 
     def __getitem__(self, key: str) -> ParamDef:
         try:
             return self._scalars[key]
         except KeyError:
             pass
-        result = self._make_param_def(key)
+        result = _family_param_def(key, self._families)
         if result is not None:
             return result
         raise KeyError(key)
@@ -323,11 +322,7 @@ class ParamRegistry:
         """
         if name in self._params:
             return self._params[name]
-        result = _resolve_family(name, self._families)
-        if result is None:
-            return None
-        ptype, tags = result
-        return _family_param_def(name, ptype, tags)
+        return _family_param_def(name, self._families)
 
     def get_params_by_tag(self, tag: str) -> Dict[str, ParamDef]:
         """

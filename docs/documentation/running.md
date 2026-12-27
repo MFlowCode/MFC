@@ -373,6 +373,30 @@ We have provided an example that consists of `case.py` and `restart_case.py` in 
 
 ---
 
+<a name="particle-load-balancing"></a>
+## Load Balancing Lagrangian Particles
+
+With the equal split of the grid, a rank that holds a dense particle bed sets the step time while the others wait.
+`particle_params%%load_balance = T` places the cuts between ranks by the particle load instead: each rank gets a similar share of cells plus particles, weighted by a cost per particle measured on MI300A GPUs with four-way coupling.
+
+- It needs `particles_lagrange = T`, more than one rank and `parallel_io = T`, and is not supported with `amr`, `proj_method`, `file_per_process`, boundary patches or Dirichlet (`-17`) boundaries.
+- The cuts are chosen in the simulation from the particle input file. pre_process still uses the equal split, so it needs a rank count it accepts.
+- The equal split is kept unless the estimated load of the busiest rank falls by more than 5%. Chosen blocks are at least 10 cells wide; hand-placed ones (below) at least the halo width.
+- Each save writes the cuts to `restart_data/lustre_rank_cuts_<step>.dat`. A restart reads them, so it must use the same rank count and keep `load_balance = T`; MFC stops otherwise.
+- To set the cuts by hand, put a `rank_cuts.dat` in the case directory: the rank counts along x, y and z on the first line, then one line per direction with the first cell of each rank and the number of cells, e.g. for 2 x 1 x 2 ranks on a 60 x 30 x 50 grid:
+
+```
+2 1 2
+0 30 60
+0 30
+0 6 50
+```
+
+- **Moving the cuts during a run** (Tuolumne template, `-c tuo`, only): when the median of the last 50 step times reaches 1.25 times the fastest since the last cuts, MFC looks for new cuts at the next save. If they lower the busiest rank's estimated load by at least 10%, it writes them and stops, and the job script restarts from that save with the particles sent to their new ranks. Other templates keep the cuts of the start of the run.
+- **GPU memory estimate:** on submission the toolchain predicts the cuts and the memory of the busiest rank. When the estimate exceeds the GPU memory of the machine (known for `tuo`), it prints a warning with the fewest GPUs that would fit. The run is submitted either way.
+
+---
+
 ## Example Runs
 
 - Oak Ridge National Laboratory's [Frontier](https://www.olcf.ornl.gov/frontier/):

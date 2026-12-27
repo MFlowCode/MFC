@@ -1,0 +1,1 @@
+restart_data/lustre_rank_cuts_0.dat 4.0 1.0 1.0 0.0 10.0 39.0 99.0 120.0 0.0 25.0 0.0 25.0

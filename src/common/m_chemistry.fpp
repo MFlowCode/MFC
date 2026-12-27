@@ -735,4 +735,21 @@ contains
 
     end function f_flux_wall_face
 
+    !> Frozen gamma = c_v/R of a reacting ideal-gas mixture (MFC's convention 1/(gamma_ratio - 1)) at mass fractions Ys, with T =
+    !! p/(rho R). The acoustic CFL computes the same value; the probe and post-process sound speeds use this one.
+    subroutine s_compute_frozen_gamma(Ys, pres, rho, gamma)
+
+        real(wp), intent(in)  :: Ys(num_species)
+        real(wp), intent(in)  :: pres, rho
+        real(wp), intent(out) :: gamma
+        real(wp)              :: mw, R_mix, T, cv
+
+        call get_mixture_molecular_weight(Ys, mw)
+        R_mix = gas_constant/mw
+        T = pres/(rho*R_mix)
+        call get_mixture_specific_heat_cv_mass(T, Ys, cv)
+        gamma = cv/R_mix
+
+    end subroutine s_compute_frozen_gamma
+
 end module m_chemistry
