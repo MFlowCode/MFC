@@ -372,6 +372,21 @@ def _nodes(n_gpus, computer):
     return f"{n} node" + ("s" if n > 1 else "")
 
 
+def particle_file(params):
+    """Particle input file of the case: that of its EL particle cloud when clouds are set, else input_path. None if generated."""
+
+    def named(i, key, name, code):
+        value = params.get(f"particle_cloud({i})%{key}")
+        return value == code or str(value).lower() == name
+
+    clouds = [i for i in range(1, int(params.get("num_particle_clouds", 0) or 0) + 1) if named(i, "particle_type", "el_particle", 3)]
+    if not clouds:
+        return params.get("particle_params%input_path", "input/particles.dat")
+    if len(clouds) == 1 and named(clouds[0], "packing_method", "file", 3):
+        return params.get(f"particle_cloud({clouds[0]})%filepath")
+    return None
+
+
 def print_memory_estimate(params, case_dir, num_procs, computer):
     """Print the estimated GPU memory of the busiest rank; a red panel if it is above the GPU memory of the machine."""
     from rich.panel import Panel
@@ -385,8 +400,11 @@ def print_memory_estimate(params, case_dir, num_procs, computer):
         return
     n_dims = 1 + (params.get("n", 0) > 0) + (params.get("p", 0) > 0)
     edges = [cell_edges(params, d) if d < n_dims else np.array([0.0, 1.0]) for d in range(3)]
-    path = params["particle_params%input_path"]
-    path = path if os.path.isabs(path) else os.path.join(case_dir, path)
+    path = particle_file(params)
+    path = path and (path if os.path.isabs(path) else os.path.join(case_dir, path))
+    if not path or not os.path.isfile(path):
+        cons.print("[dim]GPU memory estimate: skipped (no particle file to read).[/dim]")
+        return
     cells, count = particle_cells(path, edges, n_dims, SAMPLE_BYTES)
     cuts, balanced, ranks = _estimate(params, num_procs, cells, count, n_dims, case_dir)
     if cuts is None:

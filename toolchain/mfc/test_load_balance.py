@@ -40,3 +40,12 @@ def test_python_cuts_match_the_simulation(tmp_path):
     assert balanced
     assert [c.tolist() for c in cuts] == expected
     assert np.prod(n_ranks) == case.ppn
+
+
+def test_particle_file_follows_the_clouds():
+    cloud = {"num_particle_clouds": 1, "particle_cloud(1)%particle_type": "EL_PARTICLE", "particle_cloud(1)%packing_method": "file", "particle_cloud(1)%filepath": "input/cloud.dat"}
+
+    assert load_balance.particle_file({}) == "input/particles.dat"
+    assert load_balance.particle_file({"particle_params%input_path": "input/bed.dat"}) == "input/bed.dat"
+    assert load_balance.particle_file(cloud) == "input/cloud.dat"
+    assert load_balance.particle_file({**cloud, "particle_cloud(1)%packing_method": 2}) is None
