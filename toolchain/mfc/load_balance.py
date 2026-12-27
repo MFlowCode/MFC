@@ -6,6 +6,7 @@ Keep in step with m_load_balance.fpp and s_choose_rank_grid (src/common/m_mpi_co
 """
 
 import os
+import re
 
 import numpy as np
 
@@ -85,11 +86,15 @@ def particle_cells(path, edges, n_dims, sample_bytes=None):
             else:
                 first = block.find(b"\n") + 1 if start > 0 else 0
                 block = block[first : block.rfind(b"\n") + 1]
-            lines = block.split(b"\n", 1)[0].split()
+            n_bytes = len(block)
+            # Cloud files may hold blank and # lines, which pre_process skips
+            if b"#" in block:
+                block = re.sub(rb"(?m)^[ \t]*#[^\n]*", b"", block)
+            lines = block.lstrip().split(b"\n", 1)[0].split()
             if not lines:
                 continue
             n_cols = n_cols or len(lines)
-            n_parsed += len(block)
+            n_parsed += n_bytes
             values = np.fromstring(block, dtype=np.float64, sep=" ")
             values = values[: len(values) // n_cols * n_cols].reshape(-1, n_cols)
             cell = np.zeros((len(values), 3), dtype=np.int64)

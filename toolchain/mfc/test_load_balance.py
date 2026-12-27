@@ -49,3 +49,18 @@ def test_particle_file_follows_the_clouds():
     assert load_balance.particle_file({"particle_params%input_path": "input/bed.dat"}) == "input/bed.dat"
     assert load_balance.particle_file(cloud) == "input/cloud.dat"
     assert load_balance.particle_file({**cloud, "particle_cloud(1)%packing_method": 2}) is None
+
+
+def test_particle_cells_skip_blank_and_comment_lines(tmp_path):
+    rows = [f"{(i + 0.5) / 50} 0.5 0.5 0 0 0 1e-3" for i in range(50)]
+    edges = [np.linspace(0.0, 1.0, 11)] * 3
+
+    def cells(lines):
+        path = os.path.join(tmp_path, "particles.dat")
+        common.file_write(path, "\n".join(lines) + "\n")
+        found, count = load_balance.particle_cells(path, edges, 3)
+        return found.tolist(), count.tolist()
+
+    plain = cells(rows)
+    assert sum(plain[1]) == 50
+    assert cells(["", "# x y z u v w radius", *rows[:20], "  # note", "", *rows[20:]]) == plain
