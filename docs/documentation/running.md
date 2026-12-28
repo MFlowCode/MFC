@@ -393,7 +393,7 @@ With the equal split of the grid, a rank that holds a dense particle bed sets th
 ```
 
 - **Moving the cuts during a run** (Tuolumne template, `-c tuo`, only): when the median of the last 50 step times reaches 1.25 times the fastest since the last cuts, MFC looks for new cuts at the next save. If they lower the busiest rank's estimated load by at least 10%, it writes them and stops, and the job script restarts from that save with the particles sent to their new ranks. Other templates keep the cuts of the start of the run.
-- **GPU memory estimate:** on submission the toolchain predicts the cuts and the memory of the busiest rank. With generated particle clouds it does so only after pre_process has written the particles. When the estimate exceeds the GPU memory of the machine (known for `tuo`), it prints a warning with the fewest GPUs that would fit. The run is submitted either way.
+- **GPU memory estimate:** on submission the toolchain predicts the cuts and the memory of the busiest rank. With generated particle clouds it does so only when pre_process ran earlier and is not among the run's targets (`-t simulation`). When the estimate exceeds the GPU memory of the machine (known for `tuo`), it prints a warning with the fewest GPUs that would fit. The run is submitted either way.
 
 ---
 

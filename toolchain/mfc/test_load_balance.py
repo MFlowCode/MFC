@@ -55,7 +55,7 @@ def test_cells_follow_the_particle_source(tmp_path):
     two_files = {**file_cloud, "num_particle_clouds": 2, **{k.replace("(1)", "(2)"): v for k, v in file_cloud.items() if "(1)" in k}}
 
     def found(params, case_dir=str(tmp_path)):
-        cells, count = load_balance.case_particle_cells(params, case_dir, edges, 3)
+        cells, count = load_balance.case_particle_cells(params, case_dir, edges, 3, state_single=False)
         order = np.lexsort(cells.T)
         return cells[order].tolist(), count[order].tolist()
 
@@ -66,14 +66,16 @@ def test_cells_follow_the_particle_source(tmp_path):
     assert found(two_files) == (from_input[0], [2 * n for n in from_input[1]])
     assert load_balance.case_particle_cells({**cloud, "particle_cloud(1)%packing_method": 2}, os.path.join(tmp_path, "input"), edges, 3) is None
     stale = {**cloud, "particle_cloud(1)%packing_method": 2, "particle_cloud(1)%num_particles": len(rows) + 1}
-    assert load_balance.case_particle_cells(stale, str(tmp_path), edges, 3) is None
+    generated = {**cloud, "particle_cloud(1)%packing_method": 2}
+    for params, state_single in ((stale, False), (generated, True), (generated, None)):
+        assert load_balance.case_particle_cells(params, str(tmp_path), edges, 3, state_single=state_single) is None
 
     # A sample keeps the particle count, and each x slab's count to a few percent
     shuffled = os.path.join(tmp_path, "shuffled.dat")
     np.random.default_rng(0).permutation(rows).tofile(shuffled)
     slabs = [np.linspace(0.0, 1.0, 5), *edges[1:]]
-    _, count = load_balance.cloud_cells(shuffled, len(rows), slabs, 1)
-    _, sampled = load_balance.cloud_cells(shuffled, len(rows), slabs, 1, sample_bytes=rows.nbytes // 4)
+    _, count = load_balance.cloud_cells(shuffled, len(rows), False, slabs, 1)
+    _, sampled = load_balance.cloud_cells(shuffled, len(rows), False, slabs, 1, sample_bytes=rows.nbytes // 4)
     assert np.isclose(sampled.sum(), len(rows))
     assert np.allclose(sampled, count, atol=0.03 * len(rows))
 

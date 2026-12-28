@@ -126,18 +126,16 @@ def particle_cells(path, edges, n_dims, sample_bytes=None):
     return _key_cells(key, edges), count
 
 
-def cloud_cells(path, n_particles, edges, n_dims, sample_bytes=None):
+def cloud_cells(path, n_particles, single, edges, n_dims, sample_bytes=None):
     """
-    particle_cells of restart_data/el_particles_0.dat, the n_particles EL cloud particles pre_process wrote.
+    particle_cells of restart_data/el_particles_0.dat, the n_particles EL cloud particles pre_process wrote; single if --single.
     With sample_bytes, runs of records of about that many bytes are read and the counts are scaled.
     None if the file does not hold n_particles, as one left by an earlier pre_process.
     """
-    # Real kind from the file size
-    reals = {n_particles * STATE_COLUMNS * np.dtype(real).itemsize: real for real in (np.float32, np.float64)}
-    file_size = os.path.getsize(path)
-    if file_size not in reals:
+    real = np.float32 if single else np.float64
+    if os.path.getsize(path) != n_particles * STATE_COLUMNS * np.dtype(real).itemsize:
         return None
-    rows = np.memmap(path, dtype=reals[file_size], mode="r").reshape(-1, STATE_COLUMNS)
+    rows = np.memmap(path, dtype=real, mode="r").reshape(-1, STATE_COLUMNS)
 
     index = slice(None)
     if sample_bytes and rows.nbytes > sample_bytes:
@@ -155,11 +153,12 @@ def cloud_cells(path, n_particles, edges, n_dims, sample_bytes=None):
     return _key_cells(key, edges), count * (len(rows) / len(values))
 
 
-def case_particle_cells(params, case_dir, edges, n_dims, sample_bytes=None):
+def case_particle_cells(params, case_dir, edges, n_dims, sample_bytes=None, state_single=None):
     """
     Cells of the particles the case starts with and the number in each, or None if they are not written yet.
     Without EL particle clouds they are those of input_path. With clouds they are those of the state file pre_process writes.
     File-packed clouds are read from their own files, which hold the same rows and exist before pre_process runs.
+    state_single is whether the state file is single precision, or None when pre_process has yet to write it.
     """
 
     def named(i, key, name, code):
@@ -177,9 +176,9 @@ def case_particle_cells(params, case_dir, edges, n_dims, sample_bytes=None):
         files = [at(params.get("particle_params%input_path", "input/particles.dat"))]
     elif all(named(i, "packing_method", "file", 3) for i in clouds):
         files = [at(params[f"particle_cloud({i})%filepath"]) for i in clouds]
-    elif os.path.isfile(state):
+    elif state_single is not None and os.path.isfile(state):
         n_particles = sum(int(params[f"particle_cloud({i})%num_particles"]) for i in clouds)
-        return cloud_cells(state, n_particles, edges, n_dims, sample_bytes)
+        return cloud_cells(state, n_particles, state_single, edges, n_dims, sample_bytes)
     else:
         return None
     if not all(os.path.isfile(f) for f in files):
@@ -455,8 +454,11 @@ def _nodes(n_gpus, computer):
     return f"{n} node" + ("s" if n > 1 else "")
 
 
-def print_memory_estimate(params, case_dir, num_procs, computer):
-    """Print the estimated GPU memory of the busiest rank; a red panel if it is above the GPU memory of the machine."""
+def print_memory_estimate(params, case_dir, num_procs, computer, state_single=None):
+    """
+    Print the estimated GPU memory of the busiest rank; a red panel if it is above the GPU memory of the machine.
+    state_single is as in case_particle_cells.
+    """
     from rich.panel import Panel
 
     from .printer import cons
@@ -468,7 +470,7 @@ def print_memory_estimate(params, case_dir, num_procs, computer):
         return
     n_dims = 1 + (params.get("n", 0) > 0) + (params.get("p", 0) > 0)
     edges = [cell_edges(params, d) if d < n_dims else np.array([0.0, 1.0]) for d in range(3)]
-    found = case_particle_cells(params, case_dir, edges, n_dims, SAMPLE_BYTES)
+    found = case_particle_cells(params, case_dir, edges, n_dims, SAMPLE_BYTES, state_single)
     if found is None:
         cons.print("[dim]GPU memory estimate: skipped (the particles are not written yet).[/dim]")
         return
