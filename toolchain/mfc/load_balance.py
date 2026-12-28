@@ -18,6 +18,7 @@ NUM_STCLS_MIN = 5
 MAP_CELLS = 3
 CHUNK_SIZE = 16777216
 SAMPLE_BYTES = 256 * 2**20
+STATE_COLUMNS = 7  # values per particle in restart_data/el_particles_0.dat (num_lag_particle_input_vars)
 
 # Memory per rank, measured on one MI300A (amdflang OpenMP; 3D, 1 fluid, WENO5, RK3)
 FIXED_BYTES = 3.6 * 2**30
@@ -61,6 +62,24 @@ def cell_edges(params, d):
     return edges
 
 
+def _count_cells(values, edges, n_dims):
+    """Cell keys of the particle rows in values that lie in the domain, and the number of particles in each."""
+    n_cells = [len(e) - 1 for e in edges]
+    cell = np.zeros((len(values), 3), dtype=np.int64)
+    inside = np.ones(len(values), dtype=bool)
+    for d in range(n_dims):
+        x = values[:, d]
+        inside &= (x >= edges[d][0]) & (x < edges[d][-1])
+        cell[:, d] = np.searchsorted(edges[d], x, side="right") - 1
+    cell = cell[inside]
+    return np.unique(cell[:, 0] + n_cells[0] * (cell[:, 1] + n_cells[1] * cell[:, 2]), return_counts=True)
+
+
+def _key_cells(key, edges):
+    n_cells = [len(e) - 1 for e in edges]
+    return np.stack([key % n_cells[0], key // n_cells[0] % n_cells[1], key // (n_cells[0] * n_cells[1])], axis=1)
+
+
 def particle_cells(path, edges, n_dims, sample_bytes=None):
     """
     Cells of the particles in the input file, as unique cells (k x 3) and the number of particles in each.
@@ -72,7 +91,6 @@ def particle_cells(path, edges, n_dims, sample_bytes=None):
     else:
         n_blocks = max(1, sample_bytes // 65536)
         starts, length = (np.arange(n_blocks) * (size // n_blocks)).tolist(), 65536
-    n_cells = [len(e) - 1 for e in edges]
     keys, counts, n_parsed, n_cols = [], [], 0, None
     with open(path, "rb") as f:
         tail = b""
@@ -96,24 +114,59 @@ def particle_cells(path, edges, n_dims, sample_bytes=None):
             n_cols = n_cols or len(lines)
             n_parsed += n_bytes
             values = np.fromstring(block, dtype=np.float64, sep=" ")
-            values = values[: len(values) // n_cols * n_cols].reshape(-1, n_cols)
-            cell = np.zeros((len(values), 3), dtype=np.int64)
-            inside = np.ones(len(values), dtype=bool)
-            for d in range(n_dims):
-                x = values[:, d]
-                inside &= (x >= edges[d][0]) & (x < edges[d][-1])
-                cell[:, d] = np.searchsorted(edges[d], x, side="right") - 1
-            cell = cell[inside]
-            key = cell[:, 0] + n_cells[0] * (cell[:, 1] + n_cells[1] * cell[:, 2])
-            k, c = np.unique(key, return_counts=True)
+            k, c = _count_cells(values[: len(values) // n_cols * n_cols].reshape(-1, n_cols), edges, n_dims)
             keys.append(k)
             counts.append(c)
     key, inverse = np.unique(np.concatenate(keys), return_inverse=True)
     count = np.bincount(inverse, weights=np.concatenate(counts).astype(np.float64))
     if length != CHUNK_SIZE:
         count *= size / n_parsed
-    cells = np.stack([key % n_cells[0], key // n_cells[0] % n_cells[1], key // (n_cells[0] * n_cells[1])], axis=1)
-    return cells, count
+    return _key_cells(key, edges), count
+
+
+def cloud_cells(path, n_particles, edges, n_dims, sample_bytes=None):
+    """
+    particle_cells of restart_data/el_particles_0.dat, the n_particles EL cloud particles pre_process wrote.
+    With sample_bytes, evenly spaced records of about that many bytes are read and the counts are scaled.
+    """
+    real = np.float32 if os.path.getsize(path) == 4 * STATE_COLUMNS * n_particles else np.float64
+    rows = np.memmap(path, dtype=real, mode="r").reshape(-1, STATE_COLUMNS)
+    step = max(1, rows.nbytes // sample_bytes) if sample_bytes else 1
+    key, count = _count_cells(np.asarray(rows[::step, :3], dtype=np.float64), edges, n_dims)
+    return _key_cells(key, edges), count * float(step)
+
+
+def case_particle_cells(params, case_dir, edges, n_dims, sample_bytes=None):
+    """
+    Cells of the particles the case starts with and the number in each, or None if they are not written yet. Without EL particle
+    clouds they are those of input_path. With clouds the simulation reads the state file pre_process writes; before it runs,
+    file-packed clouds are read from their own files, which hold the same rows.
+    """
+
+    def named(i, key, name, code):
+        value = params.get(f"particle_cloud({i})%{key}")
+        return value == code or str(value).lower() == name
+
+    def at(path):
+        return path if os.path.isabs(path) else os.path.join(case_dir, path)
+
+    clouds = [i for i in range(1, int(params.get("num_particle_clouds", 0) or 0) + 1) if named(i, "particle_type", "el_particle", 3)]
+    state = at(os.path.join("restart_data", "el_particles_0.dat"))
+    if not clouds:
+        files = [at(params.get("particle_params%input_path", "input/particles.dat"))]
+    elif all(named(i, "packing_method", "file", 3) for i in clouds):
+        files = [at(params[f"particle_cloud({i})%filepath"]) for i in clouds]
+    elif os.path.isfile(state):
+        return cloud_cells(state, sum(int(params[f"particle_cloud({i})%num_particles"]) for i in clouds), edges, n_dims, sample_bytes)
+    else:
+        return None
+    if not all(os.path.isfile(f) for f in files):
+        return None
+    if len(files) == 1:
+        return particle_cells(files[0], edges, n_dims, sample_bytes)
+    parts = [particle_cells(f, edges, n_dims, sample_bytes and sample_bytes // len(files)) for f in files]
+    cells, inverse = np.unique(np.concatenate([c for c, _ in parts]), axis=0, return_inverse=True)
+    return cells, np.bincount(inverse.ravel(), weights=np.concatenate([n for _, n in parts]))
 
 
 def equal_splits(n_cells, n_parts):
@@ -377,21 +430,6 @@ def _nodes(n_gpus, computer):
     return f"{n} node" + ("s" if n > 1 else "")
 
 
-def particle_file(params):
-    """Particle input file of the case: that of its EL particle cloud when clouds are set, else input_path. None if generated."""
-
-    def named(i, key, name, code):
-        value = params.get(f"particle_cloud({i})%{key}")
-        return value == code or str(value).lower() == name
-
-    clouds = [i for i in range(1, int(params.get("num_particle_clouds", 0) or 0) + 1) if named(i, "particle_type", "el_particle", 3)]
-    if not clouds:
-        return params.get("particle_params%input_path", "input/particles.dat")
-    if len(clouds) == 1 and named(clouds[0], "packing_method", "file", 3):
-        return params.get(f"particle_cloud({clouds[0]})%filepath")
-    return None
-
-
 def print_memory_estimate(params, case_dir, num_procs, computer):
     """Print the estimated GPU memory of the busiest rank; a red panel if it is above the GPU memory of the machine."""
     from rich.panel import Panel
@@ -405,12 +443,11 @@ def print_memory_estimate(params, case_dir, num_procs, computer):
         return
     n_dims = 1 + (params.get("n", 0) > 0) + (params.get("p", 0) > 0)
     edges = [cell_edges(params, d) if d < n_dims else np.array([0.0, 1.0]) for d in range(3)]
-    path = particle_file(params)
-    path = path and (path if os.path.isabs(path) else os.path.join(case_dir, path))
-    if not path or not os.path.isfile(path):
-        cons.print("[dim]GPU memory estimate: skipped (no particle file to read).[/dim]")
+    found = case_particle_cells(params, case_dir, edges, n_dims, SAMPLE_BYTES)
+    if found is None:
+        cons.print("[dim]GPU memory estimate: skipped (the particles are not written yet).[/dim]")
         return
-    cells, count = particle_cells(path, edges, n_dims, SAMPLE_BYTES)
+    cells, count = found
     cuts, balanced, ranks = _estimate(params, num_procs, cells, count, n_dims, case_dir)
     if cuts is None:
         cons.print(f"[dim]GPU memory estimate: MFC has no layout for {num_procs} ranks.[/dim]")
