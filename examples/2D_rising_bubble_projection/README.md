@@ -20,8 +20,7 @@ case 1 and 20,506 for test case 2, whose thin skirt sets a viscous limit.
 ## Validation against the reference, h = 1/80
 
 `result.png` shows the validation result: the bubble's centroid height, rise velocity, circularity and final shape for test
-case 1 (left) and test case 2 (right), against the benchmark's reference data from three groups (TP2D, FreeLIFE and MooNMD;
-see the [FeatFlow benchmark page](http://www.featflow.de/en/benchmarks/cfdbenchmarking/bubble.html)).
+case 1 (left) and test case 2 (right), against the benchmark's reference data from three groups (TP2D, FreeLIFE and MooNMD).
 
 <img src='result.png' height='MAX_HEIGHT'/>
 

@@ -38,14 +38,21 @@ export HSA_XNACK=0
         (set -x; ${profiler} "${target.get_install_binpath(case)}")
     % else:
         ## greedy:0: with fewer ranks than sockets, mpibind otherwise lets a rank run on a socket away from its GPU.
-        (set -x; flux run \
-            --nodes=${nodes} --ntasks=${tasks_per_node * nodes} \
-            -o spindle.level=off --exclusive \
-            % if gpu_enabled:
-                --gpus-per-task 1 \
-                -o mpibind=greedy:0 \
-            % endif
-            ${profiler} "${target.get_install_binpath(case)}")
+        run_${target.name}() {
+            (set -x; flux run \
+                --nodes=${nodes} --ntasks=${tasks_per_node * nodes} \
+                -o spindle.level=off --exclusive \
+                % if gpu_enabled:
+                    --gpus-per-task 1 \
+                    -o mpibind=greedy:0 \
+                % endif
+                ${profiler} "${target.get_install_binpath(case)}")
+        }
+        % if target == SIMULATION:
+            ${helpers.run_with_recuts(target)}
+        % else:
+            run_${target.name}
+        % endif
     % endif
 
     ${helpers.run_epilogue(target)}
