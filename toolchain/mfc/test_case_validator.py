@@ -1565,6 +1565,14 @@ class TestParticlesLagrange(ConstraintTestCase):
         self.assertRejects({**params, "particle_params%heat_transfer": 6}, "heat_transfer must be")
         self.assertRejects({**params, "num_fluids": 2}, "one nonreacting ideal gas")
 
+    def test_particle_temperature_output(self):
+        params = {**PARTICLES, "rho_wrt": "T", "lag_temp_wrt": "T", "particle_params%heat_transfer": 1}
+        CaseValidator(params).validate("post_process")
+        for invalid in ({"particles_lagrange": "F"}, {"particle_params%heat_transfer": 0}, {"particle_params%heat_transfer": 6}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(CaseConstraintError, "lag_temp_wrt requires"):
+                CaseValidator({**params, **invalid}).validate("post_process")
+        self.assertRejects({**PARTICLES, "lag_temp_wrt": "T"}, "lag_temp_wrt requires")
+
     def test_rho0ref_particle_positive(self):
         params = {k: v for k, v in PARTICLES.items() if k != "particle_pp%rho0ref_particle"}
         self.assertRejects(params, "rho0ref_particle must be positive")

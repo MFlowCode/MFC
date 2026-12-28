@@ -181,6 +181,11 @@ PHYSICS_DOCS = {
             "coupling in {one_way, two_way}. Kahan summation not compatible with --mixed precision."
         ),
     },
+    "check_particle_temperature_output": {
+        "title": "Particle Temperature Output",
+        "category": "Particle Physics",
+        "explanation": "lag_temp_wrt requires particles_lagrange = T and particle_params%heat_transfer in the range 1 to 5.",
+    },
     "check_particles_lagrange": {
         "title": "Euler-Lagrange Particle Model",
         "category": "Particle Physics",
@@ -196,7 +201,7 @@ PHYSICS_DOCS = {
             "fd_order = 2 or 4 (centered gradient stencil and halo width), interpolation_order/2 <= 4 (<= 2 + fd_order/2 with the "
             "pressure-gradient or added-mass force), charwidth > 0 in 2D, 0 < valmaxvoid < 1. "
             "heat_transfer in {0..5} (0 disables heat transfer). Heat transfer requires one nonreacting ideal gas and positive "
-            "cp_particle, T0_particle, cv, gamma and Pr. lag_temp_wrt requires heat transfer. "
+            "cp_particle, T0_particle, cv, gamma and Pr. "
             "Inviscid, non-chemistry QS drag or particle heat transfer needs mu_ref(l) > 0 per fluid; suth(l) is optional but positive if given."
         ),
     },
@@ -2973,6 +2978,13 @@ class CaseValidator:
         restarting = (self.get("t_step_start") or 0) > 0 or (self.get("n_start") or 0) > 0
         self.prohibit(restarting and self.get("parallel_io", "F") != "T", "bubbles_lagrange restarts require parallel_io = T")
 
+    def check_particle_temperature_output(self):
+        """Checks particle temperature output requirements"""
+        self.prohibit(
+            self.get("lag_temp_wrt", "F") == "T" and (self.get("particles_lagrange", "F") != "T" or self.get("particle_params%heat_transfer") not in range(1, 6)),
+            "lag_temp_wrt requires particles_lagrange and particle heat transfer",
+        )
+
     def check_particles_lagrange(self):
         """Checks Lagrangian particle parameters (simulation)"""
         # Checked before the early return: on a bubble run this column holds the bubble radial velocity
@@ -2980,10 +2992,7 @@ class CaseValidator:
             self.get("lag_voidfrac_wrt", "F") == "T" and self.get("particles_lagrange", "F") != "T",
             "lag_voidfrac_wrt requires particles_lagrange (it writes the particle volume fraction)",
         )
-        self.prohibit(
-            self.get("lag_temp_wrt", "F") == "T" and (self.get("particles_lagrange", "F") != "T" or not self.get("particle_params%heat_transfer")),
-            "lag_temp_wrt requires particles_lagrange and particle heat transfer",
-        )
+        self.check_particle_temperature_output()
         four_way_particles = self.get("particles_lagrange", "F") == "T" and self.get("particle_params%coupling") == CONSTRAINTS["particle_params%coupling"]["names"]["four_way"]
         self.prohibit(
             (self.get("collision_model") or 0) > 0 and self.get("ib", "F") != "T" and not four_way_particles,
@@ -4344,6 +4353,7 @@ class CaseValidator:
         self.check_finite_difference()
         self.check_time_stepping()
         self.check_output_format()
+        self.check_particle_temperature_output()
         self.check_partial_domain()
         self.check_partial_density()
         self.check_momentum_post()

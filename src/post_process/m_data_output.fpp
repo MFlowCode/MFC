@@ -953,6 +953,10 @@ contains
 
             call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA_lg_bubbles, lag_io_vars*file_tot_part, mpi_p, status, ierr)
 
+            if (lag_temp_wrt) then
+                if (any(MPI_IO_DATA_lg_bubbles(:,15) /= -1._wp)) call s_mpi_abort('Particle restart has no temperature')
+            end if
+
             write (file_loc, '(A,I0,A)') trim(lag_name) // '_post_process_', t_step, '.dat'
             file_loc = trim(case_dir) // '/' // trim(lag_name) // '_post_process/' // trim(file_loc)
 
@@ -1116,6 +1120,10 @@ contains
             call MPI_FILE_SET_VIEW(ifile, disp, mpi_p, view, 'native', mpi_info_int, ierr)
 
             call MPI_FILE_READ_ALL(ifile, MPI_IO_DATA_lg_bubbles, lag_io_vars*nBub, mpi_p, status, ierr)
+
+            if (lag_temp_wrt) then
+                if (any(MPI_IO_DATA_lg_bubbles(:,15) /= -1._wp)) call s_mpi_abort('Particle restart has no temperature')
+            end if
 
             call MPI_FILE_CLOSE(ifile, ierr)
             call MPI_TYPE_FREE(view, ierr)
