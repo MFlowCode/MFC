@@ -72,10 +72,12 @@ def _count_cells(values, edges, n_dims):
         inside &= (x >= edges[d][0]) & (x < edges[d][-1])
         cell[:, d] = np.searchsorted(edges[d], x, side="right") - 1
     cell = cell[inside]
-    return np.unique(cell[:, 0] + n_cells[0] * (cell[:, 1] + n_cells[1] * cell[:, 2]), return_counts=True)
+    key = cell[:, 0] + n_cells[0] * (cell[:, 1] + n_cells[1] * cell[:, 2])
+    return np.unique(key, return_counts=True)
 
 
 def _key_cells(key, edges):
+    """Cells (k x 3) of the cell keys of _count_cells."""
     n_cells = [len(e) - 1 for e in edges]
     return np.stack([key % n_cells[0], key // n_cells[0] % n_cells[1], key // (n_cells[0] * n_cells[1])], axis=1)
 
@@ -127,20 +129,37 @@ def particle_cells(path, edges, n_dims, sample_bytes=None):
 def cloud_cells(path, n_particles, edges, n_dims, sample_bytes=None):
     """
     particle_cells of restart_data/el_particles_0.dat, the n_particles EL cloud particles pre_process wrote.
-    With sample_bytes, evenly spaced records of about that many bytes are read and the counts are scaled.
+    With sample_bytes, runs of records of about that many bytes are read and the counts are scaled.
+    None if the file does not hold n_particles, as one left by an earlier pre_process.
     """
-    real = np.float32 if os.path.getsize(path) == 4 * STATE_COLUMNS * n_particles else np.float64
-    rows = np.memmap(path, dtype=real, mode="r").reshape(-1, STATE_COLUMNS)
-    step = max(1, rows.nbytes // sample_bytes) if sample_bytes else 1
-    key, count = _count_cells(np.asarray(rows[::step, :3], dtype=np.float64), edges, n_dims)
-    return _key_cells(key, edges), count * float(step)
+    # Real kind from the file size
+    reals = {n_particles * STATE_COLUMNS * np.dtype(real).itemsize: real for real in (np.float32, np.float64)}
+    file_size = os.path.getsize(path)
+    if file_size not in reals:
+        return None
+    rows = np.memmap(path, dtype=reals[file_size], mode="r").reshape(-1, STATE_COLUMNS)
+
+    index = slice(None)
+    if sample_bytes and rows.nbytes > sample_bytes:
+        # Runs of records: single ones would page in the whole file
+        run_length = 1024
+        stride = run_length * (rows.nbytes // sample_bytes)
+        n_runs = -(-len(rows) // stride)
+        # Random start anywhere in each stride, wrapped at the end: lattices are periodic
+        runs = np.arange(0, len(rows), stride) + np.random.default_rng(0).integers(0, stride, n_runs)
+        index = (runs[:, None] + np.arange(run_length)).ravel() % len(rows)
+
+    # Count the cells, scaled to all rows
+    values = np.asarray(rows[index, :3], dtype=np.float64)
+    key, count = _count_cells(values, edges, n_dims)
+    return _key_cells(key, edges), count * (len(rows) / len(values))
 
 
 def case_particle_cells(params, case_dir, edges, n_dims, sample_bytes=None):
     """
-    Cells of the particles the case starts with and the number in each, or None if they are not written yet. Without EL particle
-    clouds they are those of input_path. With clouds the simulation reads the state file pre_process writes; before it runs,
-    file-packed clouds are read from their own files, which hold the same rows.
+    Cells of the particles the case starts with and the number in each, or None if they are not written yet.
+    Without EL particle clouds they are those of input_path. With clouds they are those of the state file pre_process writes.
+    File-packed clouds are read from their own files, which hold the same rows and exist before pre_process runs.
     """
 
     def named(i, key, name, code):
@@ -152,18 +171,24 @@ def case_particle_cells(params, case_dir, edges, n_dims, sample_bytes=None):
 
     clouds = [i for i in range(1, int(params.get("num_particle_clouds", 0) or 0) + 1) if named(i, "particle_type", "el_particle", 3)]
     state = at(os.path.join("restart_data", "el_particles_0.dat"))
+
+    # Files that hold the particles
     if not clouds:
         files = [at(params.get("particle_params%input_path", "input/particles.dat"))]
     elif all(named(i, "packing_method", "file", 3) for i in clouds):
         files = [at(params[f"particle_cloud({i})%filepath"]) for i in clouds]
     elif os.path.isfile(state):
-        return cloud_cells(state, sum(int(params[f"particle_cloud({i})%num_particles"]) for i in clouds), edges, n_dims, sample_bytes)
+        n_particles = sum(int(params[f"particle_cloud({i})%num_particles"]) for i in clouds)
+        return cloud_cells(state, n_particles, edges, n_dims, sample_bytes)
     else:
         return None
     if not all(os.path.isfile(f) for f in files):
         return None
+
     if len(files) == 1:
         return particle_cells(files[0], edges, n_dims, sample_bytes)
+
+    # Merge the cells of several files
     parts = [particle_cells(f, edges, n_dims, sample_bytes and sample_bytes // len(files)) for f in files]
     cells, inverse = np.unique(np.concatenate([c for c, _ in parts]), axis=0, return_inverse=True)
     return cells, np.bincount(inverse.ravel(), weights=np.concatenate([n for _, n in parts]))

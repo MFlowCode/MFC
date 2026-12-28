@@ -449,8 +449,7 @@ contains
 
     end function f_busiest_load
 
-    !> Read this rank's share of the particles the run starts with and store their cells: the EL particle clouds pre_process wrote,
-    !! or the input file without clouds
+    !> Store the cells of this rank's share of the starting particles: the EL clouds pre_process wrote, else the input file
     impure subroutine s_read_particle_cells(n_cells)
 
         integer, intent(in)   :: n_cells(3)
@@ -461,6 +460,7 @@ contains
             if (num_dims >= ${D}$) call s_read_cell_edges('${X}$_cb.dat', edges(0:n_cells(${D}$),${D}$))
         #:endfor
 
+        ! Clouds replace the input file
         n_share = 0
         if (f_num_cloud_particles(PARTICLE_TYPE_EL_PARTICLE) > 0) then
             call s_read_cloud_cells(edges, n_cells)
@@ -487,6 +487,7 @@ contains
         open (newunit=iunit, file=trim(file_loc), form='unformatted', access='stream', status='old', action='read', iostat=ios)
         if (ios /= 0) call s_mpi_abort('Cannot open the EL particle cloud state file ' // trim(file_loc) // '. Run pre_process.')
 
+        ! Equal share of the records
         do record = n_cloud*proc_rank/num_procs, n_cloud*(proc_rank + 1)/num_procs - 1
             read (iunit, pos=1 + record*record_bytes, iostat=ios) vals
             if (ios /= 0) call s_mpi_abort('EL particle cloud state file ' // trim(file_loc) // ' is shorter than the cloud ' &
@@ -560,6 +561,7 @@ contains
         end do
         if (any(cell < 0)) return
 
+        ! Grow cells when full
         if (n_share == size(cells, 2)) then
             allocate (grown(3, n_share + n_share/4 + 1024))
             grown(:,1:n_share) = cells
