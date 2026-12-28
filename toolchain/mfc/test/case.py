@@ -813,9 +813,10 @@ BUBBLE_FACE_TEST_COUNT = 3
 
 def create_input_face_bubbles(path_test: str, x_beg: float):
     """Write BUBBLE_FACE_TEST_COUNT 2D bubbles one step of dt = 2^-20 at speed 1 before a face: they land on the rank face in the
-    middle (to the last bit for x_beg = 0), on the x = 1 periodic face and 2^-55 below x_beg."""
+    middle (to the last bit for x_beg = 0), on the x = 1 periodic face and just below x_beg (one rounding for x_beg = 0.2)."""
     step = 2.0**-20
-    rows = [(x_beg + 0.5 * (1.0 - x_beg) - step, 0.2, 1.0), (1.0 - step, 0.4, 1.0), (x_beg + step - 2.0**-55, 0.6, -1.0)]
+    below = 2.0**-26 if CFG().single else 2.0**-55
+    rows = [(x_beg + 0.5 * (1.0 - x_beg) - step, 0.2, 1.0), (1.0 - step, 0.4, 1.0), (x_beg + step - below, 0.6, -1.0)]
     write_input_file(path_test, "lag_bubbles.dat", "".join(f"{x!r} {y!r} 0.0 {u!r} 0.0 0.0 8.0e-3 0.0\n" for x, y, u in rows))
 
 
