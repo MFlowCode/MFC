@@ -11,7 +11,7 @@ from ..case import Case
 # to avoid slow startup times for commands that don't use chemistry features
 # Note: build is imported lazily to avoid circular import with build.py
 from ..printer import cons
-from ..state import ARGS
+from ..state import ARG, ARGS
 
 
 @dataclasses.dataclass(init=False)
@@ -194,6 +194,11 @@ class MFCInputFile(Case):
             for warning in warnings:
                 cons.print(f"  [yellow]- {warning}[/yellow]")
             cons.print()
+
+        if stage == "simulation" and ARG("command") == "run":
+            from .. import load_balance
+
+            load_balance.print_memory_estimate(self.params, self.dirpath, ARG("nodes") * ARG("tasks_per_node"), ARG("computer"))
 
     # Generate case.fpp & [target.name].inp
     def generate(self, target) -> None:

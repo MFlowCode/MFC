@@ -17,15 +17,15 @@ program reference
     use m_ib_surface_chem
     implicit none
     integer :: ierr, mode, bc
-    real(KIND) :: pres, t_ip, t_wall, d, t_s, mdot, t_lo, t_hi, theta_max, t_g
+    real(KIND) :: pres, t_ip, t_wall, d, t_s, mdot, t_lo, t_hi, theta_max, t_g, emissivity, t_rad
     real(KIND) :: y_ip(num_species), y_s(num_species), y_g(num_species)
     logical :: converged
     do
         read(*,*,iostat=ierr) mode
         if (ierr /= 0) exit
         if (mode == 1) then
-            read(*,*) pres, t_ip, t_wall, d, bc, y_ip
-            call s_solve_surface(pres, t_ip, t_wall, d, y_ip, molecular_weights, bc, y_s, t_s, mdot, converged)
+            read(*,*) pres, t_ip, t_wall, d, bc, emissivity, t_rad, y_ip
+            call s_solve_surface(pres, t_ip, t_wall, d, y_ip, molecular_weights, bc, emissivity, t_rad, y_s, t_s, mdot, converged)
             write(*,'(I2,1X,*(ES25.16E3,1X))') merge(1, 0, converged), t_s, mdot, y_s
         else
             read(*,*) t_ip, t_s, t_lo, t_hi, theta_max, y_ip, y_s
@@ -61,8 +61,8 @@ def run(tmp_path, gas, surface, lines):
     return feed(build(tmp_path, gas, surface), lines)
 
 
-def solve_line(t_ip, t_wall, bc, y_ip, d=D):
-    return f"1\n{PRES} {t_ip} {t_wall} {d} {bc} " + " ".join(map(str, y_ip))
+def solve_line(t_ip, t_wall, bc, y_ip, d=D, emissivity=0.0, t_rad=0.0):
+    return f"1\n{PRES} {t_ip} {t_wall} {d} {bc} {emissivity} {t_rad} " + " ".join(map(str, y_ip))
 
 
 def gas_state(gas, t, x):
@@ -117,6 +117,41 @@ def test_inert_surface_returns_the_gas_state(tmp_path):
     (row,) = run(tmp_path, gas, None, [solve_line(900.0, 0.0, 0, y_ip)])
     assert row[0] == 1 and row[1] == 900.0 and row[2] == 0.0
     np.testing.assert_array_equal(row[3:], y_ip)
+
+
+@pytest.mark.parametrize("reacting", [False, True])
+def test_surface_radiation(tmp_path, carbon, reacting):
+    gas, surface = carbon
+    surface = surface if reacting else None
+    t_ip = 1200.0
+    y_ip = gas_state(gas, t_ip, "O2:1,N2:3.76,H2O:0.3")
+    inputs = [(0.0, 0.0), (0.0, 1800.0), (0.8, 300.0), (0.8, 1800.0)]
+    if not reacting:
+        inputs.append((0.8, 10000.0))
+    rows = run(tmp_path, gas, surface, [solve_line(t_ip, 0.0, 2, y_ip, emissivity=e, t_rad=t) for e, t in inputs])
+    np.testing.assert_array_equal(rows[0], rows[1])
+    assert rows[0][0] == 1
+    baseline, cold, hot = rows[0][1], rows[2][1], rows[3][1]
+    assert cold < baseline < hot
+    for (_, bath), row in zip(inputs[2:4], rows[2:4]):
+        assert row[0] == 1
+        t_s, mdot, y_s = row[1], row[2], row[3:]
+        if reacting:
+            species, scale, energy, q_scale, mdot_ct = flux_residual(gas, surface, t_ip, y_ip, t_s, y_s)
+            assert np.max(np.abs(species)) < 1e-5 * scale
+            assert mdot == pytest.approx(mdot_ct, rel=1e-10)
+        else:
+            assert mdot == 0.0
+            np.testing.assert_array_equal(y_s, y_ip)
+            assert min(t_ip, bath) < t_s < max(t_ip, bath)
+        gas.TPY = t_s, PRES, y_s
+        q_cond = gas.thermal_conductivity * (t_s - t_ip) / D
+        if not reacting:
+            energy, q_scale = q_cond, 0.0
+        q_rad = 0.8 * 5.670374419e-8 * (t_s**4 - bath**4)
+        assert abs(energy + q_rad) < 1e-5 * max(1.0, abs(q_cond), q_scale, abs(q_rad))
+    if not reacting:
+        assert rows[-1][0] == 0
 
 
 def test_unknown_thermal_bc_is_not_converged(tmp_path, carbon):
