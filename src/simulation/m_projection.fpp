@@ -18,6 +18,7 @@ module m_projection
     use m_body_forces
     use m_riemann_state
     use m_projection_helpers
+    use m_surface_tension, only: s_compute_csf_curvature, f_csf_face_kappa
     use m_multigrid
     use m_multigrid_levels, only: mg_lev, f_seam_rank
     use m_nvtx
@@ -44,11 +45,6 @@ module m_projection
     $:GPU_DECLARE(create='[p_solved_sf]')
     $:GPU_DECLARE(create='[u_face, u0_face, divu_face, p_rate, face_flux, p_stage, p_step0, rhostar, p_sys_rhs, p_guess]')
     $:GPU_DECLARE(create='[p_solved]')
-    !> Well-balanced surface tension, set over one ghost layer: curvature (1) and |grad c| (2), both zero outside the interface band
-    real(wp), allocatable, dimension(:,:,:,:) :: curv
-    !> grad(alpha_1) (1:num_dims) and its magnitude (0), set over two ghost layers
-    real(wp), allocatable, dimension(:,:,:,:) :: grad_alpha
-    $:GPU_DECLARE(create='[curv, grad_alpha]')
 
     !> Boundary code of each domain face, low (1) and high (2) side, copied from bc_type: walls and boundary patches per face
     integer, allocatable, dimension(:,:,:) :: bc_face_x, bc_face_y, bc_face_z
@@ -65,16 +61,12 @@ module m_projection
     !! plane normal to d (m_constants)
     type(int_bounds_info), dimension(3, 3)                                         :: face_bounds
     type(int_bounds_info), dimension(3, 3,proj_plane_ghost_lo:proj_plane_ghost_hi) :: plane_bounds
-    !> The cells and g ghost layers (g = 1, 2) in each active direction: ghost_bounds(:, g)
-    type(int_bounds_info), dimension(3, 2) :: ghost_bounds
-    $:GPU_DECLARE(create='[face_bounds, plane_bounds, ghost_bounds]')
+    $:GPU_DECLARE(create='[face_bounds, plane_bounds]')
 
 contains
 
     !> Allocates the projection's face and pressure arrays and sets its boundary data and loop bounds
     impure subroutine s_initialize_projection_module()
-
-        integer :: n_ghost
 
         @:ALLOCATE(u_face(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end, 1:num_dims))
         @:ALLOCATE(u0_face(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end, 1:num_dims))
@@ -104,12 +96,6 @@ contains
         @:ALLOCATE(bc_face_x(0:n, 0:p, 1:2), bc_face_y(0:merge(m, 0, n > 0), 0:p, 1:2), bc_face_z(0:merge(m, 0, p > 0), &
                    & 0:merge(n, 0, p > 0), 1:2))
         faces_ready = .false.
-        do n_ghost = 1, 2
-            ghost_bounds(:,n_ghost)%beg = 0
-            ghost_bounds(1, n_ghost)%end = m
-            ghost_bounds(2, n_ghost)%end = n
-            ghost_bounds(3, n_ghost)%end = p
-        end do
         #:for NORM_DIR, LAST in [(1, 'm'), (2, 'n'), (3, 'p')]
             if (num_dims >= ${NORM_DIR}$) then
                 call s_proj_set_bounds(${NORM_DIR}$, -1, ${LAST}$, face_bounds(:,${NORM_DIR}$))
@@ -117,22 +103,12 @@ contains
                 call s_proj_set_bounds(${NORM_DIR}$, 0, 0, plane_bounds(:,${NORM_DIR}$, proj_plane_first))
                 call s_proj_set_bounds(${NORM_DIR}$, ${LAST}$, ${LAST}$, plane_bounds(:,${NORM_DIR}$, proj_plane_last))
                 call s_proj_set_bounds(${NORM_DIR}$, ${LAST}$ + 1, ${LAST}$ + 1, plane_bounds(:,${NORM_DIR}$, proj_plane_ghost_hi))
-                do n_ghost = 1, 2
-                    ghost_bounds(${NORM_DIR}$, n_ghost)%beg = -n_ghost
-                    ghost_bounds(${NORM_DIR}$, n_ghost)%end = ${LAST}$ + n_ghost
-                end do
             end if
         #:endfor
-        $:GPU_UPDATE(device='[face_bounds, plane_bounds, ghost_bounds]')
+        $:GPU_UPDATE(device='[face_bounds, plane_bounds]')
 
         well_balanced_st = surface_tension .and. surface_tension_model == surface_tension_model_csf
         $:GPU_UPDATE(device='[well_balanced_st]')
-        if (well_balanced_st) then
-            @:ALLOCATE(curv(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end, 1:2))
-            @:ALLOCATE(grad_alpha(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end, 0:3))
-        else
-            @:ALLOCATE(curv(0:0, 0:0, 0:0, 1:2), grad_alpha(0:0, 0:0, 0:0, 0:3))
-        end if
 
         ! The adaptive step starts acoustic-limited, so it always ramps up to its advective size
         if (cfl_adap_dt .and. ramp_ratio <= 0._wp) ramp_ratio = proj_ramp_default
@@ -532,82 +508,20 @@ contains
 
     end function f_six_eqn_modulus
 
-    !> Capillary acceleration of the face between cells (j, k, l) and (j2, k2, l2), their centres dist apart
-    pure function f_face_capillary(j, k, l, j2, k2, l2, dist, q_cons_vf) result(acc)
+    !> Capillary acceleration of the face in direction id between cells (j, k, l) and (j2, k2, l2), their centres dist apart
+    pure function f_face_capillary(id, j, k, l, j2, k2, l2, dist, q_cons_vf) result(acc)
 
         $:GPU_ROUTINE(function_name='f_face_capillary', parallelism='[seq]', cray_inline=True)
 
-        integer, intent(in)                                 :: j, k, l, j2, k2, l2
+        integer, intent(in)                                 :: id, j, k, l, j2, k2, l2
         real(wp), intent(in)                                :: dist
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
         real(wp)                                            :: acc
 
-        acc = f_capillary_accel(curv(j, k, l, 1), curv(j2, k2, l2, 1), curv(j, k, l, 2), curv(j2, k2, l2, 2), &
-                                & real(q_cons_vf(eqn_idx%adv%beg)%sf(j, k, l), wp), real(q_cons_vf(eqn_idx%adv%beg)%sf(j2, k2, &
-                                & l2), wp), rhostar(j, k, l), rhostar(j2, k2, l2), dist)
+        acc = f_capillary_accel(f_csf_face_kappa(id, j, k, l), real(q_cons_vf(eqn_idx%adv%beg)%sf(j, k, l), wp), &
+                                & real(q_cons_vf(eqn_idx%adv%beg)%sf(j2, k2, l2), wp), rhostar(j, k, l), rhostar(j2, k2, l2), dist)
 
     end function f_face_capillary
-
-    !> Interface normal component d at cell (j, k, l), from grad_alpha
-    pure function f_interface_normal(d, j, k, l) result(n_d)
-
-        $:GPU_ROUTINE(function_name='f_interface_normal', parallelism='[seq]', cray_inline=True)
-
-        integer, intent(in) :: d, j, k, l
-        real(wp)            :: n_d
-
-        n_d = f_normal(grad_alpha(j, k, l, d), grad_alpha(j, k, l, 0))
-
-    end function f_interface_normal
-
-    !> Curvature kappa = -div(n) in the interface band, with n = grad(alpha_1)/|grad(alpha_1)|.
-    subroutine s_compute_curvature(q_cons_vf)
-
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
-        real(wp)                                            :: curv_c
-        integer                                             :: j, k, l, adv_idx
-
-        adv_idx = eqn_idx%adv%beg
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
-        do l = ghost_bounds(3, 2)%beg, ghost_bounds(3, 2)%end
-            do k = ghost_bounds(2, 2)%beg, ghost_bounds(2, 2)%end
-                do j = ghost_bounds(1, 2)%beg, ghost_bounds(1, 2)%end
-                    grad_alpha(j, k, l, 1) = real(q_cons_vf(adv_idx)%sf(j + 1, k, l) - q_cons_vf(adv_idx)%sf(j - 1, k, l), &
-                               & wp)/(x_cc(j + 1) - x_cc(j - 1))
-                    grad_alpha(j, k, l, 2) = 0._wp
-                    grad_alpha(j, k, l, 3) = 0._wp
-                    if (num_dims > 1) grad_alpha(j, k, l, 2) = real(q_cons_vf(adv_idx)%sf(j, k + 1, l) - q_cons_vf(adv_idx)%sf(j, &
-                        & k - 1, l), wp)/(y_cc(k + 1) - y_cc(k - 1))
-                    if (num_dims > 2) grad_alpha(j, k, l, 3) = real(q_cons_vf(adv_idx)%sf(j, k, l + 1) - q_cons_vf(adv_idx)%sf(j, &
-                        & k, l - 1), wp)/(z_cc(l + 1) - z_cc(l - 1))
-                    grad_alpha(j, k, l, 0) = sqrt(grad_alpha(j, k, l, 1)**2 + grad_alpha(j, k, l, 2)**2 + grad_alpha(j, k, l, 3)**2)
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-
-        $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, curv_c]')
-        do l = ghost_bounds(3, 1)%beg, ghost_bounds(3, 1)%end
-            do k = ghost_bounds(2, 1)%beg, ghost_bounds(2, 1)%end
-                do j = ghost_bounds(1, 1)%beg, ghost_bounds(1, 1)%end
-                    curv(j, k, l, 1) = 0._wp
-                    curv(j, k, l, 2) = 0._wp
-                    if (grad_alpha(j, k, l, 0) > capillary_cutoff) then
-                        curv_c = -(f_interface_normal(1, j + 1, k, l) - f_interface_normal(1, j - 1, k, &
-                                   & l))/(x_cc(j + 1) - x_cc(j - 1))
-                        if (num_dims > 1) curv_c = curv_c - (f_interface_normal(2, j, k + 1, l) - f_interface_normal(2, j, k - 1, &
-                            & l))/(y_cc(k + 1) - y_cc(k - 1))
-                        if (num_dims > 2) curv_c = curv_c - (f_interface_normal(3, j, k, l + 1) - f_interface_normal(3, j, k, &
-                            & l - 1))/(z_cc(l + 1) - z_cc(l - 1))
-                        curv(j, k, l, 1) = curv_c
-                        curv(j, k, l, 2) = grad_alpha(j, k, l, 0)
-                    end if
-                end do
-            end do
-        end do
-        $:END_GPU_PARALLEL_LOOP()
-
-    end subroutine s_compute_curvature
 
     !> Pressure solve and correction on the blended (star) state of one RK stage
     impure subroutine s_projection_apply(q_cons_vf, bc_type, pb_in, mv_in, q_T_sf, rkc, stage)
@@ -632,6 +546,9 @@ contains
                 if (bf_${XYZ}$) accel(${D}$) = accel_bf(${D}$)
             #:endfor
         end if
+
+        ! Unsmoothed curvature of alpha_1, for the face capillary acceleration
+        if (well_balanced_st) call s_compute_csf_curvature(q_cons_vf, eqn_idx%adv%beg, bc_type, smooth=.false.)
 
         call s_face_predictor(q_cons_vf, tau, accel)
         call s_assemble_pressure_system(q_cons_vf, tau, rkc, stage)
@@ -693,8 +610,6 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        if (well_balanced_st) call s_compute_curvature(q_cons_vf)
-
         ! Body forces and well-balanced surface tension enter on faces, where they meet the pressure gradient that balances them.
         ! A Dirichlet face keeps its prescribed velocity and the normal velocity vanishes on walls
         #:for NORM_DIR, XYZ, STENCIL_VAR, COORDS, BC_COORDS, LAST in &
@@ -717,7 +632,7 @@ contains
                                 u_face(j, k, l, ${NORM_DIR}$) = 0.5_wp*(real(q_cons_vf(mom_idx)%sf(j, k, l), wp)/rhostar(j, k, &
                                        & l) + real(q_cons_vf(mom_idx)%sf(${SF(' + 1')}$), wp)/rhostar(${SF(' + 1')}$)) + dvel_bf
                                 if (well_balanced_st) u_face(j, k, l, ${NORM_DIR}$) = u_face(j, k, l, &
-                                    & ${NORM_DIR}$) + tau*f_face_capillary(j, k, l, ${SF(' + 1')}$, &
+                                    & ${NORM_DIR}$) + tau*f_face_capillary(${NORM_DIR}$, j, k, l, ${SF(' + 1')}$, &
                                     & 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), q_cons_vf)
                             end if
                         end do
@@ -806,8 +721,8 @@ contains
                                                    & wp), real(p_solved(${SF(' + 1')}$), wp), tau)
                             u_face(j, k, l, ${NORM_DIR}$) = u_face(j, k, l, ${NORM_DIR}$) - dvel_p
                             face_flux(j, k, l) = dvel_bf - dvel_p
-                            if (well_balanced_st) face_flux(j, k, l) = face_flux(j, k, l) + tau*f_face_capillary(j, k, l, &
-                                & ${SF(' + 1')}$, 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), q_cons_vf)
+                            if (well_balanced_st) face_flux(j, k, l) = face_flux(j, k, l) + tau*f_face_capillary(${NORM_DIR}$, j, &
+                                & k, l, ${SF(' + 1')}$, 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), q_cons_vf)
                             bc_code = f_face_bc(${NORM_DIR}$, j, k, l)
                             if (f_wall_face(bc_code)) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                             if (f_wall_face(bc_code) .or. bc_code == BC_DIRICHLET) face_flux(j, k, l) = 0._wp
@@ -1103,7 +1018,7 @@ contains
 
         $:GPU_EXIT_DATA(detach='[p_solved_sf(1)%sf]')
         @:DEALLOCATE(u_face, u0_face, divu_face, p_rate, p_stage, p_step0, face_flux, rhostar, p_sys_rhs, p_guess)
-        @:DEALLOCATE(p_solved, curv, grad_alpha, bc_face_x, bc_face_y, bc_face_z)
+        @:DEALLOCATE(p_solved, bc_face_x, bc_face_y, bc_face_z)
         call s_finalize_multigrid_module()
 
     end subroutine s_finalize_projection_module

@@ -14,6 +14,16 @@ This example exercises:
     - heterogeneous surface species-flux boundary conditions
     - prescribed surface temperature
 
+Optional --bc2 mode demonstrates a coupled surface energy balance
+with radiative heat loss, thermal-layer initialization, Stefan
+blowing, and the Thornber low-Mach correction.
+
+    ./mfc.sh run examples/2D_ibm_reacting_surface/case.py -n 1 -- --bc2
+
+The BC2 configuration is a coarse, short functional demonstration,
+not a grid-converged validation case. Without --bc2, the original
+example parameters are unchanged.
+
 Gas-phase chemistry:
     reduced 11-species GRI-based mechanism
 
@@ -25,11 +35,16 @@ Required mechanism files:
     carbon_surface_bradley_11species.yaml
 """
 
+import argparse
 import json
 import os
 import sys
 
 import cantera as ct
+
+parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser.add_argument("--bc2", action="store_true", help="Run a compact reacting cylinder with radiative thermal BC 2.")
+args, _ = parser.parse_known_args()
 
 #
 # USER PARAMETERS
@@ -92,6 +107,31 @@ substeps_max = 8
 low_Mach = 0
 fd_order = 4
 
+# Compact BC2 demonstration. Preserve all original defaults otherwise.
+if args.bc2:
+    thermal_bc = 2
+    T_inf = 1500.0
+    Twall = 1700.0
+    Re_target = 50.0
+
+    Y_inf = {
+        "N2": 0.766,
+        "O2": 0.233,
+        "H2O": 0.001,
+        "CO2": 0.0,
+    }
+
+    Lx = 8.0 * D
+    Ly = 6.0 * D
+    x_cyl = 3.0 * D
+    y_cyl = 0.5 * Ly
+
+    cells_per_D = 10
+    cfl = 0.5
+    Tstar = 1.5
+    frames = 10
+    low_Mach = 2
+
 #
 # FREESTREAM AND FILM PROPERTIES
 #
@@ -104,6 +144,9 @@ Y_inf_vec = gas.Y.copy()
 a_inf = gas.sound_speed
 rho_inf = gas.density
 mu_inf = gas.viscosity
+if args.bc2:
+    u_inf = Re_target * mu_inf / (rho_inf * D)
+
 Mach_inf = u_inf / a_inf
 Re_D_inf = rho_inf * u_inf * D / mu_inf
 
@@ -153,7 +196,7 @@ Mach number          = {Mach_inf:.4f}
 Freestream velocity  = {u_inf:.4f} m/s
 Re_D (freestream)    = {Re_D_inf:.1f}
 Re_D (film)          = {Re_D_film:.1f}
-Surface T            = {Twall:.1f} K
+{"Wall reference T" if args.bc2 else "Surface T":21s}= {Twall:.1f} K
 Cylinder diameter    = {D:.4e} m
 Cells across D       = {cells_per_D}
 Grid                 = {Nx} x {Ny}
@@ -270,6 +313,41 @@ case = {
     "prim_vars_wrt": "T",
     "ib_state_wrt": "T",
 }
+
+
+if args.bc2:
+    case.update(
+        {
+            # Open, pressure-relaxing outer boundaries.
+            "bc_x%end": -8,
+            "bc_x%pres_out": p_inf,
+            "bc_x%grcbc_vel_out": "F",
+            "bc_x%grcbc_out": "T",
+            "bc_y%beg": -8,
+            "bc_y%end": -8,
+            "bc_y%pres_out": p_inf,
+            "bc_y%grcbc_vel_out": "F",
+            "bc_y%grcbc_out": "T",
+            # Reacting IBM reconstruction.
+            "ib_flux_wall": "T",
+            "ib_wall_order": 2,
+            "ib_second_order_vel": "F",
+            "ib_ip_interp": 2,
+            "ib_visc_compact": "T",
+            "ib_mass_relax": 0,
+            "patch_ib(1)%y_centroid": y_cyl,
+            # Coupled surface energy balance and initial thermal layer.
+            "patch_ib(1)%emissivity": 1.0,
+            "patch_ib(1)%T_rad": T_inf,
+            "patch_ib(1)%thermal_layer": 0.1 * D,
+            # Transport stability and surface diagnostics.
+            "chem_params%transport_dt": "T",
+            "weno_eps": 1.0e-16,
+            "precision": "double",
+            "ib_heat_wrt": "T",
+            "ib_surface_wrt": "T",
+        }
+    )
 
 
 # Initialize all gas species in Cantera mechanism order and request

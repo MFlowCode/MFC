@@ -13,7 +13,7 @@ module m_projection_helpers
 
     implicit none
 
-    private; public :: s_proj_set_bounds, f_wall_face, f_cond, f_face_dvel_p, f_capillary_accel, f_normal
+    private; public :: s_proj_set_bounds, f_wall_face, f_cond, f_face_dvel_p, f_capillary_accel
 
 contains
 
@@ -69,31 +69,16 @@ contains
 
     end function f_face_dvel_p
 
-    !> Well-balanced (Brackbill CSF) capillary acceleration of a face
-    pure function f_capillary_accel(kappa_a, kappa_b, w_a, w_b, c_a, c_b, rho_a, rho_b, dist) result(acc)
+    !> Well-balanced (Brackbill CSF) capillary acceleration of a face of curvature kappa_f
+    pure function f_capillary_accel(kappa_f, c_a, c_b, rho_a, rho_b, dist) result(acc)
 
         $:GPU_ROUTINE(function_name='f_capillary_accel', parallelism='[seq]', cray_inline=True)
 
-        real(wp), intent(in) :: kappa_a, kappa_b, w_a, w_b, c_a, c_b, rho_a, rho_b, dist
+        real(wp), intent(in) :: kappa_f, c_a, c_b, rho_a, rho_b, dist
         real(wp)             :: acc
 
-        acc = 0._wp
-        if (w_a + w_b > 0._wp) acc = 2._wp*sigma*(w_a*kappa_a + w_b*kappa_b)/(w_a + w_b)*(c_b - c_a)/(dist*max(rho_a + rho_b, &
-            & sgm_eps))
+        acc = 2._wp*sigma*kappa_f*(c_b - c_a)/(dist*max(rho_a + rho_b, sgm_eps))
 
     end function f_capillary_accel
-
-    !> Interface normal component, grad_d(c)/|grad(c)|; zero outside the interface band
-    pure function f_normal(grad_d, grad_mag) result(nd)
-
-        $:GPU_ROUTINE(function_name='f_normal', parallelism='[seq]', cray_inline=True)
-
-        real(wp), intent(in) :: grad_d, grad_mag
-        real(wp)             :: nd
-
-        nd = 0._wp
-        if (grad_mag > capillary_cutoff) nd = grad_d/grad_mag
-
-    end function f_normal
 
 end module m_projection_helpers

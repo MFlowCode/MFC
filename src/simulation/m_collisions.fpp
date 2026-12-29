@@ -141,7 +141,8 @@ contains
             call s_resize_pair_bits(num_ibs)
         end if
 
-        collisions_active = .false.
+        ! A restart does not know yet whether particles touch: cap its first adaptive dt as if they do
+        collisions_active = cfl_adap_dt .and. n_start > 0
         $:GPU_UPDATE(device='[coefficient_of_friction, ib_friction_slip_eps]')
         $:GPU_UPDATE(device='[ib_bc_x%beg, ib_bc_x%end, ib_bc_y%beg, ib_bc_y%end, ib_bc_z%beg, ib_bc_z%end]')
 

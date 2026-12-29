@@ -125,6 +125,9 @@ def validate():
                     if line.strip():
                         cons.print(f"    [dim]{line}[/dim]")
 
+        if str(case.params.get("particles_lagrange", "F")).upper() == "T":
+            cons.print("[dim]  GPU memory estimate: shown by ./mfc.sh run, which knows the rank count and machine.[/dim]")
+
         # Step 3: Show summary
         cons.print()
         if all_passed:
