@@ -22,7 +22,8 @@ module m_surface_tension
 
     private; public :: s_initialize_surface_tension_module, s_compute_capillary_source_flux, s_get_capillary, &
         & s_compute_capillary_axis_source, s_compute_capillary_hoop_source, s_compute_capillary_work, &
-        & s_finalize_surface_tension_module, f_capillary_face_mom, f_csf_face_kappa, s_compute_csf_source, csf_pc_face, csf_flux
+        & s_finalize_surface_tension_module, f_capillary_face_mom, f_csf_face_kappa, s_compute_csf_source, &
+        & s_compute_csf_curvature, csf_pc_face, csf_flux
 
     !> @name color function gradient components and magnitude
     !> @{
@@ -36,10 +37,11 @@ module m_surface_tension
     !> @}
     $:GPU_DECLARE(create='[gL_x, gR_x]')
 
-    !> @name balanced-force CSF (surface_tension_model = 2): cell curvature before and after the |grad c|-weighted average, and the
-    !! face capillary pressure sigma*kappa_f*c that the HLLC flux takes out of the pressure. csf_pc_face is not allocatable: the
-    !! HLLC kernel names it in every run, so it must always be on the device (OpenMP 'present' map); only its %sf is allocated. The
-    !! others stay allocatable arrays: as fixed dimension(1) containers, CCE 19 -fopenmp crashes (optcg) on this module.
+    !> @name balanced-force CSF (surface_tension_model = 2): the field c the normals come from, the cell curvature before and after
+    !! the |grad c|-weighted average, and the face capillary pressure sigma*kappa_f*c that the HLLC flux takes out of the pressure.
+    !! csf_pc_face is not allocatable: the HLLC kernel names it in every run, so it must always be on the device (OpenMP 'present'
+    !! map); only its %sf is allocated. The others stay allocatable arrays: as fixed dimension(1) containers, CCE 19 -fopenmp
+    !! crashes (optcg) on this module.
     !> @{
     type(scalar_field), allocatable, dimension(:) :: csf_cs, csf_kappa_raw, csf_kappa
     type(scalar_field)                            :: csf_pc_face
@@ -74,7 +76,7 @@ contains
         @:ALLOCATE(gR_x(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                    & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end, num_dims + 1))
 
-        if (csf_flux .or. curvature_cap > 0._wp) then
+        if (surface_tension_model == surface_tension_model_csf .or. curvature_cap > 0._wp) then
             @:ALLOCATE(csf_cs(1:1), csf_kappa_raw(1:1), csf_kappa(1:1))
             @:ALLOCATE(csf_cs(1)%sf(idwbuff_alloc(1)%beg:idwbuff_alloc(1)%end, idwbuff_alloc(2)%beg:idwbuff_alloc(2)%end, &
                        & idwbuff_alloc(3)%beg:idwbuff_alloc(3)%end))
@@ -416,8 +418,8 @@ contains
 
     end subroutine s_compute_capillary_work
 
-    !> Unit interface normal component i at a cell, from the central gradient of the smoothed colour function csf_cs; zero where
-    !! that gradient is below capillary_cutoff
+    !> Unit interface normal component i at a cell, from the central gradient of csf_cs; zero where that gradient is below
+    !! capillary_cutoff. i = 0 gives the gradient magnitude, without the cutoff
     function f_csf_normal(i, j, k, l) result(nrm)
 
         $:GPU_ROUTINE(function_name='f_csf_normal', parallelism='[seq]', cray_inline=True)
@@ -438,6 +440,7 @@ contains
         if (p > 0) g3 = (csf_cs(1)%sf(j, k, l + 1) - csf_cs(1)%sf(j, k, l - 1))/(z_cc(l + 1) - z_cc(l - 1))
         g = sqrt(g1*g1 + g2*g2 + g3*g3)
         nrm = 0._wp
+        if (i == 0) nrm = g
         if (g > capillary_cutoff) then
             if (i == 1) nrm = g1/g
             if (i == 2) nrm = g2/g
@@ -448,8 +451,8 @@ contains
 
     !> Curvature on the face between cell (j, k, l) and its neighbour above it in direction id: the cell curvatures weighted by
     !! |grad c|, zero where neither cell carries an interface. The HLLC flux and s_compute_csf_source read the same value, which is
-    !! what balances the capillary pressure jump against the pressure.
-    function f_csf_face_kappa(id, j, k, l) result(kf)
+    !! what balances the capillary pressure jump against the pressure. The projection's face capillary acceleration reads it too.
+    pure function f_csf_face_kappa(id, j, k, l) result(kf)
 
         $:GPU_ROUTINE(function_name='f_csf_face_kappa', parallelism='[seq]', cray_inline=True)
 
@@ -473,29 +476,34 @@ contains
     !! function after csf_smooth_passes passes of the (1, 2, 1)/4 filter in each direction: from c itself the curvature of a WENO-
     !! advected interface carries grid-scale noise, which the capillary force feeds. Then kappa is averaged over the (2 csf_avg_rad
     !! + 1)^d neighbourhood with |grad c| weights, which makes it near uniform across the diffuse interface. The ghost cells come
-    !! from the boundary conditions (and the MPI halo).
-    impure subroutine s_compute_csf_curvature(q_prim_vf, bc_type)
+    !! from the boundary conditions (and the MPI halo). c is q_vf(c_idx). smooth = F (the projection) skips the filter, the average
+    !! and the boundary fills, takes kappa in the first ghost layer too, from the ghost cells of c, and overwrites the |grad c| of
+    !! c_divs with that of c.
+    impure subroutine s_compute_csf_curvature(q_vf, c_idx, bc_type, smooth)
 
-        type(scalar_field), dimension(sys_size), intent(in)        :: q_prim_vf
+        type(scalar_field), dimension(sys_size), intent(in)        :: q_vf
+        integer, intent(in)                                        :: c_idx
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
+        logical, intent(in)                                        :: smooth
         real(wp)                                                   :: kap, w, ws, hl, hr, h2
         real(wp), dimension(-1:1)                                  :: wy
-        integer                                                    :: j, k, l, jj, kk, ll, inw, it, ry, rz
+        integer                                                    :: j, k, l, jj, kk, ll, inw, it, rx, ry, rz, gx, gy, gz
 
         inw = num_dims + 1
-        ry = csf_avg_rad*min(n, 1); rz = csf_avg_rad*min(p, 1)
+        rx = merge(csf_avg_rad, 0, smooth); ry = rx*min(n, 1); rz = rx*min(p, 1)  ! half-widths of the average
+        gx = merge(0, 1, smooth); gy = gx*min(n, 1); gz = gx*min(p, 1)  ! ghost layers kappa is taken in
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l]')
         do l = idwbuff(3)%beg, idwbuff(3)%end
             do k = idwbuff(2)%beg, idwbuff(2)%end
                 do j = idwbuff(1)%beg, idwbuff(1)%end
-                    csf_cs(1)%sf(j, k, l) = q_prim_vf(eqn_idx%c)%sf(j, k, l)
+                    csf_cs(1)%sf(j, k, l) = q_vf(c_idx)%sf(j, k, l)
                 end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        do it = 1, csf_smooth_passes
+        do it = 1, merge(csf_smooth_passes, 0, smooth)
             $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, jj, kk, ll, w, ws, hl, hr, h2, wy]')
             do l = 0, p
                 do k = 0, n
@@ -541,9 +549,9 @@ contains
         end do
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, kap]')
-        do l = 0, p
-            do k = 0, n
-                do j = 0, m
+        do l = -gz, p + gz
+            do k = -gy, n + gy
+                do j = -gx, m + gx
                     kap = -(f_csf_normal(1, j + 1, k, l) - f_csf_normal(1, j - 1, k, l))/(x_cc(j + 1) - x_cc(j - 1))
                     if (n > 0) then
                         if (grid_geometry == 2) then
@@ -559,24 +567,25 @@ contains
                         kap = kap - (f_csf_normal(3, j, k, l + 1) - f_csf_normal(3, j, k, l - 1))/(z_cc(l + 1) - z_cc(l - 1))
                     end if
                     csf_kappa_raw(1)%sf(j, k, l) = kap
+                    if (.not. smooth) c_divs(inw)%sf(j, k, l) = f_csf_normal(0, j, k, l)
                 end do
             end do
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        call s_populate_scalar_buffers(bc_type, csf_kappa_raw)
+        if (smooth) call s_populate_scalar_buffers(bc_type, csf_kappa_raw)
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[j, k, l, jj, kk, ll, kap, w, ws]')
-        do l = 0, p
-            do k = 0, n
-                do j = 0, m
+        do l = -gz, p + gz
+            do k = -gy, n + gy
+                do j = -gx, m + gx
                     kap = 0._wp; ws = 0._wp
                     $:GPU_LOOP(parallelism='[seq]')
                     do ll = -rz, rz
                         $:GPU_LOOP(parallelism='[seq]')
                         do kk = -ry, ry
                             $:GPU_LOOP(parallelism='[seq]')
-                            do jj = -csf_avg_rad, csf_avg_rad
+                            do jj = -rx, rx
                                 w = c_divs(inw)%sf(j + jj, k + kk, l + ll)
                                 if (w > capillary_cutoff) then
                                     ws = ws + w
@@ -595,7 +604,7 @@ contains
         end do
         $:END_GPU_PARALLEL_LOOP()
 
-        call s_populate_scalar_buffers(bc_type, csf_kappa)
+        if (smooth) call s_populate_scalar_buffers(bc_type, csf_kappa)
 
     end subroutine s_compute_csf_curvature
 
@@ -667,7 +676,7 @@ contains
         real(wp)                                                   :: f, kh
         integer                                                    :: i, j, k, l
 
-        call s_compute_csf_curvature(q_prim_vf, bc_type)
+        call s_compute_csf_curvature(q_prim_vf, eqn_idx%c, bc_type, smooth=.true.)
 
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, f, kh]')
         do l = 0, p
@@ -771,7 +780,7 @@ contains
         iv%beg = 1; iv%end = num_dims + 1
 
         if (csf_flux) then
-            call s_compute_csf_curvature(q_prim_vf, bc_type)
+            call s_compute_csf_curvature(q_prim_vf, eqn_idx%c, bc_type, smooth=.true.)
             return
         end if
 
@@ -818,7 +827,7 @@ contains
 
         @:DEALLOCATE(gL_x, gR_x)
 
-        if (csf_flux .or. curvature_cap > 0._wp) then
+        if (surface_tension_model == surface_tension_model_csf .or. curvature_cap > 0._wp) then
             @:DEALLOCATE(csf_cs(1)%sf, csf_kappa_raw(1)%sf, csf_kappa(1)%sf)
             @:DEALLOCATE(csf_cs, csf_kappa_raw, csf_kappa)
         end if

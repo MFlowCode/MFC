@@ -1864,10 +1864,9 @@ class CaseValidator:
         bf = "surface_tension_model = 2 (balanced-force CSF)"
         self.prohibit(not surface_tension, f"{bf} requires surface_tension = T")
         if proj:
-            # The projection applies the model on faces, with its own curvature; check_projection_simulation covers the rest
+            # The projection applies the model on faces, with the unsmoothed curvature of the volume fraction; check_projection_simulation covers the rest
             self.prohibit(cap is not None, f"{bf} does not support curvature_cap with proj_method")
-            # The curvature's interface normal is differenced from a volume-fraction gradient set over two ghost layers, which
-            # reads three; first-order reconstruction leaves only two
+            # The curvature of the first ghost layer reads the volume fraction out to the third, which first-order reconstruction may not have
             first_order = (self._get_recon_type() == 1 and self.get("weno_order") == 1) or (self._get_recon_type() == 2 and self.get("muscl_order") == 1)
             self.prohibit(
                 first_order,
