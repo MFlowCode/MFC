@@ -118,9 +118,13 @@ def _assert_particle_cloud_centres(case: TestCase, cloud_idx: int, centres, radi
     if packing_method == 3:
         return
     min_spacing = case.params.get(f"{prefix}min_spacing", 0.0)
+    # a periodic cloud wraps at its box lengths
+    periodic = case.params.get(f"{prefix}periodic", 0) == 1
+    lengths = [case.params[f"{prefix}length_{axis}"] if periodic else math.inf for axis in "xyz"[:num_dims]]
     for i, centre in enumerate(centres):
         for j in range(i + 1, len(centres)):
-            if math.dist(centre, centres[j]) < radii[i] + radii[j] + min_spacing - tolerance:
+            separations = [abs(a - b) for a, b in zip(centre, centres[j])]
+            if math.hypot(*(min(s, length - s) for s, length in zip(separations, lengths))) < radii[i] + radii[j] + min_spacing - tolerance:
                 raise MFCException(f"particle_cloud({cloud_idx}) particles overlap in {source}")
 
 
