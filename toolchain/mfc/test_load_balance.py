@@ -42,13 +42,42 @@ def test_python_cuts_match_the_simulation(tmp_path):
     assert np.prod(n_ranks) == case.ppn
 
 
-def test_particle_file_follows_the_clouds():
-    cloud = {"num_particle_clouds": 1, "particle_cloud(1)%particle_type": "EL_PARTICLE", "particle_cloud(1)%packing_method": "file", "particle_cloud(1)%filepath": "input/cloud.dat"}
+def test_cells_follow_the_particle_source(tmp_path):
+    from .test.case import create_input_graded_particles
 
-    assert load_balance.particle_file({}) == "input/particles.dat"
-    assert load_balance.particle_file({"particle_params%input_path": "input/bed.dat"}) == "input/bed.dat"
-    assert load_balance.particle_file(cloud) == "input/cloud.dat"
-    assert load_balance.particle_file({**cloud, "particle_cloud(1)%packing_method": 2}) is None
+    create_input_graded_particles(str(tmp_path))
+    rows = np.loadtxt(os.path.join(tmp_path, "input", "particles.dat"))
+    os.makedirs(os.path.join(tmp_path, "restart_data"))
+    rows.tofile(os.path.join(tmp_path, "restart_data", "el_particles_0.dat"))
+    edges = [np.linspace(0.0, 1.0, n + 1) for n in (120, 25, 25)]
+    cloud = {"num_particle_clouds": 1, "particle_cloud(1)%particle_type": "EL_PARTICLE", "particle_cloud(1)%num_particles": len(rows)}
+    file_cloud = {**cloud, "particle_cloud(1)%packing_method": "file", "particle_cloud(1)%filepath": "input/particles.dat"}
+    two_files = {**file_cloud, "num_particle_clouds": 2, **{k.replace("(1)", "(2)"): v for k, v in file_cloud.items() if "(1)" in k}}
+
+    def found(params, case_dir=str(tmp_path)):
+        cells, count = load_balance.case_particle_cells(params, case_dir, edges, 3, state_single=False)
+        order = np.lexsort(cells.T)
+        return cells[order].tolist(), count[order].tolist()
+
+    from_input = found({})
+    assert sum(from_input[1]) == len(rows)
+    assert found(file_cloud) == from_input
+    assert found({**cloud, "particle_cloud(1)%packing_method": 2}) == from_input  # generated cloud: the state file
+    assert found(two_files) == (from_input[0], [2 * n for n in from_input[1]])
+    assert load_balance.case_particle_cells({**cloud, "particle_cloud(1)%packing_method": 2}, os.path.join(tmp_path, "input"), edges, 3) is None
+    stale = {**cloud, "particle_cloud(1)%packing_method": 2, "particle_cloud(1)%num_particles": len(rows) + 1}
+    generated = {**cloud, "particle_cloud(1)%packing_method": 2}
+    for params, state_single in ((stale, False), (generated, True), (generated, None)):
+        assert load_balance.case_particle_cells(params, str(tmp_path), edges, 3, state_single=state_single) is None
+
+    # A sample keeps the particle count, and each x slab's count to a few percent
+    shuffled = os.path.join(tmp_path, "shuffled.dat")
+    np.random.default_rng(0).permutation(rows).tofile(shuffled)
+    slabs = [np.linspace(0.0, 1.0, 5), *edges[1:]]
+    _, count = load_balance.cloud_cells(shuffled, len(rows), False, slabs, 1)
+    _, sampled = load_balance.cloud_cells(shuffled, len(rows), False, slabs, 1, sample_bytes=rows.nbytes // 4)
+    assert np.isclose(sampled.sum(), len(rows))
+    assert np.allclose(sampled, count, atol=0.03 * len(rows))
 
 
 def test_particle_cells_skip_blank_and_comment_lines(tmp_path):

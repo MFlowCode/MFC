@@ -4193,6 +4193,10 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             graded = {"m": 119, "n": 24, "p": 24, "particle_params%nparticles_glb": PARTICLE_GRADED_TEST_COUNT, "parallel_io": "T", "particle_params%load_balance": "T"}
             graded["particle_params%write_particles"] = "F"
             cases.append(define_case_d(stack, ["Two-way Coupling", "Rank Cuts", "4 MPI Ranks"], graded, ppn=4, honor_io_keys=True))
+            # The same bed through a file-packed EL cloud in a file of its own: the cuts, read from its state file, are the same
+            file_cloud = {"num_particle_clouds": 1, "particle_cloud(1)%particle_type": "EL_PARTICLE", "particle_cloud(1)%packing_method": "file"}
+            file_cloud.update({"particle_cloud(1)%filepath": "input/cloud.dat", "particle_cloud(1)%num_particles": PARTICLE_GRADED_TEST_COUNT, "particle_params%input_path": None})
+            cases.append(define_case_d(stack, ["Two-way Coupling", "Rank Cuts", "File Cloud", "4 MPI Ranks"], {**graded, **file_cloud}, ppn=4, honor_io_keys=True))
             # Hand-placed uneven cuts (rank_cuts.dat, written by the test harness); the golden matches the same case on one rank
             uneven = {**mpi_grid, "m": 59, "parallel_io": "T", "particle_params%load_balance": "T"}
             cases.append(define_case_d(stack, ["Two-way Coupling", "Uneven Cuts", "4 MPI Ranks"], uneven, ppn=4, honor_io_keys=True))

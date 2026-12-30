@@ -674,6 +674,8 @@ def input_particles(self):
         create_input_lattice_particles(self.get_dirpath())
     elif "Rank Cuts" in trace:
         create_input_graded_particles(self.get_dirpath())
+        if "File Cloud" in trace:
+            os.replace(os.path.join(self.get_dirpath(), "input", "particles.dat"), os.path.join(self.get_dirpath(), "input", "cloud.dat"))
     elif "Four-way Coupling" in trace:
         create_input_collision_particles(self.get_dirpath())
     elif "cloud under block" in trace:

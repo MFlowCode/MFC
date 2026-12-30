@@ -14,6 +14,7 @@ module m_load_balance
     use m_derived_types
     use m_global_parameters
     use m_mpi_common
+    use m_helper, only: f_num_cloud_particles
     use m_box, only: f_equal_splits
 
     implicit none
@@ -35,7 +36,7 @@ module m_load_balance
         integer, allocatable :: at(:)  !< First cell of each rank, then the number of cells
     end type cuts_info
 
-    integer, allocatable :: cells(:,:)                      !< Cells of the particles in this rank's share of the file
+    integer, allocatable :: cells(:,:)                      !< Cells of the particles in this rank's share of the particles
     integer              :: n_share                         !< Number of those particles
     real(wp)             :: recent_steps(n_recent) = 0._wp  !< Wall times of the last steps
     integer              :: n_steps = 0                     !< Steps recorded since the start of the run
@@ -50,7 +51,7 @@ contains
 
     end function f_load_balance_on
 
-    !> Choose the cuts along x, y and z from the particles in the input file. They stay unallocated if the equal split is as good.
+    !> Choose the cuts along x, y and z from the particles the run starts with. They stay unallocated if the equal split is as good.
     impure subroutine s_balance_rank_cuts(cuts_x, cuts_y, cuts_z)
 
         integer, allocatable, dimension(:), intent(out) :: cuts_x, cuts_y, cuts_z
@@ -448,22 +449,65 @@ contains
 
     end function f_busiest_load
 
-    !> Read this rank's share of the particle file, by bytes, and store the cells of the particles in it
+    !> Store the cells of this rank's share of the starting particles: the EL clouds pre_process wrote, else the input file
     impure subroutine s_read_particle_cells(n_cells)
 
-        integer, intent(in)                    :: n_cells(3)
-        real(wp), allocatable                  :: edges(:,:)
-        character(len=chunk_size), allocatable :: chunk
-        integer, allocatable                   :: grown(:,:)
-        integer(MPI_OFFSET_KIND)               :: file_size, share_end, pos
-        integer                                :: ifile, ierr, d, n_read, first, length, ios, cell(3)
-        integer, dimension(MPI_STATUS_SIZE)    :: status
-        real(wp)                               :: coords(3)
+        integer, intent(in)   :: n_cells(3)
+        real(wp), allocatable :: edges(:,:)
 
-        allocate (edges(0:maxval(n_cells),3))
+        allocate (edges(0:maxval(n_cells),3), cells(3, max(1, particle_params%nParticles_glb/num_procs)))
         #:for D, X in [(1, 'x'), (2, 'y'), (3, 'z')]
             if (num_dims >= ${D}$) call s_read_cell_edges('${X}$_cb.dat', edges(0:n_cells(${D}$),${D}$))
         #:endfor
+
+        ! Clouds replace the input file
+        n_share = 0
+        if (f_num_cloud_particles(PARTICLE_TYPE_EL_PARTICLE) > 0) then
+            call s_read_cloud_cells(edges, n_cells)
+        else
+            call s_read_input_cells(edges, n_cells)
+        end if
+
+    end subroutine s_read_particle_cells
+
+    !> Read this rank's share of restart_data/el_particles_0.dat, by records, and store the cells of the particles in it
+    impure subroutine s_read_cloud_cells(edges, n_cells)
+
+        real(wp), intent(in)                 :: edges(0:,:)
+        integer, intent(in)                  :: n_cells(3)
+        character(len=path_len + 2*name_len) :: file_loc
+        real(wp)                             :: vals(num_lag_particle_input_vars)
+        integer(8)                           :: n_cloud, record, record_bytes
+        integer                              :: iunit, ios
+
+        n_cloud = f_num_cloud_particles(PARTICLE_TYPE_EL_PARTICLE)
+        record_bytes = storage_size(vals)/8*size(vals)
+
+        file_loc = trim(case_dir) // '/restart_data/el_particles_0.dat'
+        open (newunit=iunit, file=trim(file_loc), form='unformatted', access='stream', status='old', action='read', iostat=ios)
+        if (ios /= 0) call s_mpi_abort('Cannot open the EL particle cloud state file ' // trim(file_loc) // '. Run pre_process.')
+
+        ! Equal share of the records
+        do record = n_cloud*proc_rank/num_procs, n_cloud*(proc_rank + 1)/num_procs - 1
+            read (iunit, pos=1 + record*record_bytes, iostat=ios) vals
+            if (ios /= 0) call s_mpi_abort('EL particle cloud state file ' // trim(file_loc) // ' is shorter than the cloud ' &
+                & // 'particle count. Rerun pre_process.')
+            call s_store_particle_cell(edges, n_cells, vals(1:3))
+        end do
+        close (iunit)
+
+    end subroutine s_read_cloud_cells
+
+    !> Read this rank's share of the particle input file, by bytes, and store the cells of the particles in it
+    impure subroutine s_read_input_cells(edges, n_cells)
+
+        real(wp), intent(in)                   :: edges(0:,:)
+        integer, intent(in)                    :: n_cells(3)
+        character(len=chunk_size), allocatable :: chunk
+        integer(MPI_OFFSET_KIND)               :: file_size, share_end, pos
+        integer                                :: ifile, ierr, n_read, first, length, ios
+        integer, dimension(MPI_STATUS_SIZE)    :: status
+        real(wp)                               :: coords(3)
 
         call MPI_FILE_OPEN(MPI_COMM_WORLD, trim(particle_params%input_path), MPI_MODE_RDONLY, MPI_INFO_NULL, ifile, ierr)
         call s_check_mpi_file_open(ierr, particle_params%input_path)
@@ -472,8 +516,7 @@ contains
         share_end = file_size/num_procs*(proc_rank + 1)
         if (proc_rank == num_procs - 1) share_end = file_size
 
-        allocate (chunk, cells(3, max(1, particle_params%nParticles_glb/num_procs)))
-        n_share = 0
+        allocate (chunk)
 
         ! A line belongs to the rank whose share holds its first byte
         if (proc_rank > 0) then
@@ -495,27 +538,39 @@ contains
                 end if
                 read (chunk(first:first + length - 1), *, iostat=ios) coords
                 first = first + length + 1
-                if (ios /= 0) cycle
-
-                cell = 0
-                do d = 1, num_dims
-                    cell(d) = f_find_cell(edges(0:n_cells(d),d), coords(d))
-                end do
-                if (any(cell < 0)) cycle
-                if (n_share == size(cells, 2)) then
-                    allocate (grown(3, n_share + n_share/4 + 1024))
-                    grown(:,1:n_share) = cells
-                    call move_alloc(grown, cells)
-                end if
-                n_share = n_share + 1
-                cells(:,n_share) = cell
+                if (ios == 0) call s_store_particle_cell(edges, n_cells, coords)
             end do
             if (first == 1) call s_mpi_abort('A line of ' // trim(particle_params%input_path) // ' is too long')
             pos = pos + first - 1
         end do
         call MPI_FILE_CLOSE(ifile, ierr)
 
-    end subroutine s_read_particle_cells
+    end subroutine s_read_input_cells
+
+    !> Append the cell of a particle at coords to cells, unless it is outside the domain
+    subroutine s_store_particle_cell(edges, n_cells, coords)
+
+        real(wp), intent(in) :: edges(0:,:), coords(3)
+        integer, intent(in)  :: n_cells(3)
+        integer, allocatable :: grown(:,:)
+        integer              :: d, cell(3)
+
+        cell = 0
+        do d = 1, num_dims
+            cell(d) = f_find_cell(edges(0:n_cells(d),d), coords(d))
+        end do
+        if (any(cell < 0)) return
+
+        ! Grow cells when full
+        if (n_share == size(cells, 2)) then
+            allocate (grown(3, n_share + n_share/4 + 1024))
+            grown(:,1:n_share) = cells
+            call move_alloc(grown, cells)
+        end if
+        n_share = n_share + 1
+        cells(:,n_share) = cell
+
+    end subroutine s_store_particle_cell
 
     !> Read the cell boundaries of one direction written by pre_process
     impure subroutine s_read_cell_edges(file_name, edges)

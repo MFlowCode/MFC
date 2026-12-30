@@ -11,7 +11,7 @@ from ..case import Case
 # to avoid slow startup times for commands that don't use chemistry features
 # Note: build is imported lazily to avoid circular import with build.py
 from ..printer import cons
-from ..state import ARG, ARGS
+from ..state import ARG, ARGS, CFG
 
 
 @dataclasses.dataclass(init=False)
@@ -198,7 +198,9 @@ class MFCInputFile(Case):
         if stage == "simulation" and ARG("command") == "run":
             from .. import load_balance
 
-            load_balance.print_memory_estimate(self.params, self.dirpath, ARG("nodes") * ARG("tasks_per_node"), ARG("computer"))
+            # A state file is current only if this run does not start with pre_process
+            state_single = None if "pre_process" in ARG("targets") else CFG().single
+            load_balance.print_memory_estimate(self.params, self.dirpath, ARG("nodes") * ARG("tasks_per_node"), ARG("computer"), state_single)
 
     # Generate case.fpp & [target.name].inp
     def generate(self, target) -> None:
