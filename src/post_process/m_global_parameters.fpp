@@ -345,6 +345,7 @@ contains
         lag_betaT_wrt = .false.
         lag_betaC_wrt = .false.
         lag_voidfrac_wrt = .false.
+        lag_temp_wrt = .false.
 
         schlieren_alpha = dflt_real
 

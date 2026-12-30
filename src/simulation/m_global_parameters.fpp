@@ -677,6 +677,10 @@ contains
 
         ! Subgrid particle physical parameters
         particle_pp%rho0ref_particle = dflt_real
+        particle_pp%cp_particle = dflt_real
+        particle_pp%T0_particle = dflt_real
+        particle_params%heat_transfer = 0
+        particle_params%Pr = 0.7_wp
 
         ! Lagrangian particle solver parameters
         particle_params%coupling = dflt_int
