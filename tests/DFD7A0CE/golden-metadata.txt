@@ -1,0 +1,154 @@
+This file was created on 2026-12-18 11:22:43.015591.
+
+mfc.sh:
+
+    Invocation: test -j 6 --generate --only EA579F9E DFD7A0CE 95B56248 858CC506 8BF5B238 5083DF38 B8975EC6 2E083E84 4C2EB3BA 957E94E7 C9604D4D 5A055D0C A4DA7A65 E1FA2651 5EFB3277 815AAB77 645E1AA0 5F769C4D A9950F88 DEE4D382 BD5899D9 4446A089 3DEBB598 42EC7ECC 8A4ACAC5 932E4693 59D50C59 16797454 C402BB14 C4796276 7229365F F43ADB62 DA949EBA A3D39A6D D6FDFC47 3E4AEF32 60A17522 3DC716FC F292A42E C3A459AF F56A5FBE AD9C6B26 A80AB9EC 6302A303 7EFA01E7 F0346077 FE95E549 78314D65 1F58A7A3 5917445E 69DDD247 864793EB DDBD4152 39B2E2EE BE4D371E 12021974 016391DD B94A0120 7B8E3C5E 38DDEF91 229514A0 452CC9E4 59FC7EE0 6EEF9209 60C30F67 A407CC82 5EC7CBD0 6A8FF544 66E8F79A 10F6B292 BA84EF88 4CBA7162 3FDF3DF8 AB062A24 2FC9FCA0 804F1AB9 741AE057 61FBD239 3FD0DE0D 51C186E5 D7060345 055B05F5 E4C8558A BB07B6F1 892AA5FF 2BC1B2BF D8C8ED84 FFF13223 AD90F178 EE8121F6 01240011 DD2766FC B94F55C7 EB177903 694B9062 375349D6 5FE2E7DC 322F1E14 486BD166 CBF947C1 140C1392 BFF7CB93 7DC02BBF BA5EB9FF B7C96AF7 BFACC4A3 9C888587 195A2206 BA3EF1C5 A786F31C 3C05A68B 50F0CACA E0341661 5950C320 2D5F10FF 25C53B2D 34D72264 AF88122B 0450EEB3 982897EC B988C550 A92F2305 6FCC986F 38329D5A E3F19F4C 1BC3B129 D3A793C2 EF31B50D 6C42A2A6 26660584 D0AC8751 EBD2FF44 BFFC891E D68CA04E 1B4DA77D 235417AC 36FED6DB F0DAD341 0B33E465 15124298 9862F41B 9C1F70D0 610C882E 97C4E645 F8B81EE9 07B26954 F8673958 13D6E337 62A2BBEB 3B25CD66 338543E6 E1BB12B5 82F6BE23 A5F628ED 87133857 D0165EDE 1EEBDAB2 07A297B9 DE14351D E08E0BE9 F1ECC6EC E6369C38
+    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        8d164629fd4663dab49b360bf5100d4abd745dbf on HEAD (dirty)
+
+post_process:
+
+    CMake Configuration:
+    
+        CMake v4.4.4 on MAE-RYX75DJ.local
+    
+        C       : AppleClang v21.0.0.21000101 (/usr/bin/cc)
+        Fortran : GNU v16.2.0 (/opt/homebrew/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : ON
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v4.4.4 on MAE-RYX75DJ.local
+    
+        C       : AppleClang v21.0.0.21000101 (/usr/bin/cc)
+        Fortran : GNU v16.2.0 (/opt/homebrew/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+simulation:
+
+    CMake Configuration:
+    
+        CMake v4.4.4 on MAE-RYX75DJ.local
+    
+        C       : AppleClang v21.0.0.21000101 (/usr/bin/cc)
+        Fortran : GNU v16.2.0 (/opt/homebrew/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v4.4.4 on MAE-RYX75DJ.local
+    
+        C       : AppleClang v21.0.0.21000101 (/usr/bin/cc)
+        Fortran : GNU v16.2.0 (/opt/homebrew/bin/gfortran)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /private/tmp/claude-503/s/202602284279/scratchpad/mfc-pr/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /opt/homebrew/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+CPU:
+
+    CPU Info:
+    From sysctl -a 
+    machdep.cpu.cores_per_package: 10
+    machdep.cpu.core_count: 10
+    machdep.cpu.logical_per_package: 10
+    machdep.cpu.thread_count: 10
+    machdep.cpu.brand_string: Apple M5
+
