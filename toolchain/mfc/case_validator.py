@@ -312,7 +312,9 @@ PHYSICS_DOCS = {
             "phase energies from the solved pressure, so interface compression (int_comp) is allowed with it and relax is not. "
             "Walls, periodic, extrapolation (pressure outlets with pres_out) "
             "and Dirichlet (-17) boundaries only; the pressure solve replaces the Riemann solver, so physics that feeds it "
-            "(spatial or synthetic forcing, bubbles, elasticity, MHD, chemistry, immersed boundaries) is not yet supported. "
+            "(spatial or synthetic forcing, bubbles, elasticity, MHD, chemistry) is not yet supported. Immersed boundaries must be "
+            "stationary, no-slip, adiabatic and inert, without amr: the solve closes the faces of their cells, a staircase wall, and the "
+            "ghost cells set the velocity at the surface. "
             "Uniform body forces (bf_x/y/z) enter the face predictor, which keeps hydrostatic states at rest; viscosity "
             "(weno_Re_flux = F) and heat conduction are explicit; surface tension is either the capillary stress tensor or, with "
             "surface_tension_model = 2, a balanced-force CSF on faces."
@@ -2456,7 +2458,6 @@ class CaseValidator:
         self.prohibit((self.get("low_Mach") or 0) != 0, "low_Mach corrects the HLLC Riemann solver, which proj_method does not use")
         for flag in [
             "igr",
-            "ib",
             "chemistry",
             "weno_Re_flux",
             "bubbles_euler",
@@ -2484,6 +2485,23 @@ class CaseValidator:
         for i in range(1, (self.get("num_bc_patches", 0) or 0) + 1):
             bc = self.get(f"patch_bc({i})%type")
             self.prohibit(bc is not None and bc not in [-2, -3, -15, -16, -17], f"proj_method does not support patch_bc({i})%type = {bc}")
+        if self.get("ib", "F") != "T":
+            return
+        # The solve closes the faces of the body cells once, and carries no wall mass, heat or species flux
+        self.prohibit(self.get("amr", "F") == "T", "proj_method does not support ib with amr")
+        self.prohibit(self.get("ib_flux_wall", "F") == "T", "proj_method does not support ib_flux_wall")
+        self.prohibit((self.get("ib_mass_relax") or 0) > 0, "proj_method does not support ib_mass_relax")
+        self.prohibit(self.get("ib_heat_wrt", "F") == "T", "proj_method does not support ib_heat_wrt")
+        # Closed staircase faces stall slip flow along a wall that does not lie on cell faces
+        self.prohibit(self.get("ib_slip_ccst", "F") == "T", "proj_method does not support ib_slip_ccst")
+        for i in range(1, (self.get("num_ibs") or 0) + 1):
+            for key in ["moving_ibm", "thermal_bc", "surface_reaction", "inj_species", "inj_fluid"]:
+                self.prohibit((self.get(f"patch_ib({i})%{key}") or 0) != 0, f"proj_method does not support patch_ib({i})%{key}")
+            for key in ["v_blow", "inj_tau"]:
+                self.prohibit((self.get(f"patch_ib({i})%{key}") or 0) > 0, f"proj_method does not support patch_ib({i})%{key}")
+            for key in ["wall_column", "slip"]:
+                self.prohibit(self.get(f"patch_ib({i})%{key}", "F") == "T", f"proj_method does not support patch_ib({i})%{key}")
+        self.prohibit((self.get("num_particle_clouds") or 0) > 0, "proj_method does not support particle clouds")
 
     def check_igr_simulation(self):
         """Checks IGR constraints specific to simulation"""

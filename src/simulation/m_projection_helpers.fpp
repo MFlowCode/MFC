@@ -13,7 +13,7 @@ module m_projection_helpers
 
     implicit none
 
-    private; public :: s_proj_set_bounds, f_wall_face, f_cond, f_face_dvel_p, f_capillary_accel
+    private; public :: s_proj_set_bounds, f_wall_face, f_face_code, f_cond, f_face_dvel_p, f_capillary_accel
 
 contains
 
@@ -43,6 +43,19 @@ contains
         is_wall = code == BC_REFLECTIVE .or. code == BC_SLIP_WALL .or. code == BC_NO_SLIP_WALL
 
     end function f_wall_face
+
+    !> Boundary code of a face: its domain code, or a slip wall where either of its two cells is in a body
+    pure function f_face_code(code, body_a, body_b) result(face_code)
+
+        $:GPU_ROUTINE(function_name='f_face_code', parallelism='[seq]', cray_inline=True)
+
+        integer, intent(in) :: code, body_a, body_b
+        integer             :: face_code
+
+        face_code = code
+        if (body_a /= 0 .or. body_b /= 0) face_code = BC_SLIP_WALL
+
+    end function f_face_code
 
     !> Face conductance A_f/(rho_f*d_f) with the arithmetic face density
     pure function f_cond(rho_a, rho_b, area, dist) result(cond)

@@ -23,6 +23,9 @@ module m_projection
     use m_multigrid_levels, only: mg_lev, f_seam_rank
     use m_nvtx
     use m_constants
+    use m_ibm, only: ib_markers, ib_pres_ft, f_ib_face_area, f_ib_stage_weight, moving_immersed_boundary_flag
+    use m_ib_patches, only: s_decode_patch_periodicity, s_get_neighborhood_idx
+    use m_helper, only: s_cross_product
 
     implicit none
 
@@ -54,6 +57,10 @@ module m_projection
     real(wp), dimension(3) :: pres_out
     logical, dimension(3)  :: seam_lo, seam_hi  !< that side couples to another rank or, periodically, to this one
     $:GPU_DECLARE(create='[has_pres_out, pres_out, seam_lo, seam_hi]')
+    !> Nonzero in immersed-boundary cells, ghosts included. A face touching one is a wall to the projection (f_face_code); the
+    !! ghost-cell method sets the velocity condition at the true surface
+    integer, allocatable, dimension(:,:,:) :: body_cell
+    $:GPU_DECLARE(create='[body_cell]')
     logical :: faces_ready       !< u_face has been seeded from the cell velocities
     logical :: well_balanced_st  !< well-balanced surface tension
     $:GPU_DECLARE(create='[well_balanced_st]')
@@ -96,6 +103,16 @@ contains
         @:ALLOCATE(bc_face_x(0:n, 0:p, 1:2), bc_face_y(0:merge(m, 0, n > 0), 0:p, 1:2), bc_face_z(0:merge(m, 0, p > 0), &
                    & 0:merge(n, 0, p > 0), 1:2))
         faces_ready = .false.
+        ! Zero without bodies. Kernels read it and pass the values on: a device routine reading it saw no bodies (NVHPC)
+        @:ALLOCATE(body_cell(idwbuff(1)%beg:idwbuff(1)%end, idwbuff(2)%beg:idwbuff(2)%end, idwbuff(3)%beg:idwbuff(3)%end))
+        body_cell = 0
+        $:GPU_UPDATE(device='[body_cell]')
+        do n_ghost = 1, 2
+            ghost_bounds(:,n_ghost)%beg = 0
+            ghost_bounds(1, n_ghost)%end = m
+            ghost_bounds(2, n_ghost)%end = n
+            ghost_bounds(3, n_ghost)%end = p
+        end do
         #:for NORM_DIR, LAST in [(1, 'm'), (2, 'n'), (3, 'p')]
             if (num_dims >= ${NORM_DIR}$) then
                 call s_proj_set_bounds(${NORM_DIR}$, -1, ${LAST}$, face_bounds(:,${NORM_DIR}$))
@@ -146,7 +163,7 @@ contains
 
     end subroutine s_projection_dt_begin
 
-    !> Copy the boundary code of each domain face from bc_type, on the host where pre-process left it
+    !> Copy each domain face's boundary code from bc_type and the body cells from ib_markers, both set on the host
     impure subroutine s_projection_face_codes(bc_type)
 
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
@@ -158,6 +175,12 @@ contains
             if (num_dims > 2) bc_face_z(:,:,side) = int(bc_type(3, side)%sf(0:m,0:n,0))
         end do
         $:GPU_UPDATE(device='[bc_face_x, bc_face_y, bc_face_z]')
+
+        ! Mark the body cells
+        if (ib) then
+            body_cell = ib_markers%sf(idwbuff(1)%beg:idwbuff(1)%end,idwbuff(2)%beg:idwbuff(2)%end,idwbuff(3)%beg:idwbuff(3)%end)
+            $:GPU_UPDATE(device='[body_cell]')
+        end if
 
     end subroutine s_projection_face_codes
 
@@ -181,7 +204,8 @@ contains
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
                             u_face(j, k, l, ${NORM_DIR}$) = 0.5_wp*(real(q_prim_vf(mom_idx)%sf(j, k, l), &
                                    & wp) + real(q_prim_vf(mom_idx)%sf(${SF(' + 1')}$), wp))
-                            if (f_wall_face(f_face_bc(${NORM_DIR}$, j, k, l))) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
+                            if (f_wall_face(f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), &
+                                & body_cell(${SF(' + 1')}$)))) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                         end do
                     end do
                 end do
@@ -257,8 +281,8 @@ contains
         type(scalar_field), dimension(sys_size), intent(inout) :: rhs_vf
         type(integer_field), dimension(1:num_dims,1:2), intent(in) :: bc_type
         real(wp) :: u_f, alpha_up, alpha_rho_up, mass_flux
-        logical :: upwind_l
-        integer :: i, j, k, l
+        logical :: upwind_l, body_stencil, near_body
+        integer :: i, j, k, l, offs, n_recon
 
         if (id == 1) then
             if (.not. faces_ready) then
@@ -289,6 +313,11 @@ contains
             call s_dirichlet_faces(q_prim_vf)
         end if
 
+        ! With several fluids, a cell whose reconstruction stencil reaches an immersed boundary sends its own partial densities
+        ! and volume fractions through its outflow faces: face states built from the ghost cells can drain a phase past empty
+        body_stencil = ib .and. num_fluids > 1
+        n_recon = merge(weno_polyn, muscl_polyn, recon_type == recon_type_weno)
+
         #:for NORM_DIR, XYZ, STENCIL_VAR, COORDS in &
                 [(1, 'x', 'j', '{STENCIL_IDX}, k, l'), &
                  (2, 'y', 'k', 'j, {STENCIL_IDX}, l'), &
@@ -297,18 +326,37 @@ contains
             #:set SF = lambda offs: COORDS.format(STENCIL_IDX = SV + offs)
             if (id == ${NORM_DIR}$) then
                 ! Face fluxes. Left state of a face is the right edge of the cell before it, right state the left edge of the next
-                $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, u_f, alpha_up, alpha_rho_up, mass_flux, upwind_l]')
+                $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, offs, u_f, alpha_up, alpha_rho_up, mass_flux, upwind_l, &
+                                    & near_body]', firstprivate='[body_stencil, n_recon]')
                 do l = face_bounds(3, ${NORM_DIR}$)%beg, face_bounds(3, ${NORM_DIR}$)%end
                     do k = face_bounds(2, ${NORM_DIR}$)%beg, face_bounds(2, ${NORM_DIR}$)%end
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
                             u_f = u_face(j, k, l, ${NORM_DIR}$)
                             upwind_l = u_f >= 0._wp
+                            ! Does the upwind cell's stencil reach a body
+                            near_body = .false.
+                            if (body_stencil) then
+                                $:GPU_LOOP(parallelism='[seq]')
+                                do offs = -n_recon, n_recon
+                                    if (upwind_l) then
+                                        near_body = near_body .or. body_cell(${SF(' + offs')}$) /= 0
+                                    else
+                                        near_body = near_body .or. body_cell(${SF(' + 1 + offs')}$) /= 0
+                                    end if
+                                end do
+                            end if
                             mass_flux = 0._wp
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, num_fluids
                                 ! Upwind the partial densities directly: alpha_rho/alpha is a ratio of round-off where a phase
                                 ! vanishes, and injects mass
-                                if (upwind_l) then
+                                if (near_body .and. upwind_l) then
+                                    alpha_up = real(q_prim_vf(eqn_idx%adv%beg + i - 1)%sf(j, k, l), wp)
+                                    alpha_rho_up = real(q_prim_vf(i)%sf(j, k, l), wp)
+                                else if (near_body) then
+                                    alpha_up = real(q_prim_vf(eqn_idx%adv%beg + i - 1)%sf(${SF(' + 1')}$), wp)
+                                    alpha_rho_up = real(q_prim_vf(i)%sf(${SF(' + 1')}$), wp)
+                                else if (upwind_l) then
                                     alpha_up = qL_prim_rs_vf(j, k, l, eqn_idx%adv%beg + i - 1)
                                     alpha_rho_up = qL_prim_rs_vf(j, k, l, i)
                                 else
@@ -560,6 +608,7 @@ contains
         call nvtxStartRange("PROJ-PCG")
         call s_pressure_solve(bc_type)
         call nvtxEndRange
+        if (ib) call s_projection_body_force(stage)
 
         ! Momentum moves before the correction so both sides of a rank seam upwind the same state
         if (proj_lag_corr == 2) call s_mass_lag(q_cons_vf, tau, .true.)
@@ -568,6 +617,98 @@ contains
         call s_rebuild_energy(q_cons_vf, tau)
 
     end subroutine s_projection_apply
+
+    !> Add the pressure solved in RK stage `stage` on the fluid-body faces, times the stage's weight, to each local IB's force and
+    !! torque (ib_pres_ft; stage 1 starts afresh): the RHS fluxes carry none. Faces and owners as in s_accumulate_ib_face_fluxes
+    subroutine s_projection_body_force(stage)
+
+        integer, intent(in)    :: stage
+        real(wp), dimension(3) :: f, r, tq
+        real(wp)               :: w
+        integer                :: i, j, k, l, jn, kn, ln, ci, cj, ck, fj, fk, fl, side, ib_id, ib_tmp, xp, yp, zp, idir, j0, k0, l0
+
+        if (num_ibs == 0 .or. .not. (moving_immersed_boundary_flag .or. ib_state_wrt .or. ib_force_wrt)) return
+        w = f_ib_stage_weight(stage)
+
+        ! Reset the step's sum
+        if (stage == 1) then
+            $:GPU_PARALLEL_LOOP(private='[i, l]', collapse=2)
+            do i = 1, num_ibs
+                do l = 1, 6
+                    ib_pres_ft(l, i) = 0._wp
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end if
+
+        do idir = 1, num_dims
+            ! Start at the low domain face along idir
+            j0 = 0; k0 = 0; l0 = 0
+            if (idir == 1) j0 = -1
+            if (idir == 2) k0 = -1
+            if (idir == 3) l0 = -1
+
+            $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, jn, kn, ln, ci, cj, ck, fj, fk, fl, side, ib_id, ib_tmp, xp, &
+                                & yp, zp, f, r, tq]', firstprivate='[w, idir]')
+            do l = l0, p
+                do k = k0, n
+                    do j = j0, m
+                        ! Next cell across the face
+                        jn = j; kn = k; ln = l
+                        if (idir == 1) jn = j + 1
+                        if (idir == 2) kn = k + 1
+                        if (idir == 3) ln = l + 1
+                        ! side = +1: body on the far side; -1: on the near side. A face counts on the rank owning its fluid cell
+                        side = 0
+                        if (jn <= m .and. kn <= n .and. ln <= p) then
+                            if (body_cell(j, k, l) == 0 .and. body_cell(jn, kn, ln) /= 0) then
+                                if (j >= 0 .and. k >= 0 .and. l >= 0) side = 1
+                            else if (body_cell(j, k, l) /= 0 .and. body_cell(jn, kn, ln) == 0) then
+                                side = -1
+                            end if
+                        else if (body_cell(j, k, l) == 0 .and. body_cell(jn, kn, ln) /= 0) then
+                            side = 1
+                        end if
+                        if (side /= 0) then
+                            ! Body cell (ci, cj, ck) and fluid cell (fj, fk, fl)
+                            ci = jn; cj = kn; ck = ln
+                            fj = j; fk = k; fl = l
+                            if (side == -1) then
+                                ci = j; cj = k; ck = l
+                                fj = jn; fk = kn; fl = ln
+                            end if
+                            call s_decode_patch_periodicity(body_cell(ci, cj, ck), ib_tmp, xp, yp, zp)
+                            call s_get_neighborhood_idx(ib_tmp, ib_id)
+                            if (ib_id > 0) then
+                                ! Lever arm: face centre minus the centroid of the body's periodic image
+                                r = 0._wp
+                                r(1) = merge(x_cb(j), x_cc(j), idir == 1) - (patch_ib(ib_id)%x_centroid + real(xp, &
+                                  & wp)*(glb_bounds(1)%end - glb_bounds(1)%beg))
+                                r(2) = merge(y_cb(k), y_cc(k), idir == 2) - (patch_ib(ib_id)%y_centroid + real(yp, &
+                                  & wp)*(glb_bounds(2)%end - glb_bounds(2)%beg))
+                                if (num_dims == 3) r(3) = merge(z_cb(l), z_cc(l), &
+                                    & idir == 3) - (patch_ib(ib_id)%z_centroid + real(zp, &
+                                    & wp)*(glb_bounds(3)%end - glb_bounds(3)%beg))
+                                ! Pressure force on the body, along idir
+                                f = 0._wp
+                                f(idir) = real(side, wp)*w*f_ib_face_area(idir, j, k, l)*real(p_solved(fj, fk, fl), wp)
+                                call s_cross_product(r, f, tq)
+                                ! Add force and torque
+                                do i = 1, 3
+                                    $:GPU_ATOMIC(atomic='update')
+                                    ib_pres_ft(i, ib_id) = ib_pres_ft(i, ib_id) + f(i)
+                                    $:GPU_ATOMIC(atomic='update')
+                                    ib_pres_ft(i + 3, ib_id) = ib_pres_ft(i + 3, ib_id) + tq(i)
+                                end do
+                            end if
+                        end if
+                    end do
+                end do
+            end do
+            $:END_GPU_PARALLEL_LOOP()
+        end do
+
+    end subroutine s_projection_body_force
 
     !> Star density and the face predictor u_face from the star cell velocities, keeping the transport velocity in u0_face
     subroutine s_face_predictor(q_cons_vf, tau, accel)
@@ -625,7 +766,7 @@ contains
                 do l = face_bounds(3, ${NORM_DIR}$)%beg, face_bounds(3, ${NORM_DIR}$)%end
                     do k = face_bounds(2, ${NORM_DIR}$)%beg, face_bounds(2, ${NORM_DIR}$)%end
                         do j = face_bounds(1, ${NORM_DIR}$)%beg, face_bounds(1, ${NORM_DIR}$)%end
-                            bc_code = f_face_bc(${NORM_DIR}$, j, k, l)
+                            bc_code = f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), body_cell(${SF(' + 1')}$))
                             if (f_wall_face(bc_code)) then
                                 u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                             else if (bc_code /= BC_DIRICHLET) then
@@ -723,7 +864,7 @@ contains
                             face_flux(j, k, l) = dvel_bf - dvel_p
                             if (well_balanced_st) face_flux(j, k, l) = face_flux(j, k, l) + tau*f_face_capillary(${NORM_DIR}$, j, &
                                 & k, l, ${SF(' + 1')}$, 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), q_cons_vf)
-                            bc_code = f_face_bc(${NORM_DIR}$, j, k, l)
+                            bc_code = f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), body_cell(${SF(' + 1')}$))
                             if (f_wall_face(bc_code)) u_face(j, k, l, ${NORM_DIR}$) = 0._wp
                             if (f_wall_face(bc_code) .or. bc_code == BC_DIRICHLET) face_flux(j, k, l) = 0._wp
                         end do
@@ -839,7 +980,8 @@ contains
                                 if (mom) u_f = u_f - f_face_dvel_p(rhostar(j, k, l), rhostar(${SF(' + 1')}$), &
                                     & 0.5_wp*(d${XYZ}$(${SV}$) + d${XYZ}$(${SV}$ + 1)), real(p_solved(j, k, l), wp), &
                                     & real(p_solved(${SF(' + 1')}$), wp), tau)
-                                if (f_wall_face(f_face_bc(${NORM_DIR}$, j, k, l))) u_f = 0._wp
+                                if (f_wall_face(f_face_code(f_face_bc(${NORM_DIR}$, j, k, l), body_cell(j, k, l), &
+                                    & body_cell(${SF(' + 1')}$)))) u_f = 0._wp
                                 du_face = u_f - u0_face(j, k, l, ${NORM_DIR}$)
                                 lag_div_q = lag_div_q + du_face*real(merge(q_cons_vf(q_idx)%sf(j, k, l), &
                                                                      & q_cons_vf(q_idx)%sf(${SF(' + 1')}$), u_f >= 0._wp), &
@@ -850,7 +992,8 @@ contains
                                 if (mom) u_f = u_f - f_face_dvel_p(rhostar(${SF(' - 1')}$), rhostar(j, k, l), &
                                     & 0.5_wp*(d${XYZ}$(${SV}$ - 1) + d${XYZ}$(${SV}$)), real(p_solved(${SF(' - 1')}$), wp), &
                                     & real(p_solved(j, k, l), wp), tau)
-                                if (f_wall_face(f_face_bc(${NORM_DIR}$, ${SF(' - 1')}$))) u_f = 0._wp
+                                if (f_wall_face(f_face_code(f_face_bc(${NORM_DIR}$, ${SF(' - 1')}$), body_cell(${SF(' - 1')}$), &
+                                    & body_cell(j, k, l)))) u_f = 0._wp
                                 du_face = u_f - u0_face(${SF(' - 1')}$, ${NORM_DIR}$)
                                 lag_div_q = lag_div_q - du_face*real(merge(q_cons_vf(q_idx)%sf(${SF(' - 1')}$), &
                                                                      & q_cons_vf(q_idx)%sf(j, k, l), u_f >= 0._wp), &
@@ -903,6 +1046,8 @@ contains
                                 & .and. bc_face_${XYZ}$(${BC_COORDS}$, 1) == BC_GHOST_EXTRAP)
                             if (${SV}$ == ${LAST}$) coupled = seam_hi(${NORM_DIR}$) .or. (has_pres_out(${NORM_DIR}$) &
                                 & .and. bc_face_${XYZ}$(${BC_COORDS}$, 2) == BC_GHOST_EXTRAP)
+                            ! Faces of body cells are closed
+                            if (body_cell(j, k, l) /= 0 .or. body_cell(${SF(' + 1')}$) /= 0) coupled = .false.
                             ! The face between this cell and the next is the next cell's low face
                             mg_lev(1)%cond_${XYZ}$(${SF(' + 1')}$) = 0._wp
                             if (coupled) then
@@ -1018,7 +1163,7 @@ contains
 
         $:GPU_EXIT_DATA(detach='[p_solved_sf(1)%sf]')
         @:DEALLOCATE(u_face, u0_face, divu_face, p_rate, p_stage, p_step0, face_flux, rhostar, p_sys_rhs, p_guess)
-        @:DEALLOCATE(p_solved, bc_face_x, bc_face_y, bc_face_z)
+        @:DEALLOCATE(p_solved, bc_face_x, bc_face_y, bc_face_z, body_cell)
         call s_finalize_multigrid_module()
 
     end subroutine s_finalize_projection_module
