@@ -3174,6 +3174,44 @@ def list_cases() -> typing.List[TestCaseBuilder]:
                 )
             )
 
+            # length/min_dist = 9.09: pairs across a periodic face must still be checked when the ratio is not an integer (#1884)
+            if num_fluids == 1:
+                cases.append(
+                    define_case_d(
+                        stack,
+                        "IBM -> Particle Cloud -> Box -> Periodic",
+                        {
+                            "ib": "T",
+                            "num_ibs": 0,
+                            "num_particle_clouds": 1,
+                            "fd_order": 2,
+                            "ib_state_wrt": "T",
+                            "ib_force_wrt": "T",
+                            "n": 49,
+                            "bc_x%beg": -1,
+                            "bc_x%end": -1,
+                            "bc_y%beg": -1,
+                            "bc_y%end": -1,
+                            "particle_cloud(1)%cloud_geometry": 1,
+                            "particle_cloud(1)%packing_method": 1,
+                            "particle_cloud(1)%periodic": 1,
+                            "particle_cloud(1)%x_centroid": 0.5,
+                            "particle_cloud(1)%y_centroid": 0.5,
+                            "particle_cloud(1)%length_x": 1.0,
+                            "particle_cloud(1)%length_y": 1.0,
+                            "particle_cloud(1)%num_particles": 40,
+                            "particle_cloud(1)%radius": 0.04,
+                            "particle_cloud(1)%mass": 1.0,
+                            "particle_cloud(1)%min_spacing": 0.03,
+                            "particle_cloud(1)%moving_ibm": 0,
+                            "particle_cloud(1)%seed": 12345,
+                            "patch_icpp(1)%vel(1)": 0.001,
+                            "patch_icpp(2)%vel(1)": 0.001,
+                            "patch_icpp(3)%vel(1)": 0.001,
+                        },
+                    )
+                )
+
             # Restart roundtrip regression: particle-cloud beds must survive a restart, not just namelist patch_ib patches -
             # pre_process now generates them once and simulation reads that layout back on every start (fresh or restart).
             cases.append(
@@ -4130,6 +4168,23 @@ def list_cases() -> typing.List[TestCaseBuilder]:
         # The only force that reads the projected velocity-squared fields
         cases.append(define_case_d(stack, ["Two-way Coupling", "qs_fluct_force"], fluct))
         cases.append(define_case_d(stack, ["Two-way Coupling", "qs_fluct_force", "2 MPI Ranks"], {**fluct, **mpi_grid}, ppn=2))
+        thermal = {
+            "fluid_pp(1)%eos": "ideal_gas",
+            "fluid_pp(1)%pi_inf": None,
+            "fluid_pp(1)%cv": 2.5,
+            "particle_pp%cp_particle": 4.0,
+            "particle_pp%T0_particle": 0.5,
+            "particle_params%added_mass_force": 0,
+            "particle_params%qs_force": 0,
+        }
+        if ndims == 2:
+            for model in range(1, 6):
+                params = {**thermal, "m": 50, "particle_params%heat_transfer": model}
+                if model == 1:
+                    params.update({**one_way, "particle_params%vel_model": 0, "lag_temp_wrt": "T"})
+                cases.append(define_case_d(stack, ["Heat Transfer", f"model={model}"], params, restart_check=model == 3))
+        else:
+            cases.append(define_case_d(stack, ["Heat Transfer", "2 MPI Ranks"], {**thermal, **mpi_grid, "particle_params%heat_transfer": 2}, ppn=2))
         # Widest particle halo, and the widest interpolation stencil fd_order = 2 allows, across a rank boundary
         cases.append(define_case_d(stack, ["Two-way Coupling", "fd_order=4", "2 MPI Ranks"], {"fd_order": 4, **mpi_grid}, ppn=2))
         interp6 = {"particle_params%interpolation_order": 6, **mpi_grid}
@@ -4149,6 +4204,8 @@ def list_cases() -> typing.List[TestCaseBuilder]:
             for cpl, extra in (("Two-way Coupling", {}), ("One-way Coupling", one_way)):
                 cases.append(define_case_d(stack, [cpl, "AMR", "cloud under block"], {**cloud, **extra}))
             cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "cloud under block", "2 MPI Ranks"], cloud, ppn=2))
+            heat_cloud = {**cloud, **thermal, "particle_params%heat_transfer": 2}
+            cases.append(define_case_d(stack, ["Heat Transfer", "AMR", "cloud under block", "2 MPI Ranks"], heat_cloud, ppn=2))
             if ARG("rdma_mpi"):
                 cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "cloud under block", "2 MPI Ranks", "RDMA MPI"], {**cloud, "rdma_mpi": "T"}, ppn=2))
             cases.append(define_case_d(stack, ["Two-way Coupling", "AMR", "cloud under block", "dynamic regrid"], {**cloud, **regrid}))

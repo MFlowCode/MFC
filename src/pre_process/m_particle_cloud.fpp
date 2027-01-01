@@ -32,7 +32,8 @@ module m_particle_cloud
     integer, allocatable, dimension(:) :: hash_head, hash_chain_next
     integer                            :: hash_size
     integer, dimension(3)              :: hash_num_bins
-    real(wp)                           :: hash_bin_width, hash_min_spacing
+    real(wp), dimension(3)             :: hash_bin_width
+    real(wp)                           :: hash_min_spacing
     logical                            :: hash_is_periodic
 
     !> Lattice of the current cloud: cell pitch per axis, cells per axis, and basis points per cell
@@ -330,15 +331,19 @@ contains
     !> Sizes the spatial hash so neighbouring bins span the largest pair separation; periodic box clouds wrap their bins
     subroutine s_initialize_cloud_hash(cloud_idx, largest_radius)
 
-        integer, intent(in)  :: cloud_idx
-        real(wp), intent(in) :: largest_radius
+        integer, intent(in)    :: cloud_idx
+        real(wp), intent(in)   :: largest_radius
+        real(wp), dimension(3) :: region_lengths
 
         hash_min_spacing = particle_cloud(cloud_idx)%min_spacing
         hash_bin_width = 2._wp*largest_radius + hash_min_spacing
         hash_is_periodic = particle_cloud(cloud_idx)%cloud_geometry == GEOMETRY_BOX .and. particle_cloud(cloud_idx)%periodic == 1
         hash_num_bins = 1
         if (hash_is_periodic) then
-            hash_num_bins(1:num_dims) = max(1, ceiling((region_bbox_max(1:num_dims) - region_bbox_min(1:num_dims))/hash_bin_width))
+            ! widen the bins to fill the box, so none is narrower than the largest pair separation
+            region_lengths = region_bbox_max - region_bbox_min
+            hash_num_bins(1:num_dims) = max(1, int(region_lengths(1:num_dims)/hash_bin_width(1:num_dims)))
+            hash_bin_width(1:num_dims) = region_lengths(1:num_dims)/hash_num_bins(1:num_dims)
         end if
 
         ! 4x overprovisioned for ~25% load factor, minimum 16 buckets
@@ -356,7 +361,7 @@ contains
         integer, dimension(3)              :: bin
 
         bin = 0
-        bin(1:num_dims) = floor((position(1:num_dims) - region_bbox_min(1:num_dims))/hash_bin_width)
+        bin(1:num_dims) = floor((position(1:num_dims) - region_bbox_min(1:num_dims))/hash_bin_width(1:num_dims))
         if (hash_is_periodic) bin = modulo(bin, hash_num_bins)
 
     end function f_get_cloud_bin

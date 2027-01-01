@@ -1,0 +1,152 @@
+This file was created on 2026-12-22 13:48:06.985158.
+
+mfc.sh:
+
+    Invocation: test --no-single -j 4 --generate --only 9F4ED1E2 ADB91F62
+    Lock:       mpi=Yes & gpu=No & debug=No & reldebug=No & gcov=No & unified=No & single=No & mixed=No & fastmath=No
+    Git:        e6a275931c985f961aef0196b5a1bb306d0ec78b on heat-transfer-revision (dirty)
+
+syscheck:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on DESKTOP-OIOUPN5
+    
+        C       : GNU v13.3.0 (/usr/bin/cc)
+        Fortran : GNU v13.3.0 (/usr/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : ON
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /mnt/c/Users/19046/Documents/Work/MFC-final/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /usr/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+pre_process:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on DESKTOP-OIOUPN5
+    
+        C       : GNU v13.3.0 (/usr/bin/cc)
+        Fortran : GNU v13.3.0 (/usr/bin/gfortran)
+    
+        PRE_PROCESS   : ON
+        SIMULATION    : OFF
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /mnt/c/Users/19046/Documents/Work/MFC-final/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /usr/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+simulation:
+
+    CMake Configuration:
+    
+        CMake v3.28.3 on DESKTOP-OIOUPN5
+    
+        C       : GNU v13.3.0 (/usr/bin/cc)
+        Fortran : GNU v13.3.0 (/usr/bin/gfortran)
+    
+        PRE_PROCESS   : OFF
+        SIMULATION    : ON
+        POST_PROCESS  : OFF
+        SYSCHECK      : OFF
+        DOCUMENTATION : OFF
+        ALL           : OFF
+    
+        MPI     : ON
+        OpenACC : OFF
+        OpenMP  : OFF
+    
+        Fypp    : /mnt/c/Users/19046/Documents/Work/MFC-final/build/venv/bin/fypp
+        Doxygen : 
+    
+        Build Type : Release
+    
+    Configuration Environment:
+    
+        CC       : /usr/bin/cc
+        CXX      : /usr/bin/c++
+        FC       : /usr/bin/gfortran
+        OMPI_CC  : 
+        OMPI_CXX : 
+        OMPI_FC  : 
+
+CPU:
+
+    CPU Info:
+    From lscpu
+    Architecture:                         x86_64
+    CPU op-mode(s):                       32-bit, 64-bit
+    Address sizes:                        39 bits physical, 48 bits virtual
+    Byte Order:                           Little Endian
+    CPU(s):                               8
+    On-line CPU(s) list:                  0-7
+    Vendor ID:                            GenuineIntel
+    Model name:                           11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz
+    CPU family:                           6
+    Model:                                140
+    Thread(s) per core:                   2
+    Core(s) per socket:                   4
+    Socket(s):                            1
+    Stepping:                             1
+    BogoMIPS:                             5606.39
+    Flags:                                fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc arch_perfmon rep_good nopl xtopology tsc_reliable nonstop_tsc cpuid pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow vnmi ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves avx512vbmi umip avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid movdiri movdir64b fsrm avx512_vp2intersect md_clear flush_l1d arch_capabilities
+    Virtualization:                       VT-x
+    Hypervisor vendor:                    Microsoft
+    Virtualization type:                  full
+    L1d cache:                            192 KiB (4 instances)
+    L1i cache:                            128 KiB (4 instances)
+    L2 cache:                             5 MiB (4 instances)
+    L3 cache:                             12 MiB (1 instance)
+    Vulnerability Gather data sampling:   Not affected
+    Vulnerability Itlb multihit:          Not affected
+    Vulnerability L1tf:                   Not affected
+    Vulnerability Mds:                    Not affected
+    Vulnerability Meltdown:               Not affected
+    Vulnerability Mmio stale data:        Not affected
+    Vulnerability Reg file data sampling: Not affected
+    Vulnerability Retbleed:               Mitigation; Enhanced IBRS
+    Vulnerability Spec rstack overflow:   Not affected
+    Vulnerability Spec store bypass:      Mitigation; Speculative Store Bypass disabled via prctl and seccomp
+    Vulnerability Spectre v1:             Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+    Vulnerability Spectre v2:             Mitigation; Enhanced / Automatic IBRS; IBPB conditional; RSB filling; PBRSB-eIBRS SW sequence; BHI SW loop, KVM SW loop
+    Vulnerability Srbds:                  Not affected
+    Vulnerability Tsx async abort:        Not affected
+
